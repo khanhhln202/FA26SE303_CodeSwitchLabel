@@ -83,7 +83,8 @@ public class AuthService(
                 FullName = string.IsNullOrWhiteSpace(payload.Name) ? payload.Email : payload.Name,
                 Password = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)),
                 ConsentAccepted = true,
-                ConsentVersion = request.ConsentVersion
+                ConsentVersion = request.ConsentVersion,
+                SignatureDataUrl = request.SignatureDataUrl
             }, ct);
         }
 
@@ -112,7 +113,6 @@ public class AuthService(
         var consentVersion = request.ConsentAccepted
             ? await ResolveConsentVersionAsync(request.ConsentVersion, ct)
             : null;
-
         var profile = request.SpeakerProfile;
         var user = new AppUser
         {
@@ -133,15 +133,32 @@ public class AuthService(
                 Occupation = profile?.Occupation,
                 Gender = profile?.Gender,
                 Major = Clean(profile?.Major)
-            },
-            Consent = consentVersion is null
-                ? null
-                : new UserConsent
-                {
-                    Version = consentVersion,
-                    AcceptedAt = clock.GetUtcNow()
-                }
+            }
         };
+
+        if (consentVersion is not null)
+        {
+            var acceptedAt = clock.GetUtcNow();
+            var signatureKey = await ConsentEvidence.SaveSignatureAsync(storage, request.SignatureDataUrl, ct);
+            var snapshot = ConsentEvidence.CreateProfileSnapshot(user);
+            user.Consent = new UserConsent
+            {
+                Version = consentVersion,
+                AcceptedAt = acceptedAt,
+                SignatureKey = signatureKey,
+                ProfileSnapshot = snapshot,
+                Signatures =
+                [
+                    new UserConsentSignature
+                    {
+                        Version = consentVersion,
+                        AcceptedAt = acceptedAt,
+                        SignatureKey = signatureKey,
+                        ProfileSnapshot = snapshot
+                    }
+                ]
+            };
+        }
 
         users.Add(user);
 
@@ -159,12 +176,16 @@ public class AuthService(
     }
 
     public async Task AcceptConsentAsync(
-        long userId, string version, Stream? document, string? documentName, string? contentType,
+        long userId, string version, string signatureDataUrl,
+        Stream? document, string? documentName, string? contentType,
         CancellationToken ct = default)
     {
         var user = await users.GetByIdAsync(userId, ct)
                    ?? throw new NotFoundException("user_not_found", $"Không tìm thấy tài khoản #{userId}.");
 
+        var phienBan = await ResolveConsentVersionAsync(version, ct);
+        var signatureKey = await ConsentEvidence.SaveSignatureAsync(storage, signatureDataUrl, ct);
+        var snapshot = ConsentEvidence.CreateProfileSnapshot(user);
         string? key = null;
         string? storedName = null;
 
@@ -191,9 +212,8 @@ public class AuthService(
             }
         }
 
-        var phienBan = await ResolveConsentVersionAsync(version, ct);
-
-        await users.UpsertConsentAsync(userId, phienBan, clock.GetUtcNow(), key, storedName, ct);
+        await users.UpsertConsentAsync(
+            userId, phienBan, clock.GetUtcNow(), key, storedName, signatureKey, snapshot, ct);
     }
 
     private static string? Clean(string? value) =>
@@ -354,7 +374,7 @@ public class StatisticsService(IStatisticsRepository repository, IWaveRepository
 
     public async Task<IReadOnlyList<ReviewerQualityDto>> GetReviewerQualityAsync(CancellationToken ct = default) =>
         [.. (await repository.GetReviewerPerformanceAsync(ct)).Select(r => new ReviewerQualityDto(
-            r.UserId, r.FullName, r.ReviewsDone, r.Approvals, r.Rejections))];
+            r.UserId, r.FullName, r.ReviewsDone, r.Approvals, r.Rejections, r.ReportsProcessed))];
 
     public async Task<IReadOnlyList<RejectionStatDto>> GetRejectionStatsAsync(CancellationToken ct = default) =>
         [.. (await repository.GetRejectionStatsAsync(ct)).Select(r => new RejectionStatDto(

@@ -90,10 +90,25 @@ public class UserConsent
     public DateTimeOffset AcceptedAt { get; set; }
     public string? DocumentKey { get; set; }
     public string? DocumentName { get; set; }
+    public string? SignatureKey { get; set; }
+    public string? ProfileSnapshot { get; set; }
 
     public AppUser User { get; set; } = null!;
 
     /// <summary>Bản cam kết người này đã đồng ý — đọc lại được nội dung, không chỉ mã phiên bản.</summary>
+    public ConsentDocument Document { get; set; } = null!;
+    public ICollection<UserConsentSignature> Signatures { get; set; } = [];
+}
+
+public class UserConsentSignature
+{
+    public long SignatureId { get; set; }
+    public long UserId { get; set; }
+    public string Version { get; set; } = string.Empty;
+    public DateTimeOffset AcceptedAt { get; set; }
+    public string SignatureKey { get; set; } = string.Empty;
+    public string ProfileSnapshot { get; set; } = string.Empty;
+
     public ConsentDocument Document { get; set; } = null!;
 }
 
@@ -125,4 +140,5 @@ public class ConsentDocument
     public DateTimeOffset CreatedAt { get; set; }
 
     public ICollection<UserConsent> Acceptances { get; set; } = [];
+    public ICollection<UserConsentSignature> Signatures { get; set; } = [];
 }

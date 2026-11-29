@@ -20,6 +20,27 @@ public class ImportBatch
     public ICollection<Script> Scripts { get; set; } = [];
 }
 
+public class FreeBatch
+{
+    public long FreeBatchId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public long CreatedBy { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public AppUser Creator { get; set; } = null!;
+    public ICollection<FreeBatchScript> Scripts { get; set; } = [];
+}
+
+public class FreeBatchScript
+{
+    public long FreeBatchId { get; set; }
+    public string ScriptId { get; set; } = string.Empty;
+    public DateTimeOffset AddedAt { get; set; }
+
+    public FreeBatch Batch { get; set; } = null!;
+    public Script Script { get; set; } = null!;
+}
+
 /// <summary>
 /// Một CẶP CÂU: bản chen tiếng Anh và bản thuần Việt tương đương.
 /// Khoá chính là chuỗi có nghĩa, do hàm fn_generate_script_id của database sinh ra:
@@ -77,6 +98,7 @@ public class Script
     public ICollection<ScriptProposal> Proposals { get; set; } = [];
 
     public ICollection<TaskScript> TaskScripts { get; set; } = [];
+    public ICollection<FreeBatchScript> FreeBatchMemberships { get; set; } = [];
 }
 
 /// <summary>
@@ -213,6 +235,9 @@ public class ScriptProposal
     /// <summary>FK tới app_user; NULL khi câu bị loại và đề xuất tự đóng.</summary>
     public long? DecidedBy { get; set; }
 
+    /// <summary>The recording-task item credited when the Speaker reported this script.</summary>
+    public long? ReportTaskScriptId { get; set; }
+
     public DateTimeOffset? DecidedAt { get; set; }
     public string? DecisionNote { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
@@ -224,4 +249,5 @@ public class ScriptProposal
     public AppUser? DecidedByUser { get; set; }
 
     public ScriptErrorReason? ErrorReason { get; set; }
+    public TaskScript? ReportTaskScript { get; set; }
 }

@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.12" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.12" />
     <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.12" />
+    <PackageReference Include="QuestPDF" Version="2026.9.2" />
     <!-- Giữ cùng dòng 8.x mới nhất với các gói Microsoft.IdentityModel mà JwtBearer 10 kéo theo.
          Trộn hai phiên bản khác nhau của họ gói này là nguồn lỗi xác thực token khó tìm. -->
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.23.0" />

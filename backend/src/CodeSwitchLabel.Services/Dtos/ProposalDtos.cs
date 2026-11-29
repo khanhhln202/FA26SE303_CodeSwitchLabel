@@ -98,6 +98,10 @@ public enum ProposalDecision { Accepted, Rejected, Deleted }
 
 public record CreateProposalRequest
 {
+    /// <summary>Recording task item being reported, when the report came from an assigned task.</summary>
+    [Range(1, long.MaxValue)]
+    public long? TaskId { get; init; }
+
     [Required(ErrorMessage = "Phải chọn loại đề xuất.")]
     public ProposalKind? Kind { get; init; }
 

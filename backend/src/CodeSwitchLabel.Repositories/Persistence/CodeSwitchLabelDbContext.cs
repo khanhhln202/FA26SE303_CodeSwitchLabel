@@ -26,11 +26,14 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
     public DbSet<Domain> Domains => Set<Domain>();
     public DbSet<UserDomain> UserDomains => Set<UserDomain>();
     public DbSet<UserConsent> UserConsents => Set<UserConsent>();
+    public DbSet<UserConsentSignature> UserConsentSignatures => Set<UserConsentSignature>();
     public DbSet<ConsentDocument> ConsentDocuments => Set<ConsentDocument>();
     public DbSet<SystemConfig> SystemConfigs => Set<SystemConfig>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
+    public DbSet<FreeBatch> FreeBatches => Set<FreeBatch>();
+    public DbSet<FreeBatchScript> FreeBatchScripts => Set<FreeBatchScript>();
     public DbSet<Script> Scripts => Set<Script>();
     public DbSet<ScriptWord> ScriptWords => Set<ScriptWord>();
     public DbSet<ScriptErrorReason> ScriptErrorReasons => Set<ScriptErrorReason>();
@@ -49,6 +52,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
     public DbSet<TaskAssignment> TaskAssignments => Set<TaskAssignment>();
     public DbSet<TaskScript> TaskScripts => Set<TaskScript>();
     public DbSet<TaskRecording> TaskRecordings => Set<TaskRecording>();
+    public DbSet<TaskVideo> TaskVideos => Set<TaskVideo>();
 
     public DbSet<Recording> Recordings => Set<Recording>();
     public DbSet<RejectionReason> RejectionReasons => Set<RejectionReason>();
@@ -130,6 +134,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
         modelBuilder.HasPostgresEnum<SentenceVariant>();
         modelBuilder.HasPostgresEnum<RecordingStatus>();
         modelBuilder.HasPostgresEnum<TaskRecordingStatus>();
+        modelBuilder.HasPostgresEnum<TaskVideoStatus>();
         modelBuilder.HasPostgresEnum<ReviewDecision>();
         modelBuilder.HasPostgresEnum<RejectionCategory>();
         modelBuilder.HasPostgresEnum<DatasetStatus>();
@@ -205,6 +210,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasKey(x => x.UserId);
             e.Property(x => x.Version).HasMaxLength(32);
             e.Property(x => x.DocumentName).HasMaxLength(255);
+            e.Property(x => x.SignatureKey).HasMaxLength(1024);
+            e.Property(x => x.ProfileSnapshot).HasColumnType("jsonb");
             e.HasOne(x => x.User).WithOne(u => u.Consent)
                 .HasForeignKey<UserConsent>(x => x.UserId);
 
@@ -213,6 +220,21 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasOne(x => x.Document).WithMany(d => d.Acceptances)
                 .HasForeignKey(x => x.Version)
                 .HasPrincipalKey(d => d.Version)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasMany(x => x.Signatures).WithOne()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<UserConsentSignature>(e =>
+        {
+            e.ToTable("user_consent_signature");
+            e.HasKey(x => x.SignatureId);
+            e.Property(x => x.Version).HasMaxLength(32);
+            e.Property(x => x.SignatureKey).HasMaxLength(1024);
+            e.Property(x => x.ProfileSnapshot).HasColumnType("jsonb");
+            e.HasOne(x => x.Document).WithMany(d => d.Signatures)
+                .HasForeignKey(x => x.Version)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -232,6 +254,27 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("import_batch");
             e.HasKey(x => x.BatchId);
             e.HasOne(x => x.Importer).WithMany().HasForeignKey(x => x.ImportedBy);
+        });
+
+        modelBuilder.Entity<FreeBatch>(e =>
+        {
+            e.ToTable("free_batch");
+            e.HasKey(x => x.FreeBatchId);
+            e.Property(x => x.Name).HasMaxLength(200);
+            e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
+        });
+
+        modelBuilder.Entity<FreeBatchScript>(e =>
+        {
+            e.ToTable("free_batch_script");
+            e.HasKey(x => new { x.FreeBatchId, x.ScriptId });
+            e.Property(x => x.ScriptId).HasMaxLength(16);
+            e.HasOne(x => x.Batch).WithMany(b => b.Scripts).HasForeignKey(x => x.FreeBatchId)
+                .OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Script).WithMany(s => s.FreeBatchMemberships).HasForeignKey(x => x.ScriptId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.ScriptId).IsUnique()
+                .HasDatabaseName("uq_free_batch_script_script");
         });
 
         modelBuilder.Entity<Script>(e =>
@@ -315,12 +358,18 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasOne(x => x.Proposer).WithMany().HasForeignKey(x => x.ProposerId);
             e.HasOne(x => x.DecidedByUser).WithMany().HasForeignKey(x => x.DecidedBy);
             e.HasOne(x => x.ErrorReason).WithMany().HasForeignKey(x => x.ErrorReasonId);
+            e.HasOne(x => x.ReportTaskScript).WithMany().HasForeignKey(x => x.ReportTaskScriptId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             // Mỗi câu tối đa MỘT đề xuất chờ — index một phần như lược đồ.
             e.HasIndex(x => x.ScriptId)
                 .HasDatabaseName("uq_script_proposal_pending")
                 .IsUnique()
                 .HasFilter("status = 'pending'");
+            e.HasIndex(x => x.ReportTaskScriptId)
+                .HasDatabaseName("uq_script_proposal_report_task_script")
+                .IsUnique()
+                .HasFilter("report_task_script_id IS NOT NULL");
         });
     }
 
@@ -351,6 +400,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
         {
             e.ToTable("task");
             e.HasKey(x => x.TaskId);
+            e.Property(x => x.StartDate).HasColumnType("date");
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
             // C1/C2: task độc lập (wave_id NULL); xoá wave giữ lại task (SET NULL).
             e.HasOne(x => x.Wave).WithMany(c => c.Tasks).HasForeignKey(x => x.WaveId)
@@ -403,6 +453,20 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
             e.HasOne(x => x.Task).WithMany(t => t.TaskRecordings).HasForeignKey(x => x.TaskId);
             e.HasOne(x => x.Recording).WithMany(r => r.TaskRecordings).HasForeignKey(x => x.RecordingId);
+        });
+
+        modelBuilder.Entity<TaskVideo>(e =>
+        {
+            e.ToTable("task_video");
+            e.HasKey(x => new { x.TaskId, x.SourceVideoId });
+            e.HasOne(x => x.Task).WithMany(t => t.TaskVideos).HasForeignKey(x => x.TaskId);
+            e.HasOne(x => x.Video).WithMany().HasForeignKey(x => x.SourceVideoId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.Reviewer).WithMany().HasForeignKey(x => x.ReviewerUserId);
+            e.HasIndex(x => x.SourceVideoId)
+                .HasDatabaseName("uq_active_task_video")
+                .IsUnique()
+                .HasFilter("status IN ('queued','in_review')");
         });
     }
 
@@ -505,6 +569,10 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
             e.HasOne(x => x.Submitter).WithMany().HasForeignKey(x => x.SubmittedBy);
             e.HasOne(x => x.ClaimedByUser).WithMany().HasForeignKey(x => x.ClaimedBy);
+            e.HasOne(x => x.TranscriptAssignedReviewer).WithMany().HasForeignKey(x => x.TranscriptAssignedTo);
+            e.HasOne(x => x.LabelsAssignedReviewer).WithMany().HasForeignKey(x => x.LabelsAssignedTo);
+            e.HasOne(x => x.TranscriptReviewer).WithMany().HasForeignKey(x => x.TranscriptReviewedBy);
+            e.HasOne(x => x.LabelsReviewer).WithMany().HasForeignKey(x => x.LabelsReviewedBy);
             e.HasMany(x => x.Segments).WithOne(s => s.Video)
                 .HasForeignKey(s => s.SourceVideoId)
                 .OnDelete(DeleteBehavior.Cascade);

@@ -190,11 +190,11 @@ Admin nhập input_text.json (hoặc .txt, LLM/luật)  →  script: pending_val
 - Mỗi cặp đúng **hai dòng không rỗng**: dòng đầu là câu trộn Việt–Anh, dòng sau là câu thuần Việt; dòng trống bị bỏ qua.
 - Mỗi câu phải kết thúc bằng **dấu chấm, chấm than hoặc dấu hỏi**; file tối đa **100 cặp**.
 - Bắt buộc gửi kèm trường form `Domain`: dùng `code` lấy từ `GET /api/config/topics` (`ItTechnology`, `Education`, `DailyLife`, hoặc chủ đề Admin tự tạo). Backend khớp `code` hoặc tên, không phân biệt hoa thường/dấu; tên cũ như `IT/Technology` vẫn nhận, nhưng chủ đề đã xóa mềm trả `422 domain_inactive`.
-- Có cấu hình `Llm:Endpoint`/`Model` thì backend gọi LLM OpenAI-compatible (`LabelingService`) để chèn nhãn `[vi]`/`[en]` và sinh `alignment`. Từ ngữ và thứ tự hai câu phải giữ nguyên; LLM sửa từ thì cặp đó bị bỏ qua.
-- Không cấu hình LLM thì backend gán nhãn bằng luật: từ có ký tự ngoài ASCII là tiếng Việt; từ ASCII là tiếng Việt khi là hư từ quen thuộc hoặc có trong từ điển âm tiết Việt không dấu và cũng xuất hiện trong câu thuần Việt. Nghĩa tiếng Việt lấy bằng cách đối chiếu các từ chung của hai câu: đoạn giữa hai từ chung là nghĩa của đoạn tiếng Anh giữa hai mốc đó, nên một từ có thể ứng với nhiều từ (`email` → `thư điện tử`) mà không làm lệch các từ phía sau; đoạn không đối chiếu được thì lấy theo vị trí, hết từ thì để trống cho người duyệt điền. Đây là heuristic, không thay thế bước duyệt nội dung.
+- Có cấu hình `Llm:Endpoint`/`Model` thì backend chạy luật trước; chỉ gọi LLM OpenAI-compatible (`LabelingService`) cho cặp mà luật để trống nghĩa tiếng Việt hoặc báo hai câu lệch nghĩa. Từ ngữ và thứ tự hai câu phải giữ nguyên; LLM sửa từ thì cặp đó bị bỏ qua và giữ kết quả luật.
+- Khi không gọi LLM, backend gán nhãn bằng luật: từ có ký tự ngoài ASCII là tiếng Việt; từ ASCII là tiếng Việt khi là hư từ quen thuộc hoặc có trong từ điển âm tiết Việt không dấu và cũng xuất hiện trong câu thuần Việt. Nghĩa tiếng Việt lấy bằng cách đối chiếu các từ chung của hai câu: đoạn giữa hai từ chung là nghĩa của đoạn tiếng Anh giữa hai mốc đó, nên một từ có thể ứng với nhiều từ (`email` → `thư điện tử`) mà không làm lệch các từ phía sau; đoạn không đối chiếu được thì lấy theo vị trí, hết từ thì để trống cho người duyệt điền. Đây là heuristic, không thay thế bước duyệt nội dung. Luật cũng đặt `semanticWarning` khi một từ `[vi]` của câu trộn không có trong câu thuần Việt (so sau khi bỏ dấu, không phân biệt hoa thường, giữ thứ tự).
 - Cấu hình trong section `Llm`: `Endpoint`, `Model`, `ApiKey` (tuỳ chọn), `TimeoutSeconds` (mặc định 60). Thiếu `Endpoint`/`Model` thì API vẫn chạy và import `.txt` dùng luật.
-- Cặp gán nhãn lỗi được ghi vào `skipped` với `id = pair-N`: LLM lỗi hoặc trả kết quả không đọc được thì lùi về luật; chỉ cặp mà luật cũng lỗi mới bị bỏ với mã `invalid_text_format`/`invalid_language_tags`, các cặp còn lại vẫn nhập bình thường.
-- Khi LLM thấy hai câu **lệch nghĩa**, nó trả `semanticWarning` (backend cắt còn tối đa 500 ký tự) và lưu vào
+- Cặp gán nhãn lỗi được ghi vào `skipped` với `id = pair-N`: LLM lỗi hoặc trả kết quả không đọc được thì giữ kết quả luật; chỉ cặp mà luật cũng lỗi mới bị bỏ với mã `invalid_text_format`/`invalid_language_tags`, các cặp còn lại vẫn nhập bình thường.
+- Khi bước gán nhãn tự động thấy hai câu **lệch nghĩa** (LLM) hoặc từ `[vi]` của câu trộn không khớp câu thuần Việt (luật), nó trả `semanticWarning` (backend cắt còn tối đa 500 ký tự) và lưu vào
   `script.semantic_warning`. Cảnh báo hiện ở chi tiết câu và bản ghi của Speaker/Reviewer, **không có trong DTO danh sách**;
   sửa nội dung câu thì service xóa cảnh báo cũ. File JSON không gửi trường này.
 
@@ -300,6 +300,18 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
 
 - **Chỉ tiêu task thu âm đếm theo CẶP CÂU.** Một cặp chỉ tính là xong khi **cả hai** bản cs và vi
   đều được duyệt đạt. Chỉ tiêu task duyệt đếm theo số bản ghi.
+- **Free Batch giữ nguyên câu gốc**: Admin tạo qua `POST /api/admin/free-batches` từ các script
+  cùng chủ đề đã duyệt, chưa từng ghi âm, chưa có đề xuất chờ và chưa thuộc task ghi âm còn chạy.
+  Task Manager/Admin xem danh sách tại `GET /api/free-batches`, chi tiết (gồm `scriptId`,
+  `createdBy`, `importBatchId`, `contributionTaskId`, `waveId`) tại `GET /api/free-batches/{id}`,
+  rồi dùng các mã gốc trong `scriptIds` hoặc `POST /api/tasks/{id}/items`. Câu đang ghi âm hoặc
+  đã ghi âm không được thêm vào task ghi âm mới; database tuần tự hoá các lần giữ cùng câu.
+  Script còn thành viên Free Batch không thể xoá cứng để giữ lại lịch sử/provenance.
+- **Báo lỗi được tính vào quota thu âm một lần**: báo cáo từ mục đang chờ của task đặt
+  `task_script.status = reported` cùng lúc tạo `script_proposal`; task/progress không tăng lại
+  khi Reviewer xử lý hoặc client thử gửi/duyệt lại. Mỗi `task_script` chỉ liên kết tối đa một
+  báo cáo. Tiến độ Reviewer theo task đếm bản ghi khác nhau, không đếm lại một recording nếu có
+  nhiều lượt.
 - **Một task giao cho NHIỀU người** (TEAM_010): `POST /api/tasks/{id}/assign` nhận
   `{ "userIds": [6, 7] }` và giao **thêm**, không đuổi người đang nhận. Index
   `uq_task_assignment_active_user` chặn giao trùng một người trên cả `active` lẫn `completed`
@@ -320,11 +332,11 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
   Danh sách được loại trùng; người nhận phải đang hoạt động và đúng vai trò (Speaker cho thu âm,
   Reviewer cho duyệt). Quota được chia đều, phần dư ưu tiên người đứng trước. Với task thu âm,
   backend lấy các cặp `Validated` theo chủ đề mà từng Speaker chưa có bản chờ duyệt/đạt, tối đa
-  quota, rồi gán từng cặp cho từng Speaker (`task_script.assignee_user_id`); kho ít hơn chỉ tiêu
-  thì vẫn tạo task và mỗi người nhận tối đa số câu còn thu được. Nhiều Speaker có thể nhận cùng
-  một cặp — mỗi người một dòng `task_script` (khoá `task_script_id`) và một bản ghi riêng; một
-  Speaker không nhận trùng cặp trong cùng task. Bỏ trường hoặc gửi mảng rỗng để tạo task chưa có
-  người nhận như trước. Database triển khai cũ cần V14/V15 trước V17 và
+  quota, rồi gán từng cặp chưa ghi âm và chưa giữ trong task ghi âm khác (`task_script.assignee_user_id`);
+  kho ít hơn chỉ tiêu thì vẫn tạo task và mỗi người nhận tối đa số câu còn thu được. Nhiều Speaker
+  có thể nhận cùng một cặp trong cùng task — mỗi người một dòng `task_script` (khoá `task_script_id`)
+  và một bản ghi riêng. Bỏ trường hoặc gửi mảng rỗng để tạo task chưa có người nhận như trước.
+  Database triển khai cũ cần V14/V15 trước V17 và
   `migrations/V21__multi_speaker_scripts.sql`.
 - **Trạng thái task tự tính lại** từ số liệu thật sau mỗi việc xảy ra (đạt chỉ tiêu →
   `Completed`, chưa đạt → `InProgress`); chỉ còn ba giá trị (`InProgress`/`Completed`/`Cancelled`).

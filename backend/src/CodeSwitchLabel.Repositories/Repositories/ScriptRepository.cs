@@ -53,6 +53,7 @@ public interface IScriptRepository
 
     /// <summary>Script đã có bản ghi âm nào chưa — dùng để chặn sửa nội dung sau khi đã thu.</summary>
     Task<bool> HasRecordingsAsync(string scriptId, CancellationToken ct = default);
+    Task<bool> HasFreeBatchMembershipAsync(string scriptId, CancellationToken ct = default);
 
     Task<List<Script>> GetReportReplacementCandidatesAsync(
         string scriptId, long speakerId, string domain, int count, CancellationToken ct = default);
@@ -268,6 +269,9 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
 
     public Task<bool> HasRecordingsAsync(string scriptId, CancellationToken ct = default) =>
         db.Recordings.AsNoTracking().AnyAsync(r => r.ScriptId == scriptId, ct);
+
+    public Task<bool> HasFreeBatchMembershipAsync(string scriptId, CancellationToken ct = default) =>
+        db.FreeBatchScripts.AsNoTracking().AnyAsync(x => x.ScriptId == scriptId, ct);
 
     public Task<List<Script>> GetReportReplacementCandidatesAsync(
         string scriptId, long speakerId, string domain, int count, CancellationToken ct = default) =>

@@ -71,7 +71,7 @@ public enum ProposalStatus { Pending, Accepted, Rejected, Deleted }
 /// </summary>
 public enum ScriptWordRelation { SemanticEquivalent, ProperNoun }
 
-public enum TaskType { Recording, Contribution, Review }
+public enum TaskType { Recording, Contribution, Review, Video }
 
 /// <summary>
 /// Ứng với kiểu task_status. Đặt tên WorkTaskStatus để khỏi lẫn với
@@ -95,7 +95,7 @@ public enum WaveStatus { Open, InProgress, Completed }
 
 public enum AssignmentStatus { Active, Completed, Reassigned, Cancelled }
 
-public enum TaskScriptStatus { Pending, Completed, Rejected, Buffer }
+public enum TaskScriptStatus { Pending, Completed, Rejected, Buffer, Reported }
 
 /// <summary>
 /// Mỗi cặp câu cần hai bản ghi: một bản đọc câu chen tiếng Anh, một bản đọc câu thuần Việt.
@@ -111,6 +111,8 @@ public enum RecordingStatus { QcFailed, PendingReview, Approved, Rejected }
 
 public enum TaskRecordingStatus { Queued, Reviewed, Skipped }
 
+public enum TaskVideoStatus { Queued, InReview, Reviewed, Reassigned, Cancelled }
+
 public enum ReviewDecision { Approved, Rejected }
 
 public enum RejectionCategory { Content, AudioQuality, Pronunciation, Other }
@@ -123,7 +125,17 @@ public enum DatasetFileFormat { Json, Csv }
 /// Vòng đời một video nguồn của corpus hội thoại. Processing là job đang tải/phiên âm;
 /// Failed chỉ sau khi hết số lần thử, Admin hoặc người gửi bấm thử lại để đưa về Queued.
 /// </summary>
-public enum SourceVideoStatus { Queued, Processing, ReadyForReview, InReview, Approved, Failed }
+public enum SourceVideoStatus
+{
+    Queued,
+    Processing,
+    ReadyForTranscriptReview,
+    TranscriptInReview,
+    ReadyForLabelReview,
+    LabelInReview,
+    Approved,
+    Failed
+}
 
 /// <summary>
 /// Vai trò lưu trong bảng role dưới dạng chuỗi ('speaker', 'task_manager'...), không phải kiểu ENUM.

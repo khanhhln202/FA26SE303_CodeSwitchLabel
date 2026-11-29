@@ -158,6 +158,7 @@ public static class ServiceRegistration
         services.AddScoped<ISpeakerRoundsService, SpeakerRoundsService>();
         services.AddScoped<IReviewerStatsService, ReviewerStatsService>();
         services.AddScoped<IAdminRecordingService, AdminRecordingService>();
+        services.AddScoped<IFreeBatchService, FreeBatchService>();
         services.AddScoped<IDatasetService, DatasetService>();
         services.AddScoped<ISourceVideoService, SourceVideoService>();
 
@@ -188,6 +189,7 @@ public static class ServiceRegistration
         (typeof(SentenceVariant), "sentence_variant"),
         (typeof(RecordingStatus), "recording_status"),
         (typeof(TaskRecordingStatus), "task_recording_status"),
+        (typeof(TaskVideoStatus), "task_video_status"),
         (typeof(ReviewDecision), "review_decision"),
         (typeof(RejectionCategory), "rejection_category"),
         (typeof(DatasetStatus), "dataset_status"),

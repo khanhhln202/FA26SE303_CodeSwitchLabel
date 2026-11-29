@@ -95,7 +95,8 @@ public class SpeakerController(
     /// <remarks>
     /// - `type = contribution`: gửi `csContent`, `viContent`, `domain` (bắt buộc), tùy chọn `alignment`, `taskId`, `comment`.
     ///   Tạo câu mới ở trạng thái chờ duyệt nội dung, giống `POST /api/scripts/contribute`.
-    /// - `type = report`: gửi `scriptId`, `errorReasonCode` (bắt buộc), tùy chọn `comment`.
+    /// - `type = report`: gửi `scriptId`, `errorReasonCode` (bắt buộc), tùy chọn `comment`, `taskId`.
+    ///   `taskId` ghi nhận một lần hoàn thành quota của mục câu đang được giao trong task.
     ///   Gửi đề xuất báo lỗi cho câu đã duyệt, giống `POST /api/speaker/scripts/{scriptId}/proposals` với kind = Report.
     /// </remarks>
     [HttpPost("scripts/submit")]
@@ -122,6 +123,7 @@ public class SpeakerController(
     /// Mỗi câu tối đa **một đề xuất chờ**.
     ///
     /// - `Report`: bắt buộc gửi `errorReasonCode` (lấy từ `GET /api/script-error-reasons`).
+    ///   Có thể gửi `taskId` để tính báo cáo vào quota của mục trong task thu âm.
     /// - `Edit`: bắt buộc gửi đủ `proposedCsContent` + `proposedViContent` (sửa là sửa cả
     ///   cặp); số từ tiếng Anh và quan hệ Anh–Việt phải giữ nguyên như câu gốc.
     /// </remarks>

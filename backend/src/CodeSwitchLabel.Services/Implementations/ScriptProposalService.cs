@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
@@ -24,6 +25,7 @@ namespace CodeSwitchLabel.Services.Implementations;
 /// <see cref="ScriptPairRules"/> — dùng chung với luồng duyệt nội dung, không chép lại.
 /// </summary>
 public class ScriptProposalService(
+    CodeSwitchLabelDbContext db,
     IScriptProposalRepository proposals,
     IScriptRepository repository,
     IReasonRepository reasonRepository,
@@ -35,6 +37,7 @@ public class ScriptProposalService(
     public async Task<ProposalCreatedDto> CreateAsync(
         string scriptId, long proposerId, CreateProposalRequest request, CancellationToken ct = default)
     {
+        await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var script = await repository.GetForUpdateAsync(scriptId, ct)
                      ?? throw NotFoundException.Script(scriptId);
 
@@ -79,6 +82,14 @@ public class ScriptProposalService(
         {
             proposal.ErrorReasonId = await reasonRepository.ResolveActiveReasonIdAsync(
                 request.ErrorReasonCode, "Báo lỗi một cặp câu thì bắt buộc chọn lý do.", ct);
+            var reportTaskScript = await FindReportTaskScriptAsync(
+                scriptId, request.TaskId, proposerId, ct);
+            if (reportTaskScript is not null)
+            {
+                proposal.ReportTaskScriptId = reportTaskScript.TaskScriptId;
+                reportTaskScript.Status = TaskScriptStatus.Reported;
+                reportTaskScript.AssigneeUserId ??= proposerId;
+            }
         }
         else
         {
@@ -103,6 +114,13 @@ public class ScriptProposalService(
         try
         {
             await proposals.SaveChangesAsync(ct);
+            if (proposal.ReportTaskScriptId is { } reportedTaskScriptId)
+            {
+                var taskId = await db.TaskScripts.Where(x => x.TaskScriptId == reportedTaskScriptId)
+                    .Select(x => x.TaskId).SingleAsync(ct);
+                await taskTracker.RefreshStatusAsync(taskId, ct);
+            }
+            if (transaction is not null) await transaction.CommitAsync(ct);
         }
         catch (DbUpdateException ex) when (IsUniqueViolation(ex))
         {
@@ -124,6 +142,7 @@ public class ScriptProposalService(
         if (string.IsNullOrWhiteSpace(request.ScriptId))
             throw new UnprocessableException("script_id_required", "Báo lỗi phải gửi mã câu (scriptId).");
 
+        await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var script = await repository.GetForUpdateAsync(request.ScriptId, ct)
                      ?? throw NotFoundException.Script(request.ScriptId);
 
@@ -168,12 +187,23 @@ public class ScriptProposalService(
             ErrorReasonId = await reasonRepository.ResolveActiveReasonIdAsync(
                 request.ErrorReasonCode, "Báo lỗi một cặp câu thì bắt buộc chọn lý do.", ct)
         };
+        var reportTaskScript = await FindReportTaskScriptAsync(
+            request.ScriptId, request.TaskId, proposerId, ct);
+        if (reportTaskScript is not null)
+        {
+            proposal.ReportTaskScriptId = reportTaskScript.TaskScriptId;
+            reportTaskScript.Status = TaskScriptStatus.Reported;
+            reportTaskScript.AssigneeUserId ??= proposerId;
+        }
 
         proposals.Add(proposal);
 
         try
         {
             await proposals.SaveChangesAsync(ct);
+            if (reportTaskScript is not null)
+                await taskTracker.RefreshStatusAsync(reportTaskScript.TaskId, ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
         }
         catch (DbUpdateException ex) when (IsUniqueViolation(ex))
         {
@@ -185,6 +215,33 @@ public class ScriptProposalService(
         return new UnifiedContributionResult(
             proposal.ScriptId, "report", proposal.Status.ToString(), proposal.CreatedAt,
             [.. replacements.Select(ScriptMapper.ToListItem)]);
+    }
+
+    private async Task<TaskScript?> FindReportTaskScriptAsync(
+        string scriptId, long? taskId, long speakerId, CancellationToken ct)
+    {
+        var query = db.TaskScripts
+            .Where(ts => ts.ScriptId == scriptId && ts.Status == TaskScriptStatus.Pending)
+            .Where(ts => ts.Task.TaskType == TaskType.Recording &&
+                         ts.Task.Status != WorkTaskStatus.Cancelled)
+            .Where(ts => ts.AssigneeUserId == null || ts.AssigneeUserId == speakerId)
+            .Where(ts => ts.Task.Assignments.Any(a =>
+                a.UserId == speakerId &&
+                (a.AssignmentStatus == AssignmentStatus.Active ||
+                 a.AssignmentStatus == AssignmentStatus.Completed)));
+
+        if (taskId.HasValue) query = query.Where(ts => ts.TaskId == taskId.Value);
+
+        var item = await query.OrderBy(ts => ts.TaskId).ThenBy(ts => ts.TaskScriptId)
+            .FirstOrDefaultAsync(ct);
+        if (taskId.HasValue && item is null)
+        {
+            throw new ConflictException(
+                "report_task_item_not_found",
+                "Câu này không phải mục đang chờ trong task ghi âm được chỉ định.");
+        }
+
+        return item;
     }
 
     public async Task<PagedResult<ProposalQueueItemDto>> ListAsync(

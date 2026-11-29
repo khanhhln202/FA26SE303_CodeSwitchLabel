@@ -151,7 +151,8 @@ public sealed class RegisterSpeakerTests(DatabaseFixture fixture) : ApiTestBase(
             email,
             password = "Volunteer@123",
             consentAccepted = true,
-            consentVersion = phienBan
+            consentVersion = phienBan,
+            signatureDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII="
         });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 

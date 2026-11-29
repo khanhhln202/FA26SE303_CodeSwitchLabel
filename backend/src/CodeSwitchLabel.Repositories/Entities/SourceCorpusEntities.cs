@@ -25,12 +25,22 @@ public class SourceVideo
     public long SubmittedBy { get; set; }
     public long? ClaimedBy { get; set; }
     public DateTimeOffset? ClaimExpiresAt { get; set; }
+    public long? TranscriptAssignedTo { get; set; }
+    public long? LabelsAssignedTo { get; set; }
+    public long? TranscriptReviewedBy { get; set; }
+    public DateTimeOffset? TranscriptReviewedAt { get; set; }
+    public long? LabelsReviewedBy { get; set; }
+    public DateTimeOffset? LabelsReviewedAt { get; set; }
     public DateTimeOffset? ApprovedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 
     public AppUser Submitter { get; set; } = null!;
     public AppUser? ClaimedByUser { get; set; }
+    public AppUser? TranscriptAssignedReviewer { get; set; }
+    public AppUser? LabelsAssignedReviewer { get; set; }
+    public AppUser? TranscriptReviewer { get; set; }
+    public AppUser? LabelsReviewer { get; set; }
     public ICollection<SourceSegment> Segments { get; set; } = [];
 }
 

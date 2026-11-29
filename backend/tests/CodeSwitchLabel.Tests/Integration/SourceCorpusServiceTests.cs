@@ -52,13 +52,27 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     {
         var ct = TestContext.Current.CancellationToken;
         var video = await SeedReadyVideoAsync("abcdefghijk", ct);
+        var secondReviewerId = await AddSecondReviewerAsync(ct);
+
+        await _corpus.AssignReviewerAsync(video.SourceVideoId,
+            new AssignSourceVideoReviewerRequest
+            {
+                ReviewerId = ReviewerUserId,
+                Stage = SourceVideoReviewStage.Transcript
+            }, ct);
+        Assert.Null(await _corpus.ClaimNextAsync(
+            secondReviewerId, ct, SourceVideoReviewStage.Transcript));
 
         var claimed = await _corpus.ClaimNextAsync(ReviewerUserId, ct);
 
         Assert.NotNull(claimed);
         Assert.Equal(video.SourceVideoId, claimed.SourceVideoId);
-        Assert.Equal(SourceVideoStatus.InReview, claimed.Status);
+        Assert.Equal(SourceVideoStatus.TranscriptInReview, claimed.Status);
         Assert.NotNull(claimed.AudioUrl);
+
+        var prematureLabelApproval = await Assert.ThrowsAsync<ConflictException>(
+            () => _corpus.ApproveAsync(video.SourceVideoId, secondReviewerId, ct));
+        Assert.Equal("source_video_not_in_review", prematureLabelApproval.Code);
 
         var saved = await _corpus.SaveSegmentsAsync(
             video.SourceVideoId, ReviewerUserId,
@@ -79,8 +93,32 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
 
         Assert.Equal(2, saved.Segments.Count);
 
-        var approved = await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.AssignReviewerAsync(video.SourceVideoId,
+            new AssignSourceVideoReviewerRequest
+            {
+                ReviewerId = secondReviewerId,
+                Stage = SourceVideoReviewStage.Labels
+            }, ct);
+        var labelsClaim = await _corpus.ClaimNextAsync(
+            secondReviewerId, ct, SourceVideoReviewStage.Labels);
+        Assert.NotNull(labelsClaim);
+        Assert.Equal(video.SourceVideoId, labelsClaim.SourceVideoId);
+        await _corpus.SaveLabelsAsync(
+            video.SourceVideoId, secondReviewerId,
+            new SaveSourceSegmentLabelsRequest
+            {
+                Segments =
+                [
+                    new SourceSegmentLabelInput { Position = 1, Language = "vi" },
+                    new SourceSegmentLabelInput { Position = 2, Language = "en" }
+                ]
+            }, ct);
+
+        var approved = await _corpus.ApproveAsync(video.SourceVideoId, secondReviewerId, ct);
         Assert.Equal(SourceVideoStatus.Approved, approved.Status);
+        Assert.Equal(ReviewerUserId, approved.TranscriptReviewedBy);
+        Assert.Equal(secondReviewerId, approved.LabelsReviewedBy);
 
         var clips = await Db.SourceSegments.AsNoTracking()
             .Where(s => s.SourceVideoId == video.SourceVideoId)
@@ -108,6 +146,22 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Assert.Equal("vi", exportedSegments[0].GetProperty("language").GetString());
         Assert.Equal("en", exportedSegments[1].GetProperty("language").GetString());
         Assert.Equal("Xin chào", exportedSegments[0].GetProperty("text").GetString());
+        var folder = jsonEntry.FullName[..jsonEntry.FullName.LastIndexOf('/')];
+        var segmentId = $"v{video.SourceVideoId}-s00001";
+        var segmentWav = zip.GetEntry($"{folder}/{segmentId}.wav");
+        var segmentTxt = zip.GetEntry($"{folder}/{segmentId}.txt");
+        Assert.NotNull(segmentWav);
+        Assert.NotNull(segmentTxt);
+        Assert.True(segmentWav!.Length > 0);
+        using var txtReader = new StreamReader(segmentTxt!.Open());
+        Assert.Equal("Xin chào", await txtReader.ReadToEndAsync(ct));
+
+        var pendingVideo = await SeedReadyVideoAsync("pendingvid1", ct);
+        file = await _corpus.ExportAsync(ct);
+        file.Content.Position = 0;
+        using var filteredZip = new ZipArchive(file.Content, ZipArchiveMode.Read);
+        Assert.DoesNotContain(filteredZip.Entries, entry =>
+            entry.FullName.Contains($"/{pendingVideo.SourceVideoId:D3}/", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -126,6 +180,8 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
                     new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Xin chào" }
                 ]
             }, ct);
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, ct, SourceVideoReviewStage.Labels);
 
         var loi = await Assert.ThrowsAsync<UnprocessableException>(
             () => _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct));
@@ -137,7 +193,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             .Select(v => v.Status)
             .SingleAsync(ct);
 
-        Assert.Equal(SourceVideoStatus.InReview, status);
+        Assert.Equal(SourceVideoStatus.LabelInReview, status);
     }
 
     private async Task<SourceVideo> SeedReadyVideoAsync(string videoId, CancellationToken ct)
@@ -151,7 +207,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             DurationSec = 6,
             AudioKey = "source-audio/test.wav",
             Transcript = "Xin chào hello",
-            Status = SourceVideoStatus.ReadyForReview,
+            Status = SourceVideoStatus.ReadyForTranscriptReview,
             SubmittedBy = SpeakerUserId,
             CreatedAt = now,
             UpdatedAt = now
@@ -160,5 +216,22 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Db.SourceVideos.Add(video);
         await Db.SaveChangesAsync(ct);
         return video;
+    }
+
+    private async Task<long> AddSecondReviewerAsync(CancellationToken ct)
+    {
+        var role = await Db.Roles.SingleAsync(r => r.RoleName == RoleName.Reviewer, ct);
+        var user = new AppUser
+        {
+            RoleId = role.RoleId,
+            FullName = "Second reviewer",
+            Email = $"second-reviewer-{Guid.NewGuid():N}@test.local",
+            PasswordHash = "not-used",
+            Status = UserStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        Db.AppUsers.Add(user);
+        await Db.SaveChangesAsync(ct);
+        return user.UserId;
     }
 }

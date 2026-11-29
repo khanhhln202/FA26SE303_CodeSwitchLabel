@@ -7,8 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace CodeSwitchLabel.Api.Controllers;
 
 /// <summary>
-/// Hàng chờ Reviewer cho corpus hội thoại. Mỗi Reviewer giữ đúng một video một lúc;
-/// nhận xong thì video bị khoá cho tới khi duyệt hoặc hết hạn giữ.
+/// Hàng chờ Reviewer cho corpus hội thoại, tách theo bước transcript và nhãn.
 /// </summary>
 [ApiController]
 [Route("api/reviewer/source-videos")]
@@ -16,17 +15,19 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "Reviewer")]
 public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : ControllerBase
 {
-    /// <summary>Nhận video kế tiếp. 204 khi không còn video nào chờ duyệt.</summary>
+    /// <summary>Nhận video kế tiếp của bước transcript hoặc labels. 204 nếu hàng bước đó rỗng.</summary>
     /// <remarks>
-    /// Mỗi Reviewer chỉ giữ được một video một lúc. Video bị khoá cho đến khi duyệt,
-    /// bỏ qua hoặc hết hạn giữ (TTL). Trả 204 nếu không còn video nào.
+    /// Truyền `?stage=Transcript|Labels`; mặc định là Transcript. Một Reviewer chỉ giữ
+    /// một video trong mỗi bước cùng lúc. Claim hết hạn sẽ được nhận lại.
     /// </remarks>
     [HttpGet("next")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public async Task<ActionResult<SourceVideoDto>> Next(CancellationToken ct)
+    public async Task<ActionResult<SourceVideoDto>> Next(
+        [FromQuery] SourceVideoReviewStage stage = SourceVideoReviewStage.Transcript,
+        CancellationToken ct = default)
     {
-        var video = await sourceVideos.ClaimNextAsync(User.GetUserId(), ct);
+        var video = await sourceVideos.ClaimNextAsync(User.GetUserId(), ct, stage);
         return video is null ? NoContent() : Ok(video);
     }
 
@@ -45,7 +46,24 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
         return await sourceVideos.SaveSegmentsAsync(id, User.GetUserId(), request, ct);
     }
 
-    /// <summary>Cắt clip WAV từng câu và đánh dấu video đã duyệt.</summary>
+    /// <summary>Hoàn tất bước sửa transcript và chuyển video sang chờ duyệt nhãn.</summary>
+    [HttpPost("{id:long}/approve-transcript")]
+    [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<SourceVideoDto> ApproveTranscript(long id, CancellationToken ct)
+        => await sourceVideos.ApproveTranscriptAsync(id, User.GetUserId(), ct);
+
+    /// <summary>Cập nhật nhãn V/N cho các segment trong bước duyệt nhãn.</summary>
+    [HttpPut("{id:long}/labels")]
+    [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<SourceVideoDto> SaveLabels(
+        long id, [FromBody] SaveSourceSegmentLabelsRequest request, CancellationToken ct)
+        => await sourceVideos.SaveLabelsAsync(id, User.GetUserId(), request, ct);
+
+    /// <summary>Cắt clip WAV từng câu và đánh dấu hoàn tất sau khi cả hai bước được duyệt.</summary>
     /// <remarks>
     /// Sau khi duyệt, video được gắn dấu hoàn tất và rút khỏi hàng đợi của Reviewer.
     /// Trả 409 nếu video đã được duyệt hoặc không còn được giữ.
