@@ -66,7 +66,8 @@ internal static class TaskMapper
             r.CreatedAt,
             r.ProgressOf(now),
             canDelete,
-            reason);
+            reason,
+            r.StartDate);
     }
 
     // Speaker thấy task của chính mình nên không cần thời điểm tạo.
@@ -272,6 +273,7 @@ public class TaskService(
             Domain = taskDomain, // TEAM_007
             Description = Clean(request.Description),
             TargetQty = targetQty,
+            StartDate = request.StartDate,
             Deadline = deadline,
             EnforceDeadline = request.EnforceDeadline,
             // còn ba trạng thái (InProgress/Completed/Cancelled). Task vừa tạo chưa
@@ -532,6 +534,7 @@ public class TaskService(
                 Domain = wave.Domain,
                 Description = wave.WaveName,
                 TargetQty = wave.TargetQty,
+                StartDate = wave.StartDate,
                 ImportedQty = wave.ImportedQty,
                 Deadline = deadline,
                 Status = WorkTaskStatus.InProgress,
@@ -586,6 +589,7 @@ public class TaskService(
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
         if (request.Description is not null) task.Description = Clean(request.Description);
+        if (request.StartDate.HasValue) task.StartDate = request.StartDate.Value;
 
         // Cập nhật chủ đề (nếu task đang gắn chiến dịch thì phải khớp chủ đề chiến dịch)
         if (request.Domain is not null)
@@ -1837,7 +1841,9 @@ public class TaskService(
     private async Task<AppUser> EnsureEligibleAssigneeAsync(
         long userId, TaskType taskType, CancellationToken ct)
     {
-        var requiredRole = taskType == TaskType.Review ? RoleName.Reviewer : RoleName.Speaker;
+        var requiredRole = taskType == TaskType.Review || taskType == TaskType.Video
+            ? RoleName.Reviewer
+            : RoleName.Speaker;
         var user = await tasks.GetUserWithRoleAsync(userId, ct)
                    ?? throw new NotFoundException("user_not_found", $"Không tìm thấy tài khoản #{userId}.");
 

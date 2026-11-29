@@ -18,10 +18,11 @@ CREATE TYPE audit_action          AS ENUM ('create','update','delete','import','
 CREATE TYPE script_status         AS ENUM ('pending_validation','validated','rejected','deactivated');
 CREATE TYPE script_review_action  AS ENUM ('accepted','edited','rejected');
 CREATE TYPE script_word_relation  AS ENUM ('semantic_equivalent','proper_noun');
-CREATE TYPE task_type             AS ENUM ('recording','review','contribution');
+CREATE TYPE task_type             AS ENUM ('recording','review','contribution','video');
 -- task còn ba trạng thái. Đợt còn ba trạng thái và là HÀM của task, không bấm tay.
 CREATE TYPE wave_status         AS ENUM ('open','in_progress','completed');
 CREATE TYPE task_status           AS ENUM ('in_progress','completed','cancelled');
+CREATE TYPE task_video_status     AS ENUM ('queued','in_review','reviewed','reassigned','cancelled');
 -- 'completed' = người nhận đã đạt quota riêng; lượt giao vẫn còn hiệu lực (xem V17).
 CREATE TYPE assignment_status     AS ENUM ('active','completed','reassigned','cancelled');
 CREATE TYPE task_script_status    AS ENUM ('pending','completed','rejected','buffer','reported');
@@ -443,6 +444,7 @@ CREATE TABLE task (
     domain       TEXT NOT NULL REFERENCES domain(code),
     description  TEXT,
     target_qty   INT NOT NULL CHECK (target_qty > 0),
+    start_date   DATE,
     deadline     TIMESTAMPTZ,
     -- true: quá hạn là chặn nộp (không chỉ cảnh báo). Đổi hạn gia hạn mở lại.
     enforce_deadline BOOLEAN NOT NULL DEFAULT FALSE,
@@ -656,6 +658,7 @@ CREATE TABLE task_recording (
     included_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (task_id, recording_id)
 );
+
 CREATE INDEX idx_task_recording_recording ON task_recording (recording_id);
 
 CREATE TABLE rejection_reason (
@@ -807,6 +810,17 @@ CREATE TABLE source_segment (
     clip_key          VARCHAR(1024),                               -- chỉ có sau khi duyệt
     UNIQUE (source_video_id, position)
 );
+
+CREATE TABLE task_video (
+    task_id          BIGINT NOT NULL REFERENCES task(task_id) ON DELETE CASCADE,
+    source_video_id  BIGINT NOT NULL REFERENCES source_video(source_video_id) ON DELETE RESTRICT,
+    reviewer_user_id BIGINT REFERENCES app_user(user_id),
+    status           task_video_status NOT NULL DEFAULT 'queued',
+    included_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, source_video_id)
+);
+CREATE UNIQUE INDEX uq_active_task_video ON task_video (source_video_id)
+    WHERE status IN ('queued','in_review');
 
 -- ============================================================
 -- 4. AUDIT_LOG MONTHLY PARTITIONS (2025-01 .. 2027-12)

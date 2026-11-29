@@ -1,10 +1,14 @@
 using CodeSwitchLabel.Api.Infrastructure;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Entities;
+using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Services.Abstractions;
+using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.EntityFrameworkCore;
 
 namespace CodeSwitchLabel.Api.Controllers;
 
@@ -31,7 +35,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Route("api/tasks")]
 [Tags(ApiTags.Tasks)]
 [Authorize(Roles = "TaskManager,Admin")]
-public class TasksController(ITaskService taskService) : ControllerBase
+public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext db, TimeProvider clock) : ControllerBase
 {
     /// <summary>Tạo task mới — ở trạng thái InProgress. waveId để trống = task độc lập, gắn sau.</summary>
     /// <remarks>
@@ -246,6 +250,101 @@ public class TasksController(ITaskService taskService) : ControllerBase
     /// task thu âm là Speaker, task duyệt là Reviewer. Kèm số task, tổng quota đang chạy,
     /// email và số điện thoại để bảng phân công rộng hiển thị đủ cột.
     /// </remarks>
+    /// <summary>Danh sách video nguồn có thể đưa vào task video.</summary>
+    [HttpGet("assignable-videos")]
+    [ProducesResponseType(typeof(IReadOnlyList<SourceVideoListItem>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<SourceVideoListItem>>> AssignableVideos(CancellationToken ct)
+    {
+        var videos = await db.SourceVideos.AsNoTracking()
+            .Include(v => v.Submitter)
+            .Where(v => v.Status == SourceVideoStatus.Approved)
+            .Where(v => !db.TaskVideos.Any(tv =>
+                tv.SourceVideoId == v.SourceVideoId &&
+                tv.Status != TaskVideoStatus.Reviewed &&
+                tv.Status != TaskVideoStatus.Reassigned &&
+                tv.Status != TaskVideoStatus.Cancelled))
+            .OrderByDescending(v => v.CreatedAt)
+            .Select(v => new SourceVideoListItem(
+                v.SourceVideoId, v.YoutubeUrl, v.Title, v.DurationSec, v.Status,
+                v.ErrorMessage, v.Attempts, v.Segments.Count,
+                v.Submitter.FullName, v.CreatedAt, v.ApprovedAt,
+                v.TranscriptAssignedTo, v.LabelsAssignedTo))
+            .ToListAsync(ct);
+        return Ok(videos);
+    }
+
+    /// <summary>Xem các video đã gắn với task video.</summary>
+    [HttpGet("{id:long}/videos")]
+    [ProducesResponseType(typeof(IReadOnlyList<TaskVideoDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<TaskVideoDto>>> GetTaskVideos(long id, CancellationToken ct)
+    {
+        var task = await db.WorkTasks.AsNoTracking().SingleOrDefaultAsync(t => t.TaskId == id, ct);
+        if (task is null) return NotFound();
+        var rows = await db.TaskVideos.AsNoTracking()
+            .Where(tv => tv.TaskId == id)
+            .Include(tv => tv.Video).Include(tv => tv.Reviewer)
+            .OrderBy(tv => tv.IncludedAt)
+            .Select(tv => new TaskVideoDto(
+                tv.SourceVideoId, tv.Video.YoutubeUrl, tv.Video.Title, tv.Status,
+                tv.ReviewerUserId, tv.Reviewer != null ? tv.Reviewer.FullName : null,
+                tv.IncludedAt))
+            .ToListAsync(ct);
+        return Ok(rows);
+    }
+
+    /// <summary>Gán hoặc chia lại toàn bộ video và Reviewer cho task video.</summary>
+    [HttpPut("{id:long}/videos")]
+    [Authorize(Roles = "TaskManager,Admin")]
+    [ProducesResponseType(typeof(IReadOnlyList<TaskVideoDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<IReadOnlyList<TaskVideoDto>>> SetTaskVideos(
+        long id, [FromBody] SetTaskVideosRequest request, CancellationToken ct)
+    {
+        var task = await db.WorkTasks.SingleOrDefaultAsync(t => t.TaskId == id, ct);
+        if (task is null) return NotFound();
+        if (task.TaskType != TaskType.Video)
+            throw new UnprocessableException("task_not_video", "Task này không phải task Video.");
+
+        var old = await db.TaskVideos.Where(tv => tv.TaskId == id && tv.Status != TaskVideoStatus.Reassigned &&
+            tv.Status != TaskVideoStatus.Cancelled).ToListAsync(ct);
+        foreach (var row in old) row.Status = TaskVideoStatus.Reassigned;
+
+        foreach (var item in request.Videos.DistinctBy(v => v.SourceVideoId))
+        {
+            var video = await db.SourceVideos.SingleOrDefaultAsync(v => v.SourceVideoId == item.SourceVideoId, ct);
+            if (video is null)
+                throw new UnprocessableException("video_not_found", $"Không tìm thấy video #{item.SourceVideoId}.");
+            var reviewer = await db.AppUsers.Include(u => u.Role).SingleOrDefaultAsync(u => u.UserId == item.ReviewerUserId, ct);
+            if (reviewer is null || reviewer.Role.RoleName != RoleName.Reviewer)
+                throw new UnprocessableException("reviewer_invalid", "Người nhận task Video phải có vai Reviewer.");
+            if (await db.TaskVideos.AnyAsync(tv => tv.SourceVideoId == item.SourceVideoId &&
+                tv.TaskId != id && tv.Status != TaskVideoStatus.Reviewed &&
+                tv.Status != TaskVideoStatus.Reassigned && tv.Status != TaskVideoStatus.Cancelled, ct))
+                throw new UnprocessableException("video_already_assigned", $"Video #{item.SourceVideoId} đã thuộc task Video đang hoạt động.");
+
+            var existing = await db.TaskVideos.SingleOrDefaultAsync(tv =>
+                tv.TaskId == id && tv.SourceVideoId == item.SourceVideoId, ct);
+            if (existing is null)
+                db.TaskVideos.Add(new TaskVideo
+                {
+                    TaskId = id,
+                    SourceVideoId = item.SourceVideoId,
+                    ReviewerUserId = item.ReviewerUserId,
+                    Status = TaskVideoStatus.Queued,
+                    IncludedAt = clock.GetUtcNow()
+                });
+            else
+            {
+                existing.ReviewerUserId = item.ReviewerUserId;
+                existing.Status = TaskVideoStatus.Queued;
+                existing.IncludedAt = clock.GetUtcNow();
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+        return await GetTaskVideos(id, ct);
+    }
+
     [HttpGet("assignable-users")]
     [ProducesResponseType(typeof(IReadOnlyList<AssignableUserDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<AssignableUserDto>>> AssignableUsers(

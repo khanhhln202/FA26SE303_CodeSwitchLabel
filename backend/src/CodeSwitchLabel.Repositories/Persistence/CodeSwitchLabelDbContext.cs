@@ -52,6 +52,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
     public DbSet<TaskAssignment> TaskAssignments => Set<TaskAssignment>();
     public DbSet<TaskScript> TaskScripts => Set<TaskScript>();
     public DbSet<TaskRecording> TaskRecordings => Set<TaskRecording>();
+    public DbSet<TaskVideo> TaskVideos => Set<TaskVideo>();
 
     public DbSet<Recording> Recordings => Set<Recording>();
     public DbSet<RejectionReason> RejectionReasons => Set<RejectionReason>();
@@ -133,6 +134,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
         modelBuilder.HasPostgresEnum<SentenceVariant>();
         modelBuilder.HasPostgresEnum<RecordingStatus>();
         modelBuilder.HasPostgresEnum<TaskRecordingStatus>();
+        modelBuilder.HasPostgresEnum<TaskVideoStatus>();
         modelBuilder.HasPostgresEnum<ReviewDecision>();
         modelBuilder.HasPostgresEnum<RejectionCategory>();
         modelBuilder.HasPostgresEnum<DatasetStatus>();
@@ -398,6 +400,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
         {
             e.ToTable("task");
             e.HasKey(x => x.TaskId);
+            e.Property(x => x.StartDate).HasColumnType("date");
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
             // C1/C2: task độc lập (wave_id NULL); xoá wave giữ lại task (SET NULL).
             e.HasOne(x => x.Wave).WithMany(c => c.Tasks).HasForeignKey(x => x.WaveId)
@@ -450,6 +453,20 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
             e.HasOne(x => x.Task).WithMany(t => t.TaskRecordings).HasForeignKey(x => x.TaskId);
             e.HasOne(x => x.Recording).WithMany(r => r.TaskRecordings).HasForeignKey(x => x.RecordingId);
+        });
+
+        modelBuilder.Entity<TaskVideo>(e =>
+        {
+            e.ToTable("task_video");
+            e.HasKey(x => new { x.TaskId, x.SourceVideoId });
+            e.HasOne(x => x.Task).WithMany(t => t.TaskVideos).HasForeignKey(x => x.TaskId);
+            e.HasOne(x => x.Video).WithMany().HasForeignKey(x => x.SourceVideoId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.Reviewer).WithMany().HasForeignKey(x => x.ReviewerUserId);
+            e.HasIndex(x => x.SourceVideoId)
+                .HasDatabaseName("uq_active_task_video")
+                .IsUnique()
+                .HasFilter("status IN ('queued','in_review')");
         });
     }
 

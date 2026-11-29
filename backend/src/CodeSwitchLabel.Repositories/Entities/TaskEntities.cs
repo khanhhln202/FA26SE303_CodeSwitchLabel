@@ -71,6 +71,9 @@ public class WorkTask
 
     public DateTimeOffset? Deadline { get; set; }
 
+    /// <summary>Ngày bắt đầu hiển thị và theo dõi task trên trang Task Manager.</summary>
+    public DateOnly? StartDate { get; set; }
+
     /// <summary>Quá hạn thì chặn nộp (không chỉ cảnh báo). Gia hạn = sửa Deadline.</summary>
     public bool EnforceDeadline { get; set; }
     public int ImportedQty { get; set; }
@@ -82,6 +85,7 @@ public class WorkTask
     public ICollection<TaskAssignment> Assignments { get; set; } = [];
     public ICollection<TaskScript> TaskScripts { get; set; } = [];
     public ICollection<TaskRecording> TaskRecordings { get; set; } = [];
+    public ICollection<TaskVideo> TaskVideos { get; set; } = [];
 }
 
 /// <summary>
@@ -137,6 +141,19 @@ public class TaskRecording
 
     public WorkTask Task { get; set; } = null!;
     public Recording Recording { get; set; } = null!;
+}
+
+public class TaskVideo
+{
+    public long TaskId { get; set; }
+    public long SourceVideoId { get; set; }
+    public long? ReviewerUserId { get; set; }
+    public TaskVideoStatus Status { get; set; }
+    public DateTimeOffset IncludedAt { get; set; }
+
+    public WorkTask Task { get; set; } = null!;
+    public SourceVideo Video { get; set; } = null!;
+    public AppUser? Reviewer { get; set; }
 }
 
 /// <summary>Speaker đăng ký tham gia một chiến dịch ("Đợt" ở FE) — không giới hạn số người.</summary>

@@ -31,6 +31,9 @@ public record CreateTaskRequest
     [Required(ErrorMessage = "Phải đặt hạn hoàn thành.")]
     public DateTimeOffset? Deadline { get; init; }
 
+    /// <summary>Ngày bắt đầu task; để trống có thể dùng ngày tạo.</summary>
+    public DateOnly? StartDate { get; init; }
+
     /// <summary>thành viên nhận task ngay lúc tạo (tùy chọn). Không chọn thì giữ luồng hiện tại.</summary>
     public List<long>? AssigneeUserIds { get; init; }
 
@@ -59,6 +62,8 @@ public record UpdateTaskRequest
     public int? TargetQty { get; init; }
 
     public DateTimeOffset? Deadline { get; init; }
+
+    public DateOnly? StartDate { get; init; }
 
     /// <summary>Bật/tắt khóa hạn cứng. Để trống thì giữ nguyên.</summary>
     public bool? EnforceDeadline { get; init; }
@@ -187,7 +192,8 @@ public record TaskListItemDto(
     DateTimeOffset CreatedAt,
     TaskProgressDto Progress,
     bool CanDelete,
-    string? DeleteBlockedReason);
+    string? DeleteBlockedReason,
+    DateOnly? StartDate = null);
 
 public record TaskAssignmentDto(
     long AssignmentId,
@@ -262,6 +268,30 @@ public record SpeakerProgressDto(
     int TotalSubmitted,
     int TotalApproved,
     IReadOnlyList<SpeakerActiveTaskDto> ActiveTasks);
+
+public record TaskVideoDto(
+    long SourceVideoId,
+    string YoutubeUrl,
+    string? Title,
+    TaskVideoStatus Status,
+    long? ReviewerUserId,
+    string? ReviewerName,
+    DateTimeOffset IncludedAt);
+
+public record AssignTaskVideoRequest
+{
+    [Range(1, long.MaxValue)]
+    public long SourceVideoId { get; init; }
+
+    [Range(1, long.MaxValue)]
+    public long ReviewerUserId { get; init; }
+}
+
+public record SetTaskVideosRequest
+{
+    [Required, MinLength(1)]
+    public List<AssignTaskVideoRequest> Videos { get; init; } = [];
+}
 
 /// <summary>Tổng quan cho trang chủ Task Manager: chiến dịch của mình + tải của từng người nhận.</summary>
 /// <param name="ActiveRecordingTasks">đổi tên từ `OpenRecordingTasks` — trạng thái

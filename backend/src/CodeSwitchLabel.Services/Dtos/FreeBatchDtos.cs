@@ -9,7 +9,28 @@ public record CreateFreeBatchRequest
 
     [Required, MinLength(1), MaxLength(10_000)]
     public List<string> ScriptIds { get; init; } = [];
+
+    /// <summary>Chủ đề bắt buộc khi nhập file; để trống thì suy ra từ các câu.</summary>
+    [StringLength(100)]
+    public string? Domain { get; init; }
 }
+
+public record MergeFreeBatchesRequest
+{
+    [Required, MinLength(2)]
+    public List<long> BatchIds { get; init; } = [];
+
+    [Required, StringLength(200, MinimumLength = 1)]
+    public string Name { get; init; } = string.Empty;
+
+    [StringLength(100)]
+    public string? Domain { get; init; }
+}
+
+public record ScriptStatusHistoryDto(
+    string Status,
+    DateTimeOffset At,
+    string? ChangedBy);
 
 public record FreeBatchScriptDto(
     string ScriptId,
@@ -31,4 +52,7 @@ public record FreeBatchDto(
     DateTimeOffset CreatedAt,
     int ScriptCount,
     int AvailableCount,
-    IReadOnlyList<FreeBatchScriptDto>? Scripts = null);
+    IReadOnlyList<FreeBatchScriptDto>? Scripts = null,
+    int InTaskCount = 0,
+    int RecordedCount = 0,
+    int LockedCount = 0);

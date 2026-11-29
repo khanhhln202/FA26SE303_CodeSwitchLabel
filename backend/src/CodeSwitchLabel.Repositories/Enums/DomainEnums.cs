@@ -71,7 +71,7 @@ public enum ProposalStatus { Pending, Accepted, Rejected, Deleted }
 /// </summary>
 public enum ScriptWordRelation { SemanticEquivalent, ProperNoun }
 
-public enum TaskType { Recording, Contribution, Review }
+public enum TaskType { Recording, Contribution, Review, Video }
 
 /// <summary>
 /// Ứng với kiểu task_status. Đặt tên WorkTaskStatus để khỏi lẫn với
@@ -110,6 +110,8 @@ public enum SentenceVariant { CodeSwitching, PureVietnamese }
 public enum RecordingStatus { QcFailed, PendingReview, Approved, Rejected }
 
 public enum TaskRecordingStatus { Queued, Reviewed, Skipped }
+
+public enum TaskVideoStatus { Queued, InReview, Reviewed, Reassigned, Cancelled }
 
 public enum ReviewDecision { Approved, Rejected }
 

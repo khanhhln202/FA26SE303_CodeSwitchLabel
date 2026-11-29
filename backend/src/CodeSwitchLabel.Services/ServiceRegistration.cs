@@ -189,6 +189,7 @@ public static class ServiceRegistration
         (typeof(SentenceVariant), "sentence_variant"),
         (typeof(RecordingStatus), "recording_status"),
         (typeof(TaskRecordingStatus), "task_recording_status"),
+        (typeof(TaskVideoStatus), "task_video_status"),
         (typeof(ReviewDecision), "review_decision"),
         (typeof(RejectionCategory), "rejection_category"),
         (typeof(DatasetStatus), "dataset_status"),

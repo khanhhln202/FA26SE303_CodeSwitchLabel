@@ -140,8 +140,10 @@ public interface IStatisticsService
 public interface IFreeBatchService
 {
     Task<IReadOnlyList<FreeBatchDto>> ListAsync(CancellationToken ct = default);
+    Task<PagedResult<FreeBatchDto>> SearchAsync(PageRequest request, string? status, CancellationToken ct = default);
     Task<FreeBatchDto> GetAsync(long batchId, CancellationToken ct = default);
     Task<FreeBatchDto> CreateAsync(CreateFreeBatchRequest request, long createdBy, CancellationToken ct = default);
+    Task<FreeBatchDto> MergeAsync(MergeFreeBatchesRequest request, long createdBy, CancellationToken ct = default);
 }
 
 /// <summary>Chiến dịch thu thập — task có thể độc lập (wave_id NULL) rồi gắn sau.</summary>

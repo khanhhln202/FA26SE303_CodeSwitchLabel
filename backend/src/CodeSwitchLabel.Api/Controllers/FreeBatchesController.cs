@@ -14,9 +14,12 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
 {
     /// <summary>Danh sách Free Batch và số câu hiện còn sẵn sàng giao.</summary>
     [HttpGet]
-    [ProducesResponseType(typeof(IReadOnlyList<FreeBatchDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<IReadOnlyList<FreeBatchDto>>> List(CancellationToken ct)
-        => Ok(await freeBatches.ListAsync(ct));
+    [ProducesResponseType(typeof(PagedResult<FreeBatchDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResult<FreeBatchDto>>> List(
+        [FromQuery] PageRequest request,
+        [FromQuery] string? status,
+        CancellationToken ct)
+        => Ok(await freeBatches.SearchAsync(request, status, ct));
 
     /// <summary>Chi tiết câu trong Free Batch, giữ mã và nguồn gốc của từng script.</summary>
     [HttpGet("{id:long}")]
@@ -34,6 +37,18 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         [FromBody] CreateFreeBatchRequest request, CancellationToken ct)
     {
         var batch = await freeBatches.CreateAsync(request, User.GetUserId(), ct);
+        return CreatedAtAction(nameof(Get), new { id = batch.FreeBatchId }, batch);
+    }
+
+    /// <summary>Gộp các lô; chỉ câu sẵn sàng được chuyển sang lô mới.</summary>
+    [HttpPost("/api/admin/free-batches/merge")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(FreeBatchDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<FreeBatchDto>> Merge(
+        [FromBody] MergeFreeBatchesRequest request, CancellationToken ct)
+    {
+        var batch = await freeBatches.MergeAsync(request, User.GetUserId(), ct);
         return CreatedAtAction(nameof(Get), new { id = batch.FreeBatchId }, batch);
     }
 }

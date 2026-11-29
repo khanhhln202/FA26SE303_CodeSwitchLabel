@@ -33,7 +33,8 @@ public record TaskRow(
     int SubmittedPairs,
     int UsableItems,
     int TotalItems,
-    int ImportedQty = 0);
+    int ImportedQty = 0,
+    DateOnly? StartDate = null);
 
 /// <summary>một người đang nhận task. Trước đây TaskRow chỉ giữ một người đầu tiên.</summary>
 /// <param name="TargetQty">Quota riêng của người này; null = lượt giao cũ chưa có quota.</param>
@@ -1211,6 +1212,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                 : t.TaskType == TaskType.Contribution
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : t.TaskRecordings.Count,
-            t.ImportedQty));
+            t.ImportedQty,
+            t.StartDate));
     }
 }
