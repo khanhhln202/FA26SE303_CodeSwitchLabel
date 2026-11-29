@@ -66,6 +66,14 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
         long id, [FromBody] SaveSourceSegmentLabelsRequest request, CancellationToken ct)
         => await sourceVideos.SaveLabelsAsync(id, User.GetUserId(), request, ct);
 
+    /// <summary>Dùng LLM hiện có để đề xuất vi/en cho các segment chưa gán nhãn.</summary>
+    [HttpPost("{id:long}/suggest-labels")]
+    [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<SourceVideoDto> SuggestLabels(long id, CancellationToken ct)
+        => await sourceVideos.SuggestLabelsAsync(id, User.GetUserId(), ct);
+
     /// <summary>Cắt clip WAV từng câu và đánh dấu hoàn tất sau khi cả hai bước được duyệt.</summary>
     /// <remarks>
     /// Sau khi duyệt, video được gắn dấu hoàn tất và rút khỏi hàng đợi của Reviewer.

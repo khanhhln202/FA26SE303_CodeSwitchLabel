@@ -9,6 +9,20 @@ namespace CodeSwitchLabel.Services.Common;
 /// </summary>
 public static partial class SourceCorpusRules
 {
+    public static IReadOnlyList<SourceSegmentGapDto> FindUncoveredGaps(
+        IReadOnlyList<SourceSegmentDto> segments)
+    {
+        var gaps = new List<SourceSegmentGapDto>();
+        for (var i = 1; i < segments.Count; i++)
+        {
+            var start = segments[i - 1].EndSec;
+            var end = segments[i].StartSec;
+            if (end > start) gaps.Add(new SourceSegmentGapDto(start, end));
+        }
+
+        return gaps;
+    }
+
     /// <summary>
     /// Nhận link watch / youtu.be / shorts / embed / live. Playlist không có video id nên bị từ chối.
     /// Trả link chuẩn hoá để hai cách dán cùng một video không tạo hai hàng.

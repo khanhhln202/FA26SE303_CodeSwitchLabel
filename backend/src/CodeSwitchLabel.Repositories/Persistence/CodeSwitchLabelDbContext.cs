@@ -486,7 +486,9 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasOne(x => x.Task).WithMany(t => t.TaskVideos).HasForeignKey(x => x.TaskId);
             e.HasOne(x => x.Video).WithMany().HasForeignKey(x => x.SourceVideoId)
                 .OnDelete(DeleteBehavior.Restrict);
-            e.HasOne(x => x.Reviewer).WithMany().HasForeignKey(x => x.ReviewerUserId);
+            e.Property(x => x.TranscriptReviewerUserId).HasColumnName("reviewer_user_id");
+            e.HasOne(x => x.TranscriptReviewer).WithMany().HasForeignKey(x => x.TranscriptReviewerUserId);
+            e.HasOne(x => x.LabelsReviewer).WithMany().HasForeignKey(x => x.LabelsReviewerUserId);
             e.HasIndex(x => x.SourceVideoId)
                 .HasDatabaseName("uq_active_task_video")
                 .IsUnique()

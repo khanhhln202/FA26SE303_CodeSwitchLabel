@@ -276,7 +276,11 @@ public record TaskVideoDto(
     TaskVideoStatus Status,
     long? ReviewerUserId,
     string? ReviewerName,
-    DateTimeOffset IncludedAt);
+    DateTimeOffset IncludedAt,
+    long? TranscriptReviewerUserId = null,
+    string? TranscriptReviewerName = null,
+    long? LabelsReviewerUserId = null,
+    string? LabelsReviewerName = null);
 
 public record AssignTaskVideoRequest
 {
@@ -284,7 +288,13 @@ public record AssignTaskVideoRequest
     public long SourceVideoId { get; init; }
 
     [Range(1, long.MaxValue)]
-    public long ReviewerUserId { get; init; }
+    public long? ReviewerUserId { get; init; }
+
+    [Range(1, long.MaxValue)]
+    public long? TranscriptReviewerUserId { get; init; }
+
+    [Range(1, long.MaxValue)]
+    public long? LabelsReviewerUserId { get; init; }
 }
 
 public record SetTaskVideosRequest

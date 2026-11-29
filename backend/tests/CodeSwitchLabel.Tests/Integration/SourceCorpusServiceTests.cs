@@ -147,7 +147,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Assert.Equal("en", exportedSegments[1].GetProperty("language").GetString());
         Assert.Equal("Xin chào", exportedSegments[0].GetProperty("text").GetString());
         var folder = jsonEntry.FullName[..jsonEntry.FullName.LastIndexOf('/')];
-        var segmentId = $"v{video.SourceVideoId}-s00001";
+        const string segmentId = "segment_00001";
         var segmentWav = zip.GetEntry($"{folder}/{segmentId}.wav");
         var segmentTxt = zip.GetEntry($"{folder}/{segmentId}.txt");
         Assert.NotNull(segmentWav);
@@ -155,6 +155,15 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Assert.True(segmentWav!.Length > 0);
         using var txtReader = new StreamReader(segmentTxt!.Open());
         Assert.Equal("Xin chào", await txtReader.ReadToEndAsync(ct));
+        var manifestEntry = zip.GetEntry("manifest.json");
+        Assert.NotNull(manifestEntry);
+        using var manifest = await JsonDocument.ParseAsync(manifestEntry!.Open(), cancellationToken: ct);
+        var manifestVideo = manifest.RootElement.EnumerateArray().Single();
+        Assert.Equal(video.YoutubeVideoId, manifestVideo.GetProperty("youtube_video_id").GetString());
+        var manifestSegment = manifestVideo.GetProperty("segments").EnumerateArray().First();
+        Assert.Equal(1, manifestSegment.GetProperty("position").GetInt32());
+        Assert.Equal("vi", manifestSegment.GetProperty("language").GetString());
+        Assert.Equal("segment_00001.wav", manifestSegment.GetProperty("wav").GetString());
 
         var pendingVideo = await SeedReadyVideoAsync("pendingvid1", ct);
         file = await _corpus.ExportAsync(ct);
@@ -194,6 +203,60 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             .SingleAsync(ct);
 
         Assert.Equal(SourceVideoStatus.LabelInReview, status);
+    }
+
+    [Fact]
+    public async Task VideoTask_CompletesOnlyAfterBothReviewStages()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("videotask01", ct);
+        var labelsReviewerId = await AddSecondReviewerAsync(ct);
+        var now = DateTimeOffset.UtcNow;
+        var task = new WorkTask
+        {
+            TaskType = TaskType.Video,
+            Domain = "ItTechnology",
+            TargetQty = 1,
+            Deadline = now.AddDays(1),
+            Status = WorkTaskStatus.InProgress,
+            CreatedBy = ManagerUserId,
+            CreatedAt = now
+        };
+        Db.WorkTasks.Add(task);
+        video.TranscriptAssignedTo = ReviewerUserId;
+        video.LabelsAssignedTo = labelsReviewerId;
+        Db.TaskVideos.Add(new TaskVideo
+        {
+            Task = task,
+            Video = video,
+            TranscriptReviewerUserId = ReviewerUserId,
+            LabelsReviewerUserId = labelsReviewerId,
+            Status = TaskVideoStatus.Queued,
+            IncludedAt = now
+        });
+        await Db.SaveChangesAsync(ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, ct, SourceVideoReviewStage.Transcript);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Xin chào" }]
+            }, ct);
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+
+        Assert.Equal(WorkTaskStatus.InProgress,
+            await Db.WorkTasks.Where(t => t.TaskId == task.TaskId).Select(t => t.Status).SingleAsync(ct));
+
+        await _corpus.ClaimNextAsync(labelsReviewerId, ct, SourceVideoReviewStage.Labels);
+        await _corpus.SaveLabelsAsync(video.SourceVideoId, labelsReviewerId,
+            new SaveSourceSegmentLabelsRequest
+            {
+                Segments = [new SourceSegmentLabelInput { Position = 1, Language = "vi" }]
+            }, ct);
+        await _corpus.ApproveAsync(video.SourceVideoId, labelsReviewerId, ct);
+
+        Assert.Equal(WorkTaskStatus.Completed,
+            await Db.WorkTasks.Where(t => t.TaskId == task.TaskId).Select(t => t.Status).SingleAsync(ct));
     }
 
     private async Task<SourceVideo> SeedReadyVideoAsync(string videoId, CancellationToken ct)

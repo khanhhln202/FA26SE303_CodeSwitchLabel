@@ -25,7 +25,12 @@ internal static class TaskMapper
         var done = doneOverride ?? r.Done;
         var target = targetOverride ?? r.TargetQty;
 
-        return new(r.TaskType == TaskType.Review ? "bản ghi" : "cặp câu",
+        return new(r.TaskType switch
+            {
+                TaskType.Review => "bản ghi",
+                TaskType.Video => "video",
+                _ => "cặp câu"
+            },
             target,
             done,
             submittedOverride ?? r.Started,

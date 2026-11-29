@@ -22,6 +22,10 @@ public interface ILabelingService
     /// được thì giữ kết quả luật.
     /// </summary>
     Task<LabeledPair> AutoLabelAsync(string csRaw, string viRaw, CancellationToken ct = default);
+
+    /// <summary>Gợi ý vi/en cho từng segment video bằng LLM.</summary>
+    Task<IReadOnlyList<string>> SuggestLanguagesAsync(
+        IReadOnlyList<string> segments, CancellationToken ct = default);
 }
 
 /// <summary>Câu đã gán nhãn và alignment tương ứng, sẵn sàng đưa vào luồng import hiện có.</summary>

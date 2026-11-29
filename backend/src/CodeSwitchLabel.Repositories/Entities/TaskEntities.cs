@@ -147,13 +147,15 @@ public class TaskVideo
 {
     public long TaskId { get; set; }
     public long SourceVideoId { get; set; }
-    public long? ReviewerUserId { get; set; }
+    public long? TranscriptReviewerUserId { get; set; }
+    public long? LabelsReviewerUserId { get; set; }
     public TaskVideoStatus Status { get; set; }
     public DateTimeOffset IncludedAt { get; set; }
 
     public WorkTask Task { get; set; } = null!;
     public SourceVideo Video { get; set; } = null!;
-    public AppUser? Reviewer { get; set; }
+    public AppUser? TranscriptReviewer { get; set; }
+    public AppUser? LabelsReviewer { get; set; }
 }
 
 /// <summary>Speaker đăng ký tham gia một chiến dịch ("Đợt" ở FE) — không giới hạn số người.</summary>

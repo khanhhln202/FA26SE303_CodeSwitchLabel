@@ -63,6 +63,8 @@ public record SourceSegmentDto(
     string Text,
     string? Language);
 
+public record SourceSegmentGapDto(decimal StartSec, decimal EndSec);
+
 public record SourceVideoDto(
     long SourceVideoId,
     string YoutubeUrl,
@@ -83,7 +85,8 @@ public record SourceVideoDto(
     long? TranscriptReviewedBy,
     DateTimeOffset? TranscriptReviewedAt,
     long? LabelsReviewedBy,
-    DateTimeOffset? LabelsReviewedAt);
+    DateTimeOffset? LabelsReviewedAt,
+    IReadOnlyList<SourceSegmentGapDto>? UncoveredGaps = null);
 
 public record AssignSourceVideoReviewerRequest
 {

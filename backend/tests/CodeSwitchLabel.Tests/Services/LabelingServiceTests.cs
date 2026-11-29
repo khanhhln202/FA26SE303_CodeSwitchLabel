@@ -229,6 +229,18 @@ public sealed class LabelingServiceTests
         Assert.Null(result.SemanticWarning);
     }
 
+    [Fact]
+    public async Task SuggestLanguages_ReturnsOneValidatedLanguagePerSegment()
+    {
+        var service = CreateService(new StubHandler(
+            () => Ok(ChatResponse("""{"languages":["vi","en"]}"""))));
+
+        var result = await service.SuggestLanguagesAsync(
+            ["Xin chào", "Hello there"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(["vi", "en"], result);
+    }
+
     private static LabelingService CreateService(
         StubHandler handler, LlmOptions? options = null)
     {

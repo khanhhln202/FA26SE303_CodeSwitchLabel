@@ -835,6 +835,7 @@ CREATE TABLE task_video (
     task_id          BIGINT NOT NULL REFERENCES task(task_id) ON DELETE CASCADE,
     source_video_id  BIGINT NOT NULL REFERENCES source_video(source_video_id) ON DELETE RESTRICT,
     reviewer_user_id BIGINT REFERENCES app_user(user_id),
+    labels_reviewer_user_id BIGINT REFERENCES app_user(user_id),
     status           task_video_status NOT NULL DEFAULT 'queued',
     included_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (task_id, source_video_id)

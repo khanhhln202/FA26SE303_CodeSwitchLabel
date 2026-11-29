@@ -250,6 +250,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using var followUp = new NpgsqlCommand(
             await File.ReadAllTextAsync(followUpPath, TestContext.Current.CancellationToken), connection);
         await followUp.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+        var stageReviewersMigrationPath = FindV46Migration();
+        await using var stageReviewersMigration = new NpgsqlCommand(
+            await File.ReadAllTextAsync(stageReviewersMigrationPath, TestContext.Current.CancellationToken), connection);
+        await stageReviewersMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()
@@ -272,6 +277,17 @@ public sealed class DatabaseFixture : IAsyncLifetime
         }
 
         throw new FileNotFoundException("V45 migration file not found under the repository.");
+    }
+
+    private static string FindV46Migration()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "migrations", "V46__task_video_stage_reviewers.sql");
+            if (File.Exists(path)) return path;
+        }
+
+        throw new FileNotFoundException("V46 migration file not found under the repository.");
     }
 
 private async Task SeedTestDataAsync()
