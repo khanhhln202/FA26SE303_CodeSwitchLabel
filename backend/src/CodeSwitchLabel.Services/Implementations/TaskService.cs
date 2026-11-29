@@ -244,6 +244,11 @@ public class TaskService(
             var (batch, bDomain) = await tasks.GetImportBatchWithDomainAsync(request.BatchId.Value, ct);
             if (batch is null)
                 throw new NotFoundException("batch_not_found", $"Không tìm thấy đợt #{request.BatchId.Value}.");
+            if (!string.IsNullOrWhiteSpace(requestedDomain) &&
+                !requestedDomain.Equals(bDomain, StringComparison.OrdinalIgnoreCase))
+                throw new UnprocessableException(
+                    "task_domain_mismatch_batch",
+                    $"Chủ đề nhiệm vụ ({requestedDomain}) không khớp chủ đề của đợt nhập #{request.BatchId.Value} ({bDomain}).");
             batchDomain = bDomain;
         }
 

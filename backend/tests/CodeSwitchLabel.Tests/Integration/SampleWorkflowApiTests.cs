@@ -1,6 +1,7 @@
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Services.Abstractions;
+using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -115,5 +116,93 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
         Assert.Equal(TaskType.Video, created.Summary.TaskType);
         Assert.Equal(1, created.Summary.Progress.TargetQty);
         Assert.Equal(1, await Db.TaskVideos.CountAsync(tv => tv.TaskId == created.Summary.TaskId, ct));
+    }
+
+    [Fact]
+    public async Task CreateTaskFromBatchRejectsDomainMismatch()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var batch = new ImportBatch
+        {
+            ImportedBy = AdminUserId,
+            FileName = "mismatch.json",
+            BatchName = "Đợt mismatched",
+            ScriptCount = 1,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        Db.ImportBatches.Add(batch);
+        await Db.SaveChangesAsync(ct);
+
+        var script = await CreateValidatedScriptAsync(
+            $"[vi]Câu [en]mismatch {Guid.NewGuid():N}.",
+            $"[vi]Câu lệch chủ đề {Guid.NewGuid():N}.",
+            "ItTechnology",
+            AdminUserId);
+        await Db.Scripts.Where(s => s.ScriptId == script.ScriptId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ImportBatchId, batch.BatchId), ct);
+
+        await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(
+            new CreateTaskRequest
+            {
+                TaskType = TaskType.Recording,
+                BatchId = batch.BatchId,
+                Domain = "Education",
+                ManagerId = ManagerUserId,
+                TargetQty = 1,
+                Deadline = DateTimeOffset.UtcNow.AddDays(3)
+            },
+            AdminUserId,
+            true,
+            ct));
+    }
+
+    [Fact]
+    public async Task TwoBatchTasksCannotReserveTheSameScript()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var batch = new ImportBatch
+        {
+            ImportedBy = AdminUserId,
+            FileName = "single.json",
+            BatchName = "Đợt một câu",
+            ScriptCount = 1,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        Db.ImportBatches.Add(batch);
+        await Db.SaveChangesAsync(ct);
+
+        var script = await CreateValidatedScriptAsync(
+            $"[vi]Câu [en]single {Guid.NewGuid():N}.",
+            $"[vi]Câu duy nhất {Guid.NewGuid():N}.",
+            "ItTechnology",
+            AdminUserId);
+        await Db.Scripts.Where(s => s.ScriptId == script.ScriptId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ImportBatchId, batch.BatchId), ct);
+
+        await TaskService.CreateAsync(
+            new CreateTaskRequest
+            {
+                TaskType = TaskType.Recording,
+                BatchId = batch.BatchId,
+                ManagerId = ManagerUserId,
+                TargetQty = 1,
+                Deadline = DateTimeOffset.UtcNow.AddDays(3)
+            },
+            AdminUserId,
+            true,
+            ct);
+
+        await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(
+            new CreateTaskRequest
+            {
+                TaskType = TaskType.Recording,
+                BatchId = batch.BatchId,
+                ManagerId = ManagerUserId,
+                TargetQty = 1,
+                Deadline = DateTimeOffset.UtcNow.AddDays(3)
+            },
+            AdminUserId,
+            true,
+            ct));
     }
 }

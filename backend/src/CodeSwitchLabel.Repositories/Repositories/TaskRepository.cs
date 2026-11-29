@@ -1281,7 +1281,9 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
 
     public async Task<(ImportBatch? Batch, string? Domain)> GetImportBatchWithDomainAsync(long batchId, CancellationToken ct = default)
     {
-        var batch = await db.ImportBatches.AsNoTracking().FirstOrDefaultAsync(b => b.BatchId == batchId, ct);
+        var batch = await db.ImportBatches
+            .FromSqlInterpolated($"SELECT * FROM import_batch WHERE batch_id = {batchId} FOR UPDATE")
+            .SingleOrDefaultAsync(ct);
         if (batch is null) return (null, null);
         var domain = await db.Scripts.AsNoTracking()
             .Where(s => s.ImportBatchId == batchId)
@@ -1290,10 +1292,24 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         return (batch, domain);
     }
 
-    public Task<List<string>> GetAvailableScriptIdsInBatchAsync(long batchId, int count, CancellationToken ct = default) =>
-        db.Scripts.AsNoTracking()
-            .Where(s => s.ImportBatchId == batchId && s.Status == ScriptStatus.Validated)
-            .Where(s => !s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
+    public async Task<List<string>> GetAvailableScriptIdsInBatchAsync(
+        long batchId, int count, CancellationToken ct = default)
+    {
+        var locked = await db.Scripts
+            .FromSqlInterpolated($"""
+                SELECT * FROM script
+                WHERE import_batch_id = {batchId}
+                  AND status = 'validated'
+                ORDER BY script_id
+                FOR UPDATE
+                """)
+            .ToListAsync(ct);
+        var candidateIds = locked.Select(s => s.ScriptId).ToArray();
+
+        return await db.Scripts.AsNoTracking()
+            .Where(s => candidateIds.Contains(s.ScriptId))
+            .Where(s => !s.Recordings.Any(r =>
+                r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
             .Where(s => !s.TaskScripts.Any(ts =>
                 ts.Task.Status == WorkTaskStatus.InProgress &&
                 ts.Task.TaskType == TaskType.Recording &&
@@ -1302,6 +1318,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .Take(count)
             .Select(s => s.ScriptId)
             .ToListAsync(ct);
+    }
 
     public Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default) =>
         db.SourceVideos

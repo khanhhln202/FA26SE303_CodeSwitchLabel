@@ -322,6 +322,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
             throw new UnprocessableException("video_duplicate", $"Video #{duplicate.Key} bị chọn nhiều lần.");
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        task = await db.WorkTasks
+            .FromSqlInterpolated($"SELECT * FROM task WHERE task_id = {id} FOR UPDATE")
+            .SingleAsync(ct);
         var now = clock.GetUtcNow();
         var requested = request.Videos.ToDictionary(v => v.SourceVideoId);
         var current = await db.TaskVideos
@@ -352,7 +355,11 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
                 }
             }
 
-            var video = await db.SourceVideos.SingleOrDefaultAsync(v => v.SourceVideoId == item.SourceVideoId, ct);
+            var lockedVideos = await db.SourceVideos
+                .FromSqlInterpolated(
+                    $"SELECT * FROM source_video WHERE source_video_id = {item.SourceVideoId} FOR UPDATE")
+                .ToListAsync(ct);
+            var video = lockedVideos.FirstOrDefault();
             if (video is null)
                 throw new UnprocessableException("video_not_found", $"Không tìm thấy video #{item.SourceVideoId}.");
             if (await db.TaskVideos.AnyAsync(tv => tv.SourceVideoId == item.SourceVideoId &&
@@ -403,7 +410,10 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         foreach (var row in current.Where(tv => !requested.ContainsKey(tv.SourceVideoId) &&
                      tv.Status != TaskVideoStatus.Reviewed))
         {
-            var video = await db.SourceVideos.SingleAsync(v => v.SourceVideoId == row.SourceVideoId, ct);
+            var video = await db.SourceVideos
+                .FromSqlInterpolated(
+                    $"SELECT * FROM source_video WHERE source_video_id = {row.SourceVideoId} FOR UPDATE")
+                .SingleAsync(ct);
             if (video.ClaimExpiresAt > now)
                 throw new ConflictException("source_video_claim_active", $"Video #{row.SourceVideoId} đang được Reviewer giữ.");
 
