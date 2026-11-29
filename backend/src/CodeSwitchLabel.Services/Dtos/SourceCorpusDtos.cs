@@ -34,6 +34,27 @@ public record SaveSourceSegmentsRequest
     public List<SourceSegmentInput> Segments { get; init; } = [];
 }
 
+public enum SourceVideoReviewStage
+{
+    Transcript,
+    Labels
+}
+
+public record SourceSegmentLabelInput
+{
+    [Range(1, int.MaxValue)]
+    public int Position { get; init; }
+
+    [Required, StringLength(8)]
+    public string Language { get; init; } = string.Empty;
+}
+
+public record SaveSourceSegmentLabelsRequest
+{
+    [Required]
+    public List<SourceSegmentLabelInput> Segments { get; init; } = [];
+}
+
 public record SourceSegmentDto(
     long SourceSegmentId,
     int Position,
@@ -56,7 +77,22 @@ public record SourceVideoDto(
     IReadOnlyList<SourceSegmentDto> Segments,
     long SubmittedBy,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? ApprovedAt);
+    DateTimeOffset? ApprovedAt,
+    long? TranscriptAssignedTo,
+    long? LabelsAssignedTo,
+    long? TranscriptReviewedBy,
+    DateTimeOffset? TranscriptReviewedAt,
+    long? LabelsReviewedBy,
+    DateTimeOffset? LabelsReviewedAt);
+
+public record AssignSourceVideoReviewerRequest
+{
+    [Range(1, long.MaxValue)]
+    public long ReviewerId { get; init; }
+
+    [Required]
+    public SourceVideoReviewStage Stage { get; init; }
+}
 
 public record SourceVideoListItem(
     long SourceVideoId,
@@ -69,4 +105,6 @@ public record SourceVideoListItem(
     int SegmentCount,
     string SubmitterName,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? ApprovedAt);
+    DateTimeOffset? ApprovedAt,
+    long? TranscriptAssignedTo,
+    long? LabelsAssignedTo);

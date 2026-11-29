@@ -11,7 +11,8 @@ public interface IAuthService
 
     /// <summary>Lưu đồng ý phiên bản điều khoản, kèm bản giấy đã ký nếu có.</summary>
     Task AcceptConsentAsync(
-        long userId, string version, Stream? document, string? documentName, string? contentType,
+        long userId, string version, string signatureDataUrl,
+        Stream? document, string? documentName, string? contentType,
         CancellationToken ct = default);
 
     Task<CurrentUserDto> GetCurrentUserAsync(long userId, CancellationToken ct = default);
@@ -136,6 +137,13 @@ public interface IStatisticsService
     Task<IReadOnlyList<WaveProgressDto>> GetWaveProgressAsync(CancellationToken ct = default);
 }
 
+public interface IFreeBatchService
+{
+    Task<IReadOnlyList<FreeBatchDto>> ListAsync(CancellationToken ct = default);
+    Task<FreeBatchDto> GetAsync(long batchId, CancellationToken ct = default);
+    Task<FreeBatchDto> CreateAsync(CreateFreeBatchRequest request, long createdBy, CancellationToken ct = default);
+}
+
 /// <summary>Chiến dịch thu thập — task có thể độc lập (wave_id NULL) rồi gắn sau.</summary>
 public interface IWaveService
 {
@@ -207,7 +215,8 @@ public record SpeakerQualityDto(
     long UserId, string FullName, long Recordings, long Approved, long Rejected, decimal? ApprovalRatePct);
 
 public record ReviewerQualityDto(
-    long UserId, string FullName, long ReviewsDone, long Approvals, long Rejections);
+    long UserId, string FullName, long ReviewsDone, long Approvals, long Rejections,
+    long ReportsProcessed);
 
 public record RejectionStatDto(string ReasonCode, string Category, long TimesUsed);
 

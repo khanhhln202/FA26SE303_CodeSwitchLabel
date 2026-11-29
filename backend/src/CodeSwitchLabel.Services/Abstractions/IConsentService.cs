@@ -35,4 +35,6 @@ public interface IConsentService
     /// </summary>
     Task<ConsentDocumentDto> PublishDocumentAsync(
         PublishConsentDocumentRequest request, long createdBy, CancellationToken ct = default);
+
+    Task<DatasetFileDto> ExportSignedConsentPdfAsync(long userId, CancellationToken ct = default);
 }

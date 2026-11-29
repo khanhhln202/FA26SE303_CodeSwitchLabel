@@ -310,7 +310,11 @@ public abstract class IntegrationTestBase : IAsyncLifetime
         mockStorage.Setup(s => s.GetObjectKey(It.IsAny<string>()))
             .Returns("test.wav");
         mockStorage.Setup(s => s.OpenReadAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Returns(() => Task.FromResult<Stream>(new MemoryStream([0x52, 0x49, 0x46, 0x46])));
+            .Returns((string key, CancellationToken _) => Task.FromResult<Stream>(
+                key.StartsWith("consent-signatures/", StringComparison.Ordinal)
+                    ? new MemoryStream(Convert.FromBase64String(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII="))
+                    : new MemoryStream([0x52, 0x49, 0x46, 0x46])));
 
         services.AddSingleton(mockStorage.Object);
 

@@ -11,6 +11,9 @@ public record GoogleLoginRequest
 
     [StringLength(32)]
     public string? ConsentVersion { get; init; }
+
+    [StringLength(2_000_000)]
+    public string? SignatureDataUrl { get; init; }
 }
 
 public record LoginRequest
@@ -58,6 +61,10 @@ public record RegisterSpeakerRequest
 
     [StringLength(32)]
     public string? ConsentVersion { get; init; }
+
+    /// <summary>PNG/JPEG data URL captured when the user accepts the active consent.</summary>
+    [StringLength(2_000_000)]
+    public string? SignatureDataUrl { get; init; }
 }
 
 /// <summary>Đồng ý phiên bản hiện hành, kèm bản giấy đã ký (PDF/ảnh) nếu có.</summary>
@@ -66,6 +73,10 @@ public record AcceptConsentRequest
     [Required(ErrorMessage = "Thiếu phiên bản điều khoản.")]
     [StringLength(32)]
     public string Version { get; init; } = string.Empty;
+
+    [Required(ErrorMessage = "Phải gửi ảnh chữ ký điện tử.")]
+    [StringLength(2_000_000)]
+    public string SignatureDataUrl { get; init; } = string.Empty;
 }
 
 /// <summary>ERD cho mỗi người đúng một vai, nên Role là chuỗi đơn chứ không phải mảng.</summary>

@@ -300,6 +300,18 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
 
 - **Chỉ tiêu task thu âm đếm theo CẶP CÂU.** Một cặp chỉ tính là xong khi **cả hai** bản cs và vi
   đều được duyệt đạt. Chỉ tiêu task duyệt đếm theo số bản ghi.
+- **Free Batch giữ nguyên câu gốc**: Admin tạo qua `POST /api/admin/free-batches` từ các script
+  cùng chủ đề đã duyệt, chưa từng ghi âm, chưa có đề xuất chờ và chưa thuộc task ghi âm còn chạy.
+  Task Manager/Admin xem danh sách tại `GET /api/free-batches`, chi tiết (gồm `scriptId`,
+  `createdBy`, `importBatchId`, `contributionTaskId`, `waveId`) tại `GET /api/free-batches/{id}`,
+  rồi dùng các mã gốc trong `scriptIds` hoặc `POST /api/tasks/{id}/items`. Câu đang ghi âm hoặc
+  đã ghi âm không được thêm vào task ghi âm mới; database tuần tự hoá các lần giữ cùng câu.
+  Script còn thành viên Free Batch không thể xoá cứng để giữ lại lịch sử/provenance.
+- **Báo lỗi được tính vào quota thu âm một lần**: báo cáo từ mục đang chờ của task đặt
+  `task_script.status = reported` cùng lúc tạo `script_proposal`; task/progress không tăng lại
+  khi Reviewer xử lý hoặc client thử gửi/duyệt lại. Mỗi `task_script` chỉ liên kết tối đa một
+  báo cáo. Tiến độ Reviewer theo task đếm bản ghi khác nhau, không đếm lại một recording nếu có
+  nhiều lượt.
 - **Một task giao cho NHIỀU người** (TEAM_010): `POST /api/tasks/{id}/assign` nhận
   `{ "userIds": [6, 7] }` và giao **thêm**, không đuổi người đang nhận. Index
   `uq_task_assignment_active_user` chặn giao trùng một người trên cả `active` lẫn `completed`
@@ -320,11 +332,11 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
   Danh sách được loại trùng; người nhận phải đang hoạt động và đúng vai trò (Speaker cho thu âm,
   Reviewer cho duyệt). Quota được chia đều, phần dư ưu tiên người đứng trước. Với task thu âm,
   backend lấy các cặp `Validated` theo chủ đề mà từng Speaker chưa có bản chờ duyệt/đạt, tối đa
-  quota, rồi gán từng cặp cho từng Speaker (`task_script.assignee_user_id`); kho ít hơn chỉ tiêu
-  thì vẫn tạo task và mỗi người nhận tối đa số câu còn thu được. Nhiều Speaker có thể nhận cùng
-  một cặp — mỗi người một dòng `task_script` (khoá `task_script_id`) và một bản ghi riêng; một
-  Speaker không nhận trùng cặp trong cùng task. Bỏ trường hoặc gửi mảng rỗng để tạo task chưa có
-  người nhận như trước. Database triển khai cũ cần V14/V15 trước V17 và
+  quota, rồi gán từng cặp chưa ghi âm và chưa giữ trong task ghi âm khác (`task_script.assignee_user_id`);
+  kho ít hơn chỉ tiêu thì vẫn tạo task và mỗi người nhận tối đa số câu còn thu được. Nhiều Speaker
+  có thể nhận cùng một cặp trong cùng task — mỗi người một dòng `task_script` (khoá `task_script_id`)
+  và một bản ghi riêng. Bỏ trường hoặc gửi mảng rỗng để tạo task chưa có người nhận như trước.
+  Database triển khai cũ cần V14/V15 trước V17 và
   `migrations/V21__multi_speaker_scripts.sql`.
 - **Trạng thái task tự tính lại** từ số liệu thật sau mỗi việc xảy ra (đạt chỉ tiêu →
   `Completed`, chưa đạt → `InProgress`); chỉ còn ba giá trị (`InProgress`/`Completed`/`Cancelled`).

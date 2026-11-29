@@ -80,4 +80,15 @@ public class ConsentController(IConsentService consent) : ControllerBase
 
         return CreatedAtAction(nameof(ByVersion), new { version = created.Version }, created);
     }
+
+    /// <summary>Admin xuất PDF bằng chứng đồng ý mới nhất của tài khoản.</summary>
+    [HttpGet("api/admin/users/{userId:long}/consent.pdf")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> ExportSignedConsent(long userId, CancellationToken ct)
+    {
+        var file = await consent.ExportSignedConsentPdfAsync(userId, ct);
+        return File(file.Content, file.ContentType, file.FileName);
+    }
 }

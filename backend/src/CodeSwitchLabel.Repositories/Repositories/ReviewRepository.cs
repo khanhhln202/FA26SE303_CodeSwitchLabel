@@ -485,7 +485,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
                 a.TaskId,
                 a.Task.Description,
                 a.Task.TargetQty,
-                db.Reviews.Count(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId),
+                db.Reviews.Where(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId)
+                    .Select(v => v.RecordingId).Distinct().Count(),
                 a.Task.Deadline))
             .ToListAsync(ct);
 

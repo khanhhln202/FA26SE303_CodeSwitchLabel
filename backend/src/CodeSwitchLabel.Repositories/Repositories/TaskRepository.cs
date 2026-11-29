@@ -73,9 +73,8 @@ public interface ITaskRepository
     void RemoveTask(WorkTask task);
 
     /// <summary>
-    /// Task đã có dữ liệu nộp/duyệt THẬT chưa: bản ghi nộp về hoặc lượt duyệt
-    /// đang trỏ tới task. Chỉ thứ này mới chặn xoá cứng — lượt giao và hàng chờ
-    /// chỉ là sổ sách, xoá task là xoá theo (cascade).
+    /// Task đã có dữ liệu nộp/duyệt THẬT chưa: bản ghi, lượt duyệt, câu đóng góp
+    /// hoặc báo lỗi Speaker gắn với một mục task. Chỉ thứ này mới chặn xoá cứng.
     /// </summary>
     Task<bool> HasSubmittedWorkAsync(long taskId, CancellationToken ct = default);
 
@@ -298,7 +297,9 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
     public async Task<bool> HasSubmittedWorkAsync(long taskId, CancellationToken ct = default) =>
         await db.Recordings.AnyAsync(r => r.TaskId == taskId, ct)
             || await db.Reviews.AnyAsync(rv => rv.TaskId == taskId, ct)
-            || await db.Scripts.AnyAsync(s => s.ContributionTaskId == taskId, ct);
+            || await db.Scripts.AnyAsync(s => s.ContributionTaskId == taskId, ct)
+            || await db.TaskScripts.AnyAsync(
+                ts => ts.TaskId == taskId && ts.Status == TaskScriptStatus.Reported, ct);
 
     /// <summary>
     /// Khoá dòng task để hai người sửa cùng lúc không ghi đè nhau.
@@ -540,7 +541,8 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             // assignee_user_id thì suy ra từ bản ghi đã đạt — dữ liệu trước khi tách Speaker
             // chỉ có một người đọc nên vẫn đúng.
             var rows = await db.TaskScripts.AsNoTracking()
-                .Where(ts => ts.TaskId == taskId && ts.Status == TaskScriptStatus.Completed)
+                .Where(ts => ts.TaskId == taskId &&
+                             (ts.Status == TaskScriptStatus.Completed || ts.Status == TaskScriptStatus.Reported))
                 .Select(ts => new
                 {
                     ts.AssigneeUserId,
@@ -1184,7 +1186,8 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : db.Reviews.Count(v => v.TaskId == t.TaskId),
             t.TaskType == TaskType.Recording
-                ? t.TaskScripts.Count(ts => ts.Status == TaskScriptStatus.Completed)
+                ? t.TaskScripts.Count(ts =>
+                    ts.Status == TaskScriptStatus.Completed || ts.Status == TaskScriptStatus.Reported)
                 : t.TaskType == TaskType.Contribution
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId && s.Status == ScriptStatus.Validated)
                     : t.TaskRecordings.Count(tr => tr.Status == TaskRecordingStatus.Reviewed),

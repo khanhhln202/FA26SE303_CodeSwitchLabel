@@ -31,6 +31,7 @@ public static class ConfigKeys
     public const string RecordingMaxTake = "recording.max_take";
     public const string ImportMaxScriptsPerBatch = "import.max_scripts_per_batch";
     public const string ScriptMaxEnglishWords = "script.max_english_words";
+    public const string ContactEmail = "system.contact_email";
 
     /// <summary>Ngưỡng dB coi là khoảng lặng khi phân tích tự động bản ghi.</summary>
     public const string RecordingSilenceNoiseDb = "recording.silence_noise_db";
@@ -161,6 +162,7 @@ public class ReviewerPerformance
     public long ReviewsDone { get; set; }
     public long Approvals { get; set; }
     public long Rejections { get; set; }
+    public long ReportsProcessed { get; set; }
 }
 
 public class RejectionReasonStat

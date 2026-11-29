@@ -1,6 +1,11 @@
+using System.IO;
+using System.Net.Mail;
+using QuestPDF.Fluent;
+using QuestPDF.Infrastructure;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Repositories.Repositories;
+using CodeSwitchLabel.Repositories.Storage;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
@@ -12,6 +17,7 @@ namespace CodeSwitchLabel.Services.Implementations;
 public class ConsentService(
     IUserRepository users,
     CodeSwitchLabelDbContext db,
+    IObjectStorage storage,
     TimeProvider clock) : IConsentService
 {
     public async Task<ConsentDto> RecordConsentAsync(
@@ -44,6 +50,8 @@ public class ConsentService(
         }
 
         var now = clock.GetUtcNow();
+        var signatureKey = await ConsentEvidence.SaveSignatureAsync(storage, request.SignatureDataUrl, ct);
+        var profileSnapshot = ConsentEvidence.CreateProfileSnapshot(user);
 
         var existing = await db.UserConsents.FirstOrDefaultAsync(c => c.UserId == userId, ct);
 
@@ -55,14 +63,27 @@ public class ConsentService(
                 Version = version,
                 AcceptedAt = now,
                 DocumentKey = null,
-                DocumentName = null
+                DocumentName = null,
+                SignatureKey = signatureKey,
+                ProfileSnapshot = profileSnapshot
             });
         }
         else
         {
             existing.Version = version;
             existing.AcceptedAt = now;
+            existing.SignatureKey = signatureKey;
+            existing.ProfileSnapshot = profileSnapshot;
         }
+
+        db.UserConsentSignatures.Add(new UserConsentSignature
+        {
+            UserId = userId,
+            Version = version,
+            AcceptedAt = now,
+            SignatureKey = signatureKey,
+            ProfileSnapshot = profileSnapshot
+        });
 
         await db.SaveChangesAsync(ct);
 
@@ -133,6 +154,80 @@ public class ConsentService(
         await db.SaveChangesAsync(ct);
 
         return ToDto(moi);
+    }
+
+    public async Task<DatasetFileDto> ExportSignedConsentPdfAsync(
+        long userId, CancellationToken ct = default)
+    {
+        var consent = await db.UserConsents.AsNoTracking()
+            .Include(c => c.Document)
+            .FirstOrDefaultAsync(c => c.UserId == userId, ct)
+            ?? throw new UnprocessableException(
+                "consent_missing", $"Tài khoản #{userId} chưa đồng ý bản cam kết nào.");
+
+        var signature = await db.UserConsentSignatures.AsNoTracking()
+            .Where(s => s.UserId == userId && s.Version == consent.Version)
+            .OrderByDescending(s => s.AcceptedAt)
+            .ThenByDescending(s => s.SignatureId)
+            .FirstOrDefaultAsync(ct);
+
+        var snapshot = ConsentEvidence.ParseProfileSnapshot(signature?.ProfileSnapshot);
+        var contactEmail = await db.SystemConfigs.AsNoTracking()
+            .Where(c => c.ConfigKey == ConfigKeys.ContactEmail)
+            .Select(c => c.ConfigValue)
+            .FirstOrDefaultAsync(ct);
+
+        if (signature is null
+            || string.IsNullOrWhiteSpace(signature.SignatureKey)
+            || snapshot is null
+            || string.IsNullOrWhiteSpace(snapshot.FullName)
+            || !MailAddress.TryCreate(snapshot.Email, out _)
+            || !MailAddress.TryCreate(contactEmail, out _)
+            || string.IsNullOrWhiteSpace(consent.Document.Title)
+            || string.IsNullOrWhiteSpace(consent.Document.Body))
+        {
+            throw new UnprocessableException(
+                "consent_evidence_incomplete",
+                "Thiếu chữ ký, hồ sơ, nội dung cam kết hoặc email liên hệ nên không thể xuất PDF.");
+        }
+
+        await using var signatureStream = await storage.OpenReadAsync(signature.SignatureKey, ct);
+        using var buffer = new MemoryStream();
+        await signatureStream.CopyToAsync(buffer, ct);
+        var image = buffer.ToArray();
+
+        QuestPDF.Settings.License = LicenseType.Community;
+        var pdf = Document.Create(document => document.Page(page =>
+        {
+            page.Margin(36);
+            page.DefaultTextStyle(style => style.FontSize(10));
+            page.Content().Column(column =>
+            {
+                column.Spacing(8);
+                column.Item().Text(consent.Document.Title).FontSize(18).Bold();
+                column.Item().Text($"Phiên bản: {consent.Version}");
+                column.Item().Text($"Thời điểm đồng ý: {consent.AcceptedAt:yyyy-MM-dd HH:mm:ss 'UTC'}");
+                column.Item().Text($"Họ tên: {snapshot.FullName}");
+                column.Item().Text($"Email: {snapshot.Email}");
+                column.Item().Text($"Điện thoại: {snapshot.Phone ?? "Không cung cấp"}");
+                column.Item().Text($"Năm sinh: {snapshot.BirthYear?.ToString() ?? "Không cung cấp"}");
+                column.Item().Text($"Nơi sinh: {snapshot.BirthPlace ?? "Không cung cấp"}");
+                column.Item().Text($"Tỉnh/thành: {snapshot.Province ?? "Không cung cấp"}");
+                column.Item().Text($"Vùng giọng: {snapshot.Region ?? "Không cung cấp"}");
+                column.Item().Text($"Giới tính: {snapshot.Gender ?? "Không cung cấp"}");
+                column.Item().Text($"Trình độ tiếng Anh: {snapshot.EnglishLevel?.ToString() ?? "Không cung cấp"}");
+                column.Item().Text($"Nghề nghiệp: {snapshot.Occupation ?? "Không cung cấp"}");
+                column.Item().Text($"Chuyên ngành: {snapshot.Major ?? "Không cung cấp"}");
+                column.Item().Text("Nội dung cam kết").Bold();
+                column.Item().Text(consent.Document.Body);
+                column.Item().Text("Chữ ký điện tử").Bold();
+                column.Item().Height(90).Image(image).FitArea();
+                column.Item().Text($"Email liên hệ: {contactEmail}");
+            });
+        })).GeneratePdf();
+
+        return new DatasetFileDto(
+            $"consent-{userId}.pdf", "application/pdf", new MemoryStream(pdf));
     }
 
     private async Task<ConsentDocument> ActiveDocumentAsync(CancellationToken ct) =>

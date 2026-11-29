@@ -63,9 +63,9 @@ public class AuthController(IAuthService authService) : ControllerBase
         [FromBody] RegisterSpeakerRequest request, CancellationToken ct)
         => Ok(await authService.RegisterSpeakerAsync(request, ct));
 
-    /// <summary>Lưu đồng ý dùng giọng nói cho nghiên cứu, kèm bản giấy đã ký (PDF/ảnh) nếu có.</summary>
+    /// <summary>Lưu đồng ý kèm ảnh chữ ký điện tử và bản giấy (nếu có).</summary>
     /// <remarks>
-    /// Gọi sau khi đăng nhập. Gửi multipart: `version` bắt buộc, `document` tùy chọn.
+    /// Gọi sau khi đăng nhập. Gửi multipart: `version`, `signatureDataUrl` bắt buộc, `document` tùy chọn.
     /// Chỉ nhận PDF, JPEG, PNG tối đa 10 MB. Bản mới ghi đè bản cũ của cùng người.
     /// </remarks>
     [HttpPost("consent")]
@@ -89,7 +89,7 @@ public class AuthController(IAuthService authService) : ControllerBase
         }
 
         await authService.AcceptConsentAsync(
-            User.GetUserId(), request.Version,
+            User.GetUserId(), request.Version, request.SignatureDataUrl,
             document is { Length: > 0 } ? document.OpenReadStream() : null,
             document?.FileName, document?.ContentType, ct);
 

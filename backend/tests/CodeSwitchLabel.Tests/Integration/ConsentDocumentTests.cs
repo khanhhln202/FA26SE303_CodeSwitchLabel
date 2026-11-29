@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using CodeSwitchLabel.Tests.Infrastructure;
 using Npgsql;
@@ -20,6 +21,8 @@ namespace CodeSwitchLabel.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class ConsentDocumentTests(DatabaseFixture fixture) : ApiTestBase(fixture)
 {
+    private const string SignatureDataUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=";
     /// <summary>
     /// Đọc được KHI CHƯA ĐĂNG NHẬP — người ta phải đọc điều khoản trước khi tạo tài khoản.
     /// Bắt đăng nhập ở đây là bắt người dùng đồng ý với thứ chưa được đọc.
@@ -43,6 +46,62 @@ public sealed class ConsentDocumentTests(DatabaseFixture fixture) : ApiTestBase(
         var body = root.GetProperty("body").GetString();
         Assert.False(string.IsNullOrWhiteSpace(body));
         Assert.Contains('\n', body!);
+    }
+
+    [Fact]
+    public async Task Admin_XuatPdfChungTuKyVaTuChoiTaiKhoanChuaKy()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var admin = await GetAdminTokenAsync();
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await PutAsync("/api/admin/config/system.contact_email",
+                new { value = "privacy@example.org" }, admin)).StatusCode);
+
+        var unsignedResponse = await PostAsync("/api/auth/register-speaker", new
+        {
+            fullName = "Chưa ký",
+            email = $"unsigned-{Guid.NewGuid():N}@codeswitchlabel.local",
+            password = "Volunteer@123"
+        });
+        Assert.Equal(HttpStatusCode.OK, unsignedResponse.StatusCode);
+        using var unsignedBody = JsonDocument.Parse(await unsignedResponse.Content.ReadAsStringAsync(ct));
+        var unsignedToken = unsignedBody.RootElement.GetProperty("accessToken").GetString()!;
+        var unsignedId = await LayUserIdAsync(unsignedToken);
+        var denied = await GetAsync($"/api/admin/users/{unsignedId}/consent.pdf", admin);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, denied.StatusCode);
+
+        var signedResponse = await PostAsync("/api/auth/register-speaker", new
+        {
+            fullName = "Đã ký",
+            email = $"signed-{Guid.NewGuid():N}@codeswitchlabel.local",
+            password = "Volunteer@123",
+            consentAccepted = true,
+            signatureDataUrl = SignatureDataUrl,
+            speakerProfile = new { birthYear = (short)2000, province = "Cần Thơ" }
+        });
+        Assert.Equal(HttpStatusCode.OK, signedResponse.StatusCode);
+        using var signedBody = JsonDocument.Parse(await signedResponse.Content.ReadAsStringAsync(ct));
+        var signedToken = signedBody.RootElement.GetProperty("accessToken").GetString()!;
+        var signedId = await LayUserIdAsync(signedToken);
+
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand(
+            "SELECT profile_snapshot->>'province' FROM user_consent_signature WHERE user_id = @id", connection);
+        command.Parameters.AddWithValue("id", signedId);
+        Assert.Equal("Cần Thơ", (string?)await command.ExecuteScalarAsync(ct));
+
+        await PutAsync("/api/admin/config/system.contact_email", new { value = "not-an-email" }, admin);
+        var invalidContact = await GetAsync($"/api/admin/users/{signedId}/consent.pdf", admin);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidContact.StatusCode);
+
+        await PutAsync("/api/admin/config/system.contact_email",
+            new { value = "privacy@example.org" }, admin);
+        var pdf = await GetAsync($"/api/admin/users/{signedId}/consent.pdf", admin);
+        Assert.Equal(HttpStatusCode.OK, pdf.StatusCode);
+        Assert.Equal("application/pdf", pdf.Content.Headers.ContentType?.MediaType);
+        var bytes = await pdf.Content.ReadAsByteArrayAsync(ct);
+        Assert.StartsWith("%PDF", Encoding.ASCII.GetString(bytes, 0, 4));
     }
 
     [Fact]
@@ -80,7 +139,8 @@ public sealed class ConsentDocumentTests(DatabaseFixture fixture) : ApiTestBase(
         var res = await PostAsync("/api/me/consent", new
         {
             consentAccepted = true,
-            consentVersion = "v999-khong-ton-tai"
+            consentVersion = "v999-khong-ton-tai",
+            signatureDataUrl = SignatureDataUrl
         }, token);
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, res.StatusCode);
@@ -97,7 +157,11 @@ public sealed class ConsentDocumentTests(DatabaseFixture fixture) : ApiTestBase(
         using var doc = JsonDocument.Parse(await hienHanh.Content.ReadAsStringAsync(ct));
         var dangHieuLuc = doc.RootElement.GetProperty("version").GetString();
 
-        var res = await PostAsync("/api/me/consent", new { consentAccepted = true }, token);
+        var res = await PostAsync("/api/me/consent", new
+        {
+            consentAccepted = true,
+            signatureDataUrl = SignatureDataUrl
+        }, token);
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
 
         using var ghiNhan = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));

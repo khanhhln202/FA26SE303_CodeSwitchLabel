@@ -68,4 +68,9 @@ public record RecordConsentRequest
     /// </summary>
     [StringLength(32)]
     public string? ConsentVersion { get; init; }
+
+    /// <summary>PNG/JPEG data URL của chữ ký điện tử.</summary>
+    [Required(ErrorMessage = "Phải gửi ảnh chữ ký điện tử.")]
+    [StringLength(2_000_000)]
+    public string SignatureDataUrl { get; init; } = string.Empty;
 }

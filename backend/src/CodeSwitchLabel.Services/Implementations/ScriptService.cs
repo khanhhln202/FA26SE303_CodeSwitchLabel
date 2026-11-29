@@ -754,6 +754,13 @@ public class ScriptService(
                 "Dùng 'Xoá hoàn toàn' ở màn bản ghi để loại cả câu lẫn audio.");
         }
 
+        if (await repository.HasFreeBatchMembershipAsync(scriptId, ct))
+        {
+            throw new ConflictException(
+                "script_in_free_batch",
+                $"Cặp câu {scriptId} đang thuộc Free Batch nên không xoá cứng được. Có thể ngừng dùng câu thay vì xoá.");
+        }
+
         await taskTracker.OnPairDiscardedAsync(scriptId, ct);
         await repository.DeleteRelatedAsync(scriptId, ct);
         repository.Remove(script);

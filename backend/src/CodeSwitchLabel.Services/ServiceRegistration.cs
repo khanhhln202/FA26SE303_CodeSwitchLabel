@@ -158,6 +158,7 @@ public static class ServiceRegistration
         services.AddScoped<ISpeakerRoundsService, SpeakerRoundsService>();
         services.AddScoped<IReviewerStatsService, ReviewerStatsService>();
         services.AddScoped<IAdminRecordingService, AdminRecordingService>();
+        services.AddScoped<IFreeBatchService, FreeBatchService>();
         services.AddScoped<IDatasetService, DatasetService>();
         services.AddScoped<ISourceVideoService, SourceVideoService>();
 

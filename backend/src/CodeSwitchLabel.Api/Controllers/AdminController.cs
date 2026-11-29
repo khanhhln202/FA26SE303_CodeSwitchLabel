@@ -89,7 +89,7 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
     public async Task<ActionResult<IEnumerable<SpeakerQualityDto>>> Speakers(CancellationToken ct)
         => Ok(await statistics.GetSpeakerQualityAsync(ct));
 
-    /// <summary>Số lượt duyệt của từng Reviewer, tách theo đạt và từ chối.</summary>
+    /// <summary>Số lượt duyệt audio và số báo lỗi nội dung đã xử lý của từng Reviewer.</summary>
     /// <remarks>
     /// Chỉ Admin được xem. Dùng để đánh giá năng suất và độ nghiêm của từng Reviewer.
     /// </remarks>

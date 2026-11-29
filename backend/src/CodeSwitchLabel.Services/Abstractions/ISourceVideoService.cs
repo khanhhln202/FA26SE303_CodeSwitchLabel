@@ -15,17 +15,29 @@ public interface ISourceVideoService
     Task<SourceVideoDto> GetAsync(
         long sourceVideoId, long userId, bool isAdmin, CancellationToken ct = default);
 
+    Task<SourceVideoDto> AssignReviewerAsync(
+        long sourceVideoId, AssignSourceVideoReviewerRequest request, CancellationToken ct = default);
+
     Task<PagedResult<SourceVideoListItem>> ListAsync(
         PageRequest page, SourceVideoStatus? status, CancellationToken ct = default);
 
     /// <summary>Reviewer nhận video kế tiếp; null khi hàng đợi rỗng.</summary>
-    Task<SourceVideoDto?> ClaimNextAsync(long reviewerId, CancellationToken ct = default);
+    Task<SourceVideoDto?> ClaimNextAsync(
+        long reviewerId, CancellationToken ct = default,
+        SourceVideoReviewStage stage = SourceVideoReviewStage.Transcript);
 
     Task<SourceVideoDto> SaveSegmentsAsync(
         long sourceVideoId, long reviewerId, SaveSourceSegmentsRequest request,
         CancellationToken ct = default);
 
-    /// <summary>Cắt clip WAV cho từng câu, đẩy lên kho, rồi mới đánh dấu duyệt xong.</summary>
+    Task<SourceVideoDto> ApproveTranscriptAsync(
+        long sourceVideoId, long reviewerId, CancellationToken ct = default);
+
+    Task<SourceVideoDto> SaveLabelsAsync(
+        long sourceVideoId, long reviewerId, SaveSourceSegmentLabelsRequest request,
+        CancellationToken ct = default);
+
+    /// <summary>Cắt clip WAV cho từng câu sau khi nhãn được duyệt.</summary>
     Task<SourceVideoDto> ApproveAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default);
 

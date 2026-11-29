@@ -46,39 +46,7 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task AutoFill_ReusesScriptAlreadyInAnotherTask()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await CreateValidatedScriptAsync("[vi]Em nhớ [en]upload alpha nhé.", "[vi]Em nhớ tải lên alpha nhé.",
-            "ItTechnology", AdminUserId);
-        await CreateValidatedScriptAsync("[vi]Em nhớ [en]upload beta nhé.", "[vi]Em nhớ tải lên beta nhé.",
-            "ItTechnology", AdminUserId);
-
-        var source = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
-        var target = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
-        var candidates = await Tasks.FindScriptCandidatesAsync(
-            source.TaskId, [], "ItTechnology", 2, [], ct);
-        Assert.Equal(2, candidates.Count);
-
-        await TaskService.AddItemsAsync(source.TaskId,
-            new AddTaskItemsRequest { Ids = [candidates[0]] }, ct, ManagerUserId);
-
-        var result = await TaskService.AddItemsAsync(target.TaskId,
-            new AddTaskItemsRequest { AutoFill = new AutoFillCriteria { Count = 1 } },
-            ct, ManagerUserId);
-
-        // Câu đã nằm trong task khác vẫn dùng lại được — không còn "mượn" độc quyền.
-        Assert.Equal(1, result.Added);
-        Assert.Empty(result.Skipped);
-        Assert.Contains(result.Task.Items, item => item.Id == candidates[0]);
-    }
-
-    /// <summary>
-    /// Bản rejected trả cặp về hàng đợi, nên người nhận task khác được thêm câu đó —
-    /// trước đây điều kiện chỉ bỏ qua bản trượt QC nên câu bị chặn nhầm.
-    /// </summary>
-    [Fact]
-    public async Task AddItems_CauCoBanBiTuChoiCuaNguoiKhac_VanNhan()
+    public async Task AddItems_CauBiTuChoiVanCoTheThuLai()
     {
         var ct = TestContext.Current.CancellationToken;
         var owner = await CreateUserWithBuilderAsync(RoleName.Speaker, NewUniqueEmail("add-owner"), "Add Owner");

@@ -39,6 +39,15 @@ public class AdminSourceCorpusController(ISourceVideoService sourceVideos) : Con
         return NoContent();
     }
 
+    /// <summary>Gán Reviewer riêng cho một video ở bước transcript hoặc nhãn.</summary>
+    [HttpPut("source-videos/{id:long}/reviewer")]
+    [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<SourceVideoDto> AssignReviewer(
+        long id, [FromBody] AssignSourceVideoReviewerRequest request, CancellationToken ct)
+        => await sourceVideos.AssignReviewerAsync(id, request, ct);
+
     /// <summary>ZIP gồm transcript ở JSON/SRT/TSV/TXT/VTT và âm thanh WAV của video đã duyệt.</summary>
     [HttpGet("source-corpus/export")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]

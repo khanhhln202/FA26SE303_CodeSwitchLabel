@@ -202,7 +202,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
                     mockStorage.Setup(s => s.GetObjectKey(It.IsAny<string>()))
                         .Returns("test.wav");
                     mockStorage.Setup(s => s.OpenReadAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                        .Returns(() => Task.FromResult<Stream>(new MemoryStream([0x52, 0x49, 0x46, 0x46])));
+                        .Returns((string key, CancellationToken _) => Task.FromResult<Stream>(
+                            key.StartsWith("consent-signatures/", StringComparison.Ordinal)
+                                ? new MemoryStream(Convert.FromBase64String(
+                                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII="))
+                                : new MemoryStream([0x52, 0x49, 0x46, 0x46])));
                     services.AddSingleton(mockStorage.Object);
 
                     var mockAudio = new Mock<IAudioProcessor>();
@@ -236,6 +240,22 @@ public sealed class DatabaseFixture : IAsyncLifetime
 
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+        var migrationPath = FindV40Migration();
+        await using var migration = new NpgsqlCommand(
+            await File.ReadAllTextAsync(migrationPath, TestContext.Current.CancellationToken), connection);
+        await migration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    private static string FindV40Migration()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "migrations", "V40__free_batch_and_report_quota.sql");
+            if (File.Exists(path)) return path;
+        }
+
+        throw new FileNotFoundException("V40 migration file not found under the repository.");
     }
 
 private async Task SeedTestDataAsync()

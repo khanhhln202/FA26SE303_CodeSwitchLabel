@@ -34,8 +34,8 @@ public class SourceVideosController(ISourceVideoService sourceVideos) : Controll
 
     /// <summary>Người gửi xem tiến độ; Admin xem được mọi video.</summary>
     /// <remarks>
-    /// Trả trạng thái tải (Pending/Processing/Completed/Failed), số lần thử và liên kết
-    /// với corpus nếu đã duyệt. Speaker chỉ xem video của chính mình.
+    /// Trả trạng thái xử lý/duyệt của cả hai bước, số lần thử và liên kết với corpus
+    /// nếu đã hoàn tất. Speaker chỉ xem video của chính mình.
     /// </remarks>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
