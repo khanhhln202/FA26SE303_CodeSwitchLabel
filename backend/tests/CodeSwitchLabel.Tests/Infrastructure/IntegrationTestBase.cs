@@ -409,6 +409,22 @@ public abstract class IntegrationTestBase : IAsyncLifetime
         return task;
     }
 
+    protected async Task<long> CreateAssignedReviewTaskAsync(
+        long? reviewerId = null, int targetQty = 10)
+    {
+        var task = await CreateTaskAsync(WaveId, TaskType.Review, targetQty, ManagerUserId);
+        Db.TaskAssignments.Add(new TaskAssignment
+        {
+            TaskId = task.TaskId,
+            UserId = reviewerId ?? ReviewerUserId,
+            AssignedAt = DateTimeOffset.UtcNow,
+            AssignmentStatus = AssignmentStatus.Active,
+            TargetQty = targetQty
+        });
+        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        return task.TaskId;
+    }
+
     protected async Task<Script> CreateScriptAsync(
         string csContent,
         string viContent,

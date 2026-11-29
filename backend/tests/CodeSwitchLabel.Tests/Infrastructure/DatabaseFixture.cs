@@ -245,6 +245,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using var migration = new NpgsqlCommand(
             await File.ReadAllTextAsync(migrationPath, TestContext.Current.CancellationToken), connection);
         await migration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+        var followUpPath = FindV45Migration();
+        await using var followUp = new NpgsqlCommand(
+            await File.ReadAllTextAsync(followUpPath, TestContext.Current.CancellationToken), connection);
+        await followUp.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()
@@ -256,6 +261,17 @@ public sealed class DatabaseFixture : IAsyncLifetime
         }
 
         throw new FileNotFoundException("V40 migration file not found under the repository.");
+    }
+
+    private static string FindV45Migration()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "migrations", "V45__free_batch_sources_and_review_report_task.sql");
+            if (File.Exists(path)) return path;
+        }
+
+        throw new FileNotFoundException("V45 migration file not found under the repository.");
     }
 
 private async Task SeedTestDataAsync()

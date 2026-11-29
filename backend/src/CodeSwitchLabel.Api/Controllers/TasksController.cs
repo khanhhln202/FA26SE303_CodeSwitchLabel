@@ -251,6 +251,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// email và số điện thoại để bảng phân công rộng hiển thị đủ cột.
     /// </remarks>
     /// <summary>Danh sách video nguồn có thể đưa vào task video.</summary>
+    /// <remarks>Chỉ Task Manager và Admin được gọi. Trả video đã duyệt và chưa thuộc task video đang chạy.</remarks>
     [HttpGet("assignable-videos")]
     [ProducesResponseType(typeof(IReadOnlyList<SourceVideoListItem>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<SourceVideoListItem>>> AssignableVideos(CancellationToken ct)
@@ -274,6 +275,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     }
 
     /// <summary>Xem các video đã gắn với task video.</summary>
+    /// <remarks>Trả danh sách video kèm trạng thái và Reviewer đang phụ trách từng video.</remarks>
     [HttpGet("{id:long}/videos")]
     [ProducesResponseType(typeof(IReadOnlyList<TaskVideoDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<TaskVideoDto>>> GetTaskVideos(long id, CancellationToken ct)
@@ -293,6 +295,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     }
 
     /// <summary>Gán hoặc chia lại toàn bộ video và Reviewer cho task video.</summary>
+    /// <remarks>Chỉ Task Manager và Admin được gọi. Video đã gán cho task khác sẽ bị chuyển trạng thái sang Reassigned.</remarks>
     [HttpPut("{id:long}/videos")]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(IReadOnlyList<TaskVideoDto>), StatusCodes.Status200OK)]
@@ -345,6 +348,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         return await GetTaskVideos(id, ct);
     }
 
+    /// <summary>Danh sách người có thể giao việc theo loại task.</summary>
+    /// <remarks>Chỉ trả người đang hoạt động và đúng vai: task thu âm là Speaker, task duyệt là Reviewer.</remarks>
     [HttpGet("assignable-users")]
     [ProducesResponseType(typeof(IReadOnlyList<AssignableUserDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<AssignableUserDto>>> AssignableUsers(

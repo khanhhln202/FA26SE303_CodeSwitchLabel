@@ -198,7 +198,7 @@ public class ScriptService(
 
     public async Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, long? waveId = null, CancellationToken ct = default,
-        string? batchName = null)
+        string? batchName = null, string? domain = null)
     {
         var cap = await config.GetIntAsync(ConfigKeys.ImportMaxScriptsPerBatch, 100_000, ct);
         var items = await ReadItemsAsync(jsonFile, cap, ct);
@@ -206,6 +206,12 @@ public class ScriptService(
         if (items.Count == 0)
         {
             throw new UnprocessableException("empty_file", "File không có câu nào để nhập.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(domain))
+        {
+            var domainCode = await domains.ResolveActiveAsync(domain, ct);
+            items = [.. items.Select(item => item with { Domain = domainCode })];
         }
 
         return await ImportCoreAsync(items, [], fileName, batchName, importedById, false, waveId, ct);

@@ -1586,7 +1586,7 @@ public class TaskService(
     public async Task<IReadOnlyList<AssignableUserDto>> GetAssignableUsersAsync(
         TaskType taskType, CancellationToken ct = default)
     {
-        var role = taskType == TaskType.Review ? RoleName.Reviewer : RoleName.Speaker;
+        var role = taskType is TaskType.Review or TaskType.Video ? RoleName.Reviewer : RoleName.Speaker;
 
         // rows arrive ranked-first from repository
         // (approval DESC, overdue ASC, load ASC); keep that order for Task Manager UI.

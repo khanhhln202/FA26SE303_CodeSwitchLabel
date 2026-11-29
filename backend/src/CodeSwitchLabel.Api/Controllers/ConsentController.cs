@@ -54,6 +54,7 @@ public class ConsentController(IConsentService consent) : ControllerBase
     }
 
     /// <summary>Mọi phiên bản đã phát hành, mới nhất trước.</summary>
+    /// <remarks>Chỉ Admin được xem. Dùng để tra cứu người ký hồi tháng trước đã đồng ý chữ gì.</remarks>
     [HttpGet("api/admin/consent-documents")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(IReadOnlyList<ConsentDocumentDto>), StatusCodes.Status200OK)]
@@ -82,6 +83,7 @@ public class ConsentController(IConsentService consent) : ControllerBase
     }
 
     /// <summary>Admin xuất PDF bằng chứng đồng ý mới nhất của tài khoản.</summary>
+    /// <remarks>Chỉ Admin được gọi. PDF chứa bản cam kết hiện hành kèm chữ ký điện tử và ngày ký.</remarks>
     [HttpGet("api/admin/users/{userId:long}/consent.pdf")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]

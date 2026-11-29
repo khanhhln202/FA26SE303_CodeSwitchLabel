@@ -30,6 +30,7 @@ public class AdminSourceCorpusController(ISourceVideoService sourceVideos) : Con
     }
 
     /// <summary>Đưa job Failed về hàng đợi và đặt lại số lần thử.</summary>
+    /// <remarks>Chỉ Admin được gọi. Sau khi retry, job sẽ được worker xử lý lại sau khoảng chờ.</remarks>
     [HttpPost("source-videos/{id:long}/retry")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -40,6 +41,7 @@ public class AdminSourceCorpusController(ISourceVideoService sourceVideos) : Con
     }
 
     /// <summary>Gán Reviewer riêng cho một video ở bước transcript hoặc nhãn.</summary>
+    /// <remarks>Chỉ Admin được gọi. Một video chỉ được gán cho một Reviewer tại mỗi bước; gán lại sẽ thay thế Reviewer cũ.</remarks>
     [HttpPut("source-videos/{id:long}/reviewer")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -49,6 +51,7 @@ public class AdminSourceCorpusController(ISourceVideoService sourceVideos) : Con
         => await sourceVideos.AssignReviewerAsync(id, request, ct);
 
     /// <summary>ZIP gồm transcript ở JSON/SRT/TSV/TXT/VTT và âm thanh WAV của video đã duyệt.</summary>
+    /// <remarks>Chỉ Admin được gọi. ZIP bao gồm các file transcript theo định dạng đã chọn và file âm thanh WAV tương ứng.</remarks>
     [HttpGet("source-corpus/export")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
     public async Task<IActionResult> Export(CancellationToken ct)

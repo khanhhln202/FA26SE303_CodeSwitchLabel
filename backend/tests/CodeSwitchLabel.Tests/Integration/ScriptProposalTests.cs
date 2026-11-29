@@ -175,6 +175,7 @@ public sealed class ScriptProposalTests : IntegrationTestBase
     public async Task TuChoi_BatBuocGhiLyDo_VaTraCauVeHangDoi()
     {
         var ct = TestContext.Current.CancellationToken;
+        var reviewTaskId = await CreateAssignedReviewTaskAsync();
 
         var script = await CreateValidatedScriptAsync(
             "[vi]Em nên [en]scan [vi]tài liệu Education này.",
@@ -190,14 +191,16 @@ public sealed class ScriptProposalTests : IntegrationTestBase
         var thieuLyDo = await Assert.ThrowsAsync<UnprocessableException>(
             () => ProposalService.ResolveAsync(tao.ProposalId, ReviewerUserId, new ResolveProposalRequest
             {
-                Decision = ProposalDecision.Rejected
+                Decision = ProposalDecision.Rejected,
+                ReviewTaskId = reviewTaskId
             }, ct));
         Assert.Equal("decision_note_required", thieuLyDo.Code);
 
         var ketQua = await ProposalService.ResolveAsync(tao.ProposalId, ReviewerUserId, new ResolveProposalRequest
         {
             Decision = ProposalDecision.Rejected,
-            Comment = "Câu đúng rồi, không sửa."
+            Comment = "Câu đúng rồi, không sửa.",
+            ReviewTaskId = reviewTaskId
         }, ct);
 
         Assert.Equal(ProposalStatus.Rejected, ketQua.Status);
@@ -217,7 +220,8 @@ public sealed class ScriptProposalTests : IntegrationTestBase
             () => ProposalService.ResolveAsync(tao.ProposalId, ReviewerUserId, new ResolveProposalRequest
             {
                 Decision = ProposalDecision.Rejected,
-                Comment = "Đổi ý"
+                Comment = "Đổi ý",
+                ReviewTaskId = reviewTaskId
             }, ct));
         Assert.Equal("proposal_already_decided", daXuLy.Code);
     }
@@ -227,6 +231,7 @@ public sealed class ScriptProposalTests : IntegrationTestBase
     public async Task DuyetBaoLoi_ThieuBanChot_BiChan()
     {
         var ct = TestContext.Current.CancellationToken;
+        var reviewTaskId = await CreateAssignedReviewTaskAsync();
 
         var script = await CreateValidatedScriptAsync(
             "[vi]Mình hẹn ở [en]office Daily cũ.", "[vi]Mình hẹn ở văn phòng Daily cũ.",
@@ -241,7 +246,8 @@ public sealed class ScriptProposalTests : IntegrationTestBase
         var loi = await Assert.ThrowsAsync<UnprocessableException>(
             () => ProposalService.ResolveAsync(tao.ProposalId, ReviewerUserId, new ResolveProposalRequest
             {
-                Decision = ProposalDecision.Accepted
+                Decision = ProposalDecision.Accepted,
+                ReviewTaskId = reviewTaskId
             }, ct));
         Assert.Equal("applied_content_required", loi.Code);
     }
@@ -379,6 +385,7 @@ public sealed class ScriptProposalTests : IntegrationTestBase
     public async Task LuuNhap_RoiDuyet_DungBanNhapDaLuu()
     {
         var ct = TestContext.Current.CancellationToken;
+        var reviewTaskId = await CreateAssignedReviewTaskAsync();
 
         var script = await CreateValidatedScriptAsync(
             "[vi]Em nên [en]scan [vi]tài liệu này.", "[vi]Em nên quét tài liệu này.",
@@ -425,7 +432,11 @@ public sealed class ScriptProposalTests : IntegrationTestBase
         // Chốt không gửi applied*: lấy đúng bản nháp.
         var ketQua = await ProposalService.ResolveAsync(
             tao.ProposalId, ReviewerUserId,
-            new ResolveProposalRequest { Decision = ProposalDecision.Accepted }, ct);
+            new ResolveProposalRequest
+            {
+                Decision = ProposalDecision.Accepted,
+                ReviewTaskId = reviewTaskId
+            }, ct);
 
         Assert.Equal(ProposalStatus.Accepted, ketQua.Status);
 
@@ -447,6 +458,7 @@ public sealed class ScriptProposalTests : IntegrationTestBase
     public async Task DuyetDeXuat_ClientCuGuiApplied_VanChayVaLuuThanhNhap()
     {
         var ct = TestContext.Current.CancellationToken;
+        var reviewTaskId = await CreateAssignedReviewTaskAsync();
 
         var script = await CreateValidatedScriptAsync(
             "[vi]Mình hẹn ở [en]office Daily cũ.", "[vi]Mình hẹn ở văn phòng Daily cũ.",
@@ -462,6 +474,7 @@ public sealed class ScriptProposalTests : IntegrationTestBase
             new ResolveProposalRequest
             {
                 Decision = ProposalDecision.Accepted,
+                ReviewTaskId = reviewTaskId,
                 AppliedCsContent = "[vi]Mình hẹn ở [en]office [vi]mới.",
                 AppliedViContent = "[vi]Mình hẹn ở văn phòng mới.",
                 AppliedAlignment = [new AlignmentItem { Source = "office", Target = "văn phòng" }]
@@ -489,6 +502,7 @@ public sealed class ScriptProposalTests : IntegrationTestBase
     public async Task XoaDeXuat_DeactivateCau_VaGiuLichSu()
     {
         var ct = TestContext.Current.CancellationToken;
+        var reviewTaskId = await CreateAssignedReviewTaskAsync();
 
         var script = await CreateValidatedScriptAsync(
             "[vi]Câu này [en]delete luôn.", "[vi]Câu này xoá luôn.",
@@ -513,6 +527,7 @@ public sealed class ScriptProposalTests : IntegrationTestBase
             new ResolveProposalRequest
             {
                 Decision = ProposalDecision.Deleted,
+                ReviewTaskId = reviewTaskId,
                 Comment = "Câu không dùng được nữa."
             }, ct);
 

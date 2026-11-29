@@ -18,6 +18,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// Chỉ tiêu và thời gian của đợt ràng buộc với các task con, phần lớn do trigger của
 /// database chặn: tổng chỉ tiêu task không được vượt chỉ tiêu đợt, hạn task phải nằm
 /// trong khoảng ngày của đợt, và không được hạ chỉ tiêu xuống dưới phần đã chia.
+/// Chỉ Task Manager phụ trách đợt và Admin được sửa/xoá.
 /// </remarks>
 [ApiController]
 [Route("api/waves")]

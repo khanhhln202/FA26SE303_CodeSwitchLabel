@@ -105,6 +105,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
     public async Task<FreeBatchDto> GetAsync(long batchId, CancellationToken ct = default)
     {
         var batch = await db.FreeBatches.AsNoTracking()
+            .Include(b => b.Sources)
             .Include(b => b.Scripts).ThenInclude(x => x.Script)
             .ThenInclude(s => s.Recordings)
             .Include(b => b.Scripts).ThenInclude(x => x.Script).ThenInclude(s => s.Proposals)
@@ -135,7 +136,38 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         return new FreeBatchDto(batch.FreeBatchId, batch.Name,
             scripts.FirstOrDefault()?.Domain ?? string.Empty, batch.CreatedBy,
             batch.CreatedAt, scripts.Count, availableCount, scripts,
-            inTaskCount, recordedCount, Math.Max(0, lockedCount));
+            inTaskCount, recordedCount, Math.Max(0, lockedCount),
+            [.. batch.Sources.Where(s => s.SourceFreeBatchId.HasValue)
+                .Select(s => s.SourceFreeBatchId!.Value).Order()],
+            [.. batch.Sources.Where(s => s.SourceWaveId.HasValue)
+                .Select(s => s.SourceWaveId!.Value).Order()]);
+    }
+
+    public async Task<PagedResult<FreeBatchScriptDto>> GetContributionPoolAsync(
+        ContributionPoolQuery query, CancellationToken ct = default)
+    {
+        var domain = query.Domain!.Trim();
+        var scripts = db.Scripts.AsNoTracking()
+            .Where(s => s.Domain == domain && s.Status == ScriptStatus.Validated)
+            .Where(s => s.ContributionTaskId == null && s.Creator.Role.RoleName == RoleName.Speaker)
+            .Where(s => !s.Recordings.Any() && !s.FreeBatchMemberships.Any())
+            .Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending))
+            .Where(s => !s.TaskScripts.Any(ts =>
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                ts.Task.TaskType == TaskType.Recording &&
+                ts.Task.Status == WorkTaskStatus.InProgress));
+
+        var page = Math.Max(1, query.Page);
+        var pageSize = Math.Clamp(query.PageSize, 1, 100);
+        var total = await scripts.CountAsync(ct);
+        var items = await scripts.OrderBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(s => new FreeBatchScriptDto(
+                s.ScriptId, s.CsContent, s.ViContent, s.Domain, s.CreatedBy,
+                s.ImportBatchId, s.ContributionTaskId, s.WaveId, s.CreatedAt, true))
+            .ToListAsync(ct);
+        return new PagedResult<FreeBatchScriptDto>(
+            items, page, pageSize, total);
     }
 
     public async Task<FreeBatchDto> CreateAsync(
@@ -200,24 +232,60 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         MergeFreeBatchesRequest request, long createdBy, CancellationToken ct = default)
     {
         var name = request.Name.Trim();
-        var ids = request.BatchIds.Distinct().ToList();
-        if (string.IsNullOrWhiteSpace(name) || ids.Count < 2)
-            throw new UnprocessableException("free_batch_merge_invalid", "Cần ít nhất hai lô hợp lệ.");
+        var batchIds = request.BatchIds.Distinct().Order().ToArray();
+        var waveIds = (request.WaveIds ?? []).Distinct().Order().ToArray();
+        if (string.IsNullOrWhiteSpace(name) || batchIds.Length + waveIds.Length < 2 ||
+            batchIds.Length > 100 || waveIds.Length > 100)
+            throw new UnprocessableException("free_batch_merge_invalid", "Cần ít nhất hai nguồn hợp lệ.");
 
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
-        var batches = await db.FreeBatches
-            .AsNoTracking()
-            .Include(b => b.Scripts).ThenInclude(x => x.Script)
-            .ThenInclude(s => s.Recordings)
-            .Include(b => b.Scripts).ThenInclude(x => x.Script).ThenInclude(s => s.Proposals)
-            .Include(b => b.Scripts).ThenInclude(x => x.Script).ThenInclude(s => s.TaskScripts).ThenInclude(ts => ts.Task)
-            .Where(b => ids.Contains(b.FreeBatchId))
-            .ToListAsync(ct);
-        if (batches.Count != ids.Count)
-            throw new NotFoundException("free_batch_not_found", "Có lô câu không tồn tại.");
+        foreach (var id in batchIds)
+        {
+            if (await db.FreeBatches.FromSqlInterpolated(
+                    $"SELECT * FROM free_batch WHERE free_batch_id = {id} FOR UPDATE")
+                .SingleOrDefaultAsync(ct) is null)
+                throw new NotFoundException("free_batch_not_found", $"Không tìm thấy Free Batch #{id}.");
+        }
 
+        foreach (var id in waveIds)
+        {
+            if (await db.Waves.FromSqlInterpolated(
+                    $"SELECT * FROM wave WHERE wave_id = {id} FOR UPDATE")
+                .SingleOrDefaultAsync(ct) is null)
+                throw new NotFoundException("wave_not_found", $"Không tìm thấy Wave #{id}.");
+        }
+
+        var batches = await db.FreeBatches.AsNoTracking()
+            .Include(b => b.Scripts).ThenInclude(x => x.Script)
+            .Where(b => batchIds.Contains(b.FreeBatchId))
+            .ToListAsync(ct);
+        var waves = await db.Waves.AsNoTracking()
+            .Where(w => waveIds.Contains(w.WaveId))
+            .ToListAsync(ct);
+        if (waves.Any(w => w.Status != WaveStatus.Completed))
+            throw new UnprocessableException(
+                "free_batch_merge_wave_not_completed", "Chỉ gộp được Wave đã hoàn thành.");
+
+        var sourceDomains = batches.SelectMany(b => b.Scripts)
+            .Select(x => x.Script.Domain)
+            .Concat(waves.Select(w => w.Domain))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var domain = string.IsNullOrWhiteSpace(request.Domain) ? null : request.Domain.Trim();
+        if (domain is null && sourceDomains.Length == 1)
+            domain = sourceDomains[0];
+        if (domain is null ||
+            sourceDomains.Any(d => !d.Equals(domain, StringComparison.OrdinalIgnoreCase)))
+            throw new UnprocessableException(
+                "free_batch_merge_domain_mismatch", "Các nguồn phải cùng một chủ đề.");
+
+        var waveScriptIds = await db.Scripts.AsNoTracking()
+            .Where(s => waveIds.Contains(s.WaveId ?? 0) && s.Domain == domain)
+            .Select(s => s.ScriptId)
+            .ToListAsync(ct);
         var scriptIds = batches.SelectMany(b => b.Scripts)
             .Select(x => x.ScriptId)
+            .Concat(waveScriptIds)
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
@@ -229,37 +297,42 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 .SingleOrDefaultAsync(ct);
         }
 
-        batches = await db.FreeBatches
-            .AsNoTracking()
+        batches = await db.FreeBatches.AsNoTracking()
             .Include(b => b.Scripts).ThenInclude(x => x.Script)
             .ThenInclude(s => s.Recordings)
             .Include(b => b.Scripts).ThenInclude(x => x.Script).ThenInclude(s => s.Proposals)
             .Include(b => b.Scripts).ThenInclude(x => x.Script).ThenInclude(s => s.TaskScripts).ThenInclude(ts => ts.Task)
-            .Where(b => ids.Contains(b.FreeBatchId))
+            .Where(b => batchIds.Contains(b.FreeBatchId))
             .ToListAsync(ct);
 
-        var domains = batches.SelectMany(b => b.Scripts).Select(x => x.Script.Domain).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (domains.Count != 1)
-            throw new UnprocessableException("free_batch_merge_domain_mismatch", "Chỉ gộp được các lô cùng chủ đề.");
-        if (!string.IsNullOrWhiteSpace(request.Domain) &&
-            !domains[0].Equals(request.Domain.Trim(), StringComparison.OrdinalIgnoreCase))
-            throw new UnprocessableException("free_batch_merge_domain_mismatch", "Chủ đề gộp không khớp các lô nguồn.");
-
+        var waveScripts = await db.Scripts.AsNoTracking()
+            .Where(s => waveIds.Contains(s.WaveId ?? 0) && s.Domain == domain)
+            .Include(s => s.Recordings)
+            .Include(s => s.Proposals)
+            .Include(s => s.TaskScripts).ThenInclude(ts => ts.Task)
+            .Include(s => s.FreeBatchMemberships)
+            .ToListAsync(ct);
         var available = batches.SelectMany(b => b.Scripts)
             .Select(x => x.Script)
+            .Concat(waveScripts.Where(s =>
+                s.FreeBatchMemberships.Count == 0 ||
+                s.FreeBatchMemberships.Any(m => batchIds.Contains(m.FreeBatchId))))
             .DistinctBy(s => s.ScriptId)
+            .Where(s => s.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase))
             .Where(IsAvailable)
             .ToList();
         if (available.Count == 0)
-            throw new UnprocessableException("free_batch_merge_empty", "Không có câu sẵn sàng để gộp.");
+            throw new UnprocessableException(
+                "free_batch_merge_empty", "Không có câu sẵn sàng cùng chủ đề để gộp.");
 
         var now = clock.GetUtcNow();
         var merged = new FreeBatch { Name = name, CreatedBy = createdBy, CreatedAt = now };
         db.FreeBatches.Add(merged);
         await db.SaveChangesAsync(ct);
 
+        var mergedScriptIds = available.Select(s => s.ScriptId).ToArray();
         var memberships = await db.FreeBatchScripts
-            .Where(x => available.Select(s => s.ScriptId).Contains(x.ScriptId))
+            .Where(x => mergedScriptIds.Contains(x.ScriptId))
             .ToListAsync(ct);
         db.FreeBatchScripts.RemoveRange(memberships);
         foreach (var script in available)
@@ -269,6 +342,12 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 ScriptId = script.ScriptId,
                 AddedAt = now
             });
+
+        db.FreeBatchSources.AddRange(
+            batchIds.Select(id => new FreeBatchSource
+                { FreeBatchId = merged.FreeBatchId, SourceFreeBatchId = id })
+                .Concat(waveIds.Select(id => new FreeBatchSource
+                    { FreeBatchId = merged.FreeBatchId, SourceWaveId = id })));
 
         await db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);

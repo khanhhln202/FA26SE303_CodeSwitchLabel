@@ -298,6 +298,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
     public async Task<bool> HasSubmittedWorkAsync(long taskId, CancellationToken ct = default) =>
         await db.Recordings.AnyAsync(r => r.TaskId == taskId, ct)
             || await db.Reviews.AnyAsync(rv => rv.TaskId == taskId, ct)
+            || await db.ScriptProposals.AnyAsync(p => p.ReviewTaskId == taskId, ct)
             || await db.Scripts.AnyAsync(s => s.ContributionTaskId == taskId, ct)
             || await db.TaskScripts.AnyAsync(
                 ts => ts.TaskId == taskId && ts.Status == TaskScriptStatus.Reported, ct);
@@ -521,14 +522,21 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             return scripts.ToDictionary(x => x.UserId, x => x.Submitted);
         }
 
-        // Task duyệt: "nộp" chính là lượt duyệt đã ghi, nên trùng với Done.
+        // Task duyệt: "nộp" là lượt duyệt đã ghi hoặc báo lỗi đã chốt.
         var reviews = await db.Reviews.AsNoTracking()
             .Where(rv => rv.TaskId == taskId)
             .GroupBy(rv => rv.ReviewerId)
             .Select(g => new { UserId = g.Key, Submitted = g.Count() })
             .ToListAsync(ct);
-
-        return reviews.ToDictionary(x => x.UserId, x => x.Submitted);
+        var reviewSubmitted = reviews.ToDictionary(x => x.UserId, x => x.Submitted);
+        var reports = await db.ScriptProposals.AsNoTracking()
+            .Where(p => p.Kind == ProposalKind.Report && p.ReviewTaskId == taskId && p.DecidedBy != null)
+            .GroupBy(p => p.DecidedBy!.Value)
+            .Select(g => new { UserId = g.Key, Submitted = g.Count() })
+            .ToListAsync(ct);
+        foreach (var report in reports)
+            reviewSubmitted[report.UserId] = reviewSubmitted.GetValueOrDefault(report.UserId) + report.Submitted;
+        return reviewSubmitted;
     }
 
     public async Task<Dictionary<long, int>> GetAssigneeDoneAsync(
@@ -592,6 +600,13 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                 .ToListAsync(ct);
 
             foreach (var row in rows) result[row.UserId] = row.Done;
+            var reports = await db.ScriptProposals.AsNoTracking()
+                .Where(p => p.Kind == ProposalKind.Report && p.ReviewTaskId == taskId && p.DecidedBy != null)
+                .GroupBy(p => p.DecidedBy!.Value)
+                .Select(g => new { UserId = g.Key, Done = g.Count() })
+                .ToListAsync(ct);
+            foreach (var report in reports)
+                result[report.UserId] = result.GetValueOrDefault(report.UserId) + report.Done;
         }
 
         return result;
@@ -1185,13 +1200,17 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                 ? db.Recordings.Count(r => r.TaskId == t.TaskId && r.Status != RecordingStatus.QcFailed)
                 : t.TaskType == TaskType.Contribution
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
-                    : db.Reviews.Count(v => v.TaskId == t.TaskId),
+                    : db.Reviews.Count(v => v.TaskId == t.TaskId) +
+                      db.ScriptProposals.Count(p =>
+                          p.Kind == ProposalKind.Report && p.ReviewTaskId == t.TaskId && p.DecidedBy != null),
             t.TaskType == TaskType.Recording
                 ? t.TaskScripts.Count(ts =>
                     ts.Status == TaskScriptStatus.Completed || ts.Status == TaskScriptStatus.Reported)
                 : t.TaskType == TaskType.Contribution
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId && s.Status == ScriptStatus.Validated)
-                    : t.TaskRecordings.Count(tr => tr.Status == TaskRecordingStatus.Reviewed),
+                    : t.TaskRecordings.Count(tr => tr.Status == TaskRecordingStatus.Reviewed) +
+                      db.ScriptProposals.Count(p =>
+                          p.Kind == ProposalKind.Report && p.ReviewTaskId == t.TaskId && p.DecidedBy != null),
             t.TaskType == TaskType.Recording
                 ? t.TaskScripts.Count(ts =>
                     ts.Status != TaskScriptStatus.Rejected &&

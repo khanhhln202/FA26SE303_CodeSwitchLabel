@@ -70,6 +70,9 @@ public class ProposalsController(IScriptProposalService proposalService) : Contr
     /// **Xoá:** câu chuyển `deactivated` (soft-delete) và rời mọi hàng đợi; đề xuất và
     /// lịch sử vẫn còn. Dùng khi câu không thể sửa để dùng được.
     ///
+    /// Với đề xuất `report`, gửi `reviewTaskId` của task Review đang giao cho Reviewer;
+    /// kết quả cuối được tính vào quota của task đó đúng một lần.
+    ///
     /// Cả ba đường đều trả câu về hàng đợi ghi âm khi câu còn dùng được và chưa có bản ghi.
     /// Quyết định rồi thì không đổi được nữa — gọi lại trả **409**.
     /// </remarks>

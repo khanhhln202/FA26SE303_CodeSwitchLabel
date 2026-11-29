@@ -134,7 +134,8 @@ public class ScriptsController(IScriptService scriptService, ILabelingService la
     /// <summary>Nhập hàng loạt câu từ file .json hoặc .txt.</summary>
     /// <remarks>
     /// File **.json**: mỗi phần tử gồm `id`, `domain`, `cs_transcript`,
-    /// `vi_equivalent` và `alignment`.
+    /// `vi_equivalent` và `alignment`. Có thể gửi thêm trường `Domain` để áp dụng
+    /// một chủ đề đang hoạt động cho toàn bộ file; nếu bỏ trống, chủ đề trong từng câu được dùng.
     ///
     /// File **.txt**: mỗi cặp đúng hai dòng không rỗng — dòng đầu là câu trộn Việt–Anh,
     /// dòng sau là câu thuần Việt tương đương; mỗi câu kết thúc bằng dấu chấm. Dòng trống
@@ -232,7 +233,8 @@ public class ScriptsController(IScriptService scriptService, ILabelingService la
 
         var result = ext == ".txt"
             ? await scriptService.ImportRawAsync(stream, fileName, User.GetUserId(), form.Domain!, waveId, ct, form.BatchName)
-            : await scriptService.ImportAsync(stream, fileName, User.GetUserId(), waveId, ct, form.BatchName);
+            : await scriptService.ImportAsync(
+                stream, fileName, User.GetUserId(), waveId, ct, form.BatchName, form.Domain);
         if (waveId.HasValue)
             await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, result.Imported, ct);
 
@@ -355,7 +357,7 @@ public class ImportScriptsForm
     [StringLength(200)]
     public string? BatchName { get; set; }
 
-    /// <summary>Bắt buộc với file .txt; file .json lấy chủ đề trong từng câu.</summary>
+    /// <summary>Bắt buộc với file .txt; file .json dùng để ghi đè chủ đề của toàn file.</summary>
     public string? Domain { get; set; }
 
     /// <summary>Chiến dịch gắn cho câu nhập; null = nhập độc lập, không thuộc đợt nào.</summary>

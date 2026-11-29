@@ -13,6 +13,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// Task Manager chỉ thao tác trên Speaker/Reviewer và không nâng vai lên Admin/TaskManager.
 /// Không có chức năng xoá — bản ghi, lượt duyệt và task đều trỏ tới người dùng, xoá là vỡ dữ liệu.
 /// </summary>
+/// <remarks>Task Manager không được thao tác trên tài khoản Admin hoặc Task Manager khác.</remarks>
 [ApiController]
 [Route("api/users")]
 [Tags(ApiTags.Users)]

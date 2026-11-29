@@ -33,6 +33,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
     public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
     public DbSet<FreeBatch> FreeBatches => Set<FreeBatch>();
+    public DbSet<FreeBatchSource> FreeBatchSources => Set<FreeBatchSource>();
     public DbSet<FreeBatchScript> FreeBatchScripts => Set<FreeBatchScript>();
     public DbSet<Script> Scripts => Set<Script>();
     public DbSet<ScriptWord> ScriptWords => Set<ScriptWord>();
@@ -264,6 +265,24 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
         });
 
+        modelBuilder.Entity<FreeBatchSource>(e =>
+        {
+            e.ToTable("free_batch_source");
+            e.HasKey(x => x.FreeBatchSourceId);
+            e.HasOne(x => x.Batch).WithMany(b => b.Sources).HasForeignKey(x => x.FreeBatchId)
+                .OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.SourceFreeBatch).WithMany().HasForeignKey(x => x.SourceFreeBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.SourceWave).WithMany().HasForeignKey(x => x.SourceWaveId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.FreeBatchId, x.SourceFreeBatchId })
+                .IsUnique().HasDatabaseName("uq_free_batch_source_batch")
+                .HasFilter("source_free_batch_id IS NOT NULL");
+            e.HasIndex(x => new { x.FreeBatchId, x.SourceWaveId })
+                .IsUnique().HasDatabaseName("uq_free_batch_source_wave")
+                .HasFilter("source_wave_id IS NOT NULL");
+        });
+
         modelBuilder.Entity<FreeBatchScript>(e =>
         {
             e.ToTable("free_batch_script");
@@ -360,6 +379,11 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasOne(x => x.ErrorReason).WithMany().HasForeignKey(x => x.ErrorReasonId);
             e.HasOne(x => x.ReportTaskScript).WithMany().HasForeignKey(x => x.ReportTaskScriptId)
                 .OnDelete(DeleteBehavior.SetNull);
+            e.HasOne(x => x.ReviewTask).WithMany().HasForeignKey(x => x.ReviewTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            e.HasIndex(x => x.ReviewTaskId)
+                .HasDatabaseName("idx_script_proposal_review_task")
+                .HasFilter("review_task_id IS NOT NULL");
 
             // Mỗi câu tối đa MỘT đề xuất chờ — index một phần như lược đồ.
             e.HasIndex(x => x.ScriptId)
