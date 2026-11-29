@@ -255,6 +255,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("import_batch");
             e.HasKey(x => x.BatchId);
             e.HasOne(x => x.Importer).WithMany().HasForeignKey(x => x.ImportedBy);
+            e.HasOne(x => x.MergedIntoBatch).WithMany().HasForeignKey(x => x.MergedIntoBatchId)
+                .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<FreeBatch>(e =>
@@ -426,6 +428,10 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasKey(x => x.TaskId);
             e.Property(x => x.StartDate).HasColumnType("date");
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
+            e.HasOne(x => x.AssignedManager).WithMany().HasForeignKey(x => x.AssignedManagerId)
+                .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne(x => x.ImportBatch).WithMany().HasForeignKey(x => x.ImportBatchId)
+                .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
             // C1/C2: task độc lập (wave_id NULL); xoá wave giữ lại task (SET NULL).
             e.HasOne(x => x.Wave).WithMany(c => c.Tasks).HasForeignKey(x => x.WaveId)
                 .IsRequired(false)

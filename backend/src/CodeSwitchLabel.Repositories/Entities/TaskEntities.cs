@@ -56,6 +56,8 @@ public class WorkTask
     public long? WaveId { get; set; }
 
     public long CreatedBy { get; set; }
+    public long? AssignedManagerId { get; set; }
+    public long? ImportBatchId { get; set; }
     public TaskType TaskType { get; set; }
 
     /// <summary>
@@ -82,6 +84,8 @@ public class WorkTask
 
     public Wave? Wave { get; set; }
     public AppUser Creator { get; set; } = null!;
+    public AppUser? AssignedManager { get; set; }
+    public ImportBatch? ImportBatch { get; set; }
     public ICollection<TaskAssignment> Assignments { get; set; } = [];
     public ICollection<TaskScript> TaskScripts { get; set; } = [];
     public ICollection<TaskRecording> TaskRecordings { get; set; } = [];

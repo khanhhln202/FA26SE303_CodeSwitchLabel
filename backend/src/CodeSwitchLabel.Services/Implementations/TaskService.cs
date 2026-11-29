@@ -72,7 +72,12 @@ internal static class TaskMapper
             r.ProgressOf(now),
             canDelete,
             reason,
-            r.StartDate);
+            r.StartDate,
+            r.ManagerId,
+            r.ManagerName,
+            r.BatchId,
+            r.BatchName,
+            r.Reviewers?.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty)).ToList());
     }
 
     // Speaker thấy task của chính mình nên không cần thời điểm tạo.
@@ -124,8 +129,23 @@ public class TaskService(
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var now = clock.GetUtcNow();
 
-        var targetQty = request.TargetQty!.Value;
+        var videoIds = request.VideoIds?.Distinct().ToList() ?? [];
+        if (request.TaskType == TaskType.Video && videoIds.Count == 0 && !request.TargetQty.HasValue)
+            throw new UnprocessableException("target_required", "Phải chọn ít nhất 1 video hoặc đặt chỉ tiêu.");
+        if (request.TaskType != TaskType.Video && !request.TargetQty.HasValue)
+            throw new UnprocessableException("target_required", "Phải đặt chỉ tiêu.");
+
+        var targetQty = request.TaskType == TaskType.Video && videoIds.Count > 0
+            ? request.TargetQty ?? videoIds.Count
+            : request.TargetQty!.Value;
         var deadline = ToUtcFuture(request.Deadline!.Value, now);
+
+        if (request.ManagerId.HasValue)
+        {
+            var manager = await tasks.GetUserWithRoleAsync(request.ManagerId.Value, ct);
+            if (manager is null || manager.Status != UserStatus.Active || manager.Role.RoleName != RoleName.TaskManager)
+                throw new UnprocessableException("manager_invalid", "Task Manager không tồn tại, không hoạt động hoặc sai vai.");
+        }
 
         // phân công thành viên ngay lúc tạo (tùy chọn)
         List<long> assigneeUserIds = request.AssigneeUserIds?.Distinct().ToList() ?? [];
@@ -216,8 +236,20 @@ public class TaskService(
             }
         }
 
+        string? batchDomain = null;
+        if (request.BatchId.HasValue)
+        {
+            if (request.TaskType != TaskType.Recording)
+                throw new UnprocessableException("batch_only_for_recording", "Chỉ task Ghi âm mới lấy câu từ đợt nhập.");
+            var (batch, bDomain) = await tasks.GetImportBatchWithDomainAsync(request.BatchId.Value, ct);
+            if (batch is null)
+                throw new NotFoundException("batch_not_found", $"Không tìm thấy đợt #{request.BatchId.Value}.");
+            batchDomain = bDomain;
+        }
+
         // Không gửi domain cũng phải kiểm tra active: không tạo task mới trên chủ đề đã xóa.
         var taskDomain = requestedDomain
+            ?? (batchDomain is not null ? await domains.ResolveActiveAsync(batchDomain, ct) : null)
             ?? await domains.ResolveActiveAsync(wave?.Domain ?? "ItTechnology", ct);
 
         // Task thu âm: lấy danh sách câu RIÊNG cho từng Speaker. Hai Speaker được nhận
@@ -259,6 +291,18 @@ public class TaskService(
                 else
                     unassignedRecordingScripts = activeScripts;
             }
+            else if (request.BatchId.HasValue)
+            {
+                var batchScripts = await tasks.GetAvailableScriptIdsInBatchAsync(request.BatchId.Value, targetQty, ct);
+                if (batchScripts.Count < targetQty)
+                    throw new UnprocessableException(
+                        "batch_insufficient_scripts",
+                        $"Đợt nhập chỉ còn {batchScripts.Count} câu sẵn sàng (cần {targetQty}).");
+                if (assigneeUserIds.Count > 0)
+                    recordingScriptsByUser = SplitScripts(batchScripts, assignmentQuotas!);
+                else
+                    unassignedRecordingScripts = batchScripts;
+            }
             else if (assigneeUserIds.Count > 0)
             {
                 recordingScriptsByUser = [];
@@ -270,10 +314,20 @@ public class TaskService(
             }
         }
 
+        List<SourceVideo>? assignableVideos = null;
+        if (request.TaskType == TaskType.Video && videoIds.Count > 0)
+        {
+            assignableVideos = await tasks.GetAssignableVideosByIdsAsync(videoIds, ct);
+            if (assignableVideos.Count != videoIds.Count)
+                throw new UnprocessableException("videos_not_assignable", "Có video không tồn tại, chưa sẵn sàng duyệt, hoặc đang thuộc task khác.");
+        }
+
         var task = new WorkTask
         {
             WaveId = request.WaveId,
             CreatedBy = createdById,
+            AssignedManagerId = request.ManagerId,
+            ImportBatchId = request.BatchId,
             TaskType = request.TaskType!.Value,
             Domain = taskDomain, // TEAM_007
             Description = Clean(request.Description),
@@ -290,6 +344,18 @@ public class TaskService(
 
         tasks.Add(task);
         await SaveTasksAsync(ct);
+
+        if (assignableVideos is { Count: > 0 })
+        {
+            tasks.AddTaskVideos(assignableVideos.Select(v => new TaskVideo
+            {
+                TaskId = task.TaskId,
+                SourceVideoId = v.SourceVideoId,
+                Status = TaskVideoStatus.Queued,
+                IncludedAt = now
+            }));
+            await SaveTasksAsync(ct);
+        }
 
         // tạo phân công cùng lúc với task
         if (assigneeUserIds.Count > 0)
@@ -477,7 +543,7 @@ public class TaskService(
         var (rows, total) = await tasks.SearchAsync(
             request.TaskType, request.Status, request.AssigneeId, request.Domain, request.Overdue,
             now, request.Page, request.PageSize, request.ToSort<TaskSortField>(),
-            callerId, isAdmin, ct);
+            callerId, isAdmin, ct, request.ManagerId);
 
         return new PagedResult<TaskListItemDto>(
             [.. rows.Select(r => r.ToListItem(now))], request.Page, request.PageSize, total);
@@ -1078,7 +1144,10 @@ public class TaskService(
             await EnsureEligibleAssigneeAsync(item.UserId, task.TaskType, ct);
         }
 
-        var active = await tasks.GetOpenAssignmentsAsync(taskId, ct);
+        var activeAll = await tasks.GetOpenAssignmentsAsync(taskId, ct);
+        var active = (task.TaskType == TaskType.Recording || task.TaskType == TaskType.Contribution)
+            ? activeAll.Where(a => a.User?.Role?.RoleName != RoleName.Reviewer).ToList()
+            : activeAll;
 
         // Đếm trên đúng danh sách mới: người bị thay ra không còn giữ chỗ, người mới
         // chưa có mục nào là chuyện bình thường với task duyệt trong đợt.
@@ -1145,6 +1214,53 @@ public class TaskService(
                 AssignmentStatus = AssignmentStatus.Active,
                 TargetQty = quotaByUser[item.UserId]
             });
+        }
+
+        if (request.Reviewers is { Count: > 0 })
+        {
+            if (task.TaskType != TaskType.Recording && task.TaskType != TaskType.Contribution)
+                throw new UnprocessableException("reviewers_not_supported", "Chỉ task Ghi âm hoặc Đóng góp mới chia thêm Reviewer.");
+
+            var dupRev = request.Reviewers.GroupBy(r => r.UserId).FirstOrDefault(g => g.Count() > 1);
+            if (dupRev is not null)
+                throw new UnprocessableException("assignment_duplicate_user", $"Reviewer #{dupRev.Key} xuất hiện nhiều lần.");
+
+            var overlap = request.Reviewers.Select(r => r.UserId).FirstOrDefault(id => wanted.Contains(id));
+            if (overlap != 0)
+                throw new UnprocessableException("assignment_duplicate_user", $"Người #{overlap} không thể vừa là Speaker vừa là Reviewer.");
+
+            var revQuotas = ResolveAssignmentQuotas(task.TargetQty, request.Reviewers);
+            foreach (var rev in request.Reviewers)
+            {
+                await EnsureEligibleAssigneeAsync(rev.UserId, TaskType.Review, ct);
+            }
+
+            var revActive = activeAll.Where(a => a.User?.Role?.RoleName == RoleName.Reviewer).ToList();
+            var revWanted = request.Reviewers.Select(r => r.UserId).ToHashSet();
+            var revByUser = revActive.ToDictionary(a => a.UserId);
+            var revQuotaByUser = request.Reviewers
+                .Select((r, i) => new { r.UserId, TargetQty = revQuotas[i] })
+                .ToDictionary(x => x.UserId, x => x.TargetQty);
+
+            foreach (var a in revActive)
+            {
+                if (revWanted.Contains(a.UserId))
+                    a.TargetQty = revQuotaByUser[a.UserId];
+                else
+                    a.AssignmentStatus = AssignmentStatus.Reassigned;
+            }
+
+            foreach (var rev in request.Reviewers.Where(r => !revByUser.ContainsKey(r.UserId)))
+            {
+                tasks.AddAssignment(new TaskAssignment
+                {
+                    TaskId = taskId,
+                    UserId = rev.UserId,
+                    AssignedAt = now.AddTicks(nextOrder++),
+                    AssignmentStatus = AssignmentStatus.Active,
+                    TargetQty = revQuotaByUser[rev.UserId]
+                });
+            }
         }
 
         if (task.TaskType == TaskType.Recording)
@@ -1599,7 +1715,7 @@ public class TaskService(
 
         return [.. rows.Select(r => new AssignableUserDto(
             r.UserId, r.FullName, r.Email, r.Phone, r.Role, r.ActiveTasks,
-            r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks))];
+            r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks, r.ActiveVideoCount))];
     }
 
     public async Task<TaskManagerOverviewDto> GetManagerOverviewAsync(
@@ -1819,7 +1935,7 @@ public class TaskService(
 
         if (!task.WaveId.HasValue)
         {
-            if (task.CreatedBy != callerId.Value)
+            if (task.CreatedBy != callerId.Value && task.AssignedManagerId != callerId.Value)
             {
                 throw new ForbiddenException(
                     "task_not_owned",

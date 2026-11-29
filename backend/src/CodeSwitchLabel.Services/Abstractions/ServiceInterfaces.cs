@@ -73,6 +73,8 @@ public interface IScriptService
 
     Task<ImportBatchDetailDto> GetBatchAsync(long batchId, CancellationToken ct = default);
 
+    Task<ImportBatchDto> MergeBatchesAsync(MergeImportBatchesRequest request, long mergedById, CancellationToken ct = default);
+
     /// <summary>Duyệt nội dung: chấp nhận, sửa cả cặp, hoặc từ chối kèm lý do.</summary>
     Task<ScriptDetailDto> ReviewAsync(
         string scriptId, long userId, ReviewScriptRequest request, CancellationToken ct = default);

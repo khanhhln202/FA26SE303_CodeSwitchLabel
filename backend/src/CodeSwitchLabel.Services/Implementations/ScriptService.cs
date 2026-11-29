@@ -429,7 +429,7 @@ public class ScriptService(
             // Xoá bằng stub có cùng key vì entity hiện không được track trong transaction này.
             repository.RemoveBatch(new ImportBatch { BatchId = batch.BatchId });
             await repository.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
 
             return new ImportResultDto(batch.BatchId, safeBatchName, safeName, 0, imported, skipped);
         }
@@ -444,7 +444,7 @@ public class ScriptService(
         // trước, rồi mới đổi status — trigger trg_script_validated_domain đòi lượt duyệt
         // nằm sẵn trong database khi status chuyển sang validated.
         await repository.AutoValidateAsync(imported, importedById, clock.GetUtcNow(), ct);
-        await transaction.CommitAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
 
         return new ImportResultDto(batch.BatchId, safeBatchName, safeName, imported.Count, imported, skipped);
     }
@@ -454,9 +454,105 @@ public class ScriptService(
         var (items, total) = await repository.ListBatchesAsync(
             request.Page, request.PageSize, request.ToSort<ImportBatchSortField>(), ct);
 
+        var inventory = await repository.GetBatchInventoryAsync([.. items.Select(b => b.BatchId)], ct);
+
         return new PagedResult<ImportBatchDto>(
-            [.. items.Select(b => new ImportBatchDto(b.BatchId, b.BatchName, b.FileName, b.ScriptCount, b.ImportedBy, b.CreatedAt))],
+            [.. items.Select(b =>
+            {
+                var hasStats = inventory.TryGetValue(b.BatchId, out var stats);
+                var counts = hasStats
+                    ? new ImportBatchCountsDto(stats.Available, stats.InTask, stats.Recorded, stats.Locked)
+                    : new ImportBatchCountsDto(0, 0, 0, 0);
+                return new ImportBatchDto(
+                    b.BatchId,
+                    b.BatchName,
+                    b.FileName,
+                    b.ScriptCount,
+                    b.ImportedBy,
+                    b.CreatedAt,
+                    hasStats ? stats.Domain : null,
+                    b.MergedIntoBatch?.BatchName,
+                    counts);
+            })],
             request.Page, request.PageSize, total);
+    }
+
+    public async Task<ImportBatchDto> MergeBatchesAsync(
+        MergeImportBatchesRequest request, long mergedById, CancellationToken ct = default)
+    {
+        var batchIds = request.BatchIds.Distinct().ToList();
+        if (batchIds.Count < 2)
+            throw new UnprocessableException("merge_requires_two_batches", "Chọn ít nhất 2 đợt khác nhau để gộp.");
+
+        var batchName = request.BatchName.Trim();
+        if (string.IsNullOrWhiteSpace(batchName))
+            throw new UnprocessableException("batch_name_required", "Đặt tên cho đợt mới.");
+
+        await using var transaction = await repository.BeginTransactionIfNeededAsync(ct);
+
+        var batches = await repository.GetBatchesForMergeAsync(batchIds, ct);
+        if (batches.Count != batchIds.Count)
+        {
+            var missing = batchIds.Except(batches.Select(b => b.BatchId)).First();
+            throw new NotFoundException("batch_not_found", $"Không tìm thấy đợt #{missing}.");
+        }
+
+        var inventory = await repository.GetBatchInventoryAsync(batchIds, ct);
+        string? commonDomain = null;
+        foreach (var b in batches)
+        {
+            if (!inventory.TryGetValue(b.BatchId, out var stats) || stats.Available <= 0)
+                throw new UnprocessableException("batch_no_available_scripts", $"Đợt \"{b.BatchName}\" không còn câu sẵn sàng để gộp.");
+            if (stats.InTask > 0)
+                throw new UnprocessableException("batch_recording_in_progress", $"Đợt \"{b.BatchName}\" đang có câu trong task ghi âm, không gộp được.");
+            if (stats.Domain is null)
+                throw new UnprocessableException("batch_domain_missing", $"Đợt \"{b.BatchName}\" chưa xác định chủ đề.");
+            commonDomain ??= stats.Domain;
+            if (!string.Equals(commonDomain, stats.Domain, StringComparison.Ordinal))
+                throw new UnprocessableException("batch_domain_mismatch", "Chỉ gộp được các đợt cùng chủ đề.");
+        }
+
+        var availableScripts = await repository.GetAvailableScriptsByBatchIdsAsync(batchIds, null, ct);
+        if (availableScripts.Count == 0)
+            throw new UnprocessableException("batch_no_available_scripts", "Không có câu sẵn sàng nào để gộp.");
+
+        var now = clock.GetUtcNow();
+        var merged = new ImportBatch
+        {
+            ImportedBy = mergedById,
+            FileName = $"Gộp từ {batches.Count} đợt",
+            BatchName = batchName,
+            ScriptCount = availableScripts.Count,
+            CreatedAt = now
+        };
+        repository.AddBatch(merged);
+        await repository.SaveChangesAsync(ct);
+
+        foreach (var script in availableScripts)
+        {
+            script.ImportBatchId = merged.BatchId;
+            script.UpdatedAt = now;
+        }
+        foreach (var source in batches)
+        {
+            var stats = inventory[source.BatchId];
+            source.MergedIntoBatchId = merged.BatchId;
+            source.ScriptCount = stats.InTask + stats.Recorded + stats.Locked;
+        }
+
+        await repository.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+
+        return new ImportBatchDto(
+            merged.BatchId,
+            merged.BatchName,
+            merged.FileName,
+            merged.ScriptCount,
+            merged.ImportedBy,
+            merged.CreatedAt,
+            commonDomain,
+            null,
+            new ImportBatchCountsDto(availableScripts.Count, 0, 0, 0));
     }
 
     public async Task<ImportBatchDetailDto> GetBatchAsync(long batchId, CancellationToken ct = default)
@@ -739,7 +835,7 @@ public class ScriptService(
     /// </summary>
     public async Task DeletePendingAsync(string scriptId, CancellationToken ct = default)
     {
-        await using var transaction = await repository.BeginTransactionAsync(ct);
+        await using var transaction = await repository.BeginTransactionIfNeededAsync(ct);
 
         var script = await repository.GetForUpdateAsync(scriptId, ct)
                      ?? throw NotFoundException.Script(scriptId);
@@ -772,7 +868,7 @@ public class ScriptService(
         repository.Remove(script);
         await repository.SaveChangesAsync(ct);
 
-        await transaction.CommitAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     /// <summary>
@@ -784,7 +880,7 @@ public class ScriptService(
     /// </summary>
     public async Task<ScriptDetailDto> DeactivateAsync(string scriptId, CancellationToken ct = default)
     {
-        await using var transaction = await repository.BeginTransactionAsync(ct);
+        await using var transaction = await repository.BeginTransactionIfNeededAsync(ct);
 
         var script = await repository.GetForUpdateAsync(scriptId, ct)
                      ?? throw NotFoundException.Script(scriptId);
@@ -809,7 +905,7 @@ public class ScriptService(
 
         await taskTracker.OnPairDiscardedAsync(scriptId, ct);
 
-        await transaction.CommitAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
 
         return (await repository.GetWithReviewsAsync(scriptId, ct))!.ToDetail();
     }

@@ -262,6 +262,19 @@ public class ScriptsController(IScriptService scriptService, ILabelingService la
     public async Task<ActionResult<ImportBatchDetailDto>> GetBatch(long batchId, CancellationToken ct)
         => Ok(await scriptService.GetBatchAsync(batchId, ct));
 
+    /// <summary>Gộp câu sẵn sàng của nhiều đợt nhập cùng chủ đề thành một đợt mới.</summary>
+    [HttpPost("import/batches/merge")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(ImportBatchDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<ImportBatchDto>> MergeBatches(
+        [FromBody] MergeImportBatchesRequest request, CancellationToken ct)
+    {
+        var merged = await scriptService.MergeBatchesAsync(request, User.GetUserId(), ct);
+        return CreatedAtAction(nameof(GetBatch), new { batchId = merged.BatchId }, merged);
+    }
+
     /// <summary>Chấp nhận hàng loạt câu đang chờ duyệt của một batch nhập.</summary>
     /// <remarks>
     /// Bodyless, chỉ Admin. Người gọi là người duyệt của từng lượt `Accepted`; dùng luồng duyệt

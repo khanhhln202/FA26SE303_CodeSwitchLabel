@@ -14,9 +14,11 @@ public class ImportBatch
     /// <summary>Đếm số CẶP CÂU nhập được, không phải số dòng trong file.</summary>
     public int ScriptCount { get; set; }
 
+    public long? MergedIntoBatchId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 
     public AppUser Importer { get; set; } = null!;
+    public ImportBatch? MergedIntoBatch { get; set; }
     public ICollection<Script> Scripts { get; set; } = [];
 }
 

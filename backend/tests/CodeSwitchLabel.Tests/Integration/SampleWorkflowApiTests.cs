@@ -1,0 +1,119 @@
+using CodeSwitchLabel.Repositories.Entities;
+using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Services.Abstractions;
+using CodeSwitchLabel.Services.Dtos;
+using CodeSwitchLabel.Tests.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace CodeSwitchLabel.Tests.Integration;
+
+[Collection("Database")]
+[Trait("Category", "Integration")]
+public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : IntegrationTestBase(fixture)
+{
+    [Fact]
+    public async Task MergeImportBatches_MovesAvailableScriptsAndSetsMergedInto()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var scriptService = Services.GetRequiredService<IScriptService>();
+
+        var b1 = new ImportBatch { ImportedBy = AdminUserId, FileName = "b1.json", BatchName = "Đợt 1", ScriptCount = 1, CreatedAt = DateTimeOffset.UtcNow };
+        var b2 = new ImportBatch { ImportedBy = AdminUserId, FileName = "b2.json", BatchName = "Đợt 2", ScriptCount = 1, CreatedAt = DateTimeOffset.UtcNow };
+        Db.ImportBatches.AddRange(b1, b2);
+        await Db.SaveChangesAsync(ct);
+
+        var s1 = await CreateValidatedScriptAsync($"[vi]Câu [en]alpha {Guid.NewGuid():N}.", $"[vi]Câu alpha {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        var s2 = await CreateValidatedScriptAsync($"[vi]Câu [en]beta {Guid.NewGuid():N}.", $"[vi]Câu beta {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        await Db.Scripts.Where(s => s.ScriptId == s1.ScriptId).ExecuteUpdateAsync(x => x.SetProperty(s => s.ImportBatchId, b1.BatchId), ct);
+        await Db.Scripts.Where(s => s.ScriptId == s2.ScriptId).ExecuteUpdateAsync(x => x.SetProperty(s => s.ImportBatchId, b2.BatchId), ct);
+
+        var merged = await scriptService.MergeBatchesAsync(new MergeImportBatchesRequest
+        {
+            BatchIds = [b1.BatchId, b2.BatchId],
+            BatchName = "Đợt gộp"
+        }, AdminUserId, ct);
+
+        Assert.Equal(2, merged.ScriptCount);
+        Assert.Equal("ItTechnology", merged.Domain);
+        Assert.Equal(2, merged.Counts?.Available);
+
+        var page = await scriptService.ListBatchesAsync(new PageRequest { Page = 1, PageSize = 50 }, ct);
+        var old1 = Assert.Single(page.Items, x => x.BatchId == b1.BatchId);
+        Assert.Equal("Đợt gộp", old1.MergedInto);
+        Assert.Equal(0, old1.Counts?.Available);
+    }
+
+    [Fact]
+    public async Task CreateTaskFromBatchAndSplitWithReviewers_WorksEndToEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        var batch = new ImportBatch { ImportedBy = AdminUserId, FileName = "batch.json", BatchName = "Đợt nguồn", ScriptCount = 2, CreatedAt = DateTimeOffset.UtcNow };
+        Db.ImportBatches.Add(batch);
+        await Db.SaveChangesAsync(ct);
+
+        var s1 = await CreateValidatedScriptAsync($"[vi]Câu [en]one {Guid.NewGuid():N}.", $"[vi]Câu một {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        var s2 = await CreateValidatedScriptAsync($"[vi]Câu [en]two {Guid.NewGuid():N}.", $"[vi]Câu hai {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        await Db.Scripts.Where(s => s.ScriptId == s1.ScriptId || s.ScriptId == s2.ScriptId)
+            .ExecuteUpdateAsync(x => x.SetProperty(s => s.ImportBatchId, batch.BatchId), ct);
+
+        var created = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Recording,
+            BatchId = batch.BatchId,
+            ManagerId = ManagerUserId,
+            Description = "Ghi âm từ đợt",
+            TargetQty = 2,
+            StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            Deadline = DateTimeOffset.UtcNow.AddDays(3)
+        }, AdminUserId, true, ct);
+
+        Assert.Equal(batch.BatchId, created.Summary.BatchId);
+        Assert.Equal(ManagerUserId, created.Summary.ManagerId);
+        Assert.Equal(2, created.Items.Count);
+
+        var split = await TaskService.SetAssignmentsAsync(created.Summary.TaskId, new SetTaskAssignmentsRequest
+        {
+            Assignments = [new AssignmentQuotaRequest { UserId = SpeakerUserId, TargetQty = 2 }],
+            Reviewers = [new AssignmentQuotaRequest { UserId = ReviewerUserId, TargetQty = 2 }]
+        }, ct, ManagerUserId, false);
+
+        Assert.Single(split.Summary.Assignees);
+        Assert.NotNull(split.Summary.Reviewers);
+        Assert.Single(split.Summary.Reviewers!);
+    }
+
+    [Fact]
+    public async Task CreateVideoTask_AttachesSelectedVideos()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        var v1 = new SourceVideo
+        {
+            YoutubeUrl = $"https://youtube.com/watch?v={Guid.NewGuid():N}"[..40],
+            Title = "Video hội thoại 1",
+            DurationSec = 120,
+            Status = SourceVideoStatus.ReadyForTranscriptReview,
+            SubmittedBy = AdminUserId,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        Db.SourceVideos.Add(v1);
+        await Db.SaveChangesAsync(ct);
+
+        var created = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video,
+            ManagerId = ManagerUserId,
+            Description = "Duyệt video mẫu",
+            VideoIds = [v1.SourceVideoId],
+            Deadline = DateTimeOffset.UtcNow.AddDays(5)
+        }, AdminUserId, true, ct);
+
+        Assert.Equal(TaskType.Video, created.Summary.TaskType);
+        Assert.Equal(1, created.Summary.Progress.TargetQty);
+        Assert.Equal(1, await Db.TaskVideos.CountAsync(tv => tv.TaskId == created.Summary.TaskId, ct));
+    }
+}

@@ -242,6 +242,7 @@ CREATE TABLE import_batch (
     file_name    TEXT NOT NULL,
     batch_name   TEXT NOT NULL,
     script_count INT NOT NULL DEFAULT 0,           -- counts sentence pairs, not file rows
+    merged_into_batch_id BIGINT REFERENCES import_batch(batch_id) ON DELETE SET NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT ck_import_batch_count CHECK (script_count >= 0)
 );
@@ -440,6 +441,8 @@ CREATE TABLE task (
     task_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     wave_id  BIGINT REFERENCES wave(wave_id) ON DELETE SET NULL,
     created_by   BIGINT NOT NULL REFERENCES app_user(user_id),
+    assigned_manager_id BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,
+    import_batch_id BIGINT REFERENCES import_batch(batch_id) ON DELETE SET NULL,
     task_type    task_type NOT NULL,
     domain       TEXT NOT NULL REFERENCES domain(code),
     description  TEXT,
@@ -905,8 +908,9 @@ BEGIN
             RAISE EXCEPTION 'wave creator (user %) must have admin or task_manager role', NEW.created_by;
         END IF;
     ELSIF TG_TABLE_NAME = 'task' THEN
-        IF v_role_name IS DISTINCT FROM 'task_manager' THEN
-            RAISE EXCEPTION 'task creator (user %) must have task_manager role', NEW.created_by;
+        IF v_role_name IS DISTINCT FROM 'admin'
+           AND v_role_name IS DISTINCT FROM 'task_manager' THEN
+            RAISE EXCEPTION 'task creator (user %) must have admin or task_manager role', NEW.created_by;
         END IF;
     END IF;
 
@@ -1894,8 +1898,8 @@ BEGIN
         RAISE EXCEPTION 'user % is not active (status: %)', NEW.user_id, v_status;
     END IF;
 
-    IF v_task_type = 'recording' AND v_role_name <> 'speaker' THEN
-        RAISE EXCEPTION 'recording task % can only be assigned to a speaker (user % has role %)',
+    IF v_task_type IN ('recording', 'contribution') AND v_role_name NOT IN ('speaker', 'reviewer') THEN
+        RAISE EXCEPTION 'recording/contribution task % can only be assigned to a speaker or reviewer (user % has role %)',
             NEW.task_id, NEW.user_id, v_role_name;
     ELSIF v_task_type = 'review' AND v_role_name <> 'reviewer' THEN
         RAISE EXCEPTION 'review task % can only be assigned to a reviewer (user % has role %)',

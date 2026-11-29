@@ -34,7 +34,12 @@ public record TaskRow(
     int UsableItems,
     int TotalItems,
     int ImportedQty = 0,
-    DateOnly? StartDate = null);
+    DateOnly? StartDate = null,
+    long? ManagerId = null,
+    string? ManagerName = null,
+    long? BatchId = null,
+    string? BatchName = null,
+    IReadOnlyList<TaskAssigneeRow>? Reviewers = null);
 
 /// <summary>một người đang nhận task. Trước đây TaskRow chỉ giữ một người đầu tiên.</summary>
 /// <param name="TargetQty">Quota riêng của người này; null = lượt giao cũ chưa có quota.</param>
@@ -53,7 +58,8 @@ public record AssignableUserRow(
     decimal? ApprovalRatePct,
     int OverdueTasks,
     string Email = "",
-    string? Phone = null);
+    string? Phone = null,
+    int ActiveVideoCount = 0);
 
 public interface ITaskRepository
 {
@@ -132,7 +138,12 @@ public interface ITaskRepository
     Task<(IReadOnlyList<TaskRow> Items, int Total)> SearchAsync(
         TaskType? type, WorkTaskStatus? status, long? assigneeId, string? domain, bool? overdue,
         DateTimeOffset now, int page, int pageSize, SortSpec<TaskSortField> sort,
-        long? ownerId = null, bool isAdmin = false, CancellationToken ct = default);
+        long? ownerId = null, bool isAdmin = false, CancellationToken ct = default, long? managerId = null);
+
+    Task<(ImportBatch? Batch, string? Domain)> GetImportBatchWithDomainAsync(long batchId, CancellationToken ct = default);
+    Task<List<string>> GetAvailableScriptIdsInBatchAsync(long batchId, int count, CancellationToken ct = default);
+    Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default);
+    void AddTaskVideos(IEnumerable<TaskVideo> videos);
 
     /// <summary>
     /// Các task còn nhận việc (chưa huỷ) đang giao cho người này. gồm cả task
@@ -317,6 +328,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
 
     public Task<List<TaskAssignment>> GetOpenAssignmentsAsync(long taskId, CancellationToken ct = default) =>
         db.TaskAssignments
+            .Include(a => a.User).ThenInclude(u => u.Role)
             .Where(a => a.TaskId == taskId &&
                         (a.AssignmentStatus == AssignmentStatus.Active ||
                          a.AssignmentStatus == AssignmentStatus.Completed))
@@ -411,19 +423,21 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
     public async Task<(IReadOnlyList<TaskRow> Items, int Total)> SearchAsync(
         TaskType? type, WorkTaskStatus? status, long? assigneeId, string? domain, bool? overdue,
         DateTimeOffset now, int page, int pageSize, SortSpec<TaskSortField> sort,
-        long? ownerId = null, bool isAdmin = false, CancellationToken ct = default)
+        long? ownerId = null, bool isAdmin = false, CancellationToken ct = default, long? managerId = null)
     {
         var query = db.WorkTasks.AsNoTracking();
 
         if (type.HasValue) query = query.Where(t => t.TaskType == type.Value);
         if (status.HasValue) query = query.Where(t => t.Status == status.Value);
         if (domain is not null) query = query.Where(t => t.Domain == domain);
+        if (managerId.HasValue) query = query.Where(t => t.AssignedManagerId == managerId.Value);
 
-        // Task Manager (không phải Admin) chỉ thấy task do mình tạo, hoặc task trong đợt
+        // Task Manager (không phải Admin) chỉ thấy task do mình tạo, được giao phụ trách, hoặc task trong đợt
         // mình phụ trách. Admin thấy hết.
         if (ownerId.HasValue && !isAdmin)
         {
             query = query.Where(t => t.CreatedBy == ownerId.Value ||
+                t.AssignedManagerId == ownerId.Value ||
                 (t.WaveId.HasValue && db.Waves.Any(c =>
                     c.WaveId == t.WaveId.Value &&
                     (c.AssignedTo == ownerId.Value || c.CreatedBy == ownerId.Value))));
@@ -836,7 +850,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                 ApprovalRatePct = db.SpeakerPerformance
                     .Where(s => s.UserId == u.UserId)
                     .Select(s => (decimal?)s.ApprovalRatePct)
-                    .FirstOrDefault()
+                    .FirstOrDefault(),
+                ActiveVideoCount = db.TaskVideos.Count(tv =>
+                    tv.Status != TaskVideoStatus.Reviewed &&
+                    tv.Status != TaskVideoStatus.Reassigned &&
+                    tv.Status != TaskVideoStatus.Cancelled &&
+                    (tv.TranscriptReviewerUserId == u.UserId || tv.LabelsReviewerUserId == u.UserId))
             })
             .ToListAsync(ct);
 
@@ -848,7 +867,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .ThenBy(u => u.FullName)
             .Select(u => new AssignableUserRow(
                 u.UserId, u.FullName, u.Role, u.ActiveTasks, u.TotalTarget,
-                u.ApprovalRatePct, u.OverdueTasks, u.Email, u.Phone))];
+                u.ApprovalRatePct, u.OverdueTasks, u.Email, u.Phone, u.ActiveVideoCount))];
     }
 
     public Task<bool> IsActiveTaskOfAsync(
@@ -1191,7 +1210,8 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             // có nhiều người thì DTO chỉ trả về một người tuỳ ý, còn lại biến mất khỏi
             // danh sách — người quản lý không thấy ai đang làm.
             t.Assignments
-                .Where(a => a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)
+                .Where(a => a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled &&
+                    (t.TaskType == TaskType.Review || t.TaskType == TaskType.Video || a.User.Role.RoleName != RoleName.Reviewer))
                 .OrderBy(a => a.User.FullName)
                 .ThenBy(a => a.UserId)
                 .Select(a => new TaskAssigneeRow(a.UserId, a.User.FullName, a.TargetQty))
@@ -1242,6 +1262,56 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                         ? t.TaskVideos.Count(tv => tv.Status != TaskVideoStatus.Reassigned && tv.Status != TaskVideoStatus.Cancelled)
                         : t.TaskRecordings.Count,
             t.ImportedQty,
-            t.StartDate));
+            t.StartDate,
+            t.AssignedManagerId,
+            t.AssignedManager != null ? t.AssignedManager.FullName : null,
+            t.ImportBatchId,
+            t.ImportBatch != null ? t.ImportBatch.BatchName : null,
+            (t.TaskType == TaskType.Recording || t.TaskType == TaskType.Contribution)
+                ? t.Assignments
+                    .Where(a => a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                        a.AssignmentStatus != AssignmentStatus.Cancelled &&
+                        a.User.Role.RoleName == RoleName.Reviewer)
+                    .OrderBy(a => a.User.FullName)
+                    .ThenBy(a => a.UserId)
+                    .Select(a => new TaskAssigneeRow(a.UserId, a.User.FullName, a.TargetQty))
+                    .ToList()
+                : null));
     }
+
+    public async Task<(ImportBatch? Batch, string? Domain)> GetImportBatchWithDomainAsync(long batchId, CancellationToken ct = default)
+    {
+        var batch = await db.ImportBatches.AsNoTracking().FirstOrDefaultAsync(b => b.BatchId == batchId, ct);
+        if (batch is null) return (null, null);
+        var domain = await db.Scripts.AsNoTracking()
+            .Where(s => s.ImportBatchId == batchId)
+            .Select(s => s.Domain)
+            .FirstOrDefaultAsync(ct);
+        return (batch, domain);
+    }
+
+    public Task<List<string>> GetAvailableScriptIdsInBatchAsync(long batchId, int count, CancellationToken ct = default) =>
+        db.Scripts.AsNoTracking()
+            .Where(s => s.ImportBatchId == batchId && s.Status == ScriptStatus.Validated)
+            .Where(s => !s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
+            .Where(s => !s.TaskScripts.Any(ts =>
+                ts.Task.Status == WorkTaskStatus.InProgress &&
+                ts.Task.TaskType == TaskType.Recording &&
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported)))
+            .OrderBy(s => s.ScriptId)
+            .Take(count)
+            .Select(s => s.ScriptId)
+            .ToListAsync(ct);
+
+    public Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default) =>
+        db.SourceVideos
+            .Where(v => videoIds.Contains(v.SourceVideoId) && v.Status == SourceVideoStatus.ReadyForTranscriptReview)
+            .Where(v => !db.TaskVideos.Any(tv =>
+                tv.SourceVideoId == v.SourceVideoId &&
+                tv.Status != TaskVideoStatus.Reviewed &&
+                tv.Status != TaskVideoStatus.Reassigned &&
+                tv.Status != TaskVideoStatus.Cancelled))
+            .ToListAsync(ct);
+
+    public void AddTaskVideos(IEnumerable<TaskVideo> videos) => db.TaskVideos.AddRange(videos);
 }

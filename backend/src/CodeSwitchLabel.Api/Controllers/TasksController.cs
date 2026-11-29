@@ -296,7 +296,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
                 tv.TranscriptReviewerUserId,
                 tv.TranscriptReviewer != null ? tv.TranscriptReviewer.FullName : null,
                 tv.LabelsReviewerUserId,
-                tv.LabelsReviewer != null ? tv.LabelsReviewer.FullName : null))
+                tv.LabelsReviewer != null ? tv.LabelsReviewer.FullName : null,
+                (int)(tv.Video.DurationSec ?? 0),
+                tv.Video.Segments.Count))
             .ToListAsync(ct);
         return Ok(rows);
     }
@@ -333,19 +335,20 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         {
             var transcriptReviewerId = item.TranscriptReviewerUserId ?? item.ReviewerUserId;
             var labelsReviewerId = item.LabelsReviewerUserId ?? transcriptReviewerId;
-            if (transcriptReviewerId is null || labelsReviewerId is null)
-                throw new UnprocessableException("reviewer_required", "Mỗi video phải có Reviewer cho cả hai bước.");
 
-            foreach (var reviewerId in new[] { transcriptReviewerId.Value, labelsReviewerId.Value }.Distinct())
+            if (transcriptReviewerId.HasValue)
             {
-                if (!reviewers.ContainsKey(reviewerId))
+                foreach (var reviewerId in new[] { transcriptReviewerId.Value, labelsReviewerId!.Value }.Distinct())
                 {
-                    var reviewer = await db.AppUsers.Include(u => u.Role)
-                        .SingleOrDefaultAsync(u => u.UserId == reviewerId, ct);
-                    if (reviewer is null || reviewer.Status != UserStatus.Active ||
-                        reviewer.Role.RoleName != RoleName.Reviewer)
-                        throw new UnprocessableException("reviewer_invalid", "Reviewer không tồn tại, không hoạt động hoặc sai vai.");
-                    reviewers.Add(reviewerId, reviewer);
+                    if (!reviewers.ContainsKey(reviewerId))
+                    {
+                        var reviewer = await db.AppUsers.Include(u => u.Role)
+                            .SingleOrDefaultAsync(u => u.UserId == reviewerId, ct);
+                        if (reviewer is null || reviewer.Status != UserStatus.Active ||
+                            reviewer.Role.RoleName != RoleName.Reviewer)
+                            throw new UnprocessableException("reviewer_invalid", "Reviewer không tồn tại, không hoạt động hoặc sai vai.");
+                        reviewers.Add(reviewerId, reviewer);
+                    }
                 }
             }
 
@@ -367,8 +370,18 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
             if (existing?.Status == TaskVideoStatus.Reviewed)
                 continue;
 
-            video.TranscriptAssignedTo = transcriptReviewerId;
-            video.LabelsAssignedTo = labelsReviewerId;
+            if (transcriptReviewerId.HasValue)
+            {
+                video.TranscriptAssignedTo = transcriptReviewerId;
+                video.LabelsAssignedTo = labelsReviewerId;
+            }
+            else
+            {
+                if (existing is not null && video.TranscriptAssignedTo == existing.TranscriptReviewerUserId)
+                    video.TranscriptAssignedTo = null;
+                if (existing is not null && video.LabelsAssignedTo == existing.LabelsReviewerUserId)
+                    video.LabelsAssignedTo = null;
+            }
             video.UpdatedAt = now;
             if (existing is null)
                 db.TaskVideos.Add(new TaskVideo
