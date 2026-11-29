@@ -97,6 +97,58 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
     }
 
     [Fact]
+    public async Task AdminMergesFreeBatches_AndMergedScriptsRemainAvailableToTasks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var first = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]merge_one {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu gộp một {Guid.NewGuid():N}.",
+            "ItTechnology", AdminUserId);
+        var second = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]merge_two {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu gộp hai {Guid.NewGuid():N}.",
+            "ItTechnology", AdminUserId);
+        var service = Services.GetRequiredService<IFreeBatchService>();
+
+        var firstBatch = await service.CreateAsync(
+            new CreateFreeBatchRequest { Name = "Merge batch one", ScriptIds = [first.ScriptId] },
+            AdminUserId, ct);
+        var secondBatch = await service.CreateAsync(
+            new CreateFreeBatchRequest { Name = "Merge batch two", ScriptIds = [second.ScriptId] },
+            AdminUserId, ct);
+
+        var merged = await service.MergeAsync(
+            new MergeFreeBatchesRequest
+            {
+                Name = "Merged batch",
+                BatchIds = [firstBatch.FreeBatchId, secondBatch.FreeBatchId],
+                Domain = "ItTechnology"
+            },
+            AdminUserId,
+            ct);
+
+        Assert.Equal(2, merged.ScriptCount);
+        Assert.Equal(2, merged.AvailableCount);
+        Assert.Equal(2, await Db.FreeBatchScripts.CountAsync(ct));
+
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            WaveId = WaveId,
+            TaskType = TaskType.Recording,
+            Domain = "ItTechnology",
+            TargetQty = 1,
+            Deadline = DateTimeOffset.UtcNow.AddDays(1)
+        }, ManagerUserId, false, ct);
+
+        var addResult = await TaskService.AddItemsAsync(
+            task.Summary.TaskId,
+            new AddTaskItemsRequest { Ids = [first.ScriptId] },
+            ct, ManagerUserId);
+        Assert.Equal(1, addResult.Added);
+        Assert.Contains(addResult.Task.Items, x => x.Id == first.ScriptId);
+    }
+
+    [Fact]
     public async Task SpeakerReportCreditsTaskOnce_AndReviewerRetryCannotRecount()
     {
         var ct = TestContext.Current.CancellationToken;

@@ -38,13 +38,45 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
     public async Task<PagedResult<FreeBatchDto>> SearchAsync(
         PageRequest request, string? status, CancellationToken ct = default)
     {
-        var query = db.FreeBatches.AsNoTracking();
-        var all = await query.OrderByDescending(b => b.CreatedAt).ToListAsync(ct);
-        var dtos = new List<FreeBatchDto>();
-        foreach (var batch in all)
-        {
-            dtos.Add(await GetAsync(batch.FreeBatchId, ct));
-        }
+        var rows = await db.FreeBatches.AsNoTracking()
+            .OrderByDescending(b => b.CreatedAt)
+            .Select(b => new
+            {
+                b.FreeBatchId,
+                b.Name,
+                Domain = b.Scripts.Select(x => x.Script.Domain).FirstOrDefault() ?? string.Empty,
+                b.CreatedBy,
+                b.CreatedAt,
+                ScriptCount = b.Scripts.Count,
+                AvailableCount = b.Scripts.Count(x =>
+                    x.Script.Status == ScriptStatus.Validated &&
+                    !x.Script.Recordings.Any() &&
+                    !x.Script.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
+                    !x.Script.TaskScripts.Any(ts =>
+                        (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                        ts.Task.TaskType == TaskType.Recording &&
+                        ts.Task.Status == WorkTaskStatus.InProgress)),
+                InTaskCount = b.Scripts.Count(x =>
+                    x.Script.TaskScripts.Any(ts =>
+                        ts.Task.Status == WorkTaskStatus.InProgress &&
+                        ts.Task.TaskType == TaskType.Recording &&
+                        (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))),
+                RecordedCount = b.Scripts.Count(x => x.Script.Recordings.Any())
+            })
+            .ToListAsync(ct);
+
+        var dtos = rows.Select(x => new FreeBatchDto(
+            x.FreeBatchId,
+            x.Name,
+            x.Domain,
+            x.CreatedBy,
+            x.CreatedAt,
+            x.ScriptCount,
+            x.AvailableCount,
+            null,
+            x.InTaskCount,
+            x.RecordedCount,
+            Math.Max(0, x.ScriptCount - x.AvailableCount - x.InTaskCount - x.RecordedCount))).ToList();
 
         if (!string.IsNullOrWhiteSpace(status))
         {
@@ -174,6 +206,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
 
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var batches = await db.FreeBatches
+            .AsNoTracking()
             .Include(b => b.Scripts).ThenInclude(x => x.Script)
             .ThenInclude(s => s.Recordings)
             .Include(b => b.Scripts).ThenInclude(x => x.Script).ThenInclude(s => s.Proposals)
@@ -182,6 +215,28 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
             .ToListAsync(ct);
         if (batches.Count != ids.Count)
             throw new NotFoundException("free_batch_not_found", "Có lô câu không tồn tại.");
+
+        var scriptIds = batches.SelectMany(b => b.Scripts)
+            .Select(x => x.ScriptId)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        foreach (var scriptId in scriptIds)
+        {
+            await db.Scripts.FromSqlInterpolated(
+                    $"SELECT * FROM script WHERE script_id = {scriptId} FOR UPDATE")
+                .SingleOrDefaultAsync(ct);
+        }
+
+        batches = await db.FreeBatches
+            .AsNoTracking()
+            .Include(b => b.Scripts).ThenInclude(x => x.Script)
+            .ThenInclude(s => s.Recordings)
+            .Include(b => b.Scripts).ThenInclude(x => x.Script).ThenInclude(s => s.Proposals)
+            .Include(b => b.Scripts).ThenInclude(x => x.Script).ThenInclude(s => s.TaskScripts).ThenInclude(ts => ts.Task)
+            .Where(b => ids.Contains(b.FreeBatchId))
+            .ToListAsync(ct);
 
         var domains = batches.SelectMany(b => b.Scripts).Select(x => x.Script.Domain).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (domains.Count != 1)
