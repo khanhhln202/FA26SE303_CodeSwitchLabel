@@ -49,6 +49,13 @@ public interface IScriptRepository
     Task<(IReadOnlyList<ImportBatch> Items, int Total)> ListBatchesAsync(
         int page, int pageSize, SortSpec<ImportBatchSortField> sort, CancellationToken ct = default);
 
+    Task<Dictionary<long, (string? Domain, int Available, int InTask, int Recorded, int Locked)>> GetBatchInventoryAsync(
+        IReadOnlyList<long> batchIds, CancellationToken ct = default);
+
+    Task<List<ImportBatch>> GetBatchesForMergeAsync(IReadOnlyList<long> batchIds, CancellationToken ct = default);
+
+    Task<List<Script>> GetAvailableScriptsByBatchIdsAsync(IReadOnlyList<long> batchIds, int? limit = null, CancellationToken ct = default);
+
     Task<IReadOnlyList<string>> GetScriptIdsByBatchAsync(long batchId, CancellationToken ct = default);
 
     /// <summary>Script đã có bản ghi âm nào chưa — dùng để chặn sửa nội dung sau khi đã thu.</summary>
@@ -71,6 +78,9 @@ public interface IScriptRepository
     /// <summary>Gọi hàm fn_generate_script_id của database để lấy mã đúng chuẩn s_ + 9 hoặc 12 chữ số.</summary>
     Task<string> GenerateIdAsync(
         int enWordCount, string domain, ScriptRelation relation, CancellationToken ct = default);
+
+    Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginTransactionIfNeededAsync(
+        CancellationToken ct = default);
 
     Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> BeginTransactionAsync(
         CancellationToken ct = default);
@@ -228,7 +238,7 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
     public async Task<(IReadOnlyList<ImportBatch> Items, int Total)> ListBatchesAsync(
         int page, int pageSize, SortSpec<ImportBatchSortField> sort, CancellationToken ct = default)
     {
-        var query = db.ImportBatches.AsNoTracking();
+        var query = db.ImportBatches.AsNoTracking().Include(b => b.MergedIntoBatch);
         var total = await query.CountAsync(ct);
 
         var ordered = sort.Field switch
@@ -258,6 +268,61 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
             .ToListAsync(ct);
 
         return (items, total);
+    }
+
+    public async Task<Dictionary<long, (string? Domain, int Available, int InTask, int Recorded, int Locked)>> GetBatchInventoryAsync(
+        IReadOnlyList<long> batchIds, CancellationToken ct = default)
+    {
+        if (batchIds.Count == 0) return [];
+
+        var rows = await db.Scripts.AsNoTracking()
+            .Where(s => s.ImportBatchId != null && batchIds.Contains(s.ImportBatchId.Value))
+            .Select(s => new
+            {
+                BatchId = s.ImportBatchId!.Value,
+                s.Domain,
+                s.Status,
+                HasRecorded = s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview),
+                HasReported = s.TaskScripts.Any(ts => ts.Status == TaskScriptStatus.Reported && ts.Task.Status == WorkTaskStatus.InProgress),
+                HasActiveTask = s.TaskScripts.Any(ts =>
+                    ts.Task.Status == WorkTaskStatus.InProgress &&
+                    ts.Task.TaskType == TaskType.Recording &&
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))
+            })
+            .ToListAsync(ct);
+
+        return rows
+            .GroupBy(r => r.BatchId)
+            .ToDictionary(g => g.Key, g =>
+            {
+                var domain = g.Select(x => x.Domain).FirstOrDefault();
+                var recorded = g.Count(x => x.HasRecorded);
+                var locked = g.Count(x => !x.HasRecorded && (x.Status != ScriptStatus.Validated || x.HasReported));
+                var inTask = g.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && x.HasActiveTask);
+                var available = g.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && !x.HasActiveTask);
+                return (domain, available, inTask, recorded, locked);
+            });
+    }
+
+    public Task<List<ImportBatch>> GetBatchesForMergeAsync(IReadOnlyList<long> batchIds, CancellationToken ct = default) =>
+        db.ImportBatches.Where(b => batchIds.Contains(b.BatchId)).ToListAsync(ct);
+
+    public async Task<List<Script>> GetAvailableScriptsByBatchIdsAsync(
+        IReadOnlyList<long> batchIds, int? limit = null, CancellationToken ct = default)
+    {
+        var query = db.Scripts
+            .Where(s => s.ImportBatchId != null && batchIds.Contains(s.ImportBatchId.Value))
+            .Where(s => s.Status == ScriptStatus.Validated)
+            .Where(s => !s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
+            .Where(s => !s.TaskScripts.Any(ts =>
+                ts.Task.Status == WorkTaskStatus.InProgress &&
+                ts.Task.TaskType == TaskType.Recording &&
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported)))
+            .OrderBy(s => s.ScriptId);
+
+        return limit.HasValue
+            ? await query.Take(limit.Value).ToListAsync(ct)
+            : await query.ToListAsync(ct);
     }
 
     public async Task<IReadOnlyList<string>> GetScriptIdsByBatchAsync(long batchId, CancellationToken ct = default) =>
@@ -348,6 +413,10 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
         await db.ScriptProposals.Where(p => p.ScriptId == scriptId).ExecuteDeleteAsync(ct);
         await db.TaskScripts.Where(ts => ts.ScriptId == scriptId).ExecuteDeleteAsync(ct);
     }
+
+    public async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginTransactionIfNeededAsync(
+        CancellationToken ct = default) =>
+        db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
 
     public Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> BeginTransactionAsync(
         CancellationToken ct = default) =>

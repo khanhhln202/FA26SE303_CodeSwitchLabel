@@ -10,6 +10,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// Gửi một video YouTube vào corpus hội thoại. Chỉ ghi hàng đợi rồi trả về ngay;
 /// việc tải và phiên âm do <see cref="BackgroundJobs.SourceVideoWorker"/> làm nền.
 /// </summary>
+/// <remarks>Chỉ Speaker, Task Manager và Admin được gọi. Video trùng URL đã từng gửi thì trả 409.</remarks>
 [ApiController]
 [Route("api/source-videos")]
 [Tags(ApiTags.SourceCorpus)]
@@ -35,7 +36,7 @@ public class SourceVideosController(ISourceVideoService sourceVideos) : Controll
     /// <summary>Người gửi xem tiến độ; Admin xem được mọi video.</summary>
     /// <remarks>
     /// Trả trạng thái xử lý/duyệt của cả hai bước, số lần thử và liên kết với corpus
-    /// nếu đã hoàn tất. Speaker chỉ xem video của chính mình.
+    /// nếu đã hoàn tất. Speaker chỉ xem video của chính mình; Admin xem được mọi video.
     /// </remarks>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]

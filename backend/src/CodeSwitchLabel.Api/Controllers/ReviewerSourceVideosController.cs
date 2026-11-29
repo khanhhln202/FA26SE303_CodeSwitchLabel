@@ -9,6 +9,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// <summary>
 /// Hàng chờ Reviewer cho corpus hội thoại, tách theo bước transcript và nhãn.
 /// </summary>
+/// <remarks>Chỉ Reviewer được gọi. Mỗi Reviewer chỉ giữ một video trong mỗi bước cùng lúc.</remarks>
 [ApiController]
 [Route("api/reviewer/source-videos")]
 [Tags(ApiTags.SourceCorpus)]
@@ -47,6 +48,7 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
     }
 
     /// <summary>Hoàn tất bước sửa transcript và chuyển video sang chờ duyệt nhãn.</summary>
+    /// <remarks>Chỉ Reviewer đang giữ video đó mới gọi được. Sau khi duyệt, video chuyển sang bước nhãn.</remarks>
     [HttpPost("{id:long}/approve-transcript")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -55,6 +57,7 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
         => await sourceVideos.ApproveTranscriptAsync(id, User.GetUserId(), ct);
 
     /// <summary>Cập nhật nhãn V/N cho các segment trong bước duyệt nhãn.</summary>
+    /// <remarks>Chỉ Reviewer đang giữ video đó mới gọi được. Đầu vào là toàn bộ danh sách segment có nhãn.</remarks>
     [HttpPut("{id:long}/labels")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -62,6 +65,14 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
     public async Task<SourceVideoDto> SaveLabels(
         long id, [FromBody] SaveSourceSegmentLabelsRequest request, CancellationToken ct)
         => await sourceVideos.SaveLabelsAsync(id, User.GetUserId(), request, ct);
+
+    /// <summary>Dùng LLM hiện có để đề xuất vi/en cho các segment chưa gán nhãn.</summary>
+    [HttpPost("{id:long}/suggest-labels")]
+    [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<SourceVideoDto> SuggestLabels(long id, CancellationToken ct)
+        => await sourceVideos.SuggestLabelsAsync(id, User.GetUserId(), ct);
 
     /// <summary>Cắt clip WAV từng câu và đánh dấu hoàn tất sau khi cả hai bước được duyệt.</summary>
     /// <remarks>

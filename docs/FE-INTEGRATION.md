@@ -1296,15 +1296,21 @@ Mỗi video là một hàng `source_video`; mỗi câu đã tách là một hàn
 Speaker/TaskManager/Admin: POST /api/source-videos { youtubeUrl }
   -> 201 Queued (trả về ngay, không chờ tải)
   -> worker nền: yt-dlp tải audio -> ffmpeg chuẩn hoá WAV 16 kHz mono
-     -> ASR cục bộ verbose_json -> lưu transcript + segments
-  -> ReadyForReview
-Reviewer: GET /api/reviewer/source-videos/next   (giữ 1 video/lần)
-  -> sửa text / startSec / endSec / language (vi|en)
+     -> ASR cục bộ verbose_json -> lưu các segment có timestamp
+TaskManager: gán từng video và Reviewer riêng cho transcript + nhãn vào task Video
+Reviewer transcript: GET /api/reviewer/source-videos/next?stage=Transcript
+  -> nghe từng đoạn, sửa text / startSec / endSec, thêm/xóa segment
+  -> kiểm tra các khoảng trống dương giữa segment liền kề (không tự tạo transcript)
   -> PUT /api/reviewer/source-videos/{id}/segments
+  -> POST /api/reviewer/source-videos/{id}/approve-transcript
+Reviewer nhãn: GET /api/reviewer/source-videos/next?stage=Labels
+  -> POST /api/reviewer/source-videos/{id}/suggest-labels (LLM hiện có, chỉ gợi ý)
+  -> PUT /api/reviewer/source-videos/{id}/labels -> sửa/xác nhận nhãn vi|en
   -> POST /api/reviewer/source-videos/{id}/approve
-     (cắt từng clip WAV, đẩy kho, rồi mới Approved)
-Admin: GET /api/admin/source-corpus/export -> ZIP
-  manifest.jsonl + clips/{sourceVideoId}_{position}.wav
+     (cắt từng clip WAV; video hoàn tất khi cả hai bước được duyệt)
+TaskManager: PUT /api/tasks/{taskId}/videos -> gán video cùng hai Reviewer theo bước
+Admin: GET /api/admin/source-corpus/export -> ZIP các video đã qua cả hai bước
+  <youtubeVideoId>/segment_00001.wav + segment_00001.txt + manifest.json
 ```
 
 ### 13.2 Endpoint
@@ -1313,28 +1319,34 @@ Admin: GET /api/admin/source-corpus/export -> ZIP
 |---|---|---|---|
 | POST | `/api/source-videos` | Speaker, TaskManager, Admin | Body `{ youtubeUrl }`. Chỉ một video; playlist bị từ chối `422 invalid_youtube_url`. Trùng video `409 source_video_exists`. |
 | GET | `/api/source-videos/{id}` | người gửi, Admin | Tiến độ + lỗi + `audioUrl` (link tạm) + `segments`. |
-| GET | `/api/reviewer/source-videos/next` | Reviewer | `204` khi hàng đợi rỗng. Mỗi Reviewer giữ tối đa một video. |
-| PUT | `/api/reviewer/source-videos/{id}/segments` | Reviewer | Ghi đè toàn bộ danh sách câu. Body `{ segments: [{ startSec, endSec, text, language }] }`; `language` = `"vi"`, `"en"` hoặc `null`. |
-| POST | `/api/reviewer/source-videos/{id}/approve` | Reviewer | Mọi câu phải có nhãn `vi`/`en`, nếu không `422 source_segment_language_required`. |
+| GET | `/api/reviewer/source-videos/next?stage=Transcript|Labels` | Reviewer | Mặc định `Transcript`; `204` khi hàng đợi của bước rỗng. Claim chỉ lấy video được giao đúng bước. |
+| PUT | `/api/reviewer/source-videos/{id}/segments` | Reviewer transcript | Ghi đè toàn bộ danh sách. Body `{ segments: [{ startSec, endSec, text }] }`; timestamps phải hợp lệ, sắp thứ tự và không chồng lấn. |
+| POST | `/api/reviewer/source-videos/{id}/approve-transcript` | Reviewer transcript | Hoàn tất transcript, chuyển sang bước nhãn. |
+| POST | `/api/reviewer/source-videos/{id}/suggest-labels` | Reviewer nhãn | Gọi LLM hiện có cho các segment chưa gán nhãn; chỉ là gợi ý, Reviewer vẫn cần xác nhận/sửa. |
+| PUT | `/api/reviewer/source-videos/{id}/labels` | Reviewer nhãn | Ghi nhãn toàn bộ segment bằng `"vi"` hoặc `"en"`. |
+| POST | `/api/reviewer/source-videos/{id}/approve` | Reviewer nhãn | Mọi câu phải có nhãn `vi`/`en`, nếu không `422 source_segment_language_required`. |
+| GET | `/api/tasks/assignable-videos` | TaskManager, Admin | Video đã phiên âm và chưa thuộc task Video đang chạy. |
+| GET | `/api/tasks/{id}/videos` | TaskManager, Admin | Video trong task, trạng thái và hai Reviewer được giao. |
+| PUT | `/api/tasks/{id}/videos` | TaskManager, Admin | Body `{ videos: [{ sourceVideoId, transcriptReviewerUserId, labelsReviewerUserId }] }`; cập nhật phân công theo video. Chỉ video sẵn sàng cho transcript mới được thêm. |
 | GET | `/api/admin/source-videos` | Admin | `?page&pageSize&status`. `status` là enum PascalCase. |
 | POST | `/api/admin/source-videos/{id}/retry` | Admin | Chỉ job `Failed`; đưa về `Queued`, đặt lại số lần thử. |
-| GET | `/api/admin/source-corpus/export` | Admin | ZIP toàn bộ video `Approved`. |
+| GET | `/api/admin/source-corpus/export` | Admin | ZIP chỉ video `Approved`, mỗi segment có cặp WAV/TXT và manifest JSON. |
 
 ### 13.3 Trạng thái job
 
-`Queued` → `Processing` → `ReadyForReview` → `InReview` → `Approved`; lỗi quá số lần thử → `Failed`.
-`InReview` quá hạn giữ (`SourceCorpus:ClaimMinutes`) tự quay lại hàng đợi.
+`Queued` → `Processing` → `ReadyForTranscriptReview` → `TranscriptInReview` → `ReadyForLabelReview` → `LabelInReview` → `Approved`; lỗi quá số lần thử → `Failed`.
+Claim hết hạn (`SourceCorpus:ClaimMinutes`) tự quay lại hàng đợi tương ứng. Tiến độ task Video chỉ tính video `Reviewed`, tức đã duyệt transcript lẫn nhãn.
 Lỗi hay gặp: `source_video_unavailable` (video riêng tư/bị chặn/đã xoá, hoặc YouTube chặn IP máy chủ),
-`source_download_timeout`, `source_transcript_empty`, `asr_not_configured`.
+`source_download_timeout`, `source_timed_transcript_missing`, `asr_not_configured`.
 
 ### 13.4 Hợp đồng dữ liệu
 
 - `sourceVideoId`, `sourceSegmentId` là **số**; thời gian là **giây**, tối đa 3 chữ số thập phân.
-- Enum trả **PascalCase**: `"Queued"`, `"Processing"`, `"ReadyForReview"`, `"InReview"`, `"Approved"`, `"Failed"`.
-- `segments` trong `PUT` không có `position`; thứ tự mảng chính là thứ tự câu. Mốc thời gian không được chồng nhau.
+- Enum trả **PascalCase**: `"Queued"`, `"Processing"`, `"ReadyForTranscriptReview"`, `"TranscriptInReview"`, `"ReadyForLabelReview"`, `"LabelInReview"`, `"Approved"`, `"Failed"`.
+- `segments` trong `PUT` không có `position`; thứ tự mảng chính là thứ tự câu. Mốc thời gian không được chồng nhau. Gaps giữa hai segment là tín hiệu cần nghe lại, không phải transcript mặc định.
+- Nhãn backend tiếp tục dùng `vi`/`en`; giao diện hiển thị `V`/`N`.
 - `audioUrl` là link tạm hết hạn (mặc định 15 phút); hết hạn thì gọi lại `GET` để lấy link mới.
-- ZIP chỉ chứa video đã duyệt; `manifest.jsonl` mỗi dòng một câu:
-  `sourceVideoId, youtubeUrl, title, sourceDurationSec, position, startSec, endSec, text, language, clipFile`.
+- ZIP chỉ chứa video đã qua cả hai bước; mỗi thư mục video có `segment_00001.wav` và `segment_00001.txt` cho từng segment. `manifest.json` là mảng video; từng phần tử gồm `source_video_id`, `youtube_video_id`, `youtube_url`, `title`, `directory`, `segments`. Mỗi segment ghi `position`, `start_sec`, `end_sec`, `language`, `text`, `wav`, `text_file`.
 
 ### 13.5 Triển khai
 

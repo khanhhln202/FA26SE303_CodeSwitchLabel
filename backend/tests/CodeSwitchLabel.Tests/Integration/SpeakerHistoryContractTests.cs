@@ -174,10 +174,12 @@ public sealed class SpeakerHistoryContractTests(DatabaseFixture fixture) : Integ
             Comment = "Câu nghe cứng."
         }, ct);
 
+        var reviewTaskId = await CreateAssignedReviewTaskAsync(reviewer.UserId);
         await ProposalService.ResolveAsync(daTuChoi.ProposalId, reviewer.UserId, new ResolveProposalRequest
         {
             Decision = ProposalDecision.Rejected,
-            Comment = "Câu vẫn ổn, giữ nguyên."
+            Comment = "Câu vẫn ổn, giữ nguyên.",
+            ReviewTaskId = reviewTaskId
         }, ct);
 
         // Lời giải gốc của câu — bản sửa phải phủ đủ từ tiếng Anh, nên câu cần có sẵn dòng này.

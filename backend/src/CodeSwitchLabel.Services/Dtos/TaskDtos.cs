@@ -22,10 +22,20 @@ public record CreateTaskRequest
     [StringLength(1000)]
     public string? Description { get; init; }
 
-    /// <summary>Task thu âm: số CẶP CÂU. Task duyệt: số bản ghi.</summary>
-    [Required(ErrorMessage = "Phải đặt chỉ tiêu.")]
+    /// <summary>Task thu âm: số CẶP CÂU. Task duyệt: số bản ghi. Task Video: tự tính theo số video nếu bỏ trống.</summary>
     [Range(1, 100_000)]
     public int? TargetQty { get; init; }
+
+    /// <summary>Task Manager được Admin giao phụ trách task này (tùy chọn).</summary>
+    [Range(1, long.MaxValue, ErrorMessage = "Quản lý không hợp lệ.")]
+    public long? ManagerId { get; init; }
+
+    /// <summary>Task thu âm: lấy câu sẵn sàng từ đúng một đợt nhập trong kho.</summary>
+    [Range(1, long.MaxValue, ErrorMessage = "Đợt nhập không hợp lệ.")]
+    public long? BatchId { get; init; }
+
+    /// <summary>Task Video: danh sách mã video cần đưa vào task.</summary>
+    public List<long>? VideoIds { get; init; }
 
     /// <summary>Gửi kèm múi giờ nào cũng được; backend đổi sang UTC trước khi lưu.</summary>
     [Required(ErrorMessage = "Phải đặt hạn hoàn thành.")]
@@ -136,6 +146,9 @@ public record SetTaskAssignmentsRequest
     [Required(ErrorMessage = "Phải chọn ít nhất một người nhận.")]
     [MinLength(1, ErrorMessage = "Phải chọn ít nhất một người nhận.")]
     public List<AssignmentQuotaRequest> Assignments { get; init; } = [];
+
+    /// <summary>Danh sách Reviewer được chia duyệt cho task Ghi âm / Đóng góp (tùy chọn).</summary>
+    public List<AssignmentQuotaRequest>? Reviewers { get; init; }
 }
 
 /// <param name="Unit">Đơn vị của chỉ tiêu: cặp câu hay bản ghi.</param>
@@ -193,7 +206,12 @@ public record TaskListItemDto(
     TaskProgressDto Progress,
     bool CanDelete,
     string? DeleteBlockedReason,
-    DateOnly? StartDate = null);
+    DateOnly? StartDate = null,
+    long? ManagerId = null,
+    string? ManagerName = null,
+    long? BatchId = null,
+    string? BatchName = null,
+    IReadOnlyList<TaskAssigneeDto>? Reviewers = null);
 
 public record TaskAssignmentDto(
     long AssignmentId,
@@ -236,6 +254,9 @@ public record TaskSearchRequest : PageRequest
 
     /// <summary>true: chỉ task còn đang làm mà đã quá hạn.</summary>
     public bool? Overdue { get; init; }
+
+    /// <summary>Lọc theo Task Manager được giao phụ trách.</summary>
+    public long? ManagerId { get; init; }
 }
 
 public record AssigneeSummaryDto(
@@ -276,7 +297,13 @@ public record TaskVideoDto(
     TaskVideoStatus Status,
     long? ReviewerUserId,
     string? ReviewerName,
-    DateTimeOffset IncludedAt);
+    DateTimeOffset IncludedAt,
+    long? TranscriptReviewerUserId = null,
+    string? TranscriptReviewerName = null,
+    long? LabelsReviewerUserId = null,
+    string? LabelsReviewerName = null,
+    int DurationSec = 0,
+    int SentenceCount = 0);
 
 public record AssignTaskVideoRequest
 {
@@ -284,7 +311,13 @@ public record AssignTaskVideoRequest
     public long SourceVideoId { get; init; }
 
     [Range(1, long.MaxValue)]
-    public long ReviewerUserId { get; init; }
+    public long? ReviewerUserId { get; init; }
+
+    [Range(1, long.MaxValue)]
+    public long? TranscriptReviewerUserId { get; init; }
+
+    [Range(1, long.MaxValue)]
+    public long? LabelsReviewerUserId { get; init; }
 }
 
 public record SetTaskVideosRequest

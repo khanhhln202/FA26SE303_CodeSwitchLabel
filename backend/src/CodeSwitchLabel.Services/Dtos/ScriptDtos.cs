@@ -60,13 +60,33 @@ public record ImportResultDto(
     IReadOnlyList<string> ScriptIds,
     IReadOnlyList<ImportSkippedDto> Skipped);
 
+public record ImportBatchCountsDto(
+    int Available,
+    int InTask,
+    int Recorded,
+    int Locked);
+
 public record ImportBatchDto(
     long BatchId,
     string BatchName,
     string FileName,
     int ScriptCount,
     long ImportedBy,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? Domain = null,
+    string? MergedInto = null,
+    ImportBatchCountsDto? Counts = null);
+
+public record MergeImportBatchesRequest
+{
+    [Required(ErrorMessage = "Chọn ít nhất 2 đợt để gộp.")]
+    [MinLength(2, ErrorMessage = "Chọn ít nhất 2 đợt để gộp.")]
+    public List<long> BatchIds { get; init; } = [];
+
+    [Required(ErrorMessage = "Đặt tên cho đợt mới.")]
+    [StringLength(200)]
+    public string BatchName { get; init; } = string.Empty;
+}
 
 public record ImportBatchDetailDto(
     long BatchId,

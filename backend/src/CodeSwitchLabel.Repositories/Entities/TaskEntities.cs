@@ -56,6 +56,8 @@ public class WorkTask
     public long? WaveId { get; set; }
 
     public long CreatedBy { get; set; }
+    public long? AssignedManagerId { get; set; }
+    public long? ImportBatchId { get; set; }
     public TaskType TaskType { get; set; }
 
     /// <summary>
@@ -82,6 +84,8 @@ public class WorkTask
 
     public Wave? Wave { get; set; }
     public AppUser Creator { get; set; } = null!;
+    public AppUser? AssignedManager { get; set; }
+    public ImportBatch? ImportBatch { get; set; }
     public ICollection<TaskAssignment> Assignments { get; set; } = [];
     public ICollection<TaskScript> TaskScripts { get; set; } = [];
     public ICollection<TaskRecording> TaskRecordings { get; set; } = [];
@@ -147,13 +151,15 @@ public class TaskVideo
 {
     public long TaskId { get; set; }
     public long SourceVideoId { get; set; }
-    public long? ReviewerUserId { get; set; }
+    public long? TranscriptReviewerUserId { get; set; }
+    public long? LabelsReviewerUserId { get; set; }
     public TaskVideoStatus Status { get; set; }
     public DateTimeOffset IncludedAt { get; set; }
 
     public WorkTask Task { get; set; } = null!;
     public SourceVideo Video { get; set; } = null!;
-    public AppUser? Reviewer { get; set; }
+    public AppUser? TranscriptReviewer { get; set; }
+    public AppUser? LabelsReviewer { get; set; }
 }
 
 /// <summary>Speaker đăng ký tham gia một chiến dịch ("Đợt" ở FE) — không giới hạn số người.</summary>

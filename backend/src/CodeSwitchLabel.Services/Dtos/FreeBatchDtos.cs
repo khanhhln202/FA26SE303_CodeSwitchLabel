@@ -17,8 +17,11 @@ public record CreateFreeBatchRequest
 
 public record MergeFreeBatchesRequest
 {
-    [Required, MinLength(2)]
+    [Required, MaxLength(100)]
     public List<long> BatchIds { get; init; } = [];
+
+    [MaxLength(100)]
+    public List<long>? WaveIds { get; init; } = [];
 
     [Required, StringLength(200, MinimumLength = 1)]
     public string Name { get; init; } = string.Empty;
@@ -55,4 +58,12 @@ public record FreeBatchDto(
     IReadOnlyList<FreeBatchScriptDto>? Scripts = null,
     int InTaskCount = 0,
     int RecordedCount = 0,
-    int LockedCount = 0);
+    int LockedCount = 0,
+    IReadOnlyList<long>? SourceFreeBatchIds = null,
+    IReadOnlyList<long>? SourceWaveIds = null);
+
+public record ContributionPoolQuery : PageRequest
+{
+    [Required, StringLength(100)]
+    public string? Domain { get; init; }
+}

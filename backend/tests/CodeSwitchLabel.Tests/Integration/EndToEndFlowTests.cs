@@ -342,7 +342,71 @@ public sealed class EndToEndFlowTests : ApiTestBase
         }
     }
 
-    private async Task<JsonDocument> ImportJsonAsync(string adminToken, object rows)
+    [Fact]
+    public async Task ImportJson_DomainFormOverridesRows_AndMissingDomainKeepsRowDomains()
+    {
+        var admin = await GetAdminTokenAsync();
+        var uid = Guid.NewGuid().ToString("N")[..6];
+        object Row(string id, string domain, string word) => new
+        {
+            id,
+            domain,
+            cs_transcript = $"[vi]Em nên [en]scan [vi]tài liệu {word} mã {uid} này.",
+            vi_equivalent = $"[vi]Em nên quét tài liệu {word} mã {uid} này.",
+            alignment = new[]
+            {
+                new { source = "scan", target = "quét", relation = "semantic_equivalent" }
+            }
+        };
+
+        using (var overridden = await ImportJsonAsync(admin, new[]
+        {
+            Row("override-1", "DailyLife", "thứ nhất"),
+            Row("override-2", "Education", "thứ hai")
+        }, "ItTechnology"))
+        {
+            Assert.Equal(2, overridden.RootElement.GetProperty("imported").GetInt32());
+            foreach (var scriptId in overridden.RootElement.GetProperty("scriptIds").EnumerateArray())
+            {
+                using var detail = await ReadJsonAsync(await GetAsync(
+                    $"/api/scripts/{scriptId.GetString()}", admin));
+                Assert.Equal("ItTechnology", detail.RootElement.GetProperty("domain").GetString());
+            }
+        }
+
+        using (var unchanged = await ImportJsonAsync(admin, new[]
+        {
+            Row("unchanged-1", "DailyLife", "thứ ba"),
+            Row("unchanged-2", "Education", "thứ tư")
+        }))
+        {
+            var domains = new List<string?>();
+            foreach (var scriptId in unchanged.RootElement.GetProperty("scriptIds").EnumerateArray())
+            {
+                using var detail = await ReadJsonAsync(await GetAsync(
+                    $"/api/scripts/{scriptId.GetString()}", admin));
+                domains.Add(detail.RootElement.GetProperty("domain").GetString());
+            }
+
+            Assert.Equal(["DailyLife", "Education"], domains);
+        }
+
+        using var invalid = await PostJsonImportAsync(
+            admin, new[] { Row("invalid-domain", "ItTechnology", "thứ năm") }, "not-a-domain");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+    }
+
+    private async Task<JsonDocument> ImportJsonAsync(
+        string adminToken, object rows, string? domain = null)
+    {
+        var response = await PostJsonImportAsync(adminToken, rows, domain);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        return await ReadJsonAsync(response);
+    }
+
+    private async Task<HttpResponseMessage> PostJsonImportAsync(
+        string adminToken, object rows, string? domain = null)
     {
         var json = JsonSerializer.Serialize(rows);
 
@@ -350,11 +414,10 @@ public sealed class EndToEndFlowTests : ApiTestBase
         var file = new ByteArrayContent(Encoding.UTF8.GetBytes(json));
         file.Headers.ContentType = MediaTypeHeaderValue.Parse("application/json");
         form.Add(file, "File", $"import-{Guid.NewGuid():N}.json");
+        if (domain is not null)
+            form.Add(new StringContent(domain), "Domain");
 
-        var response = await PostMultipartAsync("/api/scripts/import", form, adminToken);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-
-        return await ReadJsonAsync(response);
+        return await PostMultipartAsync("/api/scripts/import", form, adminToken);
     }
 
     private async Task<string> ImportOneScriptAsync(string adminToken)

@@ -128,6 +128,10 @@ public record CreateProposalRequest
 
 public record ResolveProposalRequest
 {
+    /// <summary>Required Review task to credit when resolving a Speaker report.</summary>
+    [Range(1, long.MaxValue)]
+    public long? ReviewTaskId { get; init; }
+
     [Required(ErrorMessage = "Phải chọn kết quả xử lý.")]
     public ProposalDecision? Decision { get; init; }
 

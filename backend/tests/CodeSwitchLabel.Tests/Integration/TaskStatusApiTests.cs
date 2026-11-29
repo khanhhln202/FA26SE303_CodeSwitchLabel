@@ -54,6 +54,39 @@ public sealed class TaskStatusApiTests(DatabaseFixture fixture) : ApiTestBase(fi
         Assert.Equal("Cancelled", (await Doc(res)).GetProperty("summary").GetProperty("status").GetString());
     }
 
+    [Fact]
+    public async Task DanhSachNguoiNhan_VideoLaReviewer_RecordingLaSpeaker()
+    {
+        var token = await GetManagerTokenAsync();
+
+        var video = await GetAsync("/api/tasks/assignable-users?taskType=Video", token);
+        var recording = await GetAsync("/api/tasks/assignable-users?taskType=Recording", token);
+
+        Assert.Equal(HttpStatusCode.OK, video.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, recording.StatusCode);
+        Assert.All((await Doc(video)).EnumerateArray(), user =>
+            Assert.Equal("Reviewer", user.GetProperty("role").GetString()));
+        Assert.All((await Doc(recording)).EnumerateArray(), user =>
+            Assert.Equal("Speaker", user.GetProperty("role").GetString()));
+        Assert.NotEmpty((await Doc(video)).EnumerateArray());
+        Assert.NotEmpty((await Doc(recording)).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task ContributionPoolRequiresTopicAndReturnsPagedResults()
+    {
+        var token = await GetManagerTokenAsync();
+        var response = await GetAsync(
+            "/api/free-batches/contribution-pool?domain=ItTechnology&pageSize=10", token);
+        var missingDomain = await GetAsync("/api/free-batches/contribution-pool", token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await Doc(response);
+        Assert.True(page.GetProperty("items").ValueKind == JsonValueKind.Array);
+        Assert.True(page.GetProperty("total").GetInt32() >= 0);
+        Assert.Equal(HttpStatusCode.BadRequest, missingDomain.StatusCode);
+    }
+
     /// <summary>Task đã huỷ thì khoá, không sửa được nữa — kể cả trạng thái.</summary>
     [Fact]
     public async Task TaskDaHuy_ThenKhongSuaLaiDuoc()

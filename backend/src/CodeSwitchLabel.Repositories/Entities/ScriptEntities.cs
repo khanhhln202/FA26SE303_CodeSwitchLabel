@@ -14,9 +14,11 @@ public class ImportBatch
     /// <summary>Đếm số CẶP CÂU nhập được, không phải số dòng trong file.</summary>
     public int ScriptCount { get; set; }
 
+    public long? MergedIntoBatchId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 
     public AppUser Importer { get; set; } = null!;
+    public ImportBatch? MergedIntoBatch { get; set; }
     public ICollection<Script> Scripts { get; set; } = [];
 }
 
@@ -29,6 +31,19 @@ public class FreeBatch
 
     public AppUser Creator { get; set; } = null!;
     public ICollection<FreeBatchScript> Scripts { get; set; } = [];
+    public ICollection<FreeBatchSource> Sources { get; set; } = [];
+}
+
+public class FreeBatchSource
+{
+    public long FreeBatchSourceId { get; set; }
+    public long FreeBatchId { get; set; }
+    public long? SourceFreeBatchId { get; set; }
+    public long? SourceWaveId { get; set; }
+
+    public FreeBatch Batch { get; set; } = null!;
+    public FreeBatch? SourceFreeBatch { get; set; }
+    public Wave? SourceWave { get; set; }
 }
 
 public class FreeBatchScript
@@ -238,6 +253,9 @@ public class ScriptProposal
     /// <summary>The recording-task item credited when the Speaker reported this script.</summary>
     public long? ReportTaskScriptId { get; set; }
 
+    /// <summary>The review task credited when a Reviewer resolves this report.</summary>
+    public long? ReviewTaskId { get; set; }
+
     public DateTimeOffset? DecidedAt { get; set; }
     public string? DecisionNote { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
@@ -250,4 +268,5 @@ public class ScriptProposal
 
     public ScriptErrorReason? ErrorReason { get; set; }
     public TaskScript? ReportTaskScript { get; set; }
+    public WorkTask? ReviewTask { get; set; }
 }

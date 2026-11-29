@@ -43,7 +43,7 @@ public interface IScriptService
     /// <summary>Nhập hàng loạt từ file input_text.json. Câu hợp lệ vào thẳng đã duyệt kèm lượt duyệt tự động; câu hỏng không làm hỏng cả file.</summary>
     Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, long? waveId = null, CancellationToken ct = default,
-        string? batchName = null);
+        string? batchName = null, string? domain = null);
     Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, CancellationToken ct);
 
@@ -72,6 +72,8 @@ public interface IScriptService
     Task<PagedResult<ImportBatchDto>> ListBatchesAsync(PageRequest request, CancellationToken ct = default);
 
     Task<ImportBatchDetailDto> GetBatchAsync(long batchId, CancellationToken ct = default);
+
+    Task<ImportBatchDto> MergeBatchesAsync(MergeImportBatchesRequest request, long mergedById, CancellationToken ct = default);
 
     /// <summary>Duyệt nội dung: chấp nhận, sửa cả cặp, hoặc từ chối kèm lý do.</summary>
     Task<ScriptDetailDto> ReviewAsync(
@@ -142,6 +144,8 @@ public interface IFreeBatchService
     Task<IReadOnlyList<FreeBatchDto>> ListAsync(CancellationToken ct = default);
     Task<PagedResult<FreeBatchDto>> SearchAsync(PageRequest request, string? status, CancellationToken ct = default);
     Task<FreeBatchDto> GetAsync(long batchId, CancellationToken ct = default);
+    Task<PagedResult<FreeBatchScriptDto>> GetContributionPoolAsync(
+        ContributionPoolQuery query, CancellationToken ct = default);
     Task<FreeBatchDto> CreateAsync(CreateFreeBatchRequest request, long createdBy, CancellationToken ct = default);
     Task<FreeBatchDto> MergeAsync(MergeFreeBatchesRequest request, long createdBy, CancellationToken ct = default);
 }

@@ -334,6 +334,32 @@ public class ScriptProposalService(
                 $"Đề xuất #{proposalId} đã được xử lý ({proposal.Status}) nên không đổi quyết định được nữa.");
         }
 
+        if (proposal.Kind == ProposalKind.Report)
+        {
+            if (!request.ReviewTaskId.HasValue)
+                throw new UnprocessableException(
+                    "review_task_required", "Xử lý báo lỗi phải chỉ định task Review được giao cho bạn.");
+
+            var assignedTaskId = request.ReviewTaskId.Value;
+            var reviewTask = await db.WorkTasks.FromSqlInterpolated(
+                    $"SELECT * FROM task WHERE task_id = {assignedTaskId} FOR UPDATE")
+                .SingleOrDefaultAsync(ct);
+            var assigned = reviewTask is not null &&
+                reviewTask.TaskType == TaskType.Review &&
+                reviewTask.Status != WorkTaskStatus.Cancelled &&
+                await db.TaskAssignments.AnyAsync(a =>
+                    a.TaskId == assignedTaskId &&
+                    a.UserId == reviewerId &&
+                    (a.AssignmentStatus == AssignmentStatus.Active ||
+                     a.AssignmentStatus == AssignmentStatus.Completed), ct);
+            if (!assigned)
+                throw new ForbiddenException(
+                    "report_review_task_not_assigned",
+                    $"Task Review #{assignedTaskId} không được giao cho bạn hoặc đã bị huỷ.");
+
+            proposal.ReviewTaskId = assignedTaskId;
+        }
+
         var script = proposal.Script;
         ScriptReview? review = null;
         long? scriptReviewId = null;
@@ -412,6 +438,9 @@ public class ScriptProposalService(
         {
             await taskTracker.OnPairDiscardedAsync(script.ScriptId, ct);
         }
+
+        if (proposal.ReviewTaskId is { } reviewTaskId)
+            await taskTracker.RefreshStatusAsync(reviewTaskId, ct);
 
         if (transaction is not null) await transaction.CommitAsync(ct);
 

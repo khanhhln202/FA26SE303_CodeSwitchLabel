@@ -149,6 +149,139 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
     }
 
     [Fact]
+    public async Task AdminMergesCompletedWaveAndFreeBatch_KeepingOnlyReadyScriptsAndSourceLinks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var wave = await CreateWaveAsync(
+            $"Completed wave {Guid.NewGuid():N}", 2000, DateOnly.FromDateTime(DateTime.Today),
+            DateOnly.FromDateTime(DateTime.Today.AddDays(1)), AdminUserId, WaveStatus.Completed);
+        var waveReady = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]wave_ready {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu wave sẵn sàng {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        waveReady.WaveId = wave.WaveId;
+        var waveRecorded = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]wave_recorded {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu wave đã thu {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        waveRecorded.WaveId = wave.WaveId;
+        await Db.SaveChangesAsync(ct);
+        await CreateRecordingAsync(waveRecorded.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+
+        var batchScript = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]batch_ready {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu lô sẵn sàng {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var service = Services.GetRequiredService<IFreeBatchService>();
+        var sourceBatch = await service.CreateAsync(
+            new CreateFreeBatchRequest { Name = "Wave merge source", ScriptIds = [batchScript.ScriptId] },
+            AdminUserId, ct);
+
+        var merged = await service.MergeAsync(new MergeFreeBatchesRequest
+        {
+            Name = "Wave and batch",
+            BatchIds = [sourceBatch.FreeBatchId],
+            WaveIds = [wave.WaveId],
+            Domain = "ItTechnology"
+        }, AdminUserId, ct);
+
+        Assert.Equal(2, merged.ScriptCount);
+        Assert.Contains(merged.Scripts!, s => s.ScriptId == waveReady.ScriptId && s.IsAvailable);
+        Assert.Contains(merged.Scripts!, s => s.ScriptId == batchScript.ScriptId && s.IsAvailable);
+        Assert.DoesNotContain(merged.Scripts!, s => s.ScriptId == waveRecorded.ScriptId);
+        Assert.Equal([sourceBatch.FreeBatchId], merged.SourceFreeBatchIds);
+        Assert.Equal([wave.WaveId], merged.SourceWaveIds);
+        Assert.Empty((await service.GetAsync(sourceBatch.FreeBatchId, ct)).Scripts!);
+    }
+
+    [Fact]
+    public async Task MergeRejectsIncompleteOrWrongDomainWaves()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var incompleteWave = await CreateWaveAsync(
+            $"Incomplete wave {Guid.NewGuid():N}", 2000, DateOnly.FromDateTime(DateTime.Today),
+            DateOnly.FromDateTime(DateTime.Today.AddDays(1)), AdminUserId, WaveStatus.Open);
+        var itScript = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]incomplete {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu chưa hoàn thành {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        itScript.WaveId = incompleteWave.WaveId;
+        await Db.SaveChangesAsync(ct);
+
+        var educationWave = await CreateWaveAsync(
+            $"Education wave {Guid.NewGuid():N}", 2000, DateOnly.FromDateTime(DateTime.Today),
+            DateOnly.FromDateTime(DateTime.Today.AddDays(1)), AdminUserId, WaveStatus.Completed);
+        educationWave.Domain = "Education";
+        await Db.SaveChangesAsync(ct);
+        var educationScript = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]education {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu giáo dục {Guid.NewGuid():N}.", "Education", SpeakerUserId);
+        var service = Services.GetRequiredService<IFreeBatchService>();
+        var educationBatch = await service.CreateAsync(
+            new CreateFreeBatchRequest { Name = "Education source", ScriptIds = [educationScript.ScriptId] },
+            AdminUserId, ct);
+        var completedItWave = await CreateWaveAsync(
+            $"Wrong-domain wave {Guid.NewGuid():N}", 2000, DateOnly.FromDateTime(DateTime.Today),
+            DateOnly.FromDateTime(DateTime.Today.AddDays(1)), AdminUserId, WaveStatus.Completed);
+
+        await Assert.ThrowsAsync<UnprocessableException>(() => service.MergeAsync(
+            new MergeFreeBatchesRequest
+            {
+                Name = "Incomplete",
+                BatchIds = [educationBatch.FreeBatchId],
+                WaveIds = [incompleteWave.WaveId],
+                Domain = "Education"
+            }, AdminUserId, ct));
+        await Assert.ThrowsAsync<UnprocessableException>(() => service.MergeAsync(
+            new MergeFreeBatchesRequest
+            {
+                Name = "Wrong topic",
+                BatchIds = [educationBatch.FreeBatchId],
+                WaveIds = [completedItWave.WaveId],
+                Domain = "Education"
+            }, AdminUserId, ct));
+    }
+
+    [Fact]
+    public async Task ContributionPoolReturnsOnlyAcceptedFreeUnrecordedOutsideTaskByDomain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ready = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]pool_ready {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu tự do {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var pending = await CreateScriptAsync(
+            $"[vi]Tôi [en]pool_pending {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu chờ duyệt {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var tasked = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]pool_task {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu trong task {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var contributionTask = await CreateTaskAsync(WaveId, TaskType.Contribution, 1, ManagerUserId);
+        tasked.ContributionTaskId = contributionTask.TaskId;
+        var recorded = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]pool_recorded {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu đã thu {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        await Db.SaveChangesAsync(ct);
+        await CreateRecordingAsync(recorded.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+
+        var batched = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]pool_batched {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu đã vào lô {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var service = Services.GetRequiredService<IFreeBatchService>();
+        await service.CreateAsync(
+            new CreateFreeBatchRequest { Name = "Already batched", ScriptIds = [batched.ScriptId] },
+            AdminUserId, ct);
+        var otherDomain = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]pool_other {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu chủ đề khác {Guid.NewGuid():N}.", "Education", SpeakerUserId);
+
+        var page = await service.GetContributionPoolAsync(
+            new ContributionPoolQuery { Domain = "ItTechnology", PageSize = 100 }, ct);
+
+        Assert.Contains(page.Items, s => s.ScriptId == ready.ScriptId);
+        Assert.DoesNotContain(page.Items, s => s.ScriptId == pending.ScriptId);
+        Assert.DoesNotContain(page.Items, s => s.ScriptId == tasked.ScriptId);
+        Assert.DoesNotContain(page.Items, s => s.ScriptId == recorded.ScriptId);
+        Assert.DoesNotContain(page.Items, s => s.ScriptId == batched.ScriptId);
+        Assert.DoesNotContain(page.Items, s => s.ScriptId == otherDomain.ScriptId);
+    }
+
+    [Fact]
     public async Task SpeakerReportCreditsTaskOnce_AndReviewerRetryCannotRecount()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -185,9 +318,18 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
         var decision = new ResolveProposalRequest
         {
             Decision = ProposalDecision.Rejected,
-            Comment = "not a reportable issue"
+            Comment = "not a reportable issue",
+            ReviewTaskId = await CreateAssignedReviewTaskAsync(targetQty: 1)
         };
         await ProposalService.ResolveAsync(proposalId, ReviewerUserId, decision, ct);
+        var reviewTask = await Db.WorkTasks.SingleAsync(x => x.TaskId == decision.ReviewTaskId, ct);
+        Assert.Equal(WorkTaskStatus.Completed, reviewTask.Status);
+        Assert.Equal(AssignmentStatus.Completed,
+            (await Db.TaskAssignments.SingleAsync(x => x.TaskId == reviewTask.TaskId, ct)).AssignmentStatus);
+        Assert.Equal(1, (await Tasks.GetRowAsync(reviewTask.TaskId, ct))!.Done);
+        Assert.Equal(ReviewerUserId, (await Db.ScriptProposals
+            .SingleAsync(x => x.ProposalId == proposalId, ct)).DecidedBy);
+
         var stats = Services.GetRequiredService<IStatisticsService>();
         Assert.Equal(1, (await stats.GetReviewerQualityAsync(ct))
             .Single(x => x.UserId == ReviewerUserId).ReportsProcessed);
@@ -197,5 +339,98 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
         Assert.Equal(1, (await stats.GetReviewerQualityAsync(ct))
             .Single(x => x.UserId == ReviewerUserId).ReportsProcessed);
         Assert.Equal(1, (await Tasks.GetRowAsync(task.TaskId, ct))!.Done);
+    }
+
+    [Fact]
+    public async Task ReviewerReportResolutionRequiresAssignedReviewTask_AndCreditsEveryFinalOutcome()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var reviewTaskId = await CreateAssignedReviewTaskAsync(targetQty: 3);
+        var missingTaskScript = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]missing_task {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu thiếu task {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var missingTaskProposal = await ProposalService.CreateAsync(
+            missingTaskScript.ScriptId, SpeakerUserId,
+            new CreateProposalRequest { Kind = ProposalKind.Report, ErrorReasonCode = "spelling" }, ct);
+        await Assert.ThrowsAsync<UnprocessableException>(() => ProposalService.ResolveAsync(
+            missingTaskProposal.ProposalId, ReviewerUserId,
+            new ResolveProposalRequest
+            {
+                Decision = ProposalDecision.Rejected,
+                Comment = "Required task omitted"
+            }, ct));
+
+        var otherReviewer = await CreateUserAsync(
+            $"other-reviewer-{Guid.NewGuid():N}@test.local", RoleName.Reviewer);
+        var notAssignedTaskId = await CreateAssignedReviewTaskAsync(otherReviewer.UserId);
+        await Assert.ThrowsAsync<ForbiddenException>(() => ProposalService.ResolveAsync(
+            missingTaskProposal.ProposalId, ReviewerUserId,
+            new ResolveProposalRequest
+            {
+                Decision = ProposalDecision.Rejected,
+                Comment = "Not my task",
+                ReviewTaskId = notAssignedTaskId
+            }, ct));
+        Assert.Equal(0, (await Tasks.GetRowAsync(reviewTaskId, ct))!.Done);
+
+        var rejectedScript = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]reject {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu từ chối {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var acceptedScript = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]accept [vi]câu {Guid.NewGuid():N}.",
+            $"[vi]Tôi chấp nhận câu {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var deletedScript = await CreateValidatedScriptAsync(
+            $"[vi]Tôi [en]delete {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Câu loại bỏ {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        var rejected = await ProposalService.CreateAsync(rejectedScript.ScriptId, SpeakerUserId,
+            new CreateProposalRequest { Kind = ProposalKind.Report, ErrorReasonCode = "spelling" }, ct);
+        var accepted = await ProposalService.CreateAsync(acceptedScript.ScriptId, SpeakerUserId,
+            new CreateProposalRequest { Kind = ProposalKind.Report, ErrorReasonCode = "spelling" }, ct);
+        var deleted = await ProposalService.CreateAsync(deletedScript.ScriptId, SpeakerUserId,
+            new CreateProposalRequest { Kind = ProposalKind.Report, ErrorReasonCode = "spelling" }, ct);
+
+        await ProposalService.ResolveAsync(rejected.ProposalId, ReviewerUserId,
+            new ResolveProposalRequest
+            {
+                Decision = ProposalDecision.Rejected,
+                Comment = "Keep the original",
+                ReviewTaskId = reviewTaskId
+            }, ct);
+        await ProposalService.ResolveAsync(accepted.ProposalId, ReviewerUserId,
+            new ResolveProposalRequest
+            {
+                Decision = ProposalDecision.Accepted,
+                ReviewTaskId = reviewTaskId,
+                AppliedCsContent = "[vi]Tôi [en]accept [vi]câu mới.",
+                AppliedViContent = "[vi]Tôi chấp nhận câu mới.",
+                AppliedAlignment = [new AlignmentItem { Source = "accept", Target = "chấp nhận" }]
+            }, ct);
+        await ProposalService.ResolveAsync(deleted.ProposalId, ReviewerUserId,
+            new ResolveProposalRequest
+            {
+                Decision = ProposalDecision.Deleted,
+                ReviewTaskId = reviewTaskId
+            }, ct);
+
+        Assert.Equal(3, (await Tasks.GetRowAsync(reviewTaskId, ct))!.Done);
+        Assert.Equal(3, (await Tasks.GetAssigneeDoneAsync(reviewTaskId, TaskType.Review, ct))
+            .GetValueOrDefault(ReviewerUserId));
+        Assert.All(await Db.ScriptProposals.AsNoTracking()
+            .Where(p => p.ProposalId == rejected.ProposalId ||
+                        p.ProposalId == accepted.ProposalId ||
+                        p.ProposalId == deleted.ProposalId)
+            .ToListAsync(ct), p => Assert.Equal(reviewTaskId, p.ReviewTaskId));
+
+        await Assert.ThrowsAsync<ConflictException>(() => ProposalService.ResolveAsync(
+            accepted.ProposalId, ReviewerUserId,
+            new ResolveProposalRequest
+            {
+                Decision = ProposalDecision.Accepted,
+                ReviewTaskId = reviewTaskId,
+                AppliedCsContent = "[vi]Tôi [en]accept [vi]câu mới.",
+                AppliedViContent = "[vi]Tôi chấp nhận câu mới.",
+                AppliedAlignment = [new AlignmentItem { Source = "accept", Target = "chấp nhận" }]
+            }, ct));
+        Assert.Equal(3, (await Tasks.GetRowAsync(reviewTaskId, ct))!.Done);
     }
 }

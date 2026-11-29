@@ -33,6 +33,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
     public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
     public DbSet<FreeBatch> FreeBatches => Set<FreeBatch>();
+    public DbSet<FreeBatchSource> FreeBatchSources => Set<FreeBatchSource>();
     public DbSet<FreeBatchScript> FreeBatchScripts => Set<FreeBatchScript>();
     public DbSet<Script> Scripts => Set<Script>();
     public DbSet<ScriptWord> ScriptWords => Set<ScriptWord>();
@@ -254,6 +255,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("import_batch");
             e.HasKey(x => x.BatchId);
             e.HasOne(x => x.Importer).WithMany().HasForeignKey(x => x.ImportedBy);
+            e.HasOne(x => x.MergedIntoBatch).WithMany().HasForeignKey(x => x.MergedIntoBatchId)
+                .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<FreeBatch>(e =>
@@ -262,6 +265,24 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasKey(x => x.FreeBatchId);
             e.Property(x => x.Name).HasMaxLength(200);
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
+        });
+
+        modelBuilder.Entity<FreeBatchSource>(e =>
+        {
+            e.ToTable("free_batch_source");
+            e.HasKey(x => x.FreeBatchSourceId);
+            e.HasOne(x => x.Batch).WithMany(b => b.Sources).HasForeignKey(x => x.FreeBatchId)
+                .OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.SourceFreeBatch).WithMany().HasForeignKey(x => x.SourceFreeBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.SourceWave).WithMany().HasForeignKey(x => x.SourceWaveId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.FreeBatchId, x.SourceFreeBatchId })
+                .IsUnique().HasDatabaseName("uq_free_batch_source_batch")
+                .HasFilter("source_free_batch_id IS NOT NULL");
+            e.HasIndex(x => new { x.FreeBatchId, x.SourceWaveId })
+                .IsUnique().HasDatabaseName("uq_free_batch_source_wave")
+                .HasFilter("source_wave_id IS NOT NULL");
         });
 
         modelBuilder.Entity<FreeBatchScript>(e =>
@@ -360,6 +381,11 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasOne(x => x.ErrorReason).WithMany().HasForeignKey(x => x.ErrorReasonId);
             e.HasOne(x => x.ReportTaskScript).WithMany().HasForeignKey(x => x.ReportTaskScriptId)
                 .OnDelete(DeleteBehavior.SetNull);
+            e.HasOne(x => x.ReviewTask).WithMany().HasForeignKey(x => x.ReviewTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            e.HasIndex(x => x.ReviewTaskId)
+                .HasDatabaseName("idx_script_proposal_review_task")
+                .HasFilter("review_task_id IS NOT NULL");
 
             // Mỗi câu tối đa MỘT đề xuất chờ — index một phần như lược đồ.
             e.HasIndex(x => x.ScriptId)
@@ -402,6 +428,10 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasKey(x => x.TaskId);
             e.Property(x => x.StartDate).HasColumnType("date");
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
+            e.HasOne(x => x.AssignedManager).WithMany().HasForeignKey(x => x.AssignedManagerId)
+                .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne(x => x.ImportBatch).WithMany().HasForeignKey(x => x.ImportBatchId)
+                .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
             // C1/C2: task độc lập (wave_id NULL); xoá wave giữ lại task (SET NULL).
             e.HasOne(x => x.Wave).WithMany(c => c.Tasks).HasForeignKey(x => x.WaveId)
                 .IsRequired(false)
@@ -462,7 +492,9 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasOne(x => x.Task).WithMany(t => t.TaskVideos).HasForeignKey(x => x.TaskId);
             e.HasOne(x => x.Video).WithMany().HasForeignKey(x => x.SourceVideoId)
                 .OnDelete(DeleteBehavior.Restrict);
-            e.HasOne(x => x.Reviewer).WithMany().HasForeignKey(x => x.ReviewerUserId);
+            e.Property(x => x.TranscriptReviewerUserId).HasColumnName("reviewer_user_id");
+            e.HasOne(x => x.TranscriptReviewer).WithMany().HasForeignKey(x => x.TranscriptReviewerUserId);
+            e.HasOne(x => x.LabelsReviewer).WithMany().HasForeignKey(x => x.LabelsReviewerUserId);
             e.HasIndex(x => x.SourceVideoId)
                 .HasDatabaseName("uq_active_task_video")
                 .IsUnique()

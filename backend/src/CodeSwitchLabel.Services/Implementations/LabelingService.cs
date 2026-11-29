@@ -38,6 +38,13 @@ public class LabelingService(
         {"cs_tagged":"[vi]Em nên [en]scan [vi]tài liệu này.","alignment":[{"source":"scan","target":"quét","relation":"semantic_equivalent"}],"semantic_warning":null}
         """;
 
+    private const string VideoLanguagePrompt = """
+        Phân loại ngôn ngữ chính của từng đoạn hội thoại. Chỉ trả JSON theo đúng thứ tự đầu vào:
+        {"languages":["vi","en"]}
+        Mỗi phần tử chỉ được là "vi" hoặc "en". Nếu câu trộn ngôn ngữ, chọn ngôn ngữ chiếm đa số.
+        Không thêm giải thích hay markdown.
+        """;
+
     private LlmOptions Options => options.Value;
 
     public bool IsConfigured =>
@@ -268,6 +275,57 @@ public class LabelingService(
         }
     }
 
+    public async Task<IReadOnlyList<string>> SuggestLanguagesAsync(
+        IReadOnlyList<string> segments, CancellationToken ct = default)
+    {
+        if (!IsConfigured)
+        {
+            throw new UnprocessableException(
+                "llm_not_configured", "Chưa cấu hình Llm:Endpoint và Llm:Model để gợi ý nhãn video.");
+        }
+
+        var languages = new List<string>(segments.Count);
+        foreach (var batch in segments.Chunk(100))
+        {
+            var payload = JsonSerializer.Serialize(new
+            {
+                model = Options.Model,
+                temperature = 0,
+                max_tokens = Math.Max(64, batch.Length * 8),
+                messages = new object[]
+                {
+                    new { role = "system", content = VideoLanguagePrompt },
+                    new { role = "user", content = JsonSerializer.Serialize(new { segments = batch }) }
+                }
+            });
+
+            var answer = await RequestAsync(
+                $"{Options.Endpoint.TrimEnd('/')}/chat/completions", payload, ct);
+
+            try
+            {
+                using var document = JsonDocument.Parse(answer);
+                var content = document.RootElement.GetProperty("choices")[0]
+                    .GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
+                var result = JsonSerializer.Deserialize<VideoLanguageResponse>(
+                    ExtractJson(content), JsonOptions)?.Languages;
+                if (result is null || result.Count != batch.Length ||
+                    result.Any(language => language is not ("vi" or "en")))
+                {
+                    throw ParseError("LLM không trả đúng một nhãn vi/en cho mỗi segment.");
+                }
+
+                languages.AddRange(result);
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                throw ParseError("Phản hồi LLM gợi ý nhãn video không hợp lệ.");
+            }
+        }
+
+        return languages;
+    }
+
     private static UnprocessableException ParseError(string message) =>
         new("llm_parse_error", message);
 
@@ -284,5 +342,11 @@ public class LabelingService(
 
         [JsonPropertyName("semantic_warning")]
         public string? SemanticWarning { get; init; }
+    }
+
+    private sealed record VideoLanguageResponse
+    {
+        [JsonPropertyName("languages")]
+        public List<string>? Languages { get; init; }
     }
 }

@@ -98,4 +98,17 @@ public sealed class SourceCorpusRulesTests
         Assert.Equal("en", SourceCorpusRules.NormalizeLanguage(" EN ", 1));
         Assert.Null(SourceCorpusRules.NormalizeLanguage("  ", 1));
     }
+
+    [Fact]
+    public void FindUncoveredGaps_ReturnsOnlyPositiveIntervalsBetweenSegments()
+    {
+        var gaps = SourceCorpusRules.FindUncoveredGaps(
+        [
+            new SourceSegmentDto(1, 1, 0, 1, "first", null),
+            new SourceSegmentDto(2, 2, 1.5m, 2, "second", null),
+            new SourceSegmentDto(3, 3, 2, 3, "third", null)
+        ]);
+
+        Assert.Equal([new SourceSegmentGapDto(1, 1.5m)], gaps);
+    }
 }

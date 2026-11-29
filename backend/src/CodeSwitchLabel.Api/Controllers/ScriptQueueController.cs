@@ -15,6 +15,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// Reviewer chạy trên dữ liệu mô phỏng. Nói cách khác, câu văn bản không có đường
 /// đi thật nào để được duyệt.
 /// </summary>
+/// <remarks>Chỉ Reviewer, Task Manager và Admin được gọi. Hàng đợi dùng FIFO, mỗi câu giữ chỗ theo TTL.</remarks>
 [ApiController]
 [Tags(ApiTags.Reviews)]
 [Authorize]

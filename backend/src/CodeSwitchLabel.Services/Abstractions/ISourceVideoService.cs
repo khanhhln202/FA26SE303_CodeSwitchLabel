@@ -37,6 +37,9 @@ public interface ISourceVideoService
         long sourceVideoId, long reviewerId, SaveSourceSegmentLabelsRequest request,
         CancellationToken ct = default);
 
+    Task<SourceVideoDto> SuggestLabelsAsync(
+        long sourceVideoId, long reviewerId, CancellationToken ct = default);
+
     /// <summary>Cắt clip WAV cho từng câu sau khi nhãn được duyệt.</summary>
     Task<SourceVideoDto> ApproveAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default);

@@ -13,6 +13,7 @@ using CodeSwitchLabel.Services.Audio;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.Options;
+using CodeSwitchLabel.Services.WorkTasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -24,6 +25,8 @@ public class SourceVideoService(
     IObjectStorage storage,
     IAudioProcessor audio,
     ITimedAsrClient asr,
+    ILabelingService labeling,
+    ITaskProgressTracker taskProgress,
     IOptions<SourceCorpusOptions> options,
     TimeProvider clock,
     ILogger<SourceVideoService> logger) : ISourceVideoService
@@ -266,6 +269,7 @@ public class SourceVideoService(
             video.ClaimedBy = reviewerId;
             video.ClaimExpiresAt = now.Add(ttl);
             video.UpdatedAt = now;
+            await SetTaskVideoStatusAsync(video.SourceVideoId, TaskVideoStatus.InReview, ct);
 
             await db.SaveChangesAsync(ct);
             if (tx is not null) await tx.CommitAsync(ct);
@@ -345,6 +349,7 @@ public class SourceVideoService(
         video.ClaimedBy = null;
         video.ClaimExpiresAt = null;
         video.UpdatedAt = now;
+        await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Queued, ct);
         await db.SaveChangesAsync(ct);
 
         return await ToDtoAsync(video, ct);
@@ -389,6 +394,31 @@ public class SourceVideoService(
         return await ToDtoAsync(video, ct);
     }
 
+    public async Task<SourceVideoDto> SuggestLabelsAsync(
+        long sourceVideoId, long reviewerId, CancellationToken ct = default)
+    {
+        var video = await LoadClaimedAsync(
+            sourceVideoId, reviewerId, SourceVideoReviewStage.Labels, ct);
+        var segments = await db.SourceSegments
+            .Where(s => s.SourceVideoId == sourceVideoId)
+            .OrderBy(s => s.Position)
+            .ToListAsync(ct);
+        var pending = segments.Where(s => s.Language is null).ToList();
+        if (pending.Count == 0) return await ToDtoAsync(video, ct);
+
+        var suggestions = await labeling.SuggestLanguagesAsync(
+            pending.Select(s => s.Text).ToList(), ct);
+        if (suggestions.Count != pending.Count)
+            throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
+
+        for (var i = 0; i < pending.Count; i++)
+            pending[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], pending[i].Position);
+
+        video.UpdatedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+        return await ToDtoAsync(video, ct);
+    }
+
     public async Task<SourceVideoDto> ApproveAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default)
     {
@@ -427,6 +457,12 @@ public class SourceVideoService(
         }
 
         var tempDir = Directory.CreateTempSubdirectory("csl-clips-");
+        var taskIds = await db.TaskVideos
+            .Where(tv => tv.SourceVideoId == sourceVideoId &&
+                         tv.Status != TaskVideoStatus.Reassigned &&
+                         tv.Status != TaskVideoStatus.Cancelled)
+            .Select(tv => tv.TaskId)
+            .ToListAsync(ct);
 
         try
         {
@@ -457,6 +493,7 @@ public class SourceVideoService(
             video.ClaimedBy = null;
             video.ClaimExpiresAt = null;
             video.UpdatedAt = clock.GetUtcNow();
+            await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Reviewed, ct);
 
             await db.SaveChangesAsync(ct);
         }
@@ -464,6 +501,9 @@ public class SourceVideoService(
         {
             TryDelete(tempDir);
         }
+
+        foreach (var taskId in taskIds)
+            await taskProgress.RefreshStatusAsync(taskId, ct);
 
         return await ToDtoAsync(video, ct);
     }
@@ -516,6 +556,7 @@ public class SourceVideoService(
                 .OrderBy(s => s.SourceVideoId)
                 .ThenBy(s => s.Position)
                 .ToListAsync(ct);
+        var manifest = new List<object>();
 
         var stream = new FileStream(
             Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
@@ -529,6 +570,7 @@ public class SourceVideoService(
                 var folder = $"{SanitizeFileNamePart(video.SubmitterName)}/{video.SourceVideoId:D3}";
                 var stem = $"video{video.SourceVideoId.ToString(CultureInfo.InvariantCulture)}";
                 var videoSegments = segments.Where(s => s.SourceVideoId == video.SourceVideoId).ToList();
+                var manifestSegments = new List<object>();
                 var entries = videoSegments.Select(s => new
                 {
                     start = decimal.ToInt64(decimal.Round(s.StartSec * 1000, 0)),
@@ -568,7 +610,7 @@ public class SourceVideoService(
                             $"Approved video #{video.SourceVideoId} has no clip for segment {segment.Position}.");
                     }
 
-                    var segmentId = $"v{video.SourceVideoId.ToString(CultureInfo.InvariantCulture)}-s{segment.Position.ToString("D5", CultureInfo.InvariantCulture)}";
+                    var segmentId = $"segment_{segment.Position.ToString("D5", CultureInfo.InvariantCulture)}";
                     await using var clip = await storage.OpenReadAsync(segment.ClipKey, ct);
                     var wavEntry = zip.CreateEntry($"{folder}/{segmentId}.wav", CompressionLevel.NoCompression);
                     await using (var wav = wavEntry.Open())
@@ -577,8 +619,31 @@ public class SourceVideoService(
                     }
 
                     await WriteZipTextAsync(zip, $"{folder}/{segmentId}.txt", segment.Text, ct);
+                    manifestSegments.Add(new
+                    {
+                        position = segment.Position,
+                        start_sec = segment.StartSec,
+                        end_sec = segment.EndSec,
+                        language = segment.Language,
+                        text = segment.Text,
+                        wav = $"{segmentId}.wav",
+                        text_file = $"{segmentId}.txt"
+                    });
                 }
+
+                manifest.Add(new
+                {
+                    source_video_id = video.SourceVideoId,
+                    youtube_video_id = video.YoutubeVideoId,
+                    youtube_url = video.YoutubeUrl,
+                    title = video.Title,
+                    directory = folder,
+                    segments = manifestSegments
+                });
             }
+
+            await WriteZipTextAsync(zip, "manifest.json",
+                JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), ct);
         }
 
         stream.Position = 0;
@@ -962,7 +1027,7 @@ public class SourceVideoService(
 
         var segments = new List<SourceSegment>();
 
-        foreach (var item in transcript.Segments)
+        foreach (var item in transcript.Segments.OrderBy(s => s.StartSec).ThenBy(s => s.EndSec))
         {
             var start = Math.Round(Math.Max(0, item.StartSec), 3);
             var end = Math.Round(Math.Min(item.EndSec, duration), 3);
@@ -995,22 +1060,25 @@ public class SourceVideoService(
             });
         }
 
-        // Nhà cung cấp không trả segments thì vẫn giữ được bản phiên âm;
-        // Reviewer tự tách câu bằng mốc thời gian.
-        if (segments.Count == 0
-            && !string.IsNullOrWhiteSpace(transcript.Text)
-            && duration > 0)
+        if (segments.Count == 0)
         {
-            segments.Add(new SourceSegment
-            {
-                Position = 1,
-                StartSec = 0,
-                EndSec = duration,
-                Text = transcript.Text.Trim()
-            });
+            throw new UnprocessableException(
+                "source_timed_transcript_missing",
+                "ASR không trả về segment có timestamp; không thể gán toàn bộ video thành một câu.");
         }
 
         return segments;
+    }
+
+    private async Task SetTaskVideoStatusAsync(
+        long sourceVideoId, TaskVideoStatus status, CancellationToken ct)
+    {
+        var rows = await db.TaskVideos
+            .Where(tv => tv.SourceVideoId == sourceVideoId &&
+                         tv.Status != TaskVideoStatus.Reassigned &&
+                         tv.Status != TaskVideoStatus.Cancelled)
+            .ToListAsync(ct);
+        foreach (var row in rows) row.Status = status;
     }
 
     private async Task<SourceVideo> LoadClaimedAsync(
@@ -1092,7 +1160,8 @@ public class SourceVideoService(
             video.TranscriptReviewedBy,
             video.TranscriptReviewedAt,
             video.LabelsReviewedBy,
-            video.LabelsReviewedAt);
+            video.LabelsReviewedAt,
+            SourceCorpusRules.FindUncoveredGaps(segments));
     }
 
     private static void TryKill(Process process)
