@@ -37,4 +37,7 @@ public interface IConsentService
         PublishConsentDocumentRequest request, long createdBy, CancellationToken ct = default);
 
     Task<DatasetFileDto> ExportSignedConsentPdfAsync(long userId, CancellationToken ct = default);
+
+    /// <summary>Tải nguyên bản PDF đã ký do Speaker nộp hoặc Admin tra cứu.</summary>
+    Task<DatasetFileDto> GetSignedConsentDocumentAsync(long userId, CancellationToken ct = default);
 }

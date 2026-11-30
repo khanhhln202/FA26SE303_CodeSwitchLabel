@@ -63,10 +63,12 @@ public class AuthController(IAuthService authService) : ControllerBase
         [FromBody] RegisterSpeakerRequest request, CancellationToken ct)
         => Ok(await authService.RegisterSpeakerAsync(request, ct));
 
-    /// <summary>Lưu đồng ý kèm ảnh chữ ký điện tử và bản giấy (nếu có).</summary>
+    /// <summary>Lưu bản giấy cam kết đã ký hoàn chỉnh dạng PDF.</summary>
     /// <remarks>
-    /// Gọi sau khi đăng nhập. Gửi multipart: `version`, `signatureDataUrl` bắt buộc, `document` tùy chọn.
-    /// Chỉ nhận PDF, JPEG, PNG tối đa 10 MB. Bản mới ghi đè bản cũ của cùng người.
+    /// Gọi sau khi đăng nhập. Gửi multipart: `version` và `document` bắt buộc.
+    /// `document` phải là PDF hoàn chỉnh tối đa 10 MB. `signatureDataUrl` chỉ để tương thích
+    /// client cũ; backend không ghép lại chữ ký và không tạo PDF.
+    /// Bản mới ghi đè bản PDF và thông tin đồng ý mới nhất của cùng người.
     /// </remarks>
     [HttpPost("consent")]
     [Authorize]
@@ -76,16 +78,32 @@ public class AuthController(IAuthService authService) : ControllerBase
     public async Task<IActionResult> AcceptConsent(
         [FromForm] AcceptConsentRequest request, IFormFile? document, CancellationToken ct)
     {
-        if (document is { Length: > 0 })
+        if (document is null || document.Length == 0)
         {
-            var allowed = document.ContentType is "application/pdf" or "image/jpeg" or "image/png";
-            if (!allowed)
-            {
-                return BadRequest(new ProblemDetails
-                {
-                    Title = "Điều khoản đã ký phải là PDF, JPEG hoặc PNG."
-                });
-            }
+            return BadRequest(new ProblemDetails { Title = "Phải nộp bản PDF cam kết đã ký." });
+        }
+
+        if (document.Length > 10 * 1024 * 1024)
+        {
+            return BadRequest(new ProblemDetails { Title = "Bản PDF cam kết không được vượt quá 10 MB." });
+        }
+
+        if (!string.Equals(document.ContentType, "application/pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new ProblemDetails { Title = "Tệp cam kết phải có định dạng PDF." });
+        }
+
+        await using var checkStream = document.OpenReadStream();
+        var header = new byte[5];
+        var read = await checkStream.ReadAsync(header.AsMemory(0, header.Length), ct);
+        if (read < header.Length
+            || header[0] != (byte)'%'
+            || header[1] != (byte)'P'
+            || header[2] != (byte)'D'
+            || header[3] != (byte)'F'
+            || header[4] != (byte)'-')
+        {
+            return BadRequest(new ProblemDetails { Title = "Nội dung tệp không phải PDF hợp lệ." });
         }
 
         await authService.AcceptConsentAsync(

@@ -296,6 +296,19 @@ public class RecordingService(
         {
             await audio.ConvertToWavAsync(inputPath, wavPath, ct);
 
+            if (!File.Exists(wavPath))
+            {
+                throw new AudioProcessingException(
+                    $"Bộ xử lý âm thanh không tạo file đầu ra: {wavPath}");
+            }
+
+            var wavLength = new FileInfo(wavPath).Length;
+            if (wavLength <= 0)
+            {
+                throw new AudioProcessingException(
+                    "Bộ xử lý âm thanh tạo file WAV rỗng.");
+            }
+
             // Đo trên file WAV SAU khi chuyển, không đo file gốc: trình duyệt ghi WebM theo kiểu
             // phát trực tiếp nên phần đầu file thường không có thời lượng.
             probe = await audio.ProbeAsync(wavPath, ct);

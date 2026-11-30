@@ -93,4 +93,16 @@ public class ConsentController(IConsentService consent) : ControllerBase
         var file = await consent.ExportSignedConsentPdfAsync(userId, ct);
         return File(file.Content, file.ContentType, file.FileName);
     }
+
+    /// <summary>Admin tải nguyên bản PDF cam kết do Speaker nộp.</summary>
+    [HttpGet("api/admin/users/{userId:long}/consent/document")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> DownloadSignedConsentDocument(long userId, CancellationToken ct)
+    {
+        var file = await consent.GetSignedConsentDocumentAsync(userId, ct);
+        return File(file.Content, file.ContentType, file.FileName);
+    }
 }

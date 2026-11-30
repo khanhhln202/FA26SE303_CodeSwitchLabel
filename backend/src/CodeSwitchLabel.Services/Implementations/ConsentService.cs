@@ -230,6 +230,29 @@ public class ConsentService(
             $"consent-{userId}.pdf", "application/pdf", new MemoryStream(pdf));
     }
 
+    public async Task<DatasetFileDto> GetSignedConsentDocumentAsync(
+        long userId, CancellationToken ct = default)
+    {
+        var consent = await db.UserConsents.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.UserId == userId, ct)
+            ?? throw new UnprocessableException(
+                "consent_missing", $"Tài khoản #{userId} chưa đồng ý bản cam kết nào.");
+
+        if (string.IsNullOrWhiteSpace(consent.DocumentKey)
+            || string.IsNullOrWhiteSpace(consent.DocumentName))
+        {
+            throw new NotFoundException(
+                "consent_document_missing",
+                $"Tài khoản #{userId} chưa nộp bản PDF cam kết đã ký.");
+        }
+
+        var content = await storage.OpenReadAsync(consent.DocumentKey, ct);
+        return new DatasetFileDto(
+            consent.DocumentName,
+            "application/pdf",
+            content);
+    }
+
     private async Task<ConsentDocument> ActiveDocumentAsync(CancellationToken ct) =>
         await db.ConsentDocuments.AsNoTracking().FirstOrDefaultAsync(d => d.IsActive, ct)
         ?? throw new NotFoundException(
