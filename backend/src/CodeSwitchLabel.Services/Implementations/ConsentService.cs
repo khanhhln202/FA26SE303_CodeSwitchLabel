@@ -85,7 +85,22 @@ public class ConsentService(
             ProfileSnapshot = profileSnapshot
         });
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch
+        {
+            try
+            {
+                await storage.DeleteAsync(signatureKey, CancellationToken.None);
+            }
+            catch
+            {
+                // Không che lỗi database gốc khi kho file cũng hỏng.
+            }
+            throw;
+        }
 
         var saved = await db.UserConsents.FirstAsync(c => c.UserId == userId, ct);
         return new ConsentDto(saved.UserId, saved.Version, saved.AcceptedAt, saved.DocumentKey, saved.DocumentName);
@@ -144,7 +159,7 @@ public class ConsentService(
             Version = version,
             Title = request.Title.Trim(),
             Body = request.Body,
-            EffectiveFrom = request.EffectiveFrom ?? DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime),
+            EffectiveFrom = request.EffectiveFrom ?? VietnamTime.Today(clock.GetUtcNow()),
             IsActive = true,
             CreatedBy = createdBy,
             CreatedAt = clock.GetUtcNow()

@@ -47,7 +47,7 @@ public class SpeakerRoundsService(
     public async Task<IReadOnlyList<UpcomingRoundDto>> GetUpcomingAsync(
         long speakerId, CancellationToken ct = default)
     {
-        var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
+        var today = VietnamTime.Today(clock.GetUtcNow());
         var mine = await db.WaveRegistrations.AsNoTracking()
             .Where(r => r.SpeakerId == speakerId)
             .Select(r => r.WaveId)
@@ -516,7 +516,7 @@ public class SpeakerRoundsService(
 
         if (wave is null) return null;
 
-        var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
+        var today = VietnamTime.Today(clock.GetUtcNow());
 
         var speakerCounts = await db.Recordings.AsNoTracking()
             .Where(r => r.SpeakerId == speakerId)
