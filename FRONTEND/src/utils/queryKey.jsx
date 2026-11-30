@@ -60,6 +60,14 @@ export const GET_SPEAKER_REJECTED_RECORDINGS_API = 'GET_SPEAKER_REJECTED_RECORDI
 export const GET_TOPICS_API = 'GET_TOPICS_API'
 // Bản cam kết đang hiệu lực (GET /api/consent)
 export const GET_ACTIVE_CONSENT_API = 'GET_ACTIVE_CONSENT_API'
+// Bản cam kết mình đã đồng ý (GET /api/me/consent)
+export const GET_MY_CONSENT_API = 'GET_MY_CONSENT_API'
+// Nội dung một phiên bản cam kết (GET /api/consent/{version})
+export const GET_CONSENT_VERSION_API = 'GET_CONSENT_VERSION_API'
+// Ký cam kết (POST /api/me/consent)
+export const RECORD_CONSENT_API = 'RECORD_CONSENT_API'
+// Gửi bản giấy đồng ý PDF (POST /api/auth/consent)
+export const UPLOAD_CONSENT_DOCUMENT_API = 'UPLOAD_CONSENT_DOCUMENT_API'
 
 // ===== Reviewer (duyệt bản ghi) =====
 // Tiến độ + nhiệm vụ duyệt đang giao (GET /api/reviewer/progress)

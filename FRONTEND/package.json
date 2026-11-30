@@ -20,6 +20,8 @@
     "cmdk": "^1.1.1",
     "cn": "^0.2.5",
     "formik": "^2.4.9",
+    "html2canvas-pro": "^1.6.7",
+    "jspdf": "^3.0.4",
     "lucide-react": "^1.41.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
