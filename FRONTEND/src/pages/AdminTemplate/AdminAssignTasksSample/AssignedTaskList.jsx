@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { CalendarPlus, Check, ChevronDown, Clapperboard, ExternalLink, Mic, Plus, Search, ShieldCheck, X } from "lucide-react";
 import { ADMIN_ACCENT } from "../../../constants/theme";
-import { topicName } from "../AdminRecordingBatches/mockData";
+import { topicName } from "../AdminRecordingBatchesSample/mockData";
 import ExtendDeadlineDialog from "./ExtendDeadlineDialog";
 import { DONE, REVIEW, STATUS, SUBMITTED, daysBetween, startOfToday, statusOf } from "../AdminAssignTasks/taskShared";
 import { SAMPLE_TYPE_ICON as TYPE_ICON, SAMPLE_TYPE_LABEL as TYPE_LABEL, VIDEO_STATUS, mmss, taskTitle } from "./mockVideos";

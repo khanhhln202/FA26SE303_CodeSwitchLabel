@@ -20,6 +20,16 @@ export const TYPE_ICON = {
 };
 export const REVIEW = "#7F77DD"; // màu riêng cho tiến độ reviewer, tránh lẫn với speaker
 
+// Trạng thái duyệt của từng video trong task
+export const VIDEO_STATUS = {
+  ReadyForReview: { label: "Chờ duyệt", cls: "bg-[#F0EEE7] text-[#6E7078]" },
+  InReview: { label: "Đang duyệt", cls: "bg-[#0052CC]/[0.08] text-[#0B4FB3]" },
+  Approved: { label: "Đã duyệt", cls: "bg-[#E3F4EA] text-[#1E7A4F]" },
+};
+
+// 1104 giây -> "18:24"
+export const mmss = (sec = 0) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")}`;
+
 export const startOfToday = () => {
   const d = new Date();
   d.setHours(0, 0, 0, 0);

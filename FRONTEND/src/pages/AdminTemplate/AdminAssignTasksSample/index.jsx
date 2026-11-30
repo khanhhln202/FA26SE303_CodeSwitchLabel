@@ -3,9 +3,9 @@ import AssignedTaskList from "./AssignedTaskList";
 import { toast } from "sonner";
 import { ArrowRight, Check, Clapperboard, MessageSquarePlus, Mic, Search, X } from "lucide-react";
 import { ADMIN_ACCENT, CHIP_SUCCESS_TEXT, DANGER } from "../../../constants/theme";
-import { MOCK_BATCHES, MOCK_MANAGERS, MOCK_TOPICS, isRecording, topicName } from "../AdminRecordingBatches/mockData";
-import { MOCK_TASKS } from "../AdminAssignTasks/mockTasks";
-import { MOCK_VIDEOS, MOCK_VIDEO_TASKS, mmss } from "./mockVideos";
+import { MOCK_BATCHES, MOCK_MANAGERS, MOCK_TOPICS, isRecording, topicName } from "../AdminRecordingBatchesSample/mockData";
+import { MOCK_TASKS } from "../AdminAssignTasksSample/mockTasks";
+import { MOCK_VIDEOS, MOCK_VIDEO_TASKS, mmss } from "../AdminAssignTasksSample/mockVideos";
 
 /**
  * Giao task cho Task Manager - trang riêng, tách khỏi kho câu.

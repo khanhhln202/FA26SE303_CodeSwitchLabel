@@ -565,7 +565,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
                 </select>
               </Field>
               <Field
-                label="Số câu mục tiêu"
+                label="Số câu cần đóng góp"
                 error={show("targetQty")}
                 hint={
                   batch

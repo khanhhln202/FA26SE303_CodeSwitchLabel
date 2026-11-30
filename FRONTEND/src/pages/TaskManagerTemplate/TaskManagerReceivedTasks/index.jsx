@@ -6,17 +6,15 @@ import { DANGER, TASK_MANAGER_ACCENT } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
 import { CARD, DeadlineCell, FilterDropdown, PeopleSection, POP_CSS, ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskList";
-import { DONE, STATUS, TYPE_ICON, TYPE_LABEL, statusOf } from "../../AdminTemplate/AdminAssignTasks/taskShared";
+import { DONE, REVIEW, STATUS, TYPE_ICON, TYPE_LABEL, VIDEO_STATUS, mmss, statusOf } from "../../AdminTemplate/AdminAssignTasks/taskShared";
 import ExtendDialog from "./ExtendDialog";
 import SplitTaskDialog from "./SplitTaskDialog";
+import VideoSplitDialog from "./VideoSplitDialog";
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const dmy = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().slice(0, 2).join("/") : "");
 const dmyFull = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().join("/") : "");
 const sumOf = (people) => people.reduce((s, p) => s + (p.targetQty || 0), 0);
-
-const GREEN_ICON_CLS = "bg-[#15803D]/10 text-[#15803D] dark:bg-[#15803D]/20 dark:text-[#6EE7B7]";
-const BLUE_ICON_CLS = "bg-[#0052CC]/10 text-[#0052CC] dark:bg-[#0052CC]/20 dark:text-[#9DBDF2]";
 
 function getCurrentUserId() {
   try {
@@ -52,25 +50,15 @@ function getCurrentUserId() {
   return null;
 }
 
-// "Cần chia": task chưa xong mà bên phụ trách chưa chia đủ chỉ tiêu
-function viewOf(t) {
+function isNeedsSplit(t) {
   const base = statusOf(t);
-  if (base === "done" || base === "cancelled") return base;
+  if (base === "done" || base === "cancelled") return false;
+  if (t.taskType === "Video") return !t.videos?.some((v) => v.reviewerId);
   const target = t.progress.targetQty;
-  if (t.taskType === "Review") {
-    if (t.draft || sumOf(t.reviewers) !== target) return "needsSplit";
-    return base;
-  }
-  if (t.draft || sumOf(t.assignees) !== target) return "needsSplit";
-  return base;
+  return Boolean(t.draft || sumOf(t.assignees) !== target || sumOf(t.reviewers) !== target);
 }
 
 const STATUS_DISPLAY = {
-  needsSplit: {
-    label: "Cần chia",
-    dot: "#D97706",
-    chip: "bg-[#FEF6E7] text-[#8B5E0F] dark:bg-[#8B5E0F]/25 dark:text-[#FCD34D]",
-  },
   inProgress: STATUS.inProgress,
   overdue: STATUS.overdue,
   done: STATUS.done,
@@ -88,7 +76,7 @@ function TeamCell({ t }) {
   const rvCount = t.reviewers.length;
   const spLabel = `${spCount} speaker${spCount > 1 ? "s" : ""}`;
   const rvLabel = `${rvCount} reviewer${rvCount > 1 ? "s" : ""}`;
-  if (t.taskType === "Review") {
+  if (t.taskType === "Video") {
     return (
       <span className="whitespace-nowrap text-[#4A4C53] dark:text-gray-300">
         {rvLabel}
@@ -99,6 +87,34 @@ function TeamCell({ t }) {
     <span className="whitespace-nowrap text-[#4A4C53] dark:text-gray-300">
       {spLabel}{rvCount > 0 ? ` · ${rvLabel}` : ""}
     </span>
+  );
+}
+
+// Danh sách video của task video (phần mở rộng): ai duyệt + trạng thái
+function VideoSection({ videos, reviewersPool = [] }) {
+  const nameOf = (id, fallback) => reviewersPool.find((u) => u.userId === id)?.fullName || fallback || "Chưa giao";
+  return (
+    <div className="min-w-0 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] px-3.5 py-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="type-meta font-label text-[#16171C] dark:text-gray-100 inline-flex items-center gap-1.5">
+          <TYPE_ICON.Video.Icon className="w-3.5 h-3.5 text-[#3C3489] dark:text-[#B7B2F2]" /> Video hội thoại
+        </p>
+        <p className="type-caption text-[#9A9CA3]">
+          {videos.length} video · {videos.reduce((s, v) => s + (v.sentenceCount || 0), 0)} câu
+        </p>
+      </div>
+      <div className="mt-2.5 space-y-2">
+        {videos.map((v) => (
+          <div key={v.sourceVideoId} className="grid grid-cols-[minmax(0,1fr)_56px_44px_72px_78px] items-center gap-3 type-meta">
+            <span className="truncate text-[#16171C] dark:text-gray-200" title={v.title}>{v.title}</span>
+            <span className="tabular-nums text-right text-[#6E7078]">{v.sentenceCount} câu</span>
+            <span className="tabular-nums text-right text-[#9A9CA3]">{mmss(v.durationSec)}</span>
+            <span className="truncate text-[#6E7078] dark:text-gray-400">{nameOf(v.reviewerId, v.reviewerName)}</span>
+            <span className={`justify-self-end px-1.5 py-px rounded type-caption whitespace-nowrap ${VIDEO_STATUS[v.status]?.cls}`}>{VIDEO_STATUS[v.status]?.label}</span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -191,6 +207,52 @@ function computeReviewerFromRecordings(reviewers, recordings, scriptIdsSet, wave
   });
 }
 
+// Map TaskVideoDto từ BE (GET /api/tasks/{id}/videos) sang định dạng UI VIDEO_STATUS
+function mapBackendVideoStatus(rawStatus) {
+  const st = String(rawStatus || "");
+  if (st === "Reviewed" || st === "Approved") return "Approved";
+  if (st === "InReview" || st === "TranscriptApproved") return "InReview";
+  return "ReadyForReview";
+}
+
+function normalizeTaskVideos(rawVideos = []) {
+  return rawVideos
+    .filter((v) => v.status !== "Reassigned" && v.status !== "Cancelled")
+    .map((v, idx) => {
+      const durationSec = Number(v.durationSec ?? v.duration ?? 0);
+      const sentenceCount = Number(v.segmentCount ?? v.sentenceCount ?? v.scriptCount ?? (durationSec > 0 ? Math.round(durationSec / 13) : 0));
+      const reviewerId = v.transcriptReviewerUserId ?? v.reviewerUserId ?? v.reviewerId ?? v.labelsReviewerUserId ?? null;
+      const reviewerName = v.transcriptReviewerName ?? v.reviewerName ?? v.labelsReviewerName ?? null;
+      return {
+        ...v,
+        sourceVideoId: Number(v.sourceVideoId ?? v.videoId ?? v.id ?? idx + 1),
+        title: v.title || v.videoTitle || v.name || `Video #${v.sourceVideoId ?? v.videoId ?? v.id ?? idx + 1}`,
+        durationSec,
+        sentenceCount,
+        reviewerId: reviewerId != null ? Number(reviewerId) : null,
+        reviewerName,
+        status: mapBackendVideoStatus(v.status),
+      };
+    });
+}
+
+function buildVideoReviewersFromVideos(videos, reviewersPool) {
+  const map = new Map();
+  for (const v of videos) {
+    if (v.reviewerId == null) continue;
+    const prev = map.get(v.reviewerId) || {
+      userId: v.reviewerId,
+      fullName: reviewersPool.find((u) => u.userId === v.reviewerId)?.fullName || v.reviewerName || `Reviewer #${v.reviewerId}`,
+      targetQty: 0,
+      done: 0,
+    };
+    prev.targetQty += 1;
+    if (v.status === "Approved") prev.done += 1;
+    map.set(v.reviewerId, prev);
+  }
+  return [...map.values()];
+}
+
 export default function TaskManagerReceivedTasks() {
   const [tasks, setTasks] = useState([]);
   const [speakersPool, setSpeakersPool] = useState([]);
@@ -211,11 +273,12 @@ export default function TaskManagerReceivedTasks() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [tasksRes, wavesRes, speakersRes, reviewersRes, topicsRes] = await Promise.all([
+      const [tasksRes, wavesRes, speakersRes, reviewersRes, assignableReviewersRes, topicsRes] = await Promise.all([
         taskService.getTasks({ page: 1, pageSize: 200 }),
         taskService.getWaves({ page: 1, pageSize: 200 }),
         adminService.getUsers({ role: "Speaker", status: "Active", page: 1, pageSize: 200 }),
         adminService.getUsers({ role: "Reviewer", status: "Active", page: 1, pageSize: 200 }),
+        taskService.getAssignableUsers("Review").catch(() => []),
         adminService.getTopics().catch(() => []),
       ]);
 
@@ -228,13 +291,20 @@ export default function TaskManagerReceivedTasks() {
       const waveMap = new Map(sortedWaves.map((w) => [Number(w.waveId || w.id), w]));
 
       const activeSpeakers = (speakersRes?.items || speakersRes || []).map((u) => ({
-        userId: u.userId,
+        userId: Number(u.userId),
         fullName: u.fullName,
       }));
-      const activeReviewers = (reviewersRes?.items || reviewersRes || []).map((u) => ({
-        userId: u.userId,
-        fullName: u.fullName,
-      }));
+      const assignableRevMap = new Map(
+        (Array.isArray(assignableReviewersRes) ? assignableReviewersRes : []).map((u) => [Number(u.userId), u])
+      );
+      const activeReviewers = (reviewersRes?.items || reviewersRes || []).map((u) => {
+        const info = assignableRevMap.get(Number(u.userId));
+        return {
+          userId: Number(u.userId),
+          fullName: u.fullName,
+          otherLoad: Number(info?.activeTaskCount ?? 0),
+        };
+      });
       const activeTopics = (Array.isArray(topicsRes) ? topicsRes : topicsRes?.items || []).filter((t) => t.isActive !== false);
 
       setSpeakersPool(activeSpeakers);
@@ -245,42 +315,93 @@ export default function TaskManagerReceivedTasks() {
 
       const visibleTasks = rawTasks.filter(
         (t) =>
-          (t.waveId != null && (t.waveName || waveMap.get(Number(t.waveId))?.waveName)) ||
-          (t.waveId == null && t.taskType === "Contribution")
+          t.taskType !== "Review" &&
+          ((t.waveId != null && (t.waveName || waveMap.get(Number(t.waveId))?.waveName)) ||
+            (t.waveId == null && (t.taskType === "Contribution" || t.taskType === "Video")))
       );
       const myTasks =
         meId != null
           ? visibleTasks.filter((t) => {
               const wave = t.waveId != null ? waveMap.get(Number(t.waveId)) : null;
+              const tmAssignee = (t.assignees || []).find(
+                (a) => String(a.role || "").toLowerCase() === "taskmanager"
+              );
               const mgrId =
+                tmAssignee?.userId ??
                 wave?.assignedToUserId ??
                 wave?.managerId ??
                 wave?.ownerUserId ??
-                t.assignedToUserId ??
-                t.assignedByUserId;
+                t.assignedToUserId;
               return mgrId == null || Number(mgrId) === meId;
             })
           : visibleTasks;
 
       const finalSource = myTasks.length > 0 ? myTasks : visibleTasks;
 
+      // Nạp sẵn danh sách video cho các task Video qua GET /api/tasks/{id}/videos
+      const videoTasks = finalSource.filter((t) => t.taskType === "Video");
+      const videoEntries = await Promise.all(
+        videoTasks.map(async (vt) => {
+          try {
+            const list = await taskService.getTaskVideos(vt.taskId);
+            return [Number(vt.taskId), normalizeTaskVideos(Array.isArray(list) ? list : [])];
+          } catch {
+            return [Number(vt.taskId), []];
+          }
+        })
+      );
+      const videosByTaskId = new Map(videoEntries);
+
       const mapped = finalSource
         .map((t) => {
           const hasWave = t.waveId != null;
           const wId = hasWave ? Number(t.waveId) : null;
           const wave = hasWave ? waveMap.get(wId) || null : null;
-          const isReviewTask = t.taskType === "Review";
+          const isVideoTask = t.taskType === "Video";
 
-          const people = (t.assignees || []).map((a) => ({
-            userId: a.userId,
-            fullName: a.fullName,
-            targetQty: a.targetQty ?? 0,
-            done: a.done ?? 0,
-            failed: a.failed ?? 0,
+          const rawPeople = (t.assignees || [])
+            .filter((a) => String(a.role || "").toLowerCase() !== "taskmanager")
+            .map((a) => ({
+              userId: Number(a.userId),
+              fullName: a.fullName,
+              role: a.role,
+              targetQty: a.targetQty ?? 0,
+              done: a.done ?? 0,
+              failed: a.failed ?? 0,
+            }));
+
+          const rawReviewers = (t.reviewers || []).map((r) => ({
+            userId: Number(r.userId),
+            fullName: r.fullName,
+            targetQty: r.targetQty ?? 0,
+            done: r.done ?? 0,
+            failed: r.failed ?? 0,
           }));
 
-          const targetQty = t.progress?.targetQty ?? 0;
-          const done = t.progress?.done ?? 0;
+          const videos = isVideoTask
+            ? (videosByTaskId.get(Number(t.taskId)) || normalizeTaskVideos(t.videos || t.sourceVideos || []))
+            : [];
+
+          const assignees = isVideoTask
+            ? []
+            : rawPeople.filter((p) => String(p.role || "").toLowerCase() !== "reviewer");
+
+          const reviewers = isVideoTask
+            ? (videos.length > 0 ? buildVideoReviewersFromVideos(videos, activeReviewers) : (rawReviewers.length > 0 ? rawReviewers : rawPeople))
+            : (rawReviewers.length > 0
+                ? rawReviewers
+                : rawPeople.filter((p) => String(p.role || "").toLowerCase() === "reviewer"));
+
+          const targetQty = isVideoTask
+            ? (videos.length || t.progress?.targetQty || 0)
+            : (t.progress?.targetQty ?? 0);
+          const done = isVideoTask && videos.length > 0
+            ? videos.filter((v) => v.status === "Approved").length
+            : (t.progress?.done ?? 0);
+          const rawSubmitted = isVideoTask && videos.length > 0
+            ? videos.filter((v) => v.status === "Approved" || v.status === "InReview").length
+            : (t.progress?.submitted ?? t.progress?.pending ?? t.progress?.recorded ?? done);
+          const submitted = Math.max(done, Number(rawSubmitted) || 0);
 
           return {
             taskId: t.taskId,
@@ -294,14 +415,17 @@ export default function TaskManagerReceivedTasks() {
             batchEndDate: hasWave ? (wave?.endDate || wave?.deadline || "").slice(0, 10) : "",
             domain: t.domain,
             status: t.status,
-            isNew: people.length === 0 && t.status !== "Completed" && t.status !== "Cancelled",
+            isNew: isVideoTask
+              ? (videos.length > 0 ? !videos.some((v) => v.reviewerId) : reviewers.length === 0) && t.status !== "Completed" && t.status !== "Cancelled"
+              : assignees.length === 0 && reviewers.length === 0 && t.status !== "Completed" && t.status !== "Cancelled",
             assignedAt: (t.createdAt || "").slice(0, 10),
             startDate: (wave?.startDate || t.createdAt || "").slice(0, 10),
             deadline: (t.deadline || "").slice(0, 10),
             completedAt: t.completedAt ? t.completedAt.slice(0, 10) : null,
-            progress: { targetQty, done },
-            assignees: isReviewTask ? [] : people,
-            reviewers: isReviewTask ? people : [],
+            progress: { targetQty, done, submitted },
+            videos,
+            assignees,
+            reviewers,
           };
         })
         .sort((a, b) => {
@@ -326,47 +450,84 @@ export default function TaskManagerReceivedTasks() {
     loadedDetailsRef.current.add(task.taskId);
 
     try {
+      if (task.taskType === "Video") {
+        const rawVideos = await taskService.getTaskVideos(task.taskId);
+        const nextVideos = normalizeTaskVideos(Array.isArray(rawVideos) ? rawVideos : []);
+        const nextReviewers = buildVideoReviewersFromVideos(nextVideos, reviewersPool);
+        const doneCount = nextVideos.filter((v) => v.status === "Approved").length;
+        const submittedCount = nextVideos.filter((v) => v.status === "Approved" || v.status === "InReview").length;
+        setTasks((prev) =>
+          prev.map((item) =>
+            item.taskId === task.taskId
+              ? {
+                  ...item,
+                  videos: nextVideos,
+                  reviewers: nextReviewers,
+                  progress: nextVideos.length > 0
+                    ? { targetQty: nextVideos.length, done: doneCount, submitted: submittedCount }
+                    : item.progress,
+                }
+              : item
+          )
+        );
+        return;
+      }
+
       const fetchRecordings =
         adminService.getRecordings || adminService.getAudioRecords || (() => Promise.resolve([]));
 
       const [detail, recordingsRes] = await Promise.all([
         taskService.getTaskById(task.taskId),
-        task.taskType === "Review" && task.reviewers?.length > 0
+        task.reviewers?.length > 0
           ? fetchRecordings({ waveId: task.batchId || undefined, page: 1, pageSize: 2000 }).catch(() => [])
           : Promise.resolve([]),
       ]);
 
       const rawRecordings = recordingsRes?.items || recordingsRes || [];
+      const itemsList = detail?.items || [];
       const scriptIdsSet = new Set(
-        (detail?.items || [])
+        itemsList
           .map((it) => it.scriptId)
           .filter((id) => id != null)
       );
 
+      const submittedFromItems = itemsList.filter((it) => {
+        const st = String(it.status || "").toLowerCase();
+        return ["completed", "approved", "recorded", "done", "accepted", "submitted", "pendingreview", "pending_review", "inreview", "in_review"].includes(st);
+      }).length;
+
       setTasks((prev) =>
         prev.map((item) => {
           if (item.taskId !== task.taskId) return item;
-          const isRev = item.taskType === "Review";
-          const fallbackDone = detail?.summary?.progress?.done ?? item.progress?.done ?? 0;
+          const summaryProg = detail?.summary?.progress || {};
+          const nextDone = summaryProg.done ?? item.progress?.done ?? 0;
+          const nextSubmitted = Math.max(
+            nextDone,
+            summaryProg.submitted ?? summaryProg.pending ?? submittedFromItems,
+            item.progress?.submitted ?? 0
+          );
           return {
             ...item,
-            assignees: isRev ? [] : computeSpeakerFromDetail(item.assignees, detail),
-            reviewers: isRev
-              ? computeReviewerFromRecordings(
-                  item.reviewers,
-                  rawRecordings,
-                  scriptIdsSet,
-                  item.batchId,
-                  fallbackDone
-                )
-              : [],
+            progress: {
+              ...item.progress,
+              done: nextDone,
+              submitted: nextSubmitted,
+            },
+            assignees: computeSpeakerFromDetail(item.assignees, detail),
+            reviewers: computeReviewerFromRecordings(
+              item.reviewers,
+              rawRecordings,
+              scriptIdsSet,
+              item.batchId,
+              nextDone
+            ),
           };
         })
       );
     } catch {
       loadedDetailsRef.current.delete(task.taskId);
     }
-  }, []);
+  }, [reviewersPool]);
 
   const filterBy = (setter) => (v) => {
     setter(v);
@@ -375,11 +536,15 @@ export default function TaskManagerReceivedTasks() {
 
   const withView = useMemo(
     () =>
-      tasks.map((t) => ({
-        ...t,
-        baseStatus: statusOf(t),
-        view: viewOf(t),
-      })),
+      tasks.map((t) => {
+        const base = statusOf(t);
+        return {
+          ...t,
+          baseStatus: base,
+          view: base,
+          needsSplit: isNeedsSplit(t),
+        };
+      }),
     [tasks]
   );
   const count = (key) => withView.filter((t) => t.view === key).length;
@@ -402,7 +567,6 @@ export default function TaskManagerReceivedTasks() {
 
   const statusOptions = [
     { value: "all", label: "Tất cả", count: withView.length },
-    { value: "needsSplit", label: "Cần chia", dot: STATUS_DISPLAY.needsSplit.dot, count: count("needsSplit"), danger: true },
     { value: "inProgress", label: STATUS.inProgress.label, dot: STATUS.inProgress.dot, count: count("inProgress") },
     { value: "overdue", label: STATUS.overdue.label, dot: STATUS.overdue.dot, count: count("overdue"), danger: true },
     { value: "done", label: STATUS.done.label, dot: STATUS.done.dot, count: count("done") },
@@ -411,25 +575,60 @@ export default function TaskManagerReceivedTasks() {
   const typeOptions = [
     { value: "all", label: "Tất cả" },
     { value: "Recording", label: TYPE_LABEL.Recording, count: withView.filter((t) => t.taskType === "Recording").length },
-    { value: "Review", label: TYPE_LABEL.Review || "Duyệt ghi âm", count: withView.filter((t) => t.taskType === "Review").length },
     { value: "Contribution", label: TYPE_LABEL.Contribution, count: withView.filter((t) => t.taskType === "Contribution").length },
+    { value: "Video", label: TYPE_LABEL.Video, count: withView.filter((t) => t.taskType === "Video").length },
   ];
 
-  // Nối API PUT /api/tasks/{id}/assignments
-  const handleSave = async (taskId, { assignees, reviewers }) => {
+  // Số video chưa duyệt xong mỗi reviewer đang giữ ở các task video khác
+  const workloadExcept = (taskId) => {
+    const load = Object.fromEntries(reviewersPool.map((u) => [u.userId, u.otherLoad || 0]));
+    tasks
+      .filter((t) => t.taskType === "Video" && t.taskId !== taskId)
+      .flatMap((t) => t.videos || [])
+      .filter((v) => v.reviewerId && v.status !== "Approved")
+      .forEach((v) => {
+        load[v.reviewerId] = (load[v.reviewerId] || 0) + 1;
+      });
+    return load;
+  };
+
+  // Nối API PUT /api/tasks/{id}/videos (cho Video) & PUT /api/tasks/{id}/assignments (cho Recording/Contribution)
+  const handleSave = async (taskId, changes) => {
     try {
       const targetTask = tasks.find((t) => t.taskId === taskId);
-      const list = targetTask?.taskType === "Review" ? reviewers : assignees;
-      const payload = list.map((p) => ({
-        userId: Number(p.userId),
-        targetQty: Number(p.targetQty) || 0,
-      }));
-      await taskService.setAssignments(taskId, payload);
+      if (targetTask?.taskType === "Video") {
+        // BE SetTaskVideos: gửi đủ toàn bộ video của task (video chưa giao thì reviewerId: null)
+        const videoPayload = (changes.videos || []).map((v) => {
+          const revId = v.reviewerId != null ? Number(v.reviewerId) : null;
+          return {
+            sourceVideoId: Number(v.sourceVideoId),
+            reviewerId: revId,
+            transcriptReviewerUserId: revId,
+            labelsReviewerUserId: revId,
+          };
+        });
+        await taskService.setTaskVideos(taskId, videoPayload);
+      } else {
+        const { assignees = [], reviewers = [] } = changes;
+        const payload = [
+          ...assignees.map((p) => ({
+            userId: Number(p.userId),
+            targetQty: Number(p.targetQty) || 0,
+            role: "Speaker",
+          })),
+          ...reviewers.map((p) => ({
+            userId: Number(p.userId),
+            targetQty: Number(p.targetQty) || 0,
+            role: "Reviewer",
+          })),
+        ];
+        await taskService.setAssignments(taskId, payload);
+      }
       setSplitting(null);
       await loadAll();
       toast.success("Đã chia việc cho đội thành công.");
     } catch (err) {
-      toast.error(err?.response?.data?.title || "Chia việc thất bại.");
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Chia việc thất bại.");
     }
   };
 
@@ -441,7 +640,7 @@ export default function TaskManagerReceivedTasks() {
       await loadAll();
       toast.success(`Đã gia hạn đến ${dmy(ext.deadline)}.`);
     } catch (err) {
-      toast.error(err?.response?.data?.title || "Gia hạn thất bại.");
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Gia hạn thất bại.");
     }
   };
 
@@ -478,7 +677,7 @@ export default function TaskManagerReceivedTasks() {
             : "Đã huỷ";
       toast.success(`Đã cập nhật trạng thái sang "${label}".`);
     } catch (err) {
-      toast.error(err?.response?.data?.title || "Cập nhật trạng thái thất bại!");
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Cập nhật trạng thái thất bại!");
     } finally {
       setStatusUpdating(false);
     }
@@ -505,35 +704,29 @@ export default function TaskManagerReceivedTasks() {
 
         <div className="flex-1 min-h-0 overflow-auto">
           {/* Trang đủ hàng thì bảng cao full khung -> các hàng giãn đều, giống trang Giao task của admin */}
-          <table className={`w-full min-w-[1160px] table-fixed text-left border-collapse type-ui ${pageRows.length === pageSize ? "h-full" : ""}`}>
+          <table className={`w-full min-w-[1040px] table-fixed text-left border-collapse type-ui ${pageRows.length === pageSize ? "h-full" : ""}`}>
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label whitespace-nowrap text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800">
                 <th scope="col" className="pl-4 pr-1 py-2 font-label w-[52px] text-center">STT</th>
-                <th className="px-2 py-2 font-label w-[19%]">Nhiệm vụ</th>
-                <th className="px-2 py-2 font-label w-[22%]">Đợt</th>
-                <th className="px-2 py-2 font-label w-[12%]">Phân công</th>
-                <th className="px-2 py-2 font-label w-[15%]">Tiến độ</th>
-                <th className="px-2 py-2 font-label w-[15%]">Thời gian</th>
-                <th className="pl-2 pr-4 py-2 font-label w-[132px] text-center">Thao tác</th>
-                <th className="pl-3 pr-2 py-2 font-label w-[120px]">Trạng thái</th>
+                <th className="px-2 py-2 font-label w-[22%]">Nhiệm vụ</th>
+                <th className="px-2 py-2 font-label w-[24%]">Đợt</th>
+                <th className="px-2 py-2 font-label w-[15%]">Phân công</th>
+                <th className="px-2 py-2 font-label w-[18%]">Tiến độ</th>
+                <th className="px-2 py-2 font-label w-[16%]">Thời gian</th>
+                <th className="pl-3 pr-2 py-2 font-label w-[124px]">Trạng thái</th>
                 <th className="pr-4 py-2 w-[36px]" aria-label="Mở rộng" />
               </tr>
             </thead>
             <tbody>
               {pageRows.map((t, index) => {
                 const open = openId === t.taskId;
-                const { targetQty, done } = t.progress;
+                const { targetQty, done, submitted = done } = t.progress;
+                const pending = Math.max(0, submitted - done);
                 const pct = targetQty ? Math.min(100, Math.round((done / targetQty) * 100)) : 0;
-                const isReviewTask = t.taskType === "Review";
-                const isContributionTask = t.taskType === "Contribution";
-                const baseType = TYPE_ICON[t.taskType] || TYPE_ICON.Recording;
-                const TypeIcon = isReviewTask ? ShieldCheck : baseType.Icon;
-                const typeCls = isReviewTask
-                  ? BLUE_ICON_CLS
-                  : isContributionTask
-                    ? GREEN_ICON_CLS
-                    : baseType.cls;
-                const needsSplit = t.view === "needsSplit";
+                const isVideo = t.taskType === "Video";
+                const unit = isVideo ? "video" : "câu";
+                const { Icon: TypeIcon, cls: typeCls } = TYPE_ICON[t.taskType] || TYPE_ICON.Recording;
+                const needsSplit = t.needsSplit;
                 const canChangeStatus = t.baseStatus === "inProgress" || t.baseStatus === "done";
                 const st = STATUS_DISPLAY[t.view] || STATUS.inProgress;
                 const faded = (t.view === "done" || t.view === "cancelled") && !open;
@@ -566,7 +759,7 @@ export default function TaskManagerReceivedTasks() {
                       <td className="pl-4 pr-1 py-1.5 text-center type-meta text-[#9A9CA3] tabular-nums">{(current - 1) * pageSize + index + 1}</td>
                       <td className="px-2 py-1.5">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <span className={`w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center ${typeCls}`} aria-label={isReviewTask ? "Duyệt ghi âm" : TYPE_LABEL[t.taskType]}>
+                          <span className={`w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center ${typeCls}`} aria-label={TYPE_LABEL[t.taskType]}>
                             <TypeIcon className="w-4 h-4" />
                           </span>
                           {/* Task mới: chấm xanh nhỏ thay nhãn to, tên không bị cắt */}
@@ -608,41 +801,22 @@ export default function TaskManagerReceivedTasks() {
                         <TeamCell t={t} />
                       </td>
                       <td className="px-2 py-1.5">
-                        {needsSplit ? (
-                          <span className="text-[#C9CCD3]">—</span>
-                        ) : (
-                          <>
-                            <div className="flex items-center gap-2.5">
-                              <ProgressBar done={done} target={targetQty} color={DONE} />
-                              <span className="w-10 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100" style={pct === 100 ? { color: "#1E7A4F" } : undefined}>
-                                {pct}%
-                              </span>
-                            </div>
-                            <p className="mt-0.5 type-caption text-[#9A9CA3] tabular-nums whitespace-nowrap truncate">
-                              {fmt(done)} / {fmt(targetQty)} câu
-                            </p>
-                          </>
-                        )}
+                        <div className="flex items-center gap-2.5">
+                          <ProgressBar done={done} submitted={submitted} target={targetQty} />
+                          <span className="w-10 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100" style={pct === 100 ? { color: "#1E7A4F" } : undefined}>
+                            {pct}%
+                          </span>
+                        </div>
+                        <p className="mt-0.5 type-caption text-[#9A9CA3] tabular-nums whitespace-nowrap truncate">
+                          {fmt(done)} / {fmt(targetQty)} {unit}
+                          {pending > 0 && <span className="text-[#0B4FB3] dark:text-[#9DBDF2]"> · {fmt(pending)} chờ duyệt</span>}
+                          {isVideo && t.videos?.some((v) => !v.reviewerId) && (
+                            <span className="text-[#A85E12]"> · {t.videos.filter((v) => !v.reviewerId).length} chưa giao</span>
+                          )}
+                        </p>
                       </td>
                       <td className="px-2 py-1.5 whitespace-nowrap">
                         <DeadlineCell t={t} status={t.baseStatus} />
-                      </td>
-                      <td className="pl-2 pr-4 py-1.5 text-center whitespace-nowrap">
-                        {needsSplit ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSplitting(t);
-                            }}
-                            className="h-8 px-3 rounded-lg border type-button inline-flex items-center gap-1.5 hover:bg-[#15803D]/[0.06] cursor-pointer transition-colors"
-                            style={{ borderColor: `${TASK_MANAGER_ACCENT}66`, color: TASK_MANAGER_ACCENT }}
-                          >
-                            <Users className="w-3.5 h-3.5" /> {t.assignees.length || t.reviewers.length ? "Chia tiếp" : "Chia việc"}
-                          </button>
-                        ) : (
-                          <span className="text-[#C9CCD3]">—</span>
-                        )}
                       </td>
                       <td className="pl-3 pr-2 py-1.5">
                         <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full type-caption font-label whitespace-nowrap ${st.chip}`}>
@@ -655,32 +829,36 @@ export default function TaskManagerReceivedTasks() {
                       </td>
                     </tr>
                     <tr style={accent} className={`bg-[#F7F5EF] dark:bg-[#25272E] ${open ? "border-b border-[#EFEDE6] dark:border-gray-800" : ""}`}>
-                      <td colSpan={9} className="p-0">
+                      <td colSpan={8} className="p-0">
                         <div
                           inert={!open}
                           className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none ${open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
                         >
                           <div className="min-h-0 overflow-hidden">
                             <div className="pl-[102px] pr-4 pb-4 pt-0.5">
-                              {t.taskType === "Review" ? (
+                              <div className="grid gap-3 lg:grid-cols-2">
+                                {isVideo ? (
+                                  <VideoSection videos={t.videos || []} reviewersPool={reviewersPool} />
+                                ) : (
+                                  <PeopleSection
+                                    title={t.taskType === "Recording" ? "Speaker ghi âm" : "Speaker viết câu"}
+                                    icon={Mic}
+                                    iconColor={DONE}
+                                    color={DONE}
+                                    people={t.assignees}
+                                    empty="Chưa chia cho speaker nào."
+                                  />
+                                )}
                                 <PeopleSection
                                   title="Reviewer duyệt"
                                   icon={ShieldCheck}
-                                  iconColor={DONE}
-                                  color={DONE}
+                                  iconColor={REVIEW}
+                                  color={REVIEW}
                                   people={t.reviewers}
+                                  note={pending > 0 ? `${fmt(pending)} chờ duyệt` : null}
                                   empty="Chưa giao reviewer nào."
                                 />
-                              ) : (
-                                <PeopleSection
-                                  title={t.taskType === "Recording" ? "Speaker ghi âm" : "Speaker viết câu"}
-                                  icon={Mic}
-                                  iconColor={DONE}
-                                  color={DONE}
-                                  people={t.assignees}
-                                  empty="Chưa chia cho speaker nào."
-                                />
-                              )}
+                              </div>
                               <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
                                 {t.baseStatus !== "cancelled" && (
                                   <button
@@ -706,6 +884,9 @@ export default function TaskManagerReceivedTasks() {
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
+                                      if (isVideo && (!t.videos || t.videos.length === 0)) {
+                                        handleExpandTask(t);
+                                      }
                                       setSplitting(t);
                                     }}
                                     className={GHOST_BTN}
@@ -736,7 +917,7 @@ export default function TaskManagerReceivedTasks() {
               })}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
+                  <td colSpan={8} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
                     {tasks.length ? "Không có task nào khớp bộ lọc." : "Admin chưa giao task nào cho bạn."}
                   </td>
                 </tr>
@@ -765,16 +946,25 @@ export default function TaskManagerReceivedTasks() {
         </div>
       </div>
 
-      {splitting && (
-        <SplitTaskDialog
-          task={splitting}
-          speakersPool={speakersPool}
-          reviewersPool={reviewersPool}
-          topics={topics}
-          onClose={() => setSplitting(null)}
-          onSave={handleSave}
-        />
-      )}
+      {splitting &&
+        (splitting.taskType === "Video" ? (
+          <VideoSplitDialog
+            task={tasks.find((item) => item.taskId === splitting.taskId) || splitting}
+            reviewersPool={reviewersPool}
+            workload={workloadExcept(splitting.taskId)}
+            onClose={() => setSplitting(null)}
+            onSave={handleSave}
+          />
+        ) : (
+          <SplitTaskDialog
+            task={splitting}
+            speakersPool={speakersPool}
+            reviewersPool={reviewersPool}
+            topics={topics}
+            onClose={() => setSplitting(null)}
+            onSave={handleSave}
+          />
+        ))}
       {extending && <ExtendDialog task={extending} onClose={() => setExtending(null)} onSave={handleExtend} />}
 
       {/* MODAL ĐỔI TRẠNG THÁI NHIỆM VỤ */}
