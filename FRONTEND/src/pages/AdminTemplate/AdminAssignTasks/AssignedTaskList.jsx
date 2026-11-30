@@ -1,18 +1,28 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, CalendarPlus, Check, ChevronDown, ExternalLink, Mic, PencilLine, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
+import { AlertTriangle, CalendarPlus, Check, ChevronDown, Clapperboard, ExternalLink, Mic, PencilLine, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { topicName } from "../AdminRecordingBatches/batchHelpers";
 import ExtendDeadlineDialog from "./ExtendDeadlineDialog";
 import RenameTaskDialog from "./RenameTaskDialog";
-import { DONE, STATUS, TYPE_ICON, TYPE_LABEL, daysBetween, startOfToday, statusOf } from "./taskShared";
+import { DONE, REVIEW, STATUS, SUBMITTED, TYPE_ICON, TYPE_LABEL, daysBetween, startOfToday, statusOf } from "./taskShared";
 import Pagination from "../../../components/Pagination/Pagination";
 
 export const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const dmy = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().join("/") : "");
+const mmss = (sec = 0) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")}`;
 
-const BLUE_ICON_CLS = "bg-[#0052CC]/10 text-[#0052CC] dark:bg-[#0052CC]/20 dark:text-[#9DBDF2]";
+const VIDEO_STATUS = {
+  ReadyForReview: { label: "Chờ duyệt", cls: "bg-[#F0EEE7] text-[#6E7078]" },
+  Queued: { label: "Chờ duyệt", cls: "bg-[#F0EEE7] text-[#6E7078]" },
+  InReview: { label: "Đang duyệt", cls: "bg-[#0052CC]/[0.08] text-[#0B4FB3]" },
+  InProgress: { label: "Đang duyệt", cls: "bg-[#0052CC]/[0.08] text-[#0B4FB3]" },
+  Approved: { label: "Đã duyệt", cls: "bg-[#E3F4EA] text-[#1E7A4F]" },
+  Reviewed: { label: "Đã duyệt", cls: "bg-[#E3F4EA] text-[#1E7A4F]" },
+  Reassigned: { label: "Đã chuyển", cls: "bg-[#F0EEE7] text-[#6E7078]" },
+  Cancelled: { label: "Đã huỷ", cls: "bg-[#FDECEC] text-[#B42318]" },
+};
 
 export function DeadlineCell({ t, status }) {
   const diff = daysBetween(new Date(t.deadline), startOfToday());
@@ -38,11 +48,12 @@ export function DeadlineCell({ t, status }) {
   );
 }
 
-export function ProgressBar({ done, target, height = "h-1.5", color = DONE }) {
+export function ProgressBar({ done, submitted = done, target, height = "h-1.5", color = DONE }) {
   const pct = (n) => `${Math.min(100, target ? (n / target) * 100 : 0)}%`;
   return (
     <div className={`${height} flex-1 min-w-0 rounded-full bg-[#EFEDE6] dark:bg-gray-800 overflow-hidden flex`}>
       <div style={{ width: pct(done), backgroundColor: color }} />
+      <div style={{ width: pct(Math.max(0, submitted - done)), backgroundColor: SUBMITTED }} />
     </div>
   );
 }
@@ -140,7 +151,7 @@ export function FilterDropdown({ label, value, options, onChange }) {
   );
 }
 
-export function PeopleSection({ title, icon: Icon, iconColor, empty, people, color }) {
+export function PeopleSection({ title, icon: Icon, iconColor, empty, note, people, color }) {
   return (
     <div className="min-w-0 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] px-3.5 py-3">
       <div className="flex items-center justify-between gap-2">
@@ -149,6 +160,7 @@ export function PeopleSection({ title, icon: Icon, iconColor, empty, people, col
         </p>
         <p className="type-caption text-[#9A9CA3]">
           {people.length > 0 && `${people.length} người`}
+          {note && <span className="text-[#0B4FB3] dark:text-[#9DBDF2]">{people.length > 0 ? ` · ${note}` : note}</span>}
         </p>
       </div>
       {people.length ? (
@@ -165,6 +177,36 @@ export function PeopleSection({ title, icon: Icon, iconColor, empty, people, col
         </div>
       ) : (
         <p className="mt-2 type-meta text-[#9A9CA3]">{empty}</p>
+      )}
+    </div>
+  );
+}
+
+// Task video: danh sách video của task kèm trạng thái duyệt từng video (thay cho ô Speaker)
+function VideoSection({ videos }) {
+  return (
+    <div className="min-w-0 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] px-3.5 py-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="type-meta font-label text-[#16171C] dark:text-gray-100 inline-flex items-center gap-1.5">
+          <Clapperboard className="w-3.5 h-3.5 text-[#3C3489]" /> Video hội thoại
+        </p>
+        <p className="type-caption text-[#9A9CA3]">{videos.length} video</p>
+      </div>
+      {videos.length ? (
+        <div className="mt-2.5 space-y-2">
+          {videos.map((v) => {
+            const st = VIDEO_STATUS[v.status] || VIDEO_STATUS.ReadyForReview;
+            return (
+              <div key={v.sourceVideoId} className="grid grid-cols-[minmax(0,1fr)_44px_80px] items-center gap-3 type-meta">
+                <span className="text-[#16171C] dark:text-gray-200 truncate">{v.title}</span>
+                <span className="tabular-nums text-right text-[#6E7078]">{mmss(v.durationSec)}</span>
+                <span className={`justify-self-end px-2 py-0.5 rounded-full type-caption font-label whitespace-nowrap ${st.cls}`}>{st.label}</span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="mt-2 type-meta text-[#9A9CA3]">Chưa có video nào trong nhiệm vụ này.</p>
       )}
     </div>
   );
@@ -279,8 +321,8 @@ export default function AssignedTaskList({
   const typeOptions = [
     { value: "all", label: "Tất cả" },
     { value: "Recording", label: TYPE_LABEL.Recording, count: withStatus.filter((t) => t.taskType === "Recording").length },
-    { value: "Review", label: TYPE_LABEL.Review || "Duyệt ghi âm", count: withStatus.filter((t) => t.taskType === "Review").length },
     { value: "Contribution", label: TYPE_LABEL.Contribution, count: withStatus.filter((t) => t.taskType === "Contribution").length },
+    { value: "Video", label: TYPE_LABEL.Video, count: withStatus.filter((t) => t.taskType === "Video").length },
   ];
 
   return (
@@ -328,13 +370,13 @@ export default function AssignedTaskList({
               {pageRows.map((t, index) => {
                 const open = openId === t.taskId;
                 const st = STATUS[t.view];
-                const { targetQty, done } = t.progress;
+                const { targetQty, done, submitted = done } = t.progress;
+                const pending = Math.max(0, submitted - done);
                 const pct = targetQty ? Math.min(100, Math.round((done / targetQty) * 100)) : 0;
-                const isReviewTask = t.taskType === "Review";
                 const isContributionTask = t.taskType === "Contribution";
                 const baseType = TYPE_ICON[t.taskType] || TYPE_ICON.Recording;
-                const TypeIcon = isReviewTask ? ShieldCheck : baseType.Icon;
-                const typeCls = isReviewTask || isContributionTask ? BLUE_ICON_CLS : baseType.cls;
+                const TypeIcon = baseType.Icon;
+                const typeCls = baseType.cls;
                 const faded = (t.view === "done" || t.view === "cancelled") && !open;
                 const accent = open ? { boxShadow: `inset 3px 0 0 ${ADMIN_ACCENT}` } : undefined;
                 const canChangeStatus = t.view === "inProgress" || t.view === "done";
@@ -361,12 +403,12 @@ export default function AssignedTaskList({
                       <td className="pl-4 pr-1 py-1.5 text-center type-meta text-[#9A9CA3] tabular-nums">{(current - 1) * pageSize + index + 1}</td>
                       <td className="px-2 py-1.5">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <span className={`w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center ${typeCls}`} aria-label={isReviewTask ? "Duyệt ghi âm" : TYPE_LABEL[t.taskType]}>
+                          <span className={`w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center ${typeCls}`} aria-label={TYPE_LABEL[t.taskType]}>
                             <TypeIcon className="w-4 h-4" />
                           </span>
                           <div className="min-w-0">
                             <p className="font-bold text-[#16171C] dark:text-gray-100 truncate">
-                              {t.taskName || (t.taskType === "Recording" ? t.batchName : `Câu đóng góp · ${topicName(t.domain, topics)}`)}
+                              {t.taskName || (t.taskType === "Recording" ? t.batchName : t.taskType === "Video" ? `Video hội thoại · ${t.videos?.length ?? targetQty ?? 0} video` : `Câu đóng góp · ${topicName(t.domain, topics)}`)}
                             </p>
                           </div>
                         </div>
@@ -402,13 +444,14 @@ export default function AssignedTaskList({
                       </td>
                       <td className="px-2 py-1.5">
                         <div className="flex items-center gap-2.5">
-                          <ProgressBar done={done} target={targetQty} color={DONE} />
+                          <ProgressBar done={done} submitted={submitted} target={targetQty} color={DONE} />
                           <span className="w-10 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100" style={pct === 100 ? { color: "#1E7A4F" } : undefined}>
                             {pct}%
                           </span>
                         </div>
                         <p className="mt-0.5 type-caption text-[#9A9CA3] tabular-nums">
-                          {fmt(done)} / {fmt(targetQty)} câu
+                          {fmt(done)} / {fmt(targetQty)} {t.taskType === "Video" ? "video" : "câu"}
+                          {pending > 0 && <span className="text-[#0B4FB3] dark:text-[#9DBDF2]"> · {fmt(pending)} chờ duyệt</span>}
                         </p>
                       </td>
                       <td className="px-2 py-1.5">
@@ -430,25 +473,29 @@ export default function AssignedTaskList({
                         >
                         <div className="min-h-0 overflow-hidden">
                         <div className="pl-[102px] pr-4 pb-4 pt-0.5">
-                          {isReviewTask ? (
+                          <div className="grid gap-3 lg:grid-cols-2">
+                            {t.taskType === "Video" ? (
+                              <VideoSection videos={t.videos || []} />
+                            ) : (
+                              <PeopleSection
+                                title={isContributionTask ? "Speaker viết câu" : "Speaker ghi âm"}
+                                icon={Mic}
+                                iconColor={DONE}
+                                color={DONE}
+                                people={t.assignees}
+                                empty="Task manager chưa giao cho speaker nào."
+                              />
+                            )}
                             <PeopleSection
                               title="Reviewer duyệt"
                               icon={ShieldCheck}
-                              iconColor={DONE}
-                              color={DONE}
+                              iconColor={REVIEW}
+                              color={REVIEW}
                               people={t.reviewers || []}
-                              empty="Manager chưa giao reviewer nào."
+                              note={pending > 0 ? `${fmt(pending)} chờ duyệt` : null}
+                              empty="Task manager chưa giao cho reviewer nào."
                             />
-                          ) : (
-                            <PeopleSection
-                              title={isContributionTask ? "Speaker viết câu" : "Speaker ghi âm"}
-                              icon={Mic}
-                              iconColor={DONE}
-                              color={DONE}
-                              people={t.assignees}
-                              empty="Manager chưa chia cho speaker nào."
-                            />
-                          )}
+                          </div>
                           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 type-meta">
                             {t.batchId && (
                               <Link

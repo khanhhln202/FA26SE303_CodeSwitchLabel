@@ -76,6 +76,17 @@ export const taskService = {
     return res.data;
   },
 
+  // Free Batches
+  getFreeBatches: async (params) => {
+    const res = await apiClient.get('/api/free-batches', { params });
+    return res.data;
+  },
+
+  getContributionPool: async (params) => {
+    const res = await apiClient.get('/api/free-batches/contribution-pool', { params });
+    return res.data;
+  },
+
   // Tasks
   getTasks: async (params) => {
     const res = await apiClient.get('/api/tasks', { params });
@@ -164,6 +175,23 @@ export const taskService = {
 
   getAssignableUsers: async (taskType) => {
     const res = await apiClient.get('/api/tasks/assignable-users', { params: { taskType } });
+    return res.data;
+  },
+
+  // Video Tasks
+  getAssignableVideos: async () => {
+    const res = await apiClient.get('/api/tasks/assignable-videos');
+    return res.data;
+  },
+
+  getTaskVideos: async (id) => {
+    const res = await apiClient.get(`/api/tasks/${id}/videos`);
+    return res.data;
+  },
+
+  setTaskVideos: async (id, videos) => {
+    const payload = Array.isArray(videos) ? { videos } : videos;
+    const res = await apiClient.put(`/api/tasks/${id}/videos`, payload);
     return res.data;
   },
 

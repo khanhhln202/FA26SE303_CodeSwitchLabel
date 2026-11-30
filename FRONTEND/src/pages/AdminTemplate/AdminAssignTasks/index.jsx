@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import AssignedTaskList from "./AssignedTaskList";
 import { toast } from "sonner";
-import { ArrowRight, Calendar, Check, ChevronDown, MessageSquarePlus, Mic, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, Calendar, Check, ChevronDown, Clapperboard, MessageSquarePlus, Mic, Search, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
@@ -9,8 +9,8 @@ import { isRecording, topicName } from "../AdminRecordingBatches/batchHelpers";
 
 const TYPES = [
   { key: "Recording", label: "Ghi âm", icon: Mic, hint: "Lấy câu sẵn sàng từ một đợt trong kho để speaker ghi âm." },
-  { key: "Review", label: "Duyệt ghi âm", icon: ShieldCheck, hint: "Chọn đợt cần kiểm duyệt bản ghi âm cho reviewer." },
   { key: "Contribution", label: "Câu đóng góp", icon: MessageSquarePlus, hint: "Speaker viết câu mới theo chủ đề, có thể gắn đợt hoặc độc lập." },
+  { key: "Video", label: "Video hội thoại", icon: Clapperboard, hint: "Duyệt câu cắt từ video đang có." },
 ];
 
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
@@ -19,6 +19,7 @@ const INPUT =
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const formatDMY = (iso) => (iso && iso.length >= 10 ? iso.slice(0, 10).split("-").reverse().join("/") : "");
+const mmss = (sec = 0) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")}`;
 
 const todayISO = () => {
   const d = new Date();
@@ -26,7 +27,77 @@ const todayISO = () => {
 };
 const daysBetweenISO = (a, b) => Math.round((new Date(`${b}T00:00:00`) - new Date(`${a}T00:00:00`)) / 86400000);
 
-const emptyForm = () => ({ managerId: "", startDate: todayISO(), endDate: "", batchId: "", topic: "", taskName: "", targetQty: "100" });
+const emptyForm = () => ({ managerId: "", startDate: todayISO(), endDate: "", batchId: "", topic: "", taskName: "", targetQty: "100", videoIds: [] });
+
+// Chọn nhiều video: tìm theo tên, tick từng video hoặc "Chọn tất cả"
+function VideoPicker({ videos, loading, value, onChange, error }) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const assignable = videos.filter((v) => !q || (v.title || "").toLowerCase().includes(q));
+  const allPicked = assignable.length > 0 && assignable.every((v) => value.includes(v.sourceVideoId));
+  const toggle = (id) => onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+  const toggleAll = () =>
+    onChange(allPicked ? value.filter((id) => !assignable.some((v) => v.sourceVideoId === id)) : [...new Set([...value, ...assignable.map((v) => v.sourceVideoId)])]);
+
+  return (
+    <div>
+      <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">
+        Chọn video <span className="font-regular text-[#9A9CA3]">(chọn nhiều)</span>
+      </span>
+      <div className={`mt-1 rounded-xl border overflow-hidden ${error ? "border-[#E24B4A]" : "border-[#E5E2D8] dark:border-gray-700"}`}>
+        <div className="flex items-center gap-2 px-3 py-2 bg-[#F7F5EF] dark:bg-[#25272E] border-b border-[#E5E2D8] dark:border-gray-700">
+          <Search className="w-4 h-4 text-[#9A9CA3] shrink-0" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Tìm theo tên video"
+            className="flex-1 min-w-0 bg-transparent outline-none type-ui text-[#16171C] dark:text-white placeholder:text-[#9A9CA3]"
+          />
+          <span className="type-caption text-[#9A9CA3] whitespace-nowrap">
+            Đã chọn {value.length} / {videos.length}
+          </span>
+          {assignable.length > 0 && (
+            <button type="button" onClick={toggleAll} className="type-caption font-label hover:underline cursor-pointer whitespace-nowrap" style={{ color: ADMIN_ACCENT }}>
+              {allPicked ? "Bỏ chọn tất cả" : "Chọn tất cả"}
+            </button>
+          )}
+        </div>
+        <div className="max-h-[208px] overflow-y-auto divide-y divide-[#F0EEE6] dark:divide-gray-800">
+          {loading ? (
+            <p className="px-3 py-4 text-center type-meta text-[#9A9CA3]">Đang tải danh sách video...</p>
+          ) : (
+            <>
+              {assignable.map((v) => {
+                const picked = value.includes(v.sourceVideoId);
+                return (
+                  <label
+                    key={v.sourceVideoId}
+                    className={`grid grid-cols-[16px_minmax(0,1fr)_48px] items-center gap-3 px-3 py-2 cursor-pointer hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50 ${picked ? "bg-[#0052CC]/[0.04]" : ""}`}
+                  >
+                    <input type="checkbox" checked={picked} onChange={() => toggle(v.sourceVideoId)} className="w-4 h-4 accent-[#0052CC]" />
+                    <span className="min-w-0">
+                      <span className="block type-ui text-[#16171C] dark:text-gray-100 truncate">{v.title}</span>
+                      <span className="block type-caption text-[#9A9CA3] truncate">{(v.youtubeUrl || "").replace(/^https?:\/\//, "")}</span>
+                    </span>
+                    <span className="type-meta tabular-nums text-right text-[#6E7078]">{mmss(v.durationSec)}</span>
+                  </label>
+                );
+              })}
+              {assignable.length === 0 && (
+                <p className="px-3 py-4 text-center type-meta text-[#9A9CA3]">{q ? "Không có video nào khớp." : "Chưa có video nào sẵn sàng để giao."}</p>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+      {error && (
+        <span className="mt-1 block type-caption" style={{ color: DANGER }}>
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
 
 // Đồng bộ chia đều tổng mục tiêu của đợt cho tất cả nhiệm vụ thuộc đợt đó (cộng dư cho task đầu tiên)
 async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
@@ -36,7 +107,7 @@ async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
   const tasksRes = await taskService.getTasks({ page: 1, pageSize: 500 }).catch(() => ({ items: [] }));
   const rawTasks = tasksRes?.items || tasksRes || [];
   const waveTasks = rawTasks
-    .filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled")
+    .filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType !== "Review")
     .sort((a, b) => Number(a.taskId || a.id) - Number(b.taskId || b.id));
 
   if (waveTasks.length === 0) return;
@@ -226,14 +297,38 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
   const [form, setForm] = useState(emptyForm);
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [assignableVideos, setAssignableVideos] = useState([]);
+  const [loadingVideos, setLoadingVideos] = useState(false);
+
+  useEffect(() => {
+    if (type !== "Video") return;
+    let cancelled = false;
+    setLoadingVideos(true);
+    taskService
+      .getAssignableVideos()
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res) ? res : res?.items || [];
+        setAssignableVideos(list);
+      })
+      .catch(() => {
+        if (!cancelled) setAssignableVideos([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingVideos(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [type]);
 
   const assignable = batches.filter((b) => !isRecording(b) && b.counts.available > 0);
-  const batchOptions = type === "Review" || type === "Contribution" ? batches : assignable;
+  const batchOptions = type === "Contribution" ? batches : assignable;
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const changeType = (key) => {
     setType(key);
-    setForm((f) => ({ ...f, batchId: "" }));
+    setForm((f) => ({ ...f, batchId: "", videoIds: [] }));
     setTouched(false);
   };
 
@@ -247,14 +342,20 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
     taskName: !form.taskName.trim() ? "Nhập tên nhiệm vụ." : "",
     managerId: !form.managerId ? "Chọn người quản lý." : "",
     startDate: !form.startDate ? "Chọn ngày bắt đầu." : form.startDate < today ? "Ngày bắt đầu phải từ hôm nay trở đi." : "",
-    endDate: !form.endDate ? "Chọn ngày kết thúc." : form.startDate && form.endDate <= form.startDate ? "Ngày kết thúc phải sau ngày bắt đầu." : "",
-    ...(type === "Recording"
+    endDate: !form.endDate
+      ? "Chọn ngày kết thúc."
+      : form.startDate && form.endDate <= form.startDate
+        ? "Ngày kết thúc phải sau ngày bắt đầu."
+        : batch?.endDate && form.endDate > batch.endDate
+          ? `Hạn kết thúc không được vượt quá ngày kết thúc của đợt (${formatDMY(batch.endDate)}).`
+          : "",
+    ...(type === "Video"
       ? {
-          batchId: !form.batchId ? "Chọn đợt câu." : "",
+          videoIds: form.videoIds.length === 0 ? "Chọn ít nhất 1 video." : "",
         }
-      : type === "Review"
+      : type === "Recording"
         ? {
-            batchId: !form.batchId ? "Chọn đợt cần duyệt." : "",
+            batchId: !form.batchId ? "Chọn đợt câu." : "",
           }
         : {
             topic: !effectiveTopic ? "Chọn chủ đề." : "",
@@ -270,16 +371,42 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
 
     setSubmitting(true);
     try {
-      const domain = type === "Recording" || type === "Review" ? batch.domain : effectiveTopic;
       const taskName = form.taskName.trim();
       const deadlineIso = `${form.endDate}T23:59:59+07:00`;
       const managerIdNum = Number(form.managerId);
+
+      if (type === "Video") {
+        const defaultDomain = topics[0]?.code || "DailyLife";
+        const created = await taskService.createTask({
+          waveId: null,
+          taskType: "Video",
+          domain: defaultDomain,
+          description: taskName,
+          targetQty: form.videoIds.length,
+          deadline: deadlineIso,
+          assignedToUserId: managerIdNum,
+        });
+        const newTaskId = created?.summary?.taskId ?? created?.taskId;
+        if (newTaskId) {
+          await taskService.setTaskVideos(
+            newTaskId,
+            form.videoIds.map((sourceVideoId) => ({ sourceVideoId: Number(sourceVideoId) }))
+          );
+        }
+        await onCreate();
+        setForm(emptyForm());
+        setTouched(false);
+        toast.success("Đã tạo và giao nhiệm vụ video thành công.");
+        return;
+      }
+
+      const domain = type === "Recording" ? batch.domain : effectiveTopic;
 
       let waveId = null;
       let waveTotalTarget = 2000;
       let initialTaskTarget = Math.max(1, Math.floor(Number(form.targetQty) || 100));
 
-      if (type === "Recording" || type === "Review") {
+      if (type === "Recording") {
         waveId = Number(batch.batchId);
         waveTotalTarget = Number(batch.targetQty || 2000);
         const existingInWave = existingTasks.filter((t) => Number(t.batchId) === waveId && t.status !== "Cancelled");
@@ -385,8 +512,8 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
               placeholder={
                 type === "Recording"
                   ? "Ghi âm câu công nghệ tháng 12"
-                  : type === "Review"
-                    ? "Duyệt bản ghi âm công nghệ tháng 12"
+                  : type === "Video"
+                    ? "Duyệt video hội thoại tháng 12"
                     : "Câu về đời sống văn phòng"
               }
               className={INPUT}
@@ -395,7 +522,15 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
         </div>
 
         <div className="sm:col-span-2">
-          {type === "Recording" ? (
+          {type === "Video" ? (
+            <VideoPicker
+              videos={assignableVideos}
+              loading={loadingVideos}
+              value={form.videoIds}
+              onChange={(ids) => setForm((f) => ({ ...f, videoIds: ids }))}
+              error={show("videoIds")}
+            />
+          ) : type === "Recording" ? (
             <Field
               label="Lấy câu từ đợt"
               error={show("batchId")}
@@ -405,20 +540,6 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
                 value={form.batchId}
                 options={assignable}
                 topics={topics}
-                onChange={(val) => setForm((f) => ({ ...f, batchId: val }))}
-              />
-            </Field>
-          ) : type === "Review" ? (
-            <Field
-              label="Chọn đợt cần duyệt"
-              error={show("batchId")}
-              hint="Chọn đợt chứa các bản ghi âm cần reviewer kiểm duyệt."
-            >
-              <BatchDropdown
-                value={form.batchId}
-                options={batchOptions}
-                topics={topics}
-                showCount={false}
                 onChange={(val) => setForm((f) => ({ ...f, batchId: val }))}
               />
             </Field>
@@ -615,6 +736,47 @@ function computeReviewerFromRecordings(reviewers, recordings, scriptIdsSet, wave
   });
 }
 
+// Gom danh sách Reviewer duyệt video từ TaskVideoDto (GET /api/tasks/{id}/videos)
+function buildVideoReviewersFromTaskVideos(videos, existingReviewers = []) {
+  if (!videos?.length) return existingReviewers;
+
+  const byUser = new Map();
+  for (const r of existingReviewers) {
+    if (r.userId != null) {
+      byUser.set(Number(r.userId), {
+        userId: Number(r.userId),
+        fullName: r.fullName,
+        targetQty: 0,
+        done: 0,
+      });
+    }
+  }
+
+  let hasAssigned = false;
+  for (const v of videos) {
+    if (v.status === "Reassigned" || v.status === "Cancelled") continue;
+    const revId = v.transcriptReviewerUserId ?? v.reviewerUserId ?? v.labelsReviewerUserId;
+    const revName = v.transcriptReviewerName || v.reviewerName || v.labelsReviewerName;
+    if (revId != null) {
+      hasAssigned = true;
+      const uid = Number(revId);
+      const entry = byUser.get(uid) || {
+        userId: uid,
+        fullName: revName || `Reviewer #${uid}`,
+        targetQty: 0,
+        done: 0,
+      };
+      entry.targetQty += 1;
+      if (v.status === "Reviewed" || v.status === "Approved") {
+        entry.done += 1;
+      }
+      byUser.set(uid, entry);
+    }
+  }
+
+  return hasAssigned ? Array.from(byUser.values()) : existingReviewers;
+}
+
 export default function AdminAssignTasks() {
   const [creating, setCreating] = useState(false);
   const [tasks, setTasks] = useState([]);
@@ -659,6 +821,8 @@ export default function AdminAssignTasks() {
           batchName: w.waveName,
           domain: w.domain,
           targetQty: target,
+          startDate: (w.startDate || "").slice(0, 10),
+          endDate: (w.endDate || "").slice(0, 10),
           counts: { recorded: done, inTask, locked: 0, available },
         };
       });
@@ -666,8 +830,9 @@ export default function AdminAssignTasks() {
 
       const visibleTasks = rawTasks.filter(
         (t) =>
-          (t.waveId != null && (t.waveName || waveMap.get(Number(t.waveId))?.waveName)) ||
-          (t.waveId == null && t.taskType === "Contribution")
+          t.taskType !== "Review" &&
+          ((t.waveId != null && (t.waveName || waveMap.get(Number(t.waveId))?.waveName)) ||
+            (t.waveId == null && (t.taskType === "Contribution" || t.taskType === "Video")))
       );
 
       const mappedTasks = visibleTasks
@@ -701,7 +866,7 @@ export default function AdminAssignTasks() {
             done: a.done ?? 0,
           }));
 
-          const isReviewTask = t.taskType === "Review";
+          const isVideoTask = t.taskType === "Video";
 
           return {
             taskId: t.taskId,
@@ -722,9 +887,11 @@ export default function AdminAssignTasks() {
             progress: {
               targetQty: t.progress?.targetQty ?? 0,
               done: t.progress?.done ?? 0,
+              submitted: t.progress?.submitted ?? t.progress?.done ?? 0,
             },
-            assignees: isReviewTask ? [] : people,
-            reviewers: isReviewTask ? people : [],
+            assignees: isVideoTask ? [] : people,
+            reviewers: isVideoTask ? people : (t.reviewers || []),
+            videos: t.videos || [],
           };
         })
         .sort((a, b) => {
@@ -764,7 +931,7 @@ export default function AdminAssignTasks() {
     }
   }, []);
 
-  // Khi bấm mở rộng 1 dòng, gọi GET /api/tasks/{id} và GET /api/recordings để lấy tiến độ thật của từng Speaker hoặc Reviewer của chính task đó
+  // Khi bấm mở rộng 1 dòng, gọi GET /api/tasks/{id}, GET /api/tasks/{id}/videos (nếu là Video) và GET /api/recordings
   const handleExpandTask = useCallback(async (task) => {
     if (!task || loadedDetailsRef.current.has(task.taskId)) return;
     loadedDetailsRef.current.add(task.taskId);
@@ -773,11 +940,16 @@ export default function AdminAssignTasks() {
       const fetchRecordings =
         adminService.getRecordings || adminService.getAudioRecords || (() => Promise.resolve([]));
 
-      const [detail, recordingsRes] = await Promise.all([
+      const isVideoTask = task.taskType === "Video";
+
+      const [detail, recordingsRes, taskVideosRes] = await Promise.all([
         taskService.getTaskById(task.taskId),
-        task.reviewers?.length > 0
+        !isVideoTask && task.reviewers?.length > 0
           ? fetchRecordings({ waveId: task.batchId || undefined, page: 1, pageSize: 2000 }).catch(() => [])
           : Promise.resolve([]),
+        isVideoTask
+          ? taskService.getTaskVideos(task.taskId).catch(() => [])
+          : Promise.resolve(null),
       ]);
 
       const rawRecordings = recordingsRes?.items || recordingsRes || [];
@@ -790,12 +962,23 @@ export default function AdminAssignTasks() {
       setTasks((prev) =>
         prev.map((item) => {
           if (item.taskId !== task.taskId) return item;
-          const isRev = item.taskType === "Review";
           const fallbackDone = detail?.summary?.progress?.done ?? item.progress?.done ?? 0;
+
+          if (item.taskType === "Video") {
+            const videoList = Array.isArray(taskVideosRes) ? taskVideosRes : taskVideosRes?.items || [];
+            const activeVideos = videoList.filter((v) => v.status !== "Reassigned" && v.status !== "Cancelled");
+            return {
+              ...item,
+              videos: activeVideos,
+              assignees: [],
+              reviewers: buildVideoReviewersFromTaskVideos(activeVideos, item.reviewers),
+            };
+          }
+
           return {
             ...item,
-            assignees: isRev ? [] : computeSpeakerFromDetail(item.assignees, detail),
-            reviewers: isRev
+            assignees: computeSpeakerFromDetail(item.assignees, detail),
+            reviewers: item.reviewers?.length > 0
               ? computeReviewerFromRecordings(
                   item.reviewers,
                   rawRecordings,
@@ -803,7 +986,7 @@ export default function AdminAssignTasks() {
                   item.batchId,
                   fallbackDone
                 )
-              : [],
+              : item.reviewers,
           };
         })
       );
@@ -868,7 +1051,7 @@ export default function AdminAssignTasks() {
     }
 
     try {
-      if (targetStatus === "Cancelled" && typeof taskService.cancelTask === "function") {
+      if (targetStatus === "Cancelled") {
         await taskService.cancelTask(task.taskId);
       } else {
         await taskService.updateTask(task.taskId, { status: targetStatus });
@@ -890,13 +1073,11 @@ export default function AdminAssignTasks() {
 
   const handleDeleteTask = async (task) => {
     try {
-      if (typeof taskService.deleteTask === "function") {
-        await taskService.deleteTask(task.taskId);
-      } else {
-        await taskService.detachTaskFromWave(task.taskId);
-      }
       if (task.batchId) {
+        await taskService.deleteTaskFromWave(task.batchId, task.taskId);
         await rebalanceWaveTaskTargets(task.batchId, task.batchTargetQty || 2000);
+      } else {
+        await taskService.deleteTask(task.taskId);
       }
       await loadAll();
       toast.success("Đã xóa nhiệm vụ thành công!");
