@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { ChevronRight, Combine, FileUp, Info, Lock, Upload, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
-import { MOCK_BATCHES, MOCK_TOPICS, isRecording, topicName } from "../AdminRecordingBatches/mockData";
+import { MOCK_BATCHES, MOCK_TOPICS, isRecording, topicName } from "../AdminRecordingBatchesSample/mockData";
 import Pagination from "../../../components/Pagination/Pagination";
 
 /**

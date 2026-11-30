@@ -1,6 +1,6 @@
 import { Clapperboard } from "lucide-react";
 import { TYPE_ICON, TYPE_LABEL } from "../AdminAssignTasks/taskShared";
-import { topicName } from "../AdminRecordingBatches/mockData";
+import { topicName } from "../AdminRecordingBatchesSample/mockData";
 
 // DỮ LIỆU MINH HOẠ cho loại task "Video hội thoại" ở trang mẫu Giao nhiệm vụ.
 // Video lấy theo hình dạng SourceVideoListItem của GET /api/admin/source-videos

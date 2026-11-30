@@ -3,8 +3,8 @@ import { Check, Mic, Plus, ShieldCheck, X } from "lucide-react";
 import { TASK_MANAGER_ACCENT } from "../../../constants/theme";
 import { ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskList";
 import { DONE, REVIEW } from "../../AdminTemplate/AdminAssignTasks/taskShared";
-import { topicName } from "../../AdminTemplate/AdminRecordingBatches/mockData";
-import { MOCK_REVIEWERS, MOCK_SPEAKERS } from "./mockData";
+import { topicName } from "../../AdminTemplate/AdminRecordingBatchesSample/mockData";
+import { MOCK_REVIEWERS, MOCK_SPEAKERS } from "../TaskManagerReceivedTasksSample/mockData";
 
 /**
  * Chia chỉ tiêu admin giao cho đội: speaker (ghi âm / viết câu) và reviewer (duyệt).
