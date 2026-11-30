@@ -52,6 +52,7 @@ export const recordConsentApi = async (values) => {
 
 // Gửi bản giấy đồng ý đã điền + chữ ký: POST /api/auth/consent (multipart, gọi sau khi đăng nhập)
 // values: { version, signatureDataUrl, document (File PDF do FE tạo, tối đa 10 MB) } -> 204
+// version + document bắt buộc; backend lưu nguyên file, không tự ghép chữ ký (signatureDataUrl chỉ để tương thích)
 export const uploadConsentDocumentApi = async ({ version, signatureDataUrl, document }) => {
   const form = new FormData();
   form.append("Version", version);
@@ -63,5 +64,17 @@ export const uploadConsentDocumentApi = async ({ version, signatureDataUrl, docu
   } catch (error) {
     const message = error.response?.data?.detail || error.response?.data?.title || "Không lưu được bản giấy đồng ý!";
     throw new Error(message, { cause: error });
+  }
+};
+
+// Nguyên bản PDF cam kết đã ký của chính mình: GET /api/me/consent/document -> Blob PDF
+// 404 / 422 = chưa có bản giấy (vd. ký trước khi có tính năng nộp PDF) -> null, UI hiện tờ giấy dựng lại
+export const getMyConsentDocumentApi = async () => {
+  try {
+    const response = await httpClient.get("/api/me/consent/document", { responseType: "blob" });
+    return response.data;
+  } catch (error) {
+    if ([404, 422].includes(error.response?.status)) return null;
+    throw new Error("Không tải được bản PDF đã ký!", { cause: error });
   }
 };

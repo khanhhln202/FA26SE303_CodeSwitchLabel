@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, FileText, X } from 'lucide-react';
+import { Check, Download, FileText, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT } from '../../../constants/theme';
@@ -11,6 +11,7 @@ import {
   getActiveConsentApi,
   getConsentByVersionApi,
   getMyConsentApi,
+  getMyConsentDocumentApi,
   recordConsentApi,
   uploadConsentDocumentApi,
 } from '../../../services/consentApi';
@@ -18,6 +19,7 @@ import {
   GET_ACTIVE_CONSENT_API,
   GET_CONSENT_VERSION_API,
   GET_MY_CONSENT_API,
+  GET_MY_CONSENT_DOCUMENT_API,
   RECORD_CONSENT_API,
 } from '../../../utils/queryKey';
 
@@ -28,6 +30,7 @@ import {
  * - GET /api/consent/{version}: đọc lại đúng bản đã ký
  * - POST /api/me/consent: ký (bắt buộc ảnh chữ ký)
  * - POST /api/auth/consent: gửi kèm tờ giấy đồng ý đã điền + chữ ký dạng PDF (FE tự dựng)
+ * - GET /api/me/consent/document: xem / tải lại nguyên bản PDF đã ký
  * Popup ký hiện như tờ "Giấy đồng ý", thông tin tình nguyện viên lấy từ hồ sơ (info).
  * Chỉ hiển thị, không chặn ghi âm.
  */
@@ -50,7 +53,7 @@ const formatDateTime = (value) =>
     ? new Date(value).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })
     : '';
 
-function Modal({ title, subtitle, onClose, children, footer }) {
+function Modal({ title, subtitle, onClose, children, footer, wide = false }) {
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
@@ -60,7 +63,7 @@ function Modal({ title, subtitle, onClose, children, footer }) {
   return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-[#16171C]/40" onClick={onClose} />
-      <div className="relative w-full max-w-lg max-h-[90vh] flex flex-col rounded-[24px] bg-white shadow-2xl text-left">
+      <div className={`relative w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} max-h-[90vh] flex flex-col rounded-[24px] bg-white shadow-2xl text-left`}>
         <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-[#E5E2D8]">
           <div className="min-w-0">
             <h3 className="type-card-title text-[#2B2C31]">{title}</h3>
@@ -80,41 +83,83 @@ function Modal({ title, subtitle, onClose, children, footer }) {
 
 // body giữ nguyên xuống dòng của backend
 
-// Xem lại đúng bản đã ký - chỉ đọc, cùng tờ giấy như lúc ký.
-// API không trả lại ảnh chữ ký -> chỗ chữ ký ghi "Đã ký điện tử lúc ..." thay cho ảnh.
-// Thông tin tình nguyện viên là hồ sơ hiện tại (API không lưu bản chụp lúc ký).
+// Xem lại bản đã ký: ưu tiên nguyên bản PDF đã nộp (GET /api/me/consent/document) - có chữ ký thật.
+// Chưa có bản PDF (404/422, vd. ký trước khi có tính năng nộp giấy) -> dựng lại tờ giấy từ nội dung phiên bản;
+// API không trả ảnh chữ ký nên chỗ ký ghi "Đã ký điện tử lúc ...", thông tin tình nguyện viên lấy hồ sơ hiện tại.
 function ViewSignedModal({ consent, info, onClose }) {
-  const { data: doc, isLoading, isError, refetch } = useQuery({
+  const { data: pdfBlob, isLoading: loadingPdf, isError: pdfError, refetch: refetchPdf } = useQuery({
+    queryKey: [GET_MY_CONSENT_DOCUMENT_API, consent.version, consent.acceptedAt],
+    queryFn: getMyConsentDocumentApi,
+    staleTime: Infinity,
+  });
+  const hasPdf = Boolean(pdfBlob);
+
+  const { data: doc, isLoading: loadingDoc, isError: docError, refetch: refetchDoc } = useQuery({
     queryKey: [GET_CONSENT_VERSION_API, consent.version],
     queryFn: () => getConsentByVersionApi(consent.version),
     staleTime: Infinity,
+    enabled: !loadingPdf && !hasPdf && !pdfError,
   });
+
+  // Link tạm cho file PDF, thu hồi khi đóng popup
+  const pdfUrl = useMemo(
+    () => (pdfBlob ? URL.createObjectURL(new Blob([pdfBlob], { type: 'application/pdf' })) : null),
+    [pdfBlob],
+  );
+  useEffect(() => () => pdfUrl && URL.revokeObjectURL(pdfUrl), [pdfUrl]);
+
+  const fileName = consent.documentName || `giay-dong-y-${consent.version}.pdf`;
 
   return (
     <Modal
-      title={doc?.title || 'Bản cam kết'}
+      wide={hasPdf}
+      title={hasPdf ? 'Giấy đồng ý đã ký' : doc?.title || 'Bản cam kết'}
       subtitle={`Bạn đã ký bản ${consent.version} lúc ${formatDateTime(consent.acceptedAt)}`}
       onClose={onClose}
-      footer={<button type="button" onClick={onClose} className={BTN_GHOST}>Đóng</button>}
+      footer={
+        <>
+          {pdfUrl && (
+            <a href={pdfUrl} download={fileName} className={BTN_GHOST}>
+              <Download className="w-4 h-4" /> Tải PDF
+            </a>
+          )}
+          <button type="button" onClick={onClose} className={BTN_GHOST}>Đóng</button>
+        </>
+      }
     >
-      <div className="rounded-xl border border-[#E5E2D8] px-4 py-3.5 max-h-[60vh] overflow-y-auto">
-        {isLoading && <p className="type-ui text-[#9A9CA3]">Đang tải bản cam kết...</p>}
-        {isError && (
-          <p className="type-ui text-[#4A4C53]">
-            Không tải được bản cam kết.{' '}
-            <button type="button" onClick={() => refetch()} className="font-label underline cursor-pointer">Thử lại</button>
-          </p>
-        )}
-        {doc && (
-          <ConsentPaper
-            doc={doc}
-            // Đã ký được nghĩa là lúc ký đã tích "đủ 18 tuổi"
-            info={{ ...info, isAdult: true }}
-            signedAt={new Date(consent.acceptedAt)}
-            signatureFallback={`Đã ký điện tử lúc ${formatDateTime(consent.acceptedAt)}`}
-          />
-        )}
-      </div>
+      {loadingPdf && <p className="type-ui text-[#9A9CA3]">Đang tải bản đã ký...</p>}
+      {pdfError && (
+        <p className="type-ui text-[#4A4C53]">
+          Không tải được bản PDF đã ký.{' '}
+          <button type="button" onClick={() => refetchPdf()} className="font-label underline cursor-pointer">Thử lại</button>
+        </p>
+      )}
+
+      {/* #navpanes=0: ẩn cột ảnh thu nhỏ bên trái của trình xem PDF; view=FitH: vừa chiều ngang */}
+      {pdfUrl && (
+        <iframe title={fileName} src={`${pdfUrl}#navpanes=0&view=FitH`} className="w-full h-[65vh] rounded-xl border border-[#E5E2D8] bg-[#F7F5EF]" />
+      )}
+
+      {!loadingPdf && !pdfError && !hasPdf && (
+        <div className="rounded-xl border border-[#E5E2D8] px-4 py-3.5 max-h-[60vh] overflow-y-auto">
+          {loadingDoc && <p className="type-ui text-[#9A9CA3]">Đang tải bản cam kết...</p>}
+          {docError && (
+            <p className="type-ui text-[#4A4C53]">
+              Không tải được bản cam kết.{' '}
+              <button type="button" onClick={() => refetchDoc()} className="font-label underline cursor-pointer">Thử lại</button>
+            </p>
+          )}
+          {doc && (
+            <ConsentPaper
+              doc={doc}
+              // Đã ký được nghĩa là lúc ký đã tích "đủ 18 tuổi"
+              info={{ ...info, isAdult: true }}
+              signedAt={new Date(consent.acceptedAt)}
+              signatureFallback={`Đã ký điện tử lúc ${formatDateTime(consent.acceptedAt)}`}
+            />
+          )}
+        </div>
+      )}
     </Modal>
   );
 }
@@ -142,6 +187,7 @@ async function signAndUpload({ doc, info, signatureDataUrl }) {
   const consent = await recordConsentApi({ consentAccepted: true, consentVersion: doc.version, signatureDataUrl });
   let paperSaved = true;
   try {
+    // API bắt buộc có file PDF: dựng không được thì ném lỗi luôn, không gửi rỗng
     const file = await createConsentPdf({ doc, info, signatureDataUrl });
     await uploadConsentDocumentApi({ version: doc.version, signatureDataUrl, document: file });
   } catch {
@@ -170,6 +216,9 @@ function SignModal({ doc, info, onClose }) {
     mutationFn: signAndUpload,
     onSuccess: ({ consent, paperSaved }) => {
       queryClient.setQueryData([GET_MY_CONSENT_API], consent);
+      // Lấy lại để có documentKey mới + bản PDF vừa nộp
+      queryClient.invalidateQueries({ queryKey: [GET_MY_CONSENT_API] });
+      queryClient.removeQueries({ queryKey: [GET_MY_CONSENT_DOCUMENT_API] });
       toast.success(`Đã ký bản cam kết ${consent.version}.`);
       if (!paperSaved) toast.warning('Chưa lưu được bản giấy đồng ý (PDF). Lần ký vẫn được ghi nhận.');
       onClose();
