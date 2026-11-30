@@ -57,8 +57,8 @@ public interface IUserRepository
     /// <summary>Ghi đè bản đồng ý mới nhất của một người; có file thì cập nhật luôn đường dẫn.</summary>
     Task UpsertConsentAsync(
         long userId, string version, DateTimeOffset acceptedAt,
-        string? documentKey, string? documentName, string signatureKey,
-        string profileSnapshot, CancellationToken ct = default);
+        string? documentKey, string? documentName, string? signatureKey,
+        string? profileSnapshot, CancellationToken ct = default);
 
     /// <summary>
     /// Phiên bản cam kết này có nội dung thật trong <c>consent_document</c> không.
@@ -263,8 +263,8 @@ public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
 
     public async Task UpsertConsentAsync(
         long userId, string version, DateTimeOffset acceptedAt,
-        string? documentKey, string? documentName, string signatureKey,
-        string profileSnapshot, CancellationToken ct = default)
+        string? documentKey, string? documentName, string? signatureKey,
+        string? profileSnapshot, CancellationToken ct = default)
     {
         var consent = await db.UserConsents.FirstOrDefaultAsync(c => c.UserId == userId, ct);
 
@@ -294,14 +294,18 @@ public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
             }
         }
 
-        db.UserConsentSignatures.Add(new UserConsentSignature
+        if (!string.IsNullOrWhiteSpace(signatureKey)
+            && !string.IsNullOrWhiteSpace(profileSnapshot))
         {
-            UserId = userId,
-            Version = version,
-            AcceptedAt = acceptedAt,
-            SignatureKey = signatureKey,
-            ProfileSnapshot = profileSnapshot
-        });
+            db.UserConsentSignatures.Add(new UserConsentSignature
+            {
+                UserId = userId,
+                Version = version,
+                AcceptedAt = acceptedAt,
+                SignatureKey = signatureKey,
+                ProfileSnapshot = profileSnapshot
+            });
+        }
 
         await db.SaveChangesAsync(ct);
     }

@@ -35,6 +35,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
     private readonly ILogger<DatabaseFixture> _logger;
     private WebApplicationFactory<Program>? _factory;
     private IServiceProvider? _serviceProvider;
+    private readonly Dictionary<string, byte[]> _storedObjects = new(StringComparer.Ordinal);
 
     public DatabaseFixture()
     {
@@ -195,6 +196,22 @@ public sealed class DatabaseFixture : IAsyncLifetime
                     var mockStorage = new Mock<IObjectStorage>();
                     mockStorage.Setup(s => s.EnsureBucketAsync(It.IsAny<CancellationToken>()))
                         .Returns(Task.CompletedTask);
+                    mockStorage.Setup(s => s.UploadAsync(
+                            It.IsAny<string>(),
+                            It.IsAny<string>(),
+                            It.IsAny<string>(),
+                            It.IsAny<CancellationToken>()))
+                        .Returns((string key, string filePath, string _, CancellationToken _) =>
+                        {
+                            _storedObjects[key] = File.ReadAllBytes(filePath);
+                            return Task.CompletedTask;
+                        });
+                    mockStorage.Setup(s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                        .Returns((string key, CancellationToken _) =>
+                        {
+                            _storedObjects.Remove(key);
+                            return Task.CompletedTask;
+                        });
                     mockStorage.Setup(s => s.GetDownloadUrlAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                         .ReturnsAsync(("http://localhost:9000/test.wav", DateTimeOffset.UtcNow.AddHours(1)));
                     mockStorage.Setup(s => s.GetObjectUrl(It.IsAny<string>()))
@@ -203,9 +220,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
                         .Returns("test.wav");
                     mockStorage.Setup(s => s.OpenReadAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                         .Returns((string key, CancellationToken _) => Task.FromResult<Stream>(
-                            key.StartsWith("consent-signatures/", StringComparison.Ordinal)
-                                ? new MemoryStream(Convert.FromBase64String(
-                                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII="))
+                            _storedObjects.TryGetValue(key, out var stored)
+                                ? new MemoryStream(stored)
+                                : key.StartsWith("consent-signatures/", StringComparison.Ordinal)
+                                    ? new MemoryStream(Convert.FromBase64String(
+                                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII="))
                                 : new MemoryStream([0x52, 0x49, 0x46, 0x46])));
                     services.AddSingleton(mockStorage.Object);
 

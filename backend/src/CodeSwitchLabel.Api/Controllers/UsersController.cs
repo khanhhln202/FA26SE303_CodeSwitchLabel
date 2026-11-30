@@ -235,6 +235,17 @@ public class MeController(IUserService userService, IConsentService consentServi
         return consent is null ? NoContent() : Ok(consent);
     }
 
+    /// <summary>Tải nguyên bản PDF cam kết đã ký của chính mình.</summary>
+    [HttpGet("consent/document")]
+    [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> DownloadConsentDocument(CancellationToken ct)
+    {
+        var file = await consentService.GetSignedConsentDocumentAsync(User.GetUserId(), ct);
+        return File(file.Content, file.ContentType, file.FileName);
+    }
+
     /// <summary>Đổi mật khẩu của chính mình — trả về token mới.</summary>
     /// <remarks>
     /// Phải nhập đúng mật khẩu hiện tại. Mật khẩu mới từ 8 ký tự và khác mật khẩu cũ.

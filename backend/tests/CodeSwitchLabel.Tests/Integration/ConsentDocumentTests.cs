@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Net.Http.Headers;
+using System.Net.Http;
 using CodeSwitchLabel.Tests.Infrastructure;
 using Npgsql;
 using Xunit;
@@ -23,6 +25,64 @@ public sealed class ConsentDocumentTests(DatabaseFixture fixture) : ApiTestBase(
 {
     private const string SignatureDataUrl =
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=";
+
+    [Fact]
+    public async Task NopPdf_BatBuocVaTaiLaiDuocNguyenBan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var token = await GetSpeakerTokenAsync();
+        var userId = await LayUserIdAsync(token);
+        var active = await GetAsync("/api/consent");
+        using var activeDoc = JsonDocument.Parse(await active.Content.ReadAsStringAsync(ct));
+        var version = activeDoc.RootElement.GetProperty("version").GetString()!;
+
+        var pdfBytes = Encoding.ASCII.GetBytes("%PDF-1.7\n% test consent document\n%%EOF");
+        using (var missing = new MultipartFormDataContent())
+        {
+            missing.Add(new StringContent(version), "Version");
+            var missingResult = await PostMultipartAsync("/api/auth/consent", missing, token);
+            Assert.Equal(HttpStatusCode.BadRequest, missingResult.StatusCode);
+        }
+
+        using (var fake = new MultipartFormDataContent())
+        {
+            fake.Add(new StringContent(version), "Version");
+            var fakeFile = new ByteArrayContent(Encoding.ASCII.GetBytes("not a pdf"));
+            fakeFile.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            fake.Add(fakeFile, "document", "fake.pdf");
+            var fakeResult = await PostMultipartAsync("/api/auth/consent", fake, token);
+            Assert.Equal(HttpStatusCode.BadRequest, fakeResult.StatusCode);
+        }
+
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(version), "Version");
+        var file = new ByteArrayContent(pdfBytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        form.Add(file, "document", "giay-dong-y-v1.pdf");
+
+        var uploaded = await PostMultipartAsync("/api/auth/consent", form, token);
+        Assert.Equal(HttpStatusCode.NoContent, uploaded.StatusCode);
+
+        var consent = await GetAsync("/api/me/consent", token);
+        Assert.Equal(HttpStatusCode.OK, consent.StatusCode);
+        using var consentDoc = JsonDocument.Parse(await consent.Content.ReadAsStringAsync(ct));
+        Assert.Equal("giay-dong-y-v1.pdf",
+            consentDoc.RootElement.GetProperty("documentName").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(
+            consentDoc.RootElement.GetProperty("documentKey").GetString()));
+
+        var speakerDownload = await GetAsync("/api/me/consent/document", token);
+        Assert.Equal(HttpStatusCode.OK, speakerDownload.StatusCode);
+        Assert.Equal("application/pdf",
+            speakerDownload.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(pdfBytes, await speakerDownload.Content.ReadAsByteArrayAsync(ct));
+
+        var admin = await GetAdminTokenAsync();
+        var adminDownload = await GetAsync(
+            $"/api/admin/users/{userId}/consent/document", admin);
+        Assert.Equal(HttpStatusCode.OK, adminDownload.StatusCode);
+        Assert.Equal(pdfBytes, await adminDownload.Content.ReadAsByteArrayAsync(ct));
+    }
     /// <summary>
     /// Đọc được KHI CHƯA ĐĂNG NHẬP — người ta phải đọc điều khoản trước khi tạo tài khoản.
     /// Bắt đăng nhập ở đây là bắt người dùng đồng ý với thứ chưa được đọc.

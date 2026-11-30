@@ -139,24 +139,27 @@ public class AuthService(
         if (consentVersion is not null)
         {
             var acceptedAt = clock.GetUtcNow();
-            var signatureKey = await ConsentEvidence.SaveSignatureAsync(storage, request.SignatureDataUrl, ct);
             var snapshot = ConsentEvidence.CreateProfileSnapshot(user);
+            var signatureKey = string.IsNullOrWhiteSpace(request.SignatureDataUrl)
+                ? null
+                : await ConsentEvidence.SaveSignatureAsync(storage, request.SignatureDataUrl, ct);
             user.Consent = new UserConsent
             {
                 Version = consentVersion,
                 AcceptedAt = acceptedAt,
                 SignatureKey = signatureKey,
                 ProfileSnapshot = snapshot,
-                Signatures =
-                [
-                    new UserConsentSignature
-                    {
-                        Version = consentVersion,
-                        AcceptedAt = acceptedAt,
-                        SignatureKey = signatureKey,
-                        ProfileSnapshot = snapshot
-                    }
-                ]
+                Signatures = signatureKey is null
+                    ? []
+                    : [
+                        new UserConsentSignature
+                        {
+                            Version = consentVersion,
+                            AcceptedAt = acceptedAt,
+                            SignatureKey = signatureKey,
+                            ProfileSnapshot = snapshot
+                        }
+                    ]
             };
         }
 
@@ -176,7 +179,7 @@ public class AuthService(
     }
 
     public async Task AcceptConsentAsync(
-        long userId, string version, string signatureDataUrl,
+        long userId, string version, string? signatureDataUrl,
         Stream? document, string? documentName, string? contentType,
         CancellationToken ct = default)
     {
@@ -184,15 +187,27 @@ public class AuthService(
                    ?? throw new NotFoundException("user_not_found", $"Không tìm thấy tài khoản #{userId}.");
 
         var phienBan = await ResolveConsentVersionAsync(version, ct);
-        var signatureKey = await ConsentEvidence.SaveSignatureAsync(storage, signatureDataUrl, ct);
+        var signatureKey = string.IsNullOrWhiteSpace(signatureDataUrl)
+            ? null
+            : await ConsentEvidence.SaveSignatureAsync(storage, signatureDataUrl, ct);
         var snapshot = ConsentEvidence.CreateProfileSnapshot(user);
         string? key = null;
         string? storedName = null;
+        var stored = false;
 
         if (document is not null && !string.IsNullOrWhiteSpace(documentName))
         {
-            var extension = Path.GetExtension(documentName);
-            var tempPath = Path.Combine(Path.GetTempPath(), $"consent-{Guid.NewGuid():N}{extension}");
+            var safeName = Path.GetFileName(documentName);
+            var extension = string.Equals(
+                Path.GetExtension(safeName),
+                ".pdf",
+                StringComparison.OrdinalIgnoreCase)
+                ? ".pdf"
+                : string.Empty;
+            storedName = extension.Length == 0
+                ? $"{Path.GetFileNameWithoutExtension(safeName)}.pdf"
+                : safeName;
+            var tempPath = Path.Combine(Path.GetTempPath(), $"consent-{Guid.NewGuid():N}.pdf");
 
             try
             {
@@ -201,10 +216,10 @@ public class AuthService(
                     await document.CopyToAsync(file, ct);
                 }
 
-                key = $"consent/{user.UserId}/{Guid.NewGuid():N}{extension}";
-                storedName = Path.GetFileName(documentName);
+                key = $"consent/{user.UserId}/{Guid.NewGuid():N}.pdf";
                 await storage.UploadAsync(
-                    key, tempPath, string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType, ct);
+                    key, tempPath, "application/pdf", ct);
+                stored = true;
             }
             finally
             {
@@ -212,8 +227,19 @@ public class AuthService(
             }
         }
 
-        await users.UpsertConsentAsync(
-            userId, phienBan, clock.GetUtcNow(), key, storedName, signatureKey, snapshot, ct);
+        try
+        {
+            await users.UpsertConsentAsync(
+                userId, phienBan, clock.GetUtcNow(), key, storedName, signatureKey, snapshot, ct);
+        }
+        catch
+        {
+            if (stored && key is not null)
+            {
+                await storage.DeleteAsync(key, ct);
+            }
+            throw;
+        }
     }
 
     private static string? Clean(string? value) =>

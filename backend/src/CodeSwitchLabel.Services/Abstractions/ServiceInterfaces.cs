@@ -11,7 +11,7 @@ public interface IAuthService
 
     /// <summary>Lưu đồng ý phiên bản điều khoản, kèm bản giấy đã ký nếu có.</summary>
     Task AcceptConsentAsync(
-        long userId, string version, string signatureDataUrl,
+        long userId, string version, string? signatureDataUrl,
         Stream? document, string? documentName, string? contentType,
         CancellationToken ct = default);
 

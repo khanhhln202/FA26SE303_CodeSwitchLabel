@@ -74,9 +74,8 @@ public record AcceptConsentRequest
     [StringLength(32)]
     public string Version { get; init; } = string.Empty;
 
-    [Required(ErrorMessage = "Phải gửi ảnh chữ ký điện tử.")]
     [StringLength(2_000_000)]
-    public string SignatureDataUrl { get; init; } = string.Empty;
+    public string? SignatureDataUrl { get; init; }
 }
 
 /// <summary>ERD cho mỗi người đúng một vai, nên Role là chuỗi đơn chứ không phải mảng.</summary>
