@@ -322,7 +322,12 @@ public abstract class IntegrationTestBase : IAsyncLifetime
         mockAudio.Setup(a => a.ProbeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AudioProbeResult(5.0m, 16000, 1, "pcm_s16le"));
         mockAudio.Setup(a => a.ConvertToWavAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .Returns((string _, string outputPath, CancellationToken _, int? _) =>
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+                File.WriteAllBytes(outputPath, [0x52, 0x49, 0x46, 0x46]);
+                return Task.CompletedTask;
+            });
         mockAudio.Setup(a => a.AnalyzeSignalAsync(
                 It.IsAny<string>(), It.IsAny<decimal>(), It.IsAny<decimal>(), It.IsAny<decimal>(),
                 It.IsAny<CancellationToken>()))
