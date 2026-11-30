@@ -7,6 +7,7 @@ import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT } from '../../../constants/theme';
 import { PROVINCES } from '../../../constants/provinces';
 import Loading from '../../../components/Loading/Loading';
 import ErrorState from '../../../components/ErrorState/ErrorState';
+import ConsentCard from './ConsentCard';
 import { getMeApi, updateMeApi } from '../../../services/authApi';
 import { getSpeakerProfileApi, updateSpeakerProfileApi } from '../../../services/speakerApi';
 import { updateCurrentUser } from '../../../utils/authStorage';
@@ -279,6 +280,18 @@ export default function Profile() {
         </div>
       </form>
 
+      {/* BẢN CAM KẾT - GET/POST /api/me/consent */}
+      <ConsentCard
+        info={{
+          fullName: me?.fullName,
+          gender: speakerProfile?.gender,
+          birthYear: speakerProfile?.birthYear,
+          region: speakerProfile?.region,
+          // API chưa trả lại số điện thoại -> dùng số đang nhập ở ô trên (nếu có)
+          phone: profileForm.values.phone.trim(),
+          email: me?.email,
+        }}
+      />
     </div>
   );
 }
