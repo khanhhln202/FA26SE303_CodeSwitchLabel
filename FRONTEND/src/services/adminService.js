@@ -60,7 +60,7 @@ export const adminService = {
   },
 
   // 5. Quản lý Scripts (Văn bản)
-  importScripts: async (file, domain, batchName) => {
+  importScripts: async (file, domain, batchName, waveId, bufferQty) => {
     const formData = new FormData();
     formData.append("file", file);
     if (domain) {
@@ -68,6 +68,12 @@ export const adminService = {
     }
     if (batchName) {
       formData.append("batchName", batchName);
+    }
+    if (waveId !== undefined && waveId !== null) {
+      formData.append("waveId", String(waveId));
+    }
+    if (bufferQty !== undefined && bufferQty !== null) {
+      formData.append("bufferQty", String(bufferQty));
     }
     const res = await httpClient.post("/api/scripts/import", formData, {
       headers: {
@@ -84,25 +90,16 @@ export const adminService = {
     const res = await httpClient.get(`/api/scripts/import/batches/${batchId}`);
     return res.data;
   },
+  mergeImportBatches: async (data) => {
+    const res = await httpClient.post("/api/scripts/import/batches/merge", data);
+    return res.data;
+  },
   getTexts: async (params) => {
     const res = await httpClient.get("/api/scripts", { params });
     return res.data;
   },
   createText: async (data) => {
     const res = await httpClient.post("/api/scripts", data);
-    return res.data;
-  },
-  importScripts: async (file, domain) => {
-    const formData = new FormData();
-    formData.append("file", file);
-    if (domain) {
-      formData.append("domain", domain);
-    }
-    const res = await httpClient.post("/api/scripts/import", formData, {
-      headers: {
-        "Content-Type": "multipart/form-data"
-      }
-    });
     return res.data;
   },
   updatePendingScript: async (id, data) => {

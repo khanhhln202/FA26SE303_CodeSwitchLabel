@@ -1,4 +1,4 @@
-import { MessageSquarePlus, Mic } from "lucide-react";
+import { Clapperboard, MessageSquarePlus, Mic } from "lucide-react";
 
 // Hằng số và hàm dùng chung cho danh sách task: trang Giao task (admin) và trang mẫu Task được giao (Task Manager)
 
@@ -11,11 +11,12 @@ export const STATUS = {
   done: { label: "Hoàn thành", dot: DONE, chip: "bg-[#E3F4EA] text-[#1E7A4F] dark:bg-[#173326] dark:text-[#7FD3A6]" },
   cancelled: { label: "Đã huỷ", dot: "#9A9CA3", chip: "bg-[#F0EEE7] text-[#6E7078] dark:bg-[#25272E] dark:text-gray-400" },
 };
-export const TYPE_LABEL = { Recording: "Ghi âm", Contribution: "Câu đóng góp" };
+export const TYPE_LABEL = { Recording: "Ghi âm", Contribution: "Câu đóng góp", Video: "Video hội thoại" };
 // Ô icon theo loại task: nhìn lướt là phân biệt, không cần đọc chữ
 export const TYPE_ICON = {
   Recording: { Icon: Mic, cls: "bg-[#0052CC]/[0.08] text-[#0B4FB3] dark:text-[#9DBDF2]" },
   Contribution: { Icon: MessageSquarePlus, cls: "bg-[#FAECE7] text-[#993C1D] dark:bg-[#3A2219] dark:text-[#F0997B]" },
+  Video: { Icon: Clapperboard, cls: "bg-[#EEEDFE] text-[#3C3489] dark:bg-[#26233F] dark:text-[#B7B2F2]" },
 };
 export const REVIEW = "#7F77DD"; // màu riêng cho tiến độ reviewer, tránh lẫn với speaker
 

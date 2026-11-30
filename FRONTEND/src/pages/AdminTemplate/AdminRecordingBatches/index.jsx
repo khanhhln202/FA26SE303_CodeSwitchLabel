@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowRight, Calendar, Check, ChevronRight, Combine, Edit3, Info, Lock, Trash2, Upload, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Calendar, Check, ChevronRight, Combine, Edit3, FileUp, Info, Lock, Trash2, Upload, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
@@ -10,7 +10,7 @@ import Pagination from "../../../components/Pagination/Pagination";
 
 const STOCK_PARTS = [
   { key: "recorded", label: "Đã ghi xong", color: "#2E9E6B" },
-  { key: "inTask", label: "Trong task", color: "#7FA7E6" },
+  { key: "inTask", label: "Trong nhiệm vụ", color: "#7FA7E6" },
   { key: "locked", label: "Bị khoá", color: "#E0A23B" },
   { key: "available", label: "Sẵn sàng", color: "#C9CCD3" },
 ];
@@ -18,6 +18,35 @@ const STOCK_PARTS = [
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 const INPUT =
   "w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]";
+
+const WAVE_BATCH_LINK_KEY = "csl_wave_import_links";
+const readWaveBatchLinks = () => {
+  try {
+    return JSON.parse(localStorage.getItem(WAVE_BATCH_LINK_KEY) || "{}");
+  } catch {
+    return {};
+  }
+};
+const saveWaveBatchLink = (waveId, data) => {
+  if (waveId == null) return;
+  try {
+    const map = readWaveBatchLinks();
+    map[String(waveId)] = data;
+    localStorage.setItem(WAVE_BATCH_LINK_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota error
+  }
+};
+const removeWaveBatchLink = (waveId) => {
+  if (waveId == null) return;
+  try {
+    const map = readWaveBatchLinks();
+    delete map[String(waveId)];
+    localStorage.setItem(WAVE_BATCH_LINK_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+};
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const totalOf = (counts) => STOCK_PARTS.reduce((sum, p) => sum + (counts[p.key] || 0), 0);
@@ -171,6 +200,7 @@ function DomainChip({ domain, topics }) {
 function ImportBatchModal({ topics, onClose, onImported }) {
   const today = todayISO();
   const [batchName, setBatchName] = useState("");
+  const [file, setFile] = useState(null);
   const [domain, setDomain] = useState("");
   const [targetQty, setTargetQty] = useState("");
   const [startDate, setStartDate] = useState(today);
@@ -191,10 +221,10 @@ function ImportBatchModal({ topics, onClose, onImported }) {
 
   const submit = async () => {
     setTouched(true);
-    if (!batchName.trim() || !domain || parsedTarget < 1 || periodError || submitting) return;
+    if (!batchName.trim() || !file || !domain || parsedTarget < 1 || periodError || submitting) return;
     setSubmitting(true);
     try {
-      await taskService.createWave({
+      const createdWave = await taskService.createWave({
         waveName: batchName.trim(),
         domain,
         targetQty: parsedTarget,
@@ -202,7 +232,24 @@ function ImportBatchModal({ topics, onClose, onImported }) {
         endDate,
       });
 
-      toast.success(`Đã tạo đợt "${batchName.trim()}" với ${fmt(parsedTarget)} câu.`);
+      const newWaveId = createdWave?.waveId ?? createdWave?.id;
+      const importRes = await adminService.importScripts(file, domain, batchName.trim(), newWaveId);
+      const createdBatchId = importRes?.batchId ?? importRes?.importBatchId ?? importRes?.id ?? null;
+
+      saveWaveBatchLink(newWaveId, {
+        importBatchId: createdBatchId,
+        fileName: file.name,
+      });
+
+      const importedCount = importRes?.imported ?? 0;
+      const skippedCount = Array.isArray(importRes?.skipped) ? importRes.skipped.length : (importRes?.skippedCount ?? 0);
+
+      if (skippedCount > 0) {
+        toast.success(`Đã tạo đợt "${batchName.trim()}": nhập ${fmt(importedCount)} câu (bỏ qua ${fmt(skippedCount)} câu trùng/lỗi).`);
+      } else {
+        toast.success(`Đã tạo đợt "${batchName.trim()}" và nhập ${fmt(importedCount)} câu từ ${file.name}.`);
+      }
+
       await onImported?.();
       onClose();
     } catch (err) {
@@ -229,6 +276,13 @@ function ImportBatchModal({ topics, onClose, onImported }) {
         <Field label="Tên đợt nhập" error={touched && !batchName.trim() ? "Nhập tên đợt, ví dụ: Đợt ghi âm tháng 12." : ""}>
           <input value={batchName} onChange={(e) => setBatchName(e.target.value)} placeholder="Đợt ghi âm tháng 12" className={INPUT} />
         </Field>
+        <Field label="File câu (.json hoặc .txt)" error={touched && !file ? "Chọn file JSON hoặc TXT." : ""}>
+          <label className="flex items-center gap-2.5 px-3.5 py-3 rounded-xl border border-dashed border-[#D8D5CB] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] cursor-pointer hover:border-[#0052CC]">
+            <FileUp className="w-4 h-4 shrink-0" style={{ color: ADMIN_ACCENT }} />
+            <span className={`type-ui truncate ${file ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3]"}`}>{file ? file.name : "Chọn file trên máy"}</span>
+            <input type="file" accept=".json,.txt" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+          </label>
+        </Field>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Chủ đề của đợt" error={touched && !domain ? "Chọn chủ đề cho đợt nhập." : ""}>
             <select value={domain} onChange={(e) => setDomain(e.target.value)} className={`${INPUT} cursor-pointer`}>
@@ -251,7 +305,7 @@ function ImportBatchModal({ topics, onClose, onImported }) {
             />
           </Field>
         </div>
-        {!(touched && !domain) && <p className="-mt-2 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề.</p>}
+        {!(touched && !domain) && <p className="-mt-2 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề; mọi câu trong file thuộc chủ đề này.</p>}
         <div>
           <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Thời gian của đợt</span>
           <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
@@ -288,7 +342,7 @@ function EditBatchModal({ batch, onClose, onSaved }) {
     waveName: !waveName.trim() ? "Nhập tên đợt." : "",
     targetQty:
       parsedTarget < 1
-        ? "Nhập mục tiêu số câu (>= 1)."
+        ? "Nhập số câu."
         : parsedTarget < minAllowed
           ? `Không thể nhỏ hơn số câu đã dùng (${fmt(minAllowed)} câu).`
           : "",
@@ -348,7 +402,7 @@ function EditBatchModal({ batch, onClose, onSaved }) {
         </Field>
 
         <Field
-          label="Mục tiêu số câu của đợt"
+          label="Số câu của đợt"
           error={touched ? errors.targetQty : ""}
           hint={minAllowed > 0 ? `Tối thiểu ${fmt(minAllowed)} câu (đã giao hoặc đã ghi).` : undefined}
         >
@@ -387,13 +441,19 @@ function EditBatchModal({ batch, onClose, onSaved }) {
 function MergeModal({ batches, onClose, onMerge }) {
   const [name, setName] = useState("");
   const [touched, setTouched] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const total = batches.reduce((sum, b) => sum + b.counts.available, 0);
   const error = touched && !name.trim() ? "Đặt tên cho đợt mới." : "";
 
-  const submit = () => {
+  const submit = async () => {
     setTouched(true);
-    if (!name.trim()) return;
-    onMerge(name.trim());
+    if (!name.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      await onMerge(name.trim());
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -402,9 +462,9 @@ function MergeModal({ batches, onClose, onMerge }) {
       onClose={onClose}
       footer={
         <>
-          <SecondaryBtn onClick={onClose}>Huỷ</SecondaryBtn>
-          <PrimaryBtn onClick={submit}>
-            <Combine className="w-4 h-4" /> Gộp đợt
+          <SecondaryBtn onClick={onClose} disabled={submitting}>Huỷ</SecondaryBtn>
+          <PrimaryBtn onClick={submit} disabled={submitting}>
+            <Combine className="w-4 h-4" /> {submitting ? "Đang gộp..." : "Gộp đợt"}
           </PrimaryBtn>
         </>
       }
@@ -449,28 +509,57 @@ export default function AdminRecordingBatches() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [wavesRes, topicRes] = await Promise.all([
+      const [wavesRes, importBatchesRes, topicRes] = await Promise.all([
         taskService.getWaves({ page: 1, pageSize: 200 }),
+        adminService.getImportBatches({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
         adminService.getTopics(),
       ]);
       const rawWaves = wavesRes?.items || wavesRes || [];
+      const rawImportBatches = importBatchesRes?.items || importBatchesRes || [];
       const activeTopics = (Array.isArray(topicRes) ? topicRes : topicRes?.items || []).filter((t) => t.isActive !== false);
       setTopics(activeTopics);
+
+      const storedLinks = readWaveBatchLinks();
+      const batchById = new Map();
+      const batchByWaveId = new Map();
+      const batchByName = new Map();
+      for (const ib of rawImportBatches) {
+        const ibId = ib.batchId ?? ib.id;
+        if (ibId != null) batchById.set(Number(ibId), ib);
+        if (ib.waveId != null) batchByWaveId.set(Number(ib.waveId), ib);
+        if (ib.batchName) batchByName.set(ib.batchName.trim().toLowerCase(), ib);
+      }
 
       const sortedWaves = [...rawWaves].sort((a, b) => Number(a.waveId || a.id) - Number(b.waveId || b.id));
 
       const mapped = sortedWaves.map((w, idx) => {
         const wId = w.waveId ?? w.id;
-        const target = w.targetQty ?? 0;
+        const link = storedLinks[String(wId)] || null;
+        const matchedImport =
+          (link?.importBatchId != null ? batchById.get(Number(link.importBatchId)) : null) ||
+          batchByWaveId.get(Number(wId)) ||
+          (w.waveName ? batchByName.get(w.waveName.trim().toLowerCase()) : null);
+        const resolvedImportBatchId = link?.importBatchId ?? matchedImport?.batchId ?? matchedImport?.id ?? null;
+        const target = w.targetQty ?? matchedImport?.scriptCount ?? 0;
         const done = w.doneQty ?? w.completedQty ?? w.progress?.done ?? 0;
         const inTask = w.assignedQty ?? w.inTaskQty ?? (w.status === "InProgress" ? Math.max(0, target - done) : 0);
         const available = Math.max(0, target - done - inTask);
+        const rawFileName =
+          link?.fileName ||
+          matchedImport?.fileName ||
+          w.fileName ||
+          w.sourceFileName ||
+          w.scriptFileName ||
+          w.originalFileName ||
+          w.importFileName ||
+          "";
 
         return {
           batchId: wId,
+          importBatchId: resolvedImportBatchId,
           waveNumber: idx + 1,
           batchName: w.waveName,
-          fileName: `Đợt #${wId}`,
+          fileName: rawFileName,
           domain: w.domain,
           rawStatus: w.status,
           startDate: (w.startDate || "").slice(0, 10),
@@ -517,9 +606,28 @@ export default function AdminRecordingBatches() {
     toast.info(selected.size === 0 ? "Tick chọn ít nhất 2 đợt trong bảng để gộp." : "Chọn thêm ít nhất 1 đợt nữa để gộp.");
   };
 
-  const handleMerge = () => {
-    toast.info("Backend chưa hỗ trợ API gộp đợt.");
-    setModal(null);
+  const handleMerge = async (name) => {
+    const importBatchIds = selectedBatches
+      .map((b) => b.importBatchId)
+      .filter((id) => id !== null && id !== undefined);
+    if (importBatchIds.length < 2) {
+      toast.info("Các đợt đã chọn chưa có lô file nhập tương ứng để gộp.");
+      setModal(null);
+      return;
+    }
+    try {
+      await adminService.mergeImportBatches({
+        batchIds: importBatchIds,
+        batchName: name,
+      });
+      setSelected(new Set());
+      setModal(null);
+      setPage(1);
+      await loadData();
+      toast.success(`Đã gộp thành "${name}".`);
+    } catch (err) {
+      toast.error(err?.response?.data?.title || err?.message || "Gộp đợt thất bại.");
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -527,6 +635,7 @@ export default function AdminRecordingBatches() {
     setDeletingLoading(true);
     try {
       await taskService.deleteWave(deletingBatch.batchId);
+      removeWaveBatchLink(deletingBatch.batchId);
       setSelected((prev) => {
         const next = new Set(prev);
         next.delete(deletingBatch.batchId);
@@ -651,7 +760,11 @@ export default function AdminRecordingBatches() {
                         <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[#9A9CA3] opacity-0 group-hover:opacity-100 transition-opacity" />
                       </p>
                       <p className="type-caption text-[#9A9CA3] truncate">
-                        {fmt(totalOf(b.counts))} câu
+                        {b.mergedInto
+                          ? `Câu sẵn sàng đã gộp vào "${b.mergedInto}"`
+                          : b.fileName
+                            ? `${b.fileName} · ${fmt(totalOf(b.counts))} câu`
+                            : `${fmt(totalOf(b.counts))} câu`}
                       </p>
                     </td>
                     <td className="px-3 py-1.5">
@@ -665,7 +778,7 @@ export default function AdminRecordingBatches() {
                     <td className="px-3 py-1.5">
                       <StockBar counts={b.counts} />
                       <p className="mt-1 type-caption text-[#9A9CA3] tabular-nums">
-                        Đã ghi {fmt(b.counts.recorded)} · Trong task {fmt(b.counts.inTask)}
+                        Đã ghi {fmt(b.counts.recorded)} · Trong nhiệm vụ {fmt(b.counts.inTask)}
                         {b.counts.locked > 0 && (
                           <span className="inline-flex items-center gap-0.5 ml-1 text-[#8B5E0F]">
                             · <Lock className="w-3 h-3" /> {fmt(b.counts.locked)} bị khoá
