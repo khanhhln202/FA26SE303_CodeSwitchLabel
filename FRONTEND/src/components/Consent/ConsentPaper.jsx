@@ -12,6 +12,16 @@
 const GENDER_LABEL = { Male: "Nam", Female: "Nữ", Other: "Khác" };
 const REGION_LABEL = { North: "Bắc", Central: "Trung", South: "Nam" };
 
+// Các dòng FE đã tự in (quốc hiệu, tiêu đề, ngày ký, khung chữ ký) -> bỏ nếu body cũng có, tránh in 2 lần
+const norm = (s) => s.normalize("NFC").toLowerCase().replace(/[\s.\-–—:]+/g, " ").trim();
+const FE_PRINTED = ["cộng hòa xã hội chủ nghĩa việt nam", "cộng hoà xã hội chủ nghĩa việt nam", "độc lập tự do hạnh phúc",
+  "chữ ký tình nguyện viên", "(ký và ghi rõ họ tên)"].map(norm);
+const isFePrinted = (line, title) => {
+  const n = norm(line);
+  if (!n) return false;
+  return FE_PRINTED.includes(n) || (title && n === norm(title)) || /^tp ?hcm, ngày/.test(n);
+};
+
 const INK = "#1F2023";
 const MUTED = "#6E7078";
 const FAINT = "#9A9CA3";
@@ -19,7 +29,7 @@ const FAINT = "#9A9CA3";
 const SECTION_RE = /^[IVX]+\.\s/;
 // Dòng có nhãn "Xxx:" ở đầu (có thể sau ●, –, 1.) -> in đậm phần nhãn (giống file Word).
 // Nhãn không chứa dấu chấm để câu dài kết thúc bằng ":" không bị in đậm cả câu.
-const LABELED_RE = /^((?:●|•|–|-|\d+\.)\s*)?([^:.]{2,80}:)(.*)$/;
+const LABELED_RE = /^((?:●|•|·|–|-|\d+\.)\s*)?([^:.]{2,80}:)(.*)$/;
 
 function Box({ checked }) {
   return (
@@ -82,7 +92,13 @@ export default function ConsentPaper({ doc, info, signatureDataUrl, signatureFal
   const date = signedAt ?? new Date();
 
   // Tách body quanh mục II để chèn thông tin tình nguyện viên đúng chỗ
-  const lines = (doc.body ?? "").replace(/\r\n/g, "\n").split("\n");
+  const lines = (doc.body ?? "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((l) => !isFePrinted(l, doc.title) && !/^giấy đồng ý tham gia (vào )?nghiên cứu$/.test(norm(l)));
+  // Bỏ dòng trống thừa ở đầu / cuối sau khi lọc
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   const iSec2 = lines.findIndex((l) => /^II\.\s/.test(l.trim()));
   const iSec3 = iSec2 >= 0 ? lines.findIndex((l, i) => i > iSec2 && /^III\.\s/.test(l.trim())) : -1;
   const hasSlot = iSec2 >= 0 && iSec3 > iSec2;

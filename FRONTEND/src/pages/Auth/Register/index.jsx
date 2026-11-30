@@ -198,6 +198,7 @@ export default function Register() {
   const [isPreparing, setIsPreparing] = useState(false);
   // Bản giấy chờ gửi sau khi có token: { version, signatureDataUrl, document }
   const pendingPaperRef = useRef(null);
+  const paperFailedRef = useRef(false);
 
   // Bản cam kết đang hiệu lực - null (404) = chưa có bản nào, không cho bấm đồng ý
   const { data: consent, isLoading: consentLoading, isError: consentError, refetch: refetchConsent } = useQuery({
@@ -228,6 +229,8 @@ export default function Register() {
           toast.warning("Chưa lưu được bản giấy đồng ý. Bạn có thể ký lại ở trang Hồ sơ.");
         }
         pendingPaperRef.current = null;
+      } else if (paperFailedRef.current) {
+        toast.warning("Chưa tạo được bản giấy đồng ý. Bạn có thể ký lại ở trang Hồ sơ.");
       }
       toast.success(`Chào mừng ${data.user.fullName}! Bắt đầu ghi âm thôi.`);
       navigate(getPostLoginPath(data.user), { replace: true });
@@ -275,7 +278,11 @@ export default function Register() {
       const paperFile = await createConsentPdf({ doc: consent, info: paperInfoOf(values), signatureDataUrl: values.signature })
         .catch(() => null);
       setIsPreparing(false);
-      pendingPaperRef.current = { version: consent.version, signatureDataUrl: values.signature, document: paperFile };
+      // API bắt buộc có file PDF - không dựng được thì bỏ qua bước gửi giấy, báo người dùng ký lại ở Hồ sơ
+      pendingPaperRef.current = paperFile
+        ? { version: consent.version, signatureDataUrl: values.signature, document: paperFile }
+        : null;
+      paperFailedRef.current = !paperFile;
 
       const phone = values.phone.trim();
       register({

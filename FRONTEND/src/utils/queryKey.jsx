@@ -68,6 +68,8 @@ export const GET_CONSENT_VERSION_API = 'GET_CONSENT_VERSION_API'
 export const RECORD_CONSENT_API = 'RECORD_CONSENT_API'
 // Gửi bản giấy đồng ý PDF (POST /api/auth/consent)
 export const UPLOAD_CONSENT_DOCUMENT_API = 'UPLOAD_CONSENT_DOCUMENT_API'
+// Nguyên bản PDF cam kết đã ký của mình (GET /api/me/consent/document)
+export const GET_MY_CONSENT_DOCUMENT_API = 'GET_MY_CONSENT_DOCUMENT_API'
 
 // ===== Reviewer (duyệt bản ghi) =====
 // Tiến độ + nhiệm vụ duyệt đang giao (GET /api/reviewer/progress)
