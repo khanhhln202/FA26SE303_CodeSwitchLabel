@@ -98,6 +98,7 @@ public class AuthService(
         RegisterSpeakerRequest request, CancellationToken ct = default)
     {
         var email = request.Email.Trim().ToLowerInvariant();
+        string? signatureKey = null;
 
         if (await users.EmailExistsAsync(email, ct))
         {
@@ -140,7 +141,7 @@ public class AuthService(
         {
             var acceptedAt = clock.GetUtcNow();
             var snapshot = ConsentEvidence.CreateProfileSnapshot(user);
-            var signatureKey = string.IsNullOrWhiteSpace(request.SignatureDataUrl)
+            signatureKey = string.IsNullOrWhiteSpace(request.SignatureDataUrl)
                 ? null
                 : await ConsentEvidence.SaveSignatureAsync(storage, request.SignatureDataUrl, ct);
             user.Consent = new UserConsent
@@ -172,7 +173,13 @@ public class AuthService(
         catch (DbUpdateException ex) when
             (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
+            await DeleteSignatureIfNeededAsync(signatureKey);
             throw new ConflictException("email_taken", "Email đã được đăng ký.");
+        }
+        catch
+        {
+            await DeleteSignatureIfNeededAsync(signatureKey);
+            throw;
         }
 
         return user.ToLoginResponse(tokens.Issue(user));
@@ -236,7 +243,25 @@ public class AuthService(
         {
             if (stored && key is not null)
             {
-                await storage.DeleteAsync(key, ct);
+                try
+                {
+                    await storage.DeleteAsync(key, CancellationToken.None);
+                }
+                catch
+                {
+                    // Không che lỗi database gốc khi dọn file thất bại.
+                }
+            }
+            if (signatureKey is not null)
+            {
+                try
+                {
+                    await storage.DeleteAsync(signatureKey, CancellationToken.None);
+                }
+                catch
+                {
+                    // Không che lỗi database gốc khi dọn file thất bại.
+                }
             }
             throw;
         }
@@ -244,6 +269,20 @@ public class AuthService(
 
     private static string? Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private async Task DeleteSignatureIfNeededAsync(string? signatureKey)
+    {
+        if (string.IsNullOrWhiteSpace(signatureKey)) return;
+
+        try
+        {
+            await storage.DeleteAsync(signatureKey, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // Không che lỗi gốc: object storage có thể chết trong lúc dọn file mồ côi.
+        }
+    }
 
     /// <summary>
     /// Mã phiên bản cam kết sẽ được ghi lại, sau khi chắc chắn nó có NỘI DUNG THẬT.
