@@ -67,7 +67,8 @@ public interface IScriptQueueRepository
 
     /// <summary>Câu đang chờ duyệt nội dung, cũ nhất trước, kèm người đóng góp.</summary>
     Task<(IReadOnlyList<PendingContributionRow> Items, int Total)> ListPendingContributionsAsync(
-        string? domain, int page, int pageSize, CancellationToken ct = default);
+        string? domain, long? contributionTaskId, bool freePoolOnly,
+        int page, int pageSize, CancellationToken ct = default);
 }
 
 public record QueueClaimDto(string ScriptId, long QueueId, DateTimeOffset EnqueuedAt, DateTimeOffset ClaimExpiresAt);
@@ -80,7 +81,8 @@ public record QueueStatsDto(int Queued, int Claimed);
 /// </summary>
 public record PendingContributionRow(
     string ScriptId, string CsContent, string ViContent, string Domain,
-    DateTimeOffset CreatedAt, long ContributorId, string ContributorName, long? TaskId, string? Comment);
+    DateTimeOffset CreatedAt, long ContributorId, string ContributorName,
+    long? TaskId, string? Comment, long? ContributionTaskId);
 
 public class ScriptQueueRepository(CodeSwitchLabelDbContext db) : IScriptQueueRepository
 {
@@ -197,12 +199,17 @@ public class ScriptQueueRepository(CodeSwitchLabelDbContext db) : IScriptQueueRe
     }
 
     public async Task<(IReadOnlyList<PendingContributionRow> Items, int Total)> ListPendingContributionsAsync(
-        string? domain, int page, int pageSize, CancellationToken ct = default)
+        string? domain, long? contributionTaskId, bool freePoolOnly,
+        int page, int pageSize, CancellationToken ct = default)
     {
         var scripts = db.Scripts.AsNoTracking()
             .Where(s => s.Status == ScriptStatus.PendingValidation);
 
         if (domain is not null) scripts = scripts.Where(s => s.Domain == domain);
+        if (contributionTaskId.HasValue)
+            scripts = scripts.Where(s => s.ContributionTaskId == contributionTaskId.Value);
+        else if (freePoolOnly)
+            scripts = scripts.Where(s => s.ContributionTaskId == null);
 
         var total = await scripts.CountAsync(ct);
 
@@ -218,7 +225,7 @@ public class ScriptQueueRepository(CodeSwitchLabelDbContext db) : IScriptQueueRe
                     .Where(q => q.ScriptId == s.ScriptId && q.Stage == QueueStage.TextReview &&
                                 (q.State == QueueState.Queued || q.State == QueueState.Claimed))
                     .Select(q => q.TaskId)
-                    .FirstOrDefault(), s.ContributorComment))
+                    .FirstOrDefault(), s.ContributorComment, s.ContributionTaskId))
             .ToListAsync(ct);
 
         return (items, total);
@@ -228,6 +235,7 @@ public class ScriptQueueRepository(CodeSwitchLabelDbContext db) : IScriptQueueRe
         db.ScriptQueue.AsNoTracking()
             .Where(q => q.ScriptId == scriptId && q.Stage == stage &&
                         (q.State == QueueState.Queued || q.State == QueueState.Claimed))
+            .Include(q => q.Script)
             .FirstOrDefaultAsync(ct);
 
     private sealed record ClaimRow(string ScriptId, long QueueId, DateTimeOffset EnqueuedAt, DateTimeOffset ClaimExpiresAt);

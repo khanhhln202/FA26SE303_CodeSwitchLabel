@@ -319,6 +319,41 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task CreateContribution_WithSpeakersAndReviewers_SplitsTargetForEachRole()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var speakers = new[]
+        {
+            await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Contribution speaker A"),
+            await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Contribution speaker B")
+        };
+        var reviewers = new[]
+        {
+            await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Contribution reviewer A"),
+            await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Contribution reviewer B"),
+            await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Contribution reviewer C")
+        };
+
+        var detail = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Contribution,
+            TargetQty = 1500,
+            Deadline = DateTimeOffset.UtcNow.AddDays(7),
+            AssigneeUserIds = [.. speakers.Select(s => s.UserId), .. reviewers.Select(r => r.UserId)]
+        }, ManagerUserId, false, ct);
+
+        Assert.Equal(750, QuotaOf(detail, speakers[0].UserId));
+        Assert.Equal(750, QuotaOf(detail, speakers[1].UserId));
+        Assert.Equal(500, QuotaOf(detail, reviewers[0].UserId));
+        Assert.Equal(500, QuotaOf(detail, reviewers[1].UserId));
+        Assert.Equal(500, QuotaOf(detail, reviewers[2].UserId));
+
+        var assignable = await TaskService.GetAssignableUsersAsync(TaskType.Contribution, ct);
+        Assert.Contains(assignable, user => user.UserId == speakers[0].UserId && user.Role == RoleName.Speaker);
+        Assert.Contains(assignable, user => user.UserId == reviewers[0].UserId && user.Role == RoleName.Reviewer);
+    }
+
+    [Fact]
     public async Task CreateRecording_SupplyBelowTarget_VanTaoTaskVaChiGiaoCauCoSan()
     {
         var ct = TestContext.Current.CancellationToken;

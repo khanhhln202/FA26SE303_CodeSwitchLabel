@@ -31,10 +31,42 @@ public sealed class ReviewerUnifiedPendingQueueTests(DatabaseFixture fixture) : 
             SpeakerUserId, ct);
 
         var queue = Services.GetRequiredService<IScriptQueueService>();
-        var result = await queue.ListUnifiedPendingAsync(ReviewerUserId, "all", null, 1, 20, ct);
+        var result = await queue.ListUnifiedPendingAsync(ReviewerUserId, "all", null, null, 1, 20, ct);
 
         Assert.Contains(result.Items, item => item.ScriptId == contribution.ScriptId && item.Type == "contribution");
         Assert.Contains(result.Items, item => item.ScriptId == reportTarget.ScriptId && item.Type == "report");
         Assert.Equal("Ví dụ đóng góp", result.Items.Single(item => item.ScriptId == contribution.ScriptId).Comment);
+    }
+
+    [Fact]
+    public async Task FreePoolAndContributionTaskQueuesRemainSeparate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Contribution,
+            TargetQty = 1,
+            Deadline = DateTimeOffset.UtcNow.AddDays(1),
+            AssigneeUserIds = [SpeakerUserId, ReviewerUserId]
+        }, ManagerUserId, false, ct);
+        var taskContribution = await ScriptService.ContributeAsync(new CreateScriptRequest
+        {
+            CsContent = "[vi]Mở [en]tasked [vi]màn hình.",
+            ViContent = "[vi]Mở màn hình theo nhiệm vụ.",
+            Domain = "ItTechnology",
+            Alignment = [new AlignmentItem { Source = "tasked", Target = "theo nhiệm vụ" }],
+            TaskId = task.Summary.TaskId
+        }, SpeakerUserId, ct);
+
+        var queue = Services.GetRequiredService<IScriptQueueService>();
+        var free = await queue.ListUnifiedPendingAsync(ReviewerUserId, "all", null, null, 1, 20, ct);
+        var taskItems = await queue.ListUnifiedPendingAsync(
+            ReviewerUserId, "all", null, task.Summary.TaskId, 1, 20, ct);
+
+        Assert.DoesNotContain(free.Items, item => item.ScriptId == taskContribution.ScriptId);
+        var taskItem = Assert.Single(taskItems.Items);
+        Assert.Equal(taskContribution.ScriptId, taskItem.ScriptId);
+        Assert.Equal(task.Summary.TaskId, taskItem.TaskId);
+        Assert.DoesNotContain(taskItems.Items, item => item.Type == "report");
     }
 }

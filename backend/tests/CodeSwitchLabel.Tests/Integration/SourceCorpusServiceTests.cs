@@ -54,16 +54,18 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var video = await SeedReadyVideoAsync("abcdefghijk", ct);
         var secondReviewerId = await AddSecondReviewerAsync(ct);
 
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, secondReviewerId, ct);
         await _corpus.AssignReviewerAsync(video.SourceVideoId,
             new AssignSourceVideoReviewerRequest
             {
                 ReviewerId = ReviewerUserId,
                 Stage = SourceVideoReviewStage.Transcript
             }, ct);
-        Assert.Null(await _corpus.ClaimNextAsync(
-            secondReviewerId, ct, SourceVideoReviewStage.Transcript));
+        var notAssigned = await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _corpus.ClaimNextAsync(secondReviewerId, task.TaskId, ct, SourceVideoReviewStage.Transcript));
+        Assert.Equal("video_task_not_assigned", notAssigned.Code);
 
-        var claimed = await _corpus.ClaimNextAsync(ReviewerUserId, ct);
+        var claimed = await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
 
         Assert.NotNull(claimed);
         Assert.Equal(video.SourceVideoId, claimed.SourceVideoId);
@@ -74,34 +76,47 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             () => _corpus.ApproveAsync(video.SourceVideoId, secondReviewerId, ct));
         Assert.Equal("source_video_not_in_review", prematureLabelApproval.Code);
 
+        var segmentRequest = new SaveSourceSegmentsRequest
+        {
+            Segments =
+            [
+                new SourceSegmentInput
+                {
+                    StartSec = 0, EndSec = 2.5m, Text = "Xin chào", Language = "vi"
+                },
+                new SourceSegmentInput
+                {
+                    StartSec = 2.5m, EndSec = 6, Text = "hello", Language = "en"
+                }
+            ]
+        };
         var saved = await _corpus.SaveSegmentsAsync(
             video.SourceVideoId, ReviewerUserId,
-            new SaveSourceSegmentsRequest
-            {
-                Segments =
-                [
-                    new SourceSegmentInput
-                    {
-                        StartSec = 0, EndSec = 2.5m, Text = "Xin chào", Language = "vi"
-                    },
-                    new SourceSegmentInput
-                    {
-                        StartSec = 2.5m, EndSec = 6, Text = "hello", Language = "en"
-                    }
-                ]
-            }, ct);
+            segmentRequest, ct);
 
         Assert.Equal(2, saved.Segments.Count);
+        var checkedSegment = await _corpus.SetSegmentProgressAsync(
+            video.SourceVideoId, saved.Segments[0].SourceSegmentId, ReviewerUserId,
+            new SetSourceSegmentProgressRequest
+            {
+                Stage = SourceVideoReviewStage.Transcript,
+                Completed = true
+            }, ct);
+        Assert.Equal(ReviewerUserId, checkedSegment.Segments[0].TranscriptReviewedBy);
+
+        var savedAgain = await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId, segmentRequest, ct);
+        Assert.Equal(ReviewerUserId, savedAgain.Segments[0].TranscriptReviewedBy);
+        var claimedVideo = await Db.SourceVideos.SingleAsync(v => v.SourceVideoId == video.SourceVideoId, ct);
+        claimedVideo.ClaimExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-61);
+        await Db.SaveChangesAsync(ct);
+
+        var resumed = await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        Assert.Equal(video.SourceVideoId, resumed?.SourceVideoId);
+        Assert.Equal(ReviewerUserId, resumed?.Segments[0].TranscriptReviewedBy);
 
         await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
-        await _corpus.AssignReviewerAsync(video.SourceVideoId,
-            new AssignSourceVideoReviewerRequest
-            {
-                ReviewerId = secondReviewerId,
-                Stage = SourceVideoReviewStage.Labels
-            }, ct);
         var labelsClaim = await _corpus.ClaimNextAsync(
-            secondReviewerId, ct, SourceVideoReviewStage.Labels);
+            secondReviewerId, task.TaskId, ct, SourceVideoReviewStage.Labels);
         Assert.NotNull(labelsClaim);
         Assert.Equal(video.SourceVideoId, labelsClaim.SourceVideoId);
         await _corpus.SaveLabelsAsync(
@@ -178,8 +193,9 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     {
         var ct = TestContext.Current.CancellationToken;
         var video = await SeedReadyVideoAsync("zyxwvutsrqp", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ReviewerUserId, ct);
 
-        await _corpus.ClaimNextAsync(ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
         await _corpus.SaveSegmentsAsync(
             video.SourceVideoId, ReviewerUserId,
             new SaveSourceSegmentsRequest
@@ -190,7 +206,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
                 ]
             }, ct);
         await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
-        await _corpus.ClaimNextAsync(ReviewerUserId, ct, SourceVideoReviewStage.Labels);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
 
         var loi = await Assert.ThrowsAsync<UnprocessableException>(
             () => _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct));
@@ -236,7 +252,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         });
         await Db.SaveChangesAsync(ct);
 
-        await _corpus.ClaimNextAsync(ReviewerUserId, ct, SourceVideoReviewStage.Transcript);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Transcript);
         await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
             new SaveSourceSegmentsRequest
             {
@@ -247,7 +263,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Assert.Equal(WorkTaskStatus.InProgress,
             await Db.WorkTasks.Where(t => t.TaskId == task.TaskId).Select(t => t.Status).SingleAsync(ct));
 
-        await _corpus.ClaimNextAsync(labelsReviewerId, ct, SourceVideoReviewStage.Labels);
+        await _corpus.ClaimNextAsync(labelsReviewerId, task.TaskId, ct, SourceVideoReviewStage.Labels);
         await _corpus.SaveLabelsAsync(video.SourceVideoId, labelsReviewerId,
             new SaveSourceSegmentLabelsRequest
             {
@@ -279,6 +295,36 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Db.SourceVideos.Add(video);
         await Db.SaveChangesAsync(ct);
         return video;
+    }
+
+    private async Task<WorkTask> CreateVideoTaskAsync(
+        SourceVideo video, long transcriptReviewerId, long labelsReviewerId, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var task = new WorkTask
+        {
+            TaskType = TaskType.Video,
+            Domain = "ItTechnology",
+            TargetQty = 1,
+            Deadline = now.AddDays(1),
+            Status = WorkTaskStatus.InProgress,
+            CreatedBy = ManagerUserId,
+            CreatedAt = now
+        };
+        video.TranscriptAssignedTo = transcriptReviewerId;
+        video.LabelsAssignedTo = labelsReviewerId;
+        Db.WorkTasks.Add(task);
+        Db.TaskVideos.Add(new TaskVideo
+        {
+            Task = task,
+            Video = video,
+            TranscriptReviewerUserId = transcriptReviewerId,
+            LabelsReviewerUserId = labelsReviewerId,
+            Status = TaskVideoStatus.Queued,
+            IncludedAt = now
+        });
+        await Db.SaveChangesAsync(ct);
+        return task;
     }
 
     private async Task<long> AddSecondReviewerAsync(CancellationToken ct)

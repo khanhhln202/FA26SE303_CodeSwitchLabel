@@ -57,6 +57,9 @@ public class SourceSegment
     /// <summary>Nhãn ngôn ngữ của câu: "vi", "en", hoặc null khi Reviewer chưa gán.</summary>
     public string? Language { get; set; }
 
+    public long? TranscriptReviewedBy { get; set; }
+    public long? LabelsReviewedBy { get; set; }
+
     /// <summary>Đường dẫn clip WAV đã cắt, chỉ có sau khi duyệt thành công.</summary>
     public string? ClipKey { get; set; }
 

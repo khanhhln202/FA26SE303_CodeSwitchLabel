@@ -59,6 +59,12 @@ public class ScriptQueueService(
 
         if (row is null) return false;
 
+        if (row.Script.ContributionTaskId is { } contributionTaskId &&
+            !await tasks.IsActiveTaskOfAsync(contributionTaskId, userId, TaskType.Contribution, ct))
+        {
+            return false;
+        }
+
         // Chưa gán lô nào thì ai cũng lấy được — đó là hàng đợi chung.
         if (row.TaskId is null) return true;
 
@@ -68,8 +74,16 @@ public class ScriptQueueService(
     public async Task<PagedResult<ContributionReviewItemDto>> ListPendingContributionsAsync(
         long reviewerId, ContributionSearchRequest request, CancellationToken ct = default)
     {
+        if (request.TaskId is { } contributionTaskId &&
+            !await tasks.IsActiveTaskOfAsync(contributionTaskId, reviewerId, TaskType.Contribution, ct))
+        {
+            throw new ForbiddenException(
+                "task_not_contribution", $"Task #{contributionTaskId} không phải task đóng góp đang giao cho bạn.");
+        }
+
         var (rows, total) = await queue.ListPendingContributionsAsync(
-            request.Domain, request.Page, request.PageSize, ct);
+            request.Domain, request.TaskId, request.TaskId is null,
+            request.Page, request.PageSize, ct);
 
         // Câu chưa chia lô thì ai cũng duyệt được; câu đã chia thì chỉ người nhận lô đó.
         // Hỏi một lần cho mỗi lô thay vì mỗi dòng: một trang thường chỉ chạm một hai lô.
@@ -80,16 +94,21 @@ public class ScriptQueueService(
             cuaToi[taskId] = await tasks.IsActiveTaskOfAsync(taskId, reviewerId, TaskType.Review, ct);
         }
 
-        var items = rows
-            .Select(r => new ContributionReviewItemDto(
-                r.ScriptId, r.CsContent, ScriptPairRules.SafeStrip(r.CsContent),
-                r.ViContent, ScriptPairRules.SafeStrip(r.ViContent), r.Domain, r.CreatedAt,
-                new ContributorDto(r.ContributorId, r.ContributorName),
-                r.TaskId is null || cuaToi[r.TaskId.Value]
+        var items = new List<ContributionReviewItemDto>(rows.Count);
+        foreach (var row in rows)
+        {
+            var canReviewContributionTask = row.ContributionTaskId is null ||
+                await tasks.IsActiveTaskOfAsync(
+                    row.ContributionTaskId.Value, reviewerId, TaskType.Contribution, ct);
+            items.Add(new ContributionReviewItemDto(
+                row.ScriptId, row.CsContent, ScriptPairRules.SafeStrip(row.CsContent),
+                row.ViContent, ScriptPairRules.SafeStrip(row.ViContent), row.Domain, row.CreatedAt,
+                new ContributorDto(row.ContributorId, row.ContributorName),
+                canReviewContributionTask && (row.TaskId is null || cuaToi[row.TaskId.Value])
                     ? ContributionBlocker.None
                     : ContributionBlocker.AssignedToOtherTask)
-            { Comment = r.Comment })
-            .ToList();
+            { Comment = row.Comment });
+        }
 
         // Lọc sau khi tính chặn: phân trang vẫn chạy trên toàn bộ câu chờ duyệt, nên tổng số
         // không đổi theo người xem. Trang có thể ngắn hơn pageSize — đó là chủ ý.
@@ -103,14 +122,25 @@ public class ScriptQueueService(
 
     /// <summary>
     /// Lấy thống nhất cả hai loại chờ: câu đóng góp (contribution) và đề xuất báo lỗi (report).
-    /// Dùng cho GET /api/reviewer/pending-items.
+    /// Không truyền taskId là hàng đợi tự do; taskId chỉ trả câu đóng góp của task đó.
     /// </summary>
     public async Task<PagedResult<PendingItemDto>> ListUnifiedPendingAsync(
-        long reviewerId, string? type, string? domain, int page, int pageSize, CancellationToken ct = default)
+        long reviewerId, string? type, string? domain, long? taskId,
+        int page, int pageSize, CancellationToken ct = default)
     {
         var kind = (type ?? "all").Trim().ToLowerInvariant();
         if (kind is not ("all" or "contribution" or "report"))
             throw new UnprocessableException("invalid_type", "type phải là contribution, report hoặc all.");
+
+        if (taskId.HasValue)
+        {
+            if (kind == "report")
+                throw new UnprocessableException(
+                    "report_not_task_contribution", "Báo lỗi được xử lý trong kho duyệt tự do, không thuộc task đóng góp.");
+            if (!await tasks.IsActiveTaskOfAsync(taskId.Value, reviewerId, TaskType.Contribution, ct))
+                throw new ForbiddenException(
+                    "task_not_contribution", $"Task #{taskId} không phải task đóng góp đang giao cho bạn.");
+        }
 
         var request = new PageRequest { Page = page, PageSize = pageSize };
         page = request.Page;
@@ -121,21 +151,35 @@ public class ScriptQueueService(
 
         if (kind is "all" or "contribution")
         {
-            var (rows, count) = await queue.ListPendingContributionsAsync(domain, 1, take, ct);
+            var (rows, count) = await queue.ListPendingContributionsAsync(
+                domain, taskId, taskId is null, 1, take, ct);
             total += count;
             var cuaToi = new Dictionary<long, bool>();
-            foreach (var taskId in rows.Where(r => r.TaskId is not null).Select(r => r.TaskId!.Value).Distinct())
-                cuaToi[taskId] = await tasks.IsActiveTaskOfAsync(taskId, reviewerId, TaskType.Review, ct);
+            foreach (var queueTaskId in rows.Where(r => r.TaskId is not null).Select(r => r.TaskId!.Value).Distinct())
+                cuaToi[queueTaskId] = await tasks.IsActiveTaskOfAsync(
+                    queueTaskId, reviewerId, TaskType.Review, ct);
 
-            items.AddRange(rows.Select(r => new PendingItemDto(
-                r.ScriptId, "contribution", "pending", r.CsContent, r.ViContent, r.Domain, r.CreatedAt,
-                new ContributorDto(r.ContributorId, r.ContributorName),
-                r.TaskId is null || cuaToi[r.TaskId.Value]
-                    ? ContributionBlocker.None
-                    : ContributionBlocker.AssignedToOtherTask) { Comment = r.Comment }));
+            foreach (var row in rows)
+            {
+                var canReviewContributionTask = row.ContributionTaskId is null ||
+                    taskId == row.ContributionTaskId ||
+                    await tasks.IsActiveTaskOfAsync(
+                        row.ContributionTaskId.Value, reviewerId, TaskType.Contribution, ct);
+                var canReviewReviewTask = row.TaskId is null || cuaToi[row.TaskId.Value];
+                items.Add(new PendingItemDto(
+                    row.ScriptId, "contribution", "pending", row.CsContent, row.ViContent, row.Domain, row.CreatedAt,
+                    new ContributorDto(row.ContributorId, row.ContributorName),
+                    canReviewContributionTask && canReviewReviewTask
+                        ? ContributionBlocker.None
+                        : ContributionBlocker.AssignedToOtherTask)
+                {
+                    Comment = row.Comment,
+                    TaskId = row.ContributionTaskId
+                });
+            }
         }
 
-        if (kind is "all" or "report")
+        if (taskId is null && (kind is "all" or "report"))
         {
             var result = await proposals.ListAsync(new ProposalQueueQuery
             {

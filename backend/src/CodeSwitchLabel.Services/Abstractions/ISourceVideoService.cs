@@ -23,12 +23,16 @@ public interface ISourceVideoService
 
     /// <summary>Reviewer nhận video kế tiếp; null khi hàng đợi rỗng.</summary>
     Task<SourceVideoDto?> ClaimNextAsync(
-        long reviewerId, CancellationToken ct = default,
+        long reviewerId, long taskId, CancellationToken ct = default,
         SourceVideoReviewStage stage = SourceVideoReviewStage.Transcript);
 
     Task<SourceVideoDto> SaveSegmentsAsync(
         long sourceVideoId, long reviewerId, SaveSourceSegmentsRequest request,
         CancellationToken ct = default);
+
+    Task<SourceVideoDto> SetSegmentProgressAsync(
+        long sourceVideoId, long segmentId, long reviewerId,
+        SetSourceSegmentProgressRequest request, CancellationToken ct = default);
 
     Task<SourceVideoDto> ApproveTranscriptAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default);

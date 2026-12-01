@@ -317,6 +317,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         if (task.TaskType != TaskType.Video)
             throw new UnprocessableException("task_not_video", "Task này không phải task Video.");
 
+        if (request.Videos.Count > 3)
+            throw new UnprocessableException("video_task_limit", "Một task Video chỉ được gắn tối đa 3 video.");
+
         var duplicate = request.Videos.GroupBy(v => v.SourceVideoId).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null)
             throw new UnprocessableException("video_duplicate", $"Video #{duplicate.Key} bị chọn nhiều lần.");
@@ -370,7 +373,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
             var existing = currentById.GetValueOrDefault(item.SourceVideoId);
             if (existing is null && video.Status != SourceVideoStatus.ReadyForTranscriptReview)
                 throw new UnprocessableException("video_stage_unavailable", $"Video #{item.SourceVideoId} chưa sẵn sàng cho bước transcript.");
-            if (video.ClaimExpiresAt > now &&
+            if (video.ClaimedBy is not null &&
                 (video.TranscriptAssignedTo != transcriptReviewerId || video.LabelsAssignedTo != labelsReviewerId))
                 throw new ConflictException("source_video_claim_active", $"Video #{item.SourceVideoId} đang được Reviewer giữ.");
 
@@ -414,7 +417,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
                 .FromSqlInterpolated(
                     $"SELECT * FROM source_video WHERE source_video_id = {row.SourceVideoId} FOR UPDATE")
                 .SingleAsync(ct);
-            if (video.ClaimExpiresAt > now)
+            if (video.ClaimedBy is not null)
                 throw new ConflictException("source_video_claim_active", $"Video #{row.SourceVideoId} đang được Reviewer giữ.");
 
             row.Status = TaskVideoStatus.Reassigned;
@@ -424,7 +427,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
 
         var completedNotIncluded = current.Count(tv =>
             tv.Status == TaskVideoStatus.Reviewed && !requested.ContainsKey(tv.SourceVideoId));
-        task.TargetQty = request.Videos.Count + completedNotIncluded;
+        var targetQty = request.Videos.Count + completedNotIncluded;
+        if (targetQty > 0) task.TargetQty = targetQty;
         task.Status = current.Count(tv => tv.Status == TaskVideoStatus.Reviewed) >= task.TargetQty
             ? WorkTaskStatus.Completed
             : WorkTaskStatus.InProgress;

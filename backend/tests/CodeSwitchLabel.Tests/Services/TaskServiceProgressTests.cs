@@ -33,10 +33,24 @@ public sealed class TaskServiceProgressTests
     }
 
     /// <summary>Speaker vừa gửi đủ hai bản, chưa có bản nào được duyệt.</summary>
-    private static TaskRow Row(int done = 0, int submittedPairs = 4, int target = 10) => new(
+    private static TaskRow Row(
+        int done = 0, int submittedPairs = 4, int target = 10, DateTimeOffset? deadline = null) => new(
         7, 1, "Đợt 1", TaskType.Recording, "ItTechnology", "Thu âm", WorkTaskStatus.InProgress, target,
-        null, DateTimeOffset.UtcNow, [new TaskAssigneeRow(9, "Người đọc", target)],
+        deadline, DateTimeOffset.UtcNow, [new TaskAssigneeRow(9, "Người đọc", target)],
         Started: 8, Done: done, SubmittedPairs: submittedPairs, UsableItems: 10, TotalItems: 10);
+
+    [Fact]
+    public async Task Speaker_TienDo_AnTaskQuaHan()
+    {
+        _tasks.Setup(t => t.GetActiveRowsForAssigneeAsync(9, TaskType.Recording, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Row(deadline: DateTimeOffset.UtcNow.AddMinutes(-1))]);
+        _tasks.Setup(t => t.GetSpeakerTotalsAsync(9, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((0, 0));
+
+        var result = await _service.GetSpeakerProgressAsync(9, TestContext.Current.CancellationToken);
+
+        Assert.Empty(result.ActiveTasks);
+    }
 
     [Fact]
     public async Task Speaker_TienDo_DemCapCauDaThuDu_ChuaCanChoDuyet()

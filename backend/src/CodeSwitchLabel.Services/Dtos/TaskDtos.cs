@@ -35,6 +35,7 @@ public record CreateTaskRequest
     public long? BatchId { get; init; }
 
     /// <summary>Task Video: danh sách mã video cần đưa vào task.</summary>
+    [MaxLength(3, ErrorMessage = "Một task Video chỉ được gắn tối đa 3 video.")]
     public List<long>? VideoIds { get; init; }
 
     /// <summary>Gửi kèm múi giờ nào cũng được; backend đổi sang UTC trước khi lưu.</summary>
@@ -322,7 +323,7 @@ public record AssignTaskVideoRequest
 
 public record SetTaskVideosRequest
 {
-    [Required, MinLength(1)]
+    [Required]
     public List<AssignTaskVideoRequest> Videos { get; init; } = [];
 }
 

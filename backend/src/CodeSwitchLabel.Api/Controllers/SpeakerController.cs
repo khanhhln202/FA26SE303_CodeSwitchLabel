@@ -136,9 +136,9 @@ public class SpeakerController(
         string scriptId, [FromBody] CreateProposalRequest request, CancellationToken ct)
         => Ok(await proposalService.CreateAsync(scriptId, User.GetUserId(), request, ct));
 
-    /// <summary>Tiến độ thu âm của chính mình.</summary>
+    /// <summary>Tiến độ thu âm và đóng góp chưa quá hạn của chính mình.</summary>
     /// <remarks>
-    /// Tổng số bản đã nộp, số bản được duyệt đạt, và từng task thu âm đang giao. Mỗi task có
+    /// Tổng số bản đã nộp, số bản được duyệt đạt, và từng task thu âm/đóng góp chưa quá hạn. Mỗi task có
     /// `taskTitle` (tên nhiệm vụ, cùng nghĩa với `taskTitle` ở `GET /api/speaker/recordings/history`)
     /// cùng `description` và `waveName` — tên nhiệm vụ không phụ thuộc vào việc task có thuộc đợt hay không.
     /// Chỉ tiêu task thu âm đếm theo **cặp câu**: một cặp chỉ tính là xong khi **cả hai** bản

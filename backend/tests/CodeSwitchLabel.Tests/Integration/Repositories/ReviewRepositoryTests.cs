@@ -1,4 +1,5 @@
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Tests.Infrastructure;
 
 namespace CodeSwitchLabel.Tests.Integration.Repositories;
@@ -30,6 +31,38 @@ public class ReviewRepositoryTests : IntegrationTestBase
         // Assert
         Assert.NotNull(reviews);
         Assert.Empty(reviews);
+    }
+
+    [Fact]
+    public async Task GetActiveTaskProgressAsync_ExcludesExpiredTasks()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var task = new WorkTask
+        {
+            CreatedBy = ManagerUserId,
+            TaskType = TaskType.Review,
+            Domain = "ItTechnology",
+            TargetQty = 1,
+            Deadline = now.AddMinutes(-1),
+            Status = WorkTaskStatus.InProgress,
+            CreatedAt = now
+        };
+        Db.WorkTasks.Add(task);
+        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        Db.TaskAssignments.Add(new TaskAssignment
+        {
+            TaskId = task.TaskId,
+            UserId = ReviewerUserId,
+            AssignedAt = now,
+            AssignmentStatus = AssignmentStatus.Active,
+            TargetQty = 1
+        });
+        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var progress = await Reviews.GetActiveTaskProgressAsync(
+            ReviewerUserId, now, TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(progress, item => item.TaskId == task.TaskId);
     }
 
     [Fact]

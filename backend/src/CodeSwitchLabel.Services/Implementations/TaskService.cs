@@ -130,6 +130,8 @@ public class TaskService(
         var now = clock.GetUtcNow();
 
         var videoIds = request.VideoIds?.Distinct().ToList() ?? [];
+        if (request.TaskType == TaskType.Video && videoIds.Count > 3)
+            throw new UnprocessableException("video_task_limit", "Một task Video chỉ được gắn tối đa 3 video.");
         if (request.TaskType == TaskType.Video && videoIds.Count == 0 && !request.TargetQty.HasValue)
             throw new UnprocessableException("target_required", "Phải chọn ít nhất 1 video hoặc đặt chỉ tiêu.");
         if (request.TaskType != TaskType.Video && !request.TargetQty.HasValue)
@@ -153,22 +155,30 @@ public class TaskService(
 
         if (assigneeUserIds.Count > 0)
         {
-            // Chỉ tiêu phải >= số người nhận
-            if (targetQty < assigneeUserIds.Count)
-            {
-                throw new UnprocessableException(
-                    "target_less_than_assignees",
-                    $"Chỉ tiêu {targetQty} nhỏ hơn số người nhận {assigneeUserIds.Count}. Mỗi người nhận cần ít nhất 1 mục.");
-            }
-
-            // Chia quota: phần dư về người được chọn trước (cùng công thức SplitQuota)
-            assignmentQuotas = SplitQuota(targetQty, assigneeUserIds.Count);
-
-            // Xác thực từng thành viên
+            var roles = new Dictionary<long, RoleName>();
             foreach (var userId in assigneeUserIds)
             {
-                await EnsureEligibleAssigneeAsync(userId, request.TaskType!.Value, ct);
+                var assignee = await EnsureEligibleAssigneeAsync(userId, request.TaskType!.Value, ct);
+                roles.Add(userId, assignee.Role.RoleName);
             }
+
+            var groups = assigneeUserIds.GroupBy(userId => roles[userId]).ToList();
+            var quotaByUser = new Dictionary<long, int>();
+            foreach (var group in groups)
+            {
+                var members = group.ToList();
+                if (targetQty < members.Count)
+                {
+                    throw new UnprocessableException(
+                        "target_less_than_assignees",
+                        $"Chỉ tiêu {targetQty} nhỏ hơn số người nhận cùng vai ({members.Count}). Mỗi người nhận cần ít nhất 1 mục.");
+                }
+
+                var quotas = SplitQuota(targetQty, members.Count);
+                for (var i = 0; i < members.Count; i++)
+                    quotaByUser.Add(members[i], quotas[i]);
+            }
+            assignmentQuotas = [.. assigneeUserIds.Select(userId => quotaByUser[userId])];
         }
 
         // waveId null = task độc lập (C1): bỏ qua mọi kiểm tra chiến dịch.
@@ -1682,7 +1692,9 @@ public class TaskService(
         var now = clock.GetUtcNow();
         var recordingRows = await tasks.GetActiveRowsForAssigneeAsync(speakerId, TaskType.Recording, ct);
         var contributionRows = await tasks.GetActiveRowsForAssigneeAsync(speakerId, TaskType.Contribution, ct);
-        var rows = recordingRows.Concat(contributionRows).ToList();
+        var rows = recordingRows.Concat(contributionRows)
+            .Where(row => row.Deadline is null || row.Deadline > now)
+            .ToList();
 
         var active = new List<SpeakerActiveTaskDto>(rows.Count);
 
@@ -1716,7 +1728,12 @@ public class TaskService(
 
         // rows arrive ranked-first from repository
         // (approval DESC, overdue ASC, load ASC); keep that order for Task Manager UI.
-        var rows = await tasks.GetAssignableUsersAsync(role, clock.GetUtcNow(), ct);
+        var roles = taskType == TaskType.Contribution
+            ? new[] { RoleName.Speaker, RoleName.Reviewer }
+            : [role];
+        var rows = new List<AssignableUserRow>();
+        foreach (var assignableRole in roles)
+            rows.AddRange(await tasks.GetAssignableUsersAsync(assignableRole, clock.GetUtcNow(), ct));
 
         return [.. rows.Select(r => new AssignableUserDto(
             r.UserId, r.FullName, r.Email, r.Phone, r.Role, r.ActiveTasks,
@@ -1748,10 +1765,12 @@ public class TaskService(
             TaskType.Recording, WorkTaskStatus.InProgress, null, null, null, now, 1, 1, default, null, false, ct);
         var (_, activeRev) = await tasks.SearchAsync(
             TaskType.Review, WorkTaskStatus.InProgress, null, null, null, now, 1, 1, default, null, false, ct);
+        var (_, activeVideo) = await tasks.SearchAsync(
+            TaskType.Video, WorkTaskStatus.InProgress, null, null, null, now, 1, 1, default, null, false, ct);
         var (_, overdue) = await tasks.SearchAsync(
             null, null, null, null, true, now, 1, 1, default, null, false, ct);
 
-        return new TaskManagerOverviewDto(mine, byAssignee, activeRec, activeRev, overdue);
+        return new TaskManagerOverviewDto(mine, byAssignee, activeRec, activeRev + activeVideo, overdue);
     }
 
     // ----------------------------------------------------------------- nội bộ
@@ -1978,11 +1997,17 @@ public class TaskService(
             throw new UnprocessableException("user_inactive", $"Tài khoản {user.Email} đang bị vô hiệu hoá.");
         }
 
-        if (user.Role.RoleName != requiredRole)
+        var roleIsEligible = taskType == TaskType.Contribution
+            ? user.Role.RoleName is RoleName.Speaker or RoleName.Reviewer
+            : user.Role.RoleName == requiredRole;
+        if (!roleIsEligible)
         {
+            var allowedRoles = taskType == TaskType.Contribution
+                ? "Speaker hoặc Reviewer"
+                : requiredRole.ToString();
             throw new UnprocessableException(
                 "assignee_role_mismatch",
-                $"Task {taskType} chỉ giao được cho {requiredRole}, còn {user.Email} là {user.Role.RoleName}.");
+                $"Task {taskType} chỉ giao được cho {allowedRoles}, còn {user.Email} là {user.Role.RoleName}.");
         }
 
         return user;

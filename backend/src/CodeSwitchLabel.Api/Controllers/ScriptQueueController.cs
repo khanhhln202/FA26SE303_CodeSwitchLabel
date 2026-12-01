@@ -56,6 +56,9 @@ public class ScriptQueueController(IScriptQueueService queue) : ControllerBase
     /// Không kèm alignment: bấm vào một dòng thì gọi `GET /api/scripts/{id}` lấy đầy đủ cho
     /// khung bên phải, gồm nghĩa từng từ tiếng Anh và lịch sử duyệt.
     ///
+    /// Không truyền `taskId` thì chỉ thấy câu đóng góp ngoài task; truyền `taskId` thì chỉ thấy
+    /// câu được tạo trong task đó. Báo lỗi luôn nằm trong kho tự do của `pending-items`.
+    ///
     /// Duyệt hoặc từ chối vẫn dùng `POST /api/scripts/{id}/review` với `action` là
     /// `Accepted` hoặc `Rejected` — không có endpoint riêng.
     /// </remarks>
@@ -68,17 +71,18 @@ public class ScriptQueueController(IScriptQueueService queue) : ControllerBase
 
     /// <summary>Hàng đợi chờ thống nhất: câu đóng góp (contribution) và báo lỗi (report).</summary>
     /// <remarks>
-    /// Trả về cả câu đóng góp chờ duyệt nội dung lẫn đề xuất báo lỗi chờ Reviewer xử lý.
+    /// Không truyền `taskId` thì trả kho duyệt tự do: câu đóng góp ngoài task và các câu Speaker báo lỗi.
+    /// Truyền `taskId` thì chỉ trả câu đóng góp được tạo trong task đó; task phải được giao cho Reviewer.
     /// Dùng `?type=contribution|report|all` (mặc định all), `?domain=` lọc chủ đề,
-    /// `?page=` và `?pageSize=` phân trang.
+    /// `?page=` và `?pageSize=` phân trang. `report` chỉ có trong kho tự do.
     /// </remarks>
     [HttpGet("api/reviewer/pending-items")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(PagedResult<PendingItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<PendingItemDto>>> PendingItems(
-        [FromQuery] string? type, [FromQuery] string? domain,
+        [FromQuery] string? type, [FromQuery] string? domain, [FromQuery] long? taskId,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
-        => Ok(await queue.ListUnifiedPendingAsync(User.GetUserId(), type, domain, page, pageSize, ct));
+        => Ok(await queue.ListUnifiedPendingAsync(User.GetUserId(), type, domain, taskId, page, pageSize, ct));
 
     /// <summary>Số câu đang tồn trong hàng đợi — cho Task Manager quyết định chia lô.</summary>
     /// <remarks>

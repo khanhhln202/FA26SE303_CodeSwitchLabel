@@ -16,19 +16,21 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "Reviewer")]
 public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : ControllerBase
 {
-    /// <summary>Nhận video kế tiếp của bước transcript hoặc labels. 204 nếu hàng bước đó rỗng.</summary>
+    /// <summary>Nhận video kế tiếp của task Video ở bước transcript hoặc labels. 204 nếu hàng bước đó rỗng.</summary>
     /// <remarks>
-    /// Truyền `?stage=Transcript|Labels`; mặc định là Transcript. Một Reviewer chỉ giữ
-    /// một video trong mỗi bước cùng lúc. Claim hết hạn sẽ được nhận lại.
+    /// Bắt buộc truyền `taskId`; truyền `?stage=Transcript|Labels`, mặc định là Transcript.
+    /// Một Reviewer chỉ giữ một video trong mỗi bước cùng lúc; claim được giữ tới khi hoàn tất
+    /// hoặc được quản lý đổi phân công, không hết hạn theo thời gian.
     /// </remarks>
     [HttpGet("next")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<ActionResult<SourceVideoDto>> Next(
+        [FromQuery, System.ComponentModel.DataAnnotations.Range(1, long.MaxValue)] long taskId,
         [FromQuery] SourceVideoReviewStage stage = SourceVideoReviewStage.Transcript,
         CancellationToken ct = default)
     {
-        var video = await sourceVideos.ClaimNextAsync(User.GetUserId(), ct, stage);
+        var video = await sourceVideos.ClaimNextAsync(User.GetUserId(), taskId, ct, stage);
         return video is null ? NoContent() : Ok(video);
     }
 
@@ -46,6 +48,16 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
     {
         return await sourceVideos.SaveSegmentsAsync(id, User.GetUserId(), request, ct);
     }
+
+    /// <summary>Đánh dấu hoặc bỏ dấu câu đã kiểm tra để tiếp tục duyệt video sau này.</summary>
+    [HttpPatch("{id:long}/segments/{segmentId:long}/progress")]
+    [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<SourceVideoDto> SetSegmentProgress(
+        long id, long segmentId, [FromBody] SetSourceSegmentProgressRequest request, CancellationToken ct)
+        => await sourceVideos.SetSegmentProgressAsync(
+            id, segmentId, User.GetUserId(), request, ct);
 
     /// <summary>Hoàn tất bước sửa transcript và chuyển video sang chờ duyệt nhãn.</summary>
     /// <remarks>Chỉ Reviewer đang giữ video đó mới gọi được. Sau khi duyệt, video chuyển sang bước nhãn.</remarks>
