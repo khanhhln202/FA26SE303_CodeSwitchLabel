@@ -163,7 +163,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// <summary>Tiến độ duyệt của chính mình.</summary>
     /// <remarks>
     /// Số đã duyệt, chỉ tiêu, phần trăm và thời gian còn lại cho từng task chưa quá hạn,
-    /// gồm task duyệt câu, đóng góp và video (theo bước).
+    /// gồm task duyệt câu, đóng góp và video. Video chỉ tăng tiến độ khi đã xong cả transcript lẫn nhãn.
     /// </remarks>
     [HttpGet("api/reviewer/progress")]
     [Authorize(Roles = "Reviewer")]
