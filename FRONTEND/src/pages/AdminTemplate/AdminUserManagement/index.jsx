@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
-import { Users, UserPlus, Search, Filter, Ban, CheckCircle2, Trash2, AlertTriangle, Lock, Unlock, X } from "lucide-react";
+import { Users, UserPlus, Search, Filter, Ban, CheckCircle2, Lock, Unlock, X, Copy, Check, KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import Pagination from "../../../components/Pagination/Pagination";
 
@@ -27,7 +27,8 @@ export default function AdminUserManagement() {
   const [currentPage, setCurrentPage] = useState(1);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   
-  const [userToDelete, setUserToDelete] = useState(null);
+  const [createdCredentials, setCreatedCredentials] = useState(null);
+  const [copiedPassword, setCopiedPassword] = useState(false);
   const [userToToggleStatus, setUserToToggleStatus] = useState(null);
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "Speaker" });
   
@@ -35,10 +36,10 @@ export default function AdminUserManagement() {
 
   const fetchUsers = async () => {
     try {
-      // Lấy toàn bộ danh sách User về để phân trang ở Client
+      // Lấy danh sách User về để phân trang ở Client
       const res = await adminService.getUsers({
         page: 1,
-        pageSize: 500
+        pageSize: 100
       });
       const items = res.items || res || [];
       setUsers(
@@ -111,13 +112,22 @@ export default function AdminUserManagement() {
     if (!newUser.name || !newUser.email) return;
 
     try {
-      await adminService.createUser({
+      const res = await adminService.createUser({
         fullName: newUser.name,
         email: newUser.email,
         role: newUser.role
       });
+      const tempPass = res?.temporaryPassword;
       setIsAddModalOpen(false);
       toast.success(`Đã tạo thành công người dùng "${newUser.name}"!`);
+      if (tempPass) {
+        setCopiedPassword(false);
+        setCreatedCredentials({
+          name: res?.user?.fullName || newUser.name,
+          email: res?.user?.email || newUser.email,
+          temporaryPassword: tempPass
+        });
+      }
       setNewUser({ name: "", email: "", role: "Speaker" });
       fetchUsers();
     } catch (err) {
@@ -126,17 +136,15 @@ export default function AdminUserManagement() {
     }
   };
 
-  const ConfirmDeleteUser = async () => {
-    if (!userToDelete) return;
+  const handleCopyPassword = async () => {
+    if (!createdCredentials?.temporaryPassword) return;
     try {
-      await adminService.deleteUser(userToDelete.rawId);
-      toast.success(`Đã xóa thành công người dùng "${userToDelete.name}"!`);
-      fetchUsers();
-    } catch (err) {
-      const errorMsg = err.response?.data?.title || "Xóa người dùng thất bại!";
-      toast.error(errorMsg);
+      await navigator.clipboard.writeText(createdCredentials.temporaryPassword);
+      setCopiedPassword(true);
+      toast.success("Đã sao chép mật khẩu tạm!");
+    } catch {
+      toast.error("Không thể sao chép tự động, vui lòng bôi đen để copy.");
     }
-    setUserToDelete(null);
   };
 
   const filteredUsers = useMemo(() => {
@@ -316,14 +324,6 @@ export default function AdminUserManagement() {
                               <Lock className="w-4 h-4" />
                             )}
                           </button>
-
-                          <button
-                            onClick={() => setUserToDelete(u)}
-                            title="Xóa người dùng"
-                            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#6E7078] dark:text-gray-400 hover:text-[#C63B3B] dark:hover:text-[#E55353] hover:bg-[#FDEAEA] dark:hover:bg-[#C63B3B]/20 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
                         </div>
                       </div>
                     </div>
@@ -455,6 +455,65 @@ export default function AdminUserManagement() {
         </div>
       )}
 
+      {/* Modal Hiển Thị Mật Khẩu Tạm Sau Khi Tạo */}
+      {createdCredentials && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#16171C]/55 backdrop-blur-xs" onClick={() => setCreatedCredentials(null)}>
+          <div className="bg-white dark:bg-[#1C1D22] rounded-[24px] w-full max-w-md shadow-[0_20px_50px_rgba(16,17,20,0.25)] overflow-hidden border border-[#E5E2D8] dark:border-gray-800 animate-in fade-in zoom-in-95 duration-200" onClick={(e) => e.stopPropagation()}>
+            <div className="h-1.5 w-full shrink-0" style={{ backgroundColor: SUCCESS }} />
+            <div className="p-6 space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full flex items-center justify-center shrink-0" style={{ backgroundColor: `${SUCCESS}1A`, color: SUCCESS }}>
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="type-section text-[#16171C] dark:text-gray-100">Tạo tài khoản thành công</h3>
+                  <p className="type-caption text-[#6E7078] dark:text-gray-400">
+                    Mật khẩu tạm chỉ hiển thị một lần. Hãy sao chép và gửi cho người dùng.
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 space-y-2 type-ui">
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#6E7078] dark:text-gray-400">Người dùng:</span>
+                  <span className="font-bold text-[#16171C] dark:text-gray-100 truncate">{createdCredentials.name}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#6E7078] dark:text-gray-400">Email:</span>
+                  <span className="text-[#16171C] dark:text-gray-200 truncate">{createdCredentials.email}</span>
+                </div>
+                <div className="pt-2 border-t border-[#E5E2D8] dark:border-gray-700 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="block type-caption text-[#6E7078] dark:text-gray-400">Mật khẩu tạm thời</span>
+                    <span className="font-mono font-bold text-base text-[#16171C] dark:text-white select-all">
+                      {createdCredentials.temporaryPassword}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyPassword}
+                    style={{ backgroundColor: ADMIN_ACCENT }}
+                    className="px-3 py-1.5 text-white rounded-lg type-button inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer shrink-0"
+                  >
+                    {copiedPassword ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    <span>{copiedPassword ? "Đã chép" : "Sao chép"}</span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCreatedCredentials(null)}
+                style={{ backgroundColor: ADMIN_ACCENT }}
+                className="w-full py-2.5 text-white rounded-xl type-button hover:opacity-90 cursor-pointer transition-all"
+              >
+                Đã lưu, đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Xác Nhận Vô Hiệu Hóa / Kích Hoạt */}
       {userToToggleStatus && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#16171C]/55 backdrop-blur-xs" onClick={() => setUserToToggleStatus(null)}>
@@ -498,41 +557,6 @@ export default function AdminUserManagement() {
                   }}
                 >
                   {userToToggleStatus.status === "Active" ? "Vô hiệu hóa" : "Kích hoạt"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Xác Nhận Xóa */}
-      {userToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#16171C]/55 backdrop-blur-xs" onClick={() => setUserToDelete(null)}>
-          <div className="bg-white dark:bg-[#1C1D22] rounded-[24px] w-full max-w-sm shadow-[0_20px_50px_rgba(16,17,20,0.25)] overflow-hidden border border-[#E5E2D8] dark:border-gray-800 animate-in fade-in zoom-in-95 duration-200" onClick={(e) => e.stopPropagation()}>
-            <div className="h-1.5 w-full shrink-0" style={{ backgroundColor: DANGER }} />
-            <div className="p-6 text-center space-y-3.5">
-              <div className="w-11 h-11 rounded-full flex items-center justify-center mx-auto" style={{ backgroundColor: `${DANGER}1A`, color: DANGER }}>
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="type-section text-[#16171C] dark:text-gray-100">Xác nhận xóa người dùng</h3>
-                <p className="type-ui text-[#6E7078] dark:text-gray-400 mt-1">
-                  Bạn có chắc chắn muốn xóa tài khoản <span className="font-bold text-[#16171C] dark:text-gray-200">"{userToDelete.name}"</span>? Hành động này không thể hoàn tác.
-                </p>
-              </div>
-              <div className="flex gap-2.5 pt-2">
-                <button
-                  onClick={() => setUserToDelete(null)}
-                  className="flex-1 py-2.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 type-button text-[#6E7078] dark:text-gray-300 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E] cursor-pointer transition-colors"
-                >
-                  Hủy
-                </button>
-                <button
-                  onClick={ConfirmDeleteUser}
-                  className="flex-1 py-2.5 text-white rounded-xl type-button transition-colors cursor-pointer hover:opacity-90 active:scale-[0.99]"
-                  style={{ backgroundColor: DANGER, boxShadow: `0 10px 24px ${DANGER}40` }}
-                >
-                  Xóa ngay
                 </button>
               </div>
             </div>

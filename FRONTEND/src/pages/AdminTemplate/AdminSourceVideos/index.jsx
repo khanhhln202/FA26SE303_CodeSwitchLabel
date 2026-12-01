@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -35,19 +35,19 @@ import {
 
 // Thứ tự trạng thái theo luồng xử lý của backend (SourceVideoStatus)
 const STATUSES = [
-  { key: "Queued", label: "Chờ xử lý", icon: Clock, bg: CHIP_WARNING_BG, border: CHIP_WARNING_BORDER, color: CHIP_WARNING_TEXT },
-  { key: "Processing", label: "Đang xử lý", icon: Loader2, spin: true, bg: `${ADMIN_ACCENT}14`, border: `${ADMIN_ACCENT}40`, color: ADMIN_ACCENT },
-  { key: "ReadyForReview", label: "Chờ duyệt", icon: Clock, bg: CHIP_WARNING_BG, border: CHIP_WARNING_BORDER, color: CHIP_WARNING_TEXT },
-  { key: "InReview", label: "Đang duyệt", icon: Clock, bg: `${ADMIN_ACCENT}14`, border: `${ADMIN_ACCENT}40`, color: ADMIN_ACCENT },
-  { key: "Approved", label: "Đã duyệt", icon: CheckCircle2, bg: CHIP_SUCCESS_BG, border: CHIP_SUCCESS_BORDER, color: CHIP_SUCCESS_TEXT },
-  { key: "Failed", label: "Thất bại", icon: XCircle, bg: CHIP_DANGER_BG, border: CHIP_DANGER_BORDER, color: CHIP_DANGER_TEXT },
+  { key: "Queued", aliases: ["queued", "pending", "0"], label: "Chờ xử lý", icon: Clock, bg: CHIP_WARNING_BG, border: CHIP_WARNING_BORDER, color: CHIP_WARNING_TEXT },
+  { key: "Processing", aliases: ["processing", "downloading", "transcribing", "1"], label: "Đang xử lý", icon: Loader2, spin: true, bg: `${ADMIN_ACCENT}14`, border: `${ADMIN_ACCENT}40`, color: ADMIN_ACCENT },
+  { key: "ReadyForTranscriptReview", aliases: ["readyfortranscriptreview", "readyforlabelreview", "readyforreview", "pendingreview", "2"], label: "Chờ duyệt", icon: Clock, bg: CHIP_WARNING_BG, border: CHIP_WARNING_BORDER, color: CHIP_WARNING_TEXT },
+  { key: "InReview", aliases: ["inreview", "intranscriptreview", "inlabelreview", "reviewing", "3"], label: "Đang duyệt", icon: Clock, bg: `${ADMIN_ACCENT}14`, border: `${ADMIN_ACCENT}40`, color: ADMIN_ACCENT },
+  { key: "Approved", aliases: ["approved", "completed", "4"], label: "Đã duyệt", icon: CheckCircle2, bg: CHIP_SUCCESS_BG, border: CHIP_SUCCESS_BORDER, color: CHIP_SUCCESS_TEXT },
+  { key: "Failed", aliases: ["failed", "error", "5"], label: "Thất bại", icon: XCircle, bg: CHIP_DANGER_BG, border: CHIP_DANGER_BORDER, color: CHIP_DANGER_TEXT },
 ];
 
 // Backend trả tên enum ("Failed"); phòng trường hợp trả số thì đổi theo thứ tự enum
 const statusInfo = (status) => {
   if (typeof status === "number") return STATUSES[status] || STATUSES[0];
-  const raw = String(status ?? "").toLowerCase();
-  return STATUSES.find((s) => s.key.toLowerCase() === raw) || STATUSES[0];
+  const raw = String(status ?? "").trim().toLowerCase();
+  return STATUSES.find((s) => s.key.toLowerCase() === raw || s.aliases?.includes(raw)) || STATUSES[0];
 };
 
 const IN_PROGRESS = ["Queued", "Processing"];
@@ -101,9 +101,8 @@ export default function AdminSourceVideos() {
   const [isExporting, setIsExporting] = useState(false);
 
   const listQuery = useQuery({
-    queryKey: [GET_ADMIN_SOURCE_VIDEOS_API, statusFilter, page, pageSize],
-    queryFn: () =>
-      adminService.getAdminSourceVideos({ page, pageSize, ...(statusFilter ? { status: statusFilter } : {}) }),
+    queryKey: [GET_ADMIN_SOURCE_VIDEOS_API],
+    queryFn: () => adminService.getAdminSourceVideos({ page: 1, pageSize: 200 }),
     placeholderData: keepPreviousData,
     // Còn video đang chờ / đang xử lý thì tự làm mới để trạng thái tự chuyển
     refetchInterval: (query) => {
@@ -111,8 +110,23 @@ export default function AdminSourceVideos() {
       return items.some((v) => IN_PROGRESS.includes(statusInfo(v.status).key)) ? POLL_MS : false;
     },
   });
-  const items = listQuery.data?.items || [];
-  const totalPages = Math.max(1, listQuery.data?.totalPages ?? 1);
+  const allItems = listQuery.data?.items || [];
+
+  const filteredItems = useMemo(() => {
+    if (!statusFilter) return allItems;
+    return allItems.filter((v) => statusInfo(v.status).key === statusFilter);
+  }, [allItems, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const items = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredItems.slice(start, start + pageSize);
+  }, [filteredItems, currentPage, pageSize]);
+
+  const emptyRowsCount = useMemo(() => {
+    return Math.max(0, Math.min(pageSize, 10) - items.length);
+  }, [items.length, pageSize]);
 
   // Trang hiện tại vượt quá số trang (vd. sau khi lọc) thì lùi về trang cuối
   if (listQuery.data && page > totalPages) setPage(totalPages);
@@ -189,6 +203,8 @@ export default function AdminSourceVideos() {
       return next;
     });
 
+  const isFullTenPage = pageSize === 10 && items.length === 10;
+
   return (
     <div className="w-full h-full flex flex-col gap-2.5 text-left font-sans p-1 overflow-hidden">
       {/* Thêm video - gọn 1 hàng: nhãn, ô link, Gửi, Tải corpus; mô tả là chú thích nhỏ bên dưới */}
@@ -233,11 +249,11 @@ export default function AdminSourceVideos() {
       </form>
 
       {/* Danh sách video */}
-      <div className={`${CARD} flex-1 min-h-[280px] flex flex-col overflow-hidden`}>
+      <div className={`${CARD} flex-1 min-h-[280px] flex flex-col justify-between overflow-hidden`}>
         <div className="shrink-0 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E2D8] dark:border-gray-800">
           <div className="flex items-center gap-2">
             <span className="type-label font-label text-[#16171C] dark:text-gray-200">
-              Danh sách video{listQuery.data ? ` (${listQuery.data.total ?? items.length})` : ""}
+              Danh sách video{listQuery.data ? ` (${filteredItems.length})` : ""}
             </span>
             <select
               value={statusFilter}
@@ -262,18 +278,17 @@ export default function AdminSourceVideos() {
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-auto">
-          {/* Trang đủ hàng thì bảng cao full khung -> 10 dòng giãn đều, giống trang Giao task */}
-          <table className={`w-full min-w-[780px] text-left border-collapse type-ui ${items.length === pageSize ? "h-full" : ""}`}>
+        <div className={`flex-1 min-h-0 ${pageSize === 10 && expandedErrors.size === 0 ? "overflow-x-auto overflow-y-hidden" : "overflow-auto"}`}>
+          <table className={`w-full min-w-[780px] text-left border-collapse type-ui ${isFullTenPage ? "h-full" : ""}`}>
             <thead>
-              <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
-                <th className="px-3 py-2 font-label w-[60px]">ID</th>
-                <th className="px-3 py-2 font-label">Video</th>
-                <th className="px-3 py-2 font-label text-center w-[90px] whitespace-nowrap">Thời lượng</th>
-                <th className="px-3 py-2 font-label text-center w-[70px] whitespace-nowrap">Số câu</th>
-                <th className="px-3 py-2 font-label w-[170px]">Trạng thái</th>
-                <th className="px-3 py-2 font-label w-[150px] whitespace-nowrap">Ngày gửi</th>
-                <th className="px-3 py-2 font-label text-center w-[110px]"></th>
+              <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 h-8 sticky top-0 z-10">
+                <th className="px-3 font-label text-center w-[60px]">STT</th>
+                <th className="px-3 font-label">Video</th>
+                <th className="px-3 font-label text-center w-[90px] whitespace-nowrap">Thời lượng</th>
+                <th className="px-3 font-label text-center w-[70px] whitespace-nowrap">Số câu</th>
+                <th className="px-3 font-label w-[170px]">Trạng thái</th>
+                <th className="px-3 font-label w-[150px] whitespace-nowrap">Ngày gửi</th>
+                <th className="px-3 font-label text-center w-[110px]"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
@@ -300,99 +315,108 @@ export default function AdminSourceVideos() {
                   </td>
                 </tr>
               ) : (
-                items.map((v) => {
-                  const id = v.sourceVideoId;
-                  const info = statusInfo(v.status);
-                  const failed = info.key === "Failed";
-                  const expanded = expandedErrors.has(id);
-                  return (
-                    <tr key={id} className="hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50 transition-colors">
-                      <td className="px-3 py-1.5 text-[#6E7078] dark:text-gray-400 tabular-nums">{id}</td>
-                      <td className="px-3 py-1.5 min-w-0 max-w-[360px]">
-                        {/* Link YouTube thu vào icon cạnh tiêu đề (rê chuột thấy URL) để mỗi dòng gọn, đủ 10 video/trang */}
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <p className={`font-bold truncate ${v.title ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3] italic font-normal"}`}>
-                            {v.title || "(chưa có tiêu đề)"}
-                          </p>
-                          <a
-                            href={v.youtubeUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={v.youtubeUrl}
-                            aria-label={`Mở video trên YouTube: ${v.youtubeUrl}`}
-                            className="shrink-0 p-0.5 rounded text-[#9A9CA3] hover:text-[#0052CC] transition-colors"
+                <>
+                  {items.map((v, index) => {
+                    const id = v.sourceVideoId;
+                    const stt = (currentPage - 1) * pageSize + index + 1;
+                    const info = statusInfo(v.status);
+                    const failed = info.key === "Failed";
+                    const expanded = expandedErrors.has(id);
+                    return (
+                      <tr key={id} className={`hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50 transition-colors duration-150 ${isFullTenPage ? "" : "h-12"}`}>
+                        <td className="px-3 text-center font-bold text-[#16171C] dark:text-gray-100 tabular-nums align-middle whitespace-nowrap">{stt}</td>
+                        <td className="px-3 min-w-0 max-w-[360px] align-middle">
+                          {/* Link YouTube thu vào icon cạnh tiêu đề (rê chuột thấy URL) để mỗi dòng gọn, đủ 10 video/trang */}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className={`font-bold truncate ${v.title ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3] italic font-normal"}`}>
+                              {v.title || "(chưa có tiêu đề)"}
+                            </p>
+                            <a
+                              href={v.youtubeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={v.youtubeUrl}
+                              aria-label={`Mở video trên YouTube: ${v.youtubeUrl}`}
+                              className="shrink-0 p-0.5 rounded text-[#9A9CA3] hover:text-[#0052CC] transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                            {/* Lỗi thu thành nút nhỏ cạnh tiêu đề, bấm mới xổ nội dung -> mỗi dòng 1 hàng chữ, đủ 10 video/trang */}
+                            {v.errorMessage && (
+                              <button
+                                type="button"
+                                onClick={() => toggleError(id)}
+                                aria-expanded={expanded}
+                                title={expanded ? "Ẩn lỗi" : v.errorMessage}
+                                className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md type-caption font-label hover:bg-[#FDECEC] cursor-pointer transition-colors"
+                                style={{ color: CHIP_DANGER_TEXT }}
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                {expanded ? "Ẩn lỗi" : "Xem lỗi"}
+                              </button>
+                            )}
+                          </div>
+                          {v.errorMessage && expanded && (
+                            <p className="mt-1 type-caption break-words" style={{ color: CHIP_DANGER_TEXT }}>
+                              {v.errorMessage}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-3 text-center tabular-nums text-[#16171C] dark:text-gray-200 align-middle">
+                          {formatDuration(v.durationSec)}
+                        </td>
+                        <td className="px-3 text-center tabular-nums text-[#16171C] dark:text-gray-200 align-middle">
+                          {v.segmentCount ?? 0}
+                        </td>
+                        <td className="px-3 align-middle">
+                          {/* Số lần thử nằm cùng hàng với chip; ngày duyệt hiện khi rê chuột -> dòng không cao thêm */}
+                          <div
+                            className="flex items-center gap-1.5 whitespace-nowrap"
+                            title={info.key === "Approved" && v.approvedAt ? `Duyệt lúc ${formatDateTime(v.approvedAt)}` : undefined}
                           >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                          {/* Lỗi thu thành nút nhỏ cạnh tiêu đề, bấm mới xổ nội dung -> mỗi dòng 1 hàng chữ, đủ 10 video/trang */}
-                          {v.errorMessage && (
+                            <StatusChip status={v.status} />
+                            {failed && v.attempts > 0 && <span className="type-caption text-[#9A9CA3]">thử {v.attempts} lần</span>}
+                          </div>
+                        </td>
+                        <td className="px-3 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums align-middle">
+                          {formatDateTime(v.createdAt)}
+                        </td>
+                        <td className="px-3 text-center align-middle">
+                          {failed && (
                             <button
                               type="button"
-                              onClick={() => toggleError(id)}
-                              aria-expanded={expanded}
-                              title={expanded ? "Ẩn lỗi" : v.errorMessage}
-                              className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md type-caption font-label hover:bg-[#FDECEC] cursor-pointer transition-colors"
-                              style={{ color: CHIP_DANGER_TEXT }}
+                              onClick={() => retryMutation.mutate(id)}
+                              disabled={retryMutation.isPending}
+                              className="px-2.5 py-1 rounded-lg border type-meta font-label inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 hover:bg-[#0052CC]/5"
+                              style={{ borderColor: `${ADMIN_ACCENT}40`, color: ADMIN_ACCENT }}
                             >
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              {expanded ? "Ẩn lỗi" : "Xem lỗi"}
+                              {retryMutation.isPending && retryMutation.variables === id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              )}
+                              Thử lại
                             </button>
                           )}
-                        </div>
-                        {v.errorMessage && expanded && (
-                          <p className="mt-1 type-caption break-words" style={{ color: CHIP_DANGER_TEXT }}>
-                            {v.errorMessage}
-                          </p>
-                        )}
-                      </td>
-                      <td className="px-3 py-1.5 text-center tabular-nums text-[#16171C] dark:text-gray-200">
-                        {formatDuration(v.durationSec)}
-                      </td>
-                      <td className="px-3 py-1.5 text-center tabular-nums text-[#16171C] dark:text-gray-200">
-                        {v.segmentCount ?? 0}
-                      </td>
-                      <td className="px-3 py-1.5">
-                        {/* Số lần thử nằm cùng hàng với chip; ngày duyệt hiện khi rê chuột -> dòng không cao thêm */}
-                        <div
-                          className="flex items-center gap-1.5 whitespace-nowrap"
-                          title={info.key === "Approved" && v.approvedAt ? `Duyệt lúc ${formatDateTime(v.approvedAt)}` : undefined}
-                        >
-                          <StatusChip status={v.status} />
-                          {failed && v.attempts > 0 && <span className="type-caption text-[#9A9CA3]">thử {v.attempts} lần</span>}
-                        </div>
-                      </td>
-                      <td className="px-3 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">
-                        {formatDateTime(v.createdAt)}
-                      </td>
-                      <td className="px-3 py-1.5 text-center">
-                        {failed && (
-                          <button
-                            type="button"
-                            onClick={() => retryMutation.mutate(id)}
-                            disabled={retryMutation.isPending}
-                            className="px-2.5 py-1 rounded-lg border type-meta font-label inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 hover:bg-[#0052CC]/5"
-                            style={{ borderColor: `${ADMIN_ACCENT}40`, color: ADMIN_ACCENT }}
-                          >
-                            {retryMutation.isPending && retryMutation.variables === id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <RotateCcw className="w-3.5 h-3.5" />
-                            )}
-                            Thử lại
-                          </button>
-                        )}
-                      </td>
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  {Array.from({ length: emptyRowsCount }).map((_, idx) => (
+                    <tr key={`empty-${idx}`} className="border-b border-transparent h-12">
+                      <td colSpan={7}> </td>
                     </tr>
-                  );
-                })
+                  ))}
+                </>
               )}
             </tbody>
           </table>
         </div>
 
-        <div className="shrink-0 border-t border-[#F0EEE6] dark:border-gray-800 px-4 sm:px-5">
+        <div className="px-4 py-1 border-t border-[#E5E2D8] dark:border-gray-800 shrink-0 bg-white dark:bg-[#1C1D22]">
           <Pagination
-            currentPage={page}
+            currentPage={currentPage}
             totalPages={totalPages}
             onPageChange={setPage}
             pageSize={pageSize}
@@ -402,7 +426,6 @@ export default function AdminSourceVideos() {
             }}
             accent={ADMIN_ACCENT}
             variant="soft"
-            compact
           />
         </div>
       </div>
