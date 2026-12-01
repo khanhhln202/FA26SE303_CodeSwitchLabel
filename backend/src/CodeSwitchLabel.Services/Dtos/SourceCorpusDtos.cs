@@ -69,7 +69,14 @@ public record SourceSegmentDto(
     string Text,
     string? Language,
     long? TranscriptReviewedBy = null,
-    long? LabelsReviewedBy = null);
+    long? LabelsReviewedBy = null)
+{
+    /// <summary>Segment đã được đánh dấu hoàn tất ở bước transcript bởi reviewer được phân công.</summary>
+    public bool TranscriptCompleted => TranscriptReviewedBy is not null;
+
+    /// <summary>Segment đã được đánh dấu hoàn tất ở bước gán nhãn bởi reviewer được phân công.</summary>
+    public bool LabelsCompleted => LabelsReviewedBy is not null;
+}
 
 public record SourceSegmentGapDto(decimal StartSec, decimal EndSec);
 

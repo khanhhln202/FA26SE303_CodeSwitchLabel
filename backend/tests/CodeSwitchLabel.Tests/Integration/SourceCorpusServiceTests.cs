@@ -29,24 +29,49 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task VideoTask_AllowsMoreThanThreeVideos()
+    public async Task VideoTask_RejectsMoreThanThreeVideos()
     {
         var ct = TestContext.Current.CancellationToken;
         var videos = new List<SourceVideo>();
         for (var i = 0; i < 4; i++)
             videos.Add(await SeedReadyVideoAsync($"vdo{i:D8}", ct));
 
+        await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(
+            new CreateTaskRequest
+            {
+                TaskType = TaskType.Video,
+                Deadline = DateTimeOffset.UtcNow.AddDays(1),
+                VideoIds = [.. videos.Select(video => video.SourceVideoId)],
+                AssigneeUserIds = [ReviewerUserId]
+            }, ManagerUserId, false, ct));
+    }
+
+    [Fact]
+    public async Task CreateVideoTask_AutoFillsTarget_RespectingIncludedAndExcludedVideos()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var included = await SeedReadyVideoAsync(Guid.NewGuid().ToString("N")[..11], ct);
+        var excluded = await SeedReadyVideoAsync(Guid.NewGuid().ToString("N")[..11], ct);
+        await SeedReadyVideoAsync(Guid.NewGuid().ToString("N")[..11], ct);
+        await SeedReadyVideoAsync(Guid.NewGuid().ToString("N")[..11], ct);
+
         var task = await TaskService.CreateAsync(new CreateTaskRequest
         {
             TaskType = TaskType.Video,
-            Deadline = DateTimeOffset.UtcNow.AddDays(1),
-            VideoIds = [.. videos.Select(video => video.SourceVideoId)],
-            AssigneeUserIds = [ReviewerUserId]
+            TargetQty = 3,
+            VideoIds = [included.SourceVideoId],
+            ExcludedVideoIds = [excluded.SourceVideoId],
+            Deadline = DateTimeOffset.UtcNow.AddDays(1)
         }, ManagerUserId, false, ct);
 
-        var assignedCount = await Db.TaskVideos.CountAsync(
-            item => item.TaskId == task.Summary.TaskId, ct);
-        Assert.Equal(videos.Count, assignedCount);
+        var assignedIds = await Db.TaskVideos
+            .Where(item => item.TaskId == task.Summary.TaskId)
+            .Select(item => item.SourceVideoId)
+            .ToListAsync(ct);
+
+        Assert.Equal(3, assignedIds.Count);
+        Assert.Contains(included.SourceVideoId, assignedIds);
+        Assert.DoesNotContain(excluded.SourceVideoId, assignedIds);
     }
 
     [Fact]
@@ -124,9 +149,12 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
                 Completed = true
             }, ct);
         Assert.Equal(ReviewerUserId, checkedSegment.Segments[0].TranscriptReviewedBy);
+            Assert.True(checkedSegment.Segments[0].TranscriptCompleted);
+            Assert.False(checkedSegment.Segments[0].LabelsCompleted);
 
         var savedAgain = await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId, segmentRequest, ct);
         Assert.Equal(ReviewerUserId, savedAgain.Segments[0].TranscriptReviewedBy);
+            Assert.True(savedAgain.Segments[0].TranscriptCompleted);
         var claimedVideo = await Db.SourceVideos.SingleAsync(v => v.SourceVideoId == video.SourceVideoId, ct);
         claimedVideo.ClaimExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-61);
         await Db.SaveChangesAsync(ct);

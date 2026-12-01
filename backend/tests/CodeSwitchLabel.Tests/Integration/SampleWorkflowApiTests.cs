@@ -102,6 +102,16 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
             UpdatedAt = DateTimeOffset.UtcNow
         };
         Db.SourceVideos.Add(v1);
+        var v2 = new SourceVideo
+        {
+            YoutubeUrl = "https://youtu.be/task_video_2",
+            YoutubeVideoId = "task_video_2",
+            Status = SourceVideoStatus.ReadyForTranscriptReview,
+            SubmittedBy = AdminUserId,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        Db.SourceVideos.Add(v2);
         await Db.SaveChangesAsync(ct);
 
         var created = await TaskService.CreateAsync(new CreateTaskRequest
@@ -109,13 +119,13 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
             TaskType = TaskType.Video,
             ManagerId = ManagerUserId,
             Description = "Duyệt video mẫu",
-            VideoIds = [v1.SourceVideoId],
+            VideoIds = [v1.SourceVideoId, v2.SourceVideoId],
             Deadline = DateTimeOffset.UtcNow.AddDays(5)
         }, AdminUserId, true, ct);
 
         Assert.Equal(TaskType.Video, created.Summary.TaskType);
-        Assert.Equal(1, created.Summary.Progress.TargetQty);
-        Assert.Equal(1, await Db.TaskVideos.CountAsync(tv => tv.TaskId == created.Summary.TaskId, ct));
+        Assert.Equal(2, created.Summary.Progress.TargetQty);
+        Assert.Equal(2, await Db.TaskVideos.CountAsync(tv => tv.TaskId == created.Summary.TaskId, ct));
     }
 
     [Fact]

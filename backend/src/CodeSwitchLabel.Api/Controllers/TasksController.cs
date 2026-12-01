@@ -16,12 +16,15 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// Task Manager tạo task, chọn mục, giao cho người làm và theo dõi tiến độ.
 /// </summary>
 /// <remarks>
-/// Hai loại task:
+/// Bốn loại task:
 ///
-/// - **Recording** — danh sách cặp câu (script) giao cho một hoặc nhiều Speaker thu âm. Đếm theo cặp: đủ cả hai bản cs + vi đạt mới tính.
+/// - **Recording** — danh sách cặp câu (script) giao cho một hoặc nhiều Speaker thu âm. Đếm theo cặp: đủ cả hai bản CS + VI đạt mới tính.
+/// - **Contribution** — task nhận câu do tình nguyện viên đóng góp. Không chọn mục thủ công; Speaker hoặc Reviewer có thể nhận task.
 /// - **Review** — danh sách bản ghi chờ duyệt giao cho một hoặc nhiều Reviewer. Đếm theo bản ghi. Mỗi bản ghi
 ///   duyệt mù tối đa 3 lượt của 3 người khác nhau và chốt ngay khi một bên đủ 2 phiếu, nên mục không gắn với "vòng 1".
 ///   Task duyệt cũng là nơi chia lô câu văn bản cho từng Reviewer duyệt nội dung (`text_review.batch_size`).
+/// - **Video** — task xử lý video nguồn ở các bước transcript và nhãn. Có thể truyền `videoIds`; nếu không truyền thì
+///   dùng `targetQty` để tạo task theo quy mô chỉ tiêu.
 ///
 /// Trạng thái **tự chạy theo công việc thật**: đạt chỉ tiêu thì Completed, chưa đạt thì
 /// InProgress, đã huỷ thì giữ nguyên.
@@ -37,15 +40,34 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "TaskManager,Admin")]
 public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext db, TimeProvider clock) : ControllerBase
 {
-    /// <summary>Tạo task mới — ở trạng thái InProgress. waveId để trống = task độc lập, gắn sau.</summary>
+    /// <summary>Tạo task mới — ở trạng thái InProgress. `waveId` để trống tạo task độc lập.</summary>
     /// <remarks>
-    /// Task gắn đợt thì hạn hoàn thành phải nằm trong khoảng ngày của đợt;
-    /// task độc lập bỏ qua kiểm tra này. Hạn gửi kèm múi giờ nào cũng được, ví dụ
-    /// <c>2026-09-30T17:00:00+07:00</c>; backend đổi sang UTC trước khi lưu.
-    /// Task thu âm tạo kèm người nhận phải giữ đủ <c>targetQty</c> cặp câu hợp lệ;
-    /// thiếu câu thì trả 422 và không tạo task. Không gửi người nhận thì task được tạo rỗng.
-    /// Lỗi trigger do race (vượt quota/khung hạn) cũng trả mã
-    /// <c>task_target_exceeds_wave</c> / <c>task_deadline_outside_wave</c> (422).
+    /// **Các trường bắt buộc:** `taskType` và `deadline`. `targetQty` bắt buộc với mọi task trừ `Video`
+    /// có thể thay bằng danh sách `videoIds`.
+    ///
+    /// - **Recording:** gửi `targetQty`; có thể thêm `domain`, `batchId` hoặc `scriptIds`,
+    ///   `assigneeUserIds` và `managerId`. `batchId` hoặc `scriptIds` dùng để chọn câu,
+    ///   không gửi cả hai thì hệ thống tự tìm câu theo chủ đề. Nếu tạo task kèm assignee,
+    ///   assignee phải là Speaker và task phải có đủ câu cho chỉ tiêu.
+    /// - **Contribution:** gửi `targetQty`, có thể thêm `domain`, `assigneeUserIds` và `managerId`.
+    ///   Task không nhận mục thủ công bằng `scriptIds`, `batchId` hoặc `videoIds`.
+    /// - **Review:** gửi `targetQty`, có thể thêm `domain`, `assigneeUserIds` và `managerId`.
+    ///   Assignee phải là Reviewer. Không gửi assignee thì task được tạo trống, có thể giao sau.
+    /// - **Video:** gửi `targetQty` để tự chọn video đang sẵn sàng, hoặc dùng `videoIds` để ưu tiên
+    ///   các video cụ thể và `excludedVideoIds` để loại video khỏi phần tự chọn. Backend tự lấp
+    ///   các vị trí còn thiếu bằng video sẵn sàng mới nhất. Task Video bắt buộc có đúng 2–3 video: ngoài khoảng
+    ///   này backend trả `422 video_task_size_invalid`; thiếu video sẵn sàng trả
+    ///   `422 video_task_insufficient_videos`. Nếu bỏ `targetQty`, chỉ các `videoIds` được chọn
+    ///   mới được thêm và chỉ tiêu bằng số đó. Video được chọn phải chưa thuộc task khác.
+    ///
+    /// `waveId` là tùy chọn. Task gắn chiến dịch phải thuộc cùng chủ đề và hạn nằm trong khoảng
+    /// ngày của chiến dịch; task độc lập bỏ qua hai ràng buộc này. Hạn có thể gửi kèm múi giờ,
+    /// ví dụ `2026-09-30T17:00:00+07:00`; backend lưu UTC. `startDate`, `enforceDeadline` và
+    /// `description` là tùy chọn.
+    ///
+    /// Không gửi `assigneeUserIds` thì task được tạo rỗng và có thể giao người sau.
+    /// Lỗi race do vượt quota hoặc khung hạn trả 422 với mã
+    /// `task_target_exceeds_wave` hoặc `task_deadline_outside_wave`.
     /// </remarks>
     [HttpPost]
     [Authorize(Roles = "TaskManager,Admin")]

@@ -183,7 +183,11 @@ public class ScriptQueueService(
         {
             var result = await proposals.ListAsync(new ProposalQueueQuery
             {
-                Kind = ProposalKind.Report, Domain = domain, Page = 1, PageSize = take
+                Kind = ProposalKind.Report,
+                Domain = domain,
+                FreePoolOnly = true,
+                Page = 1,
+                PageSize = take
             }, ct);
             total += result.Total;
             items.AddRange(result.Items.Select(p => new PendingItemDto(
