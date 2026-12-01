@@ -208,10 +208,11 @@ export const resolveProposalApi = async ({ proposalId, ...values }) => {
 // Mỗi mục: { scriptId, csContent, viContent, domain, createdAt, contributor: { userId, fullName },
 //   blocker: "None" | "AssignedToOtherTask", canReview } - không kèm alignment, xem chi tiết bằng GET /api/scripts/{id}
 // Duyệt / từ chối dùng POST /api/scripts/{id}/review
-export const getReviewerContributionsApi = async ({ domain, onlyReviewable, page = 1, pageSize = 10 } = {}) => {
+// Không truyền taskId = kho tự do (câu ngoài nhiệm vụ); truyền taskId = chỉ câu của nhiệm vụ đóng góp đó
+export const getReviewerContributionsApi = async ({ taskId, domain, onlyReviewable, page = 1, pageSize = 10 } = {}) => {
   try {
     const response = await httpClient.get("/api/reviewer/contributions", {
-      params: { Domain: domain || undefined, OnlyReviewable: onlyReviewable || undefined, Page: page, PageSize: pageSize },
+      params: { TaskId: taskId || undefined, Domain: domain || undefined, OnlyReviewable: onlyReviewable || undefined, Page: page, PageSize: pageSize },
     });
     return response.data;
   } catch (error) {

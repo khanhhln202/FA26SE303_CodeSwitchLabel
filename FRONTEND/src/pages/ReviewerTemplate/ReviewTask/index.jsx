@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Search, ArrowRight, Headphones } from 'lucide-react';
+import { Search, ArrowRight, Headphones, FileText, Clapperboard } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import Pagination from '../../../components/Pagination/Pagination';
@@ -23,6 +23,24 @@ function remainingText(hours) {
   return hours >= 24 ? `Còn ${Math.floor(hours / 24)} ngày` : `Còn ${Math.max(0, Math.floor(hours))} giờ`;
 }
 
+// Loại nhiệm vụ theo taskType (+ stage với video) của GET /api/reviewer/progress.
+// Task video được API tách thành 2 dòng: bước Transcript và bước Labels.
+function taskKind(task) {
+  if (task.taskType === 'Contribution') {
+    return { label: 'Duyệt câu đóng góp', Icon: FileText, unit: 'câu', path: `/reviewer/contribution?taskId=${task.taskId}` };
+  }
+  if (task.taskType === 'Video') {
+    const labels = task.stage === 'Labels';
+    return {
+      label: labels ? 'Duyệt hội thoại · Bước 2: Duyệt nhãn' : 'Duyệt hội thoại · Bước 1: Sửa câu',
+      Icon: Clapperboard,
+      unit: 'video',
+      path: `/reviewer/source-video?taskId=${task.taskId}&stage=${labels ? 'Labels' : 'Transcript'}`,
+    };
+  }
+  return { label: 'Duyệt ghi âm', Icon: Headphones, unit: 'bản', path: `/reviewer/recording?taskId=${task.taskId}` };
+}
+
 export default function ReviewTasks() {
   const navigate = useNavigate();
 
@@ -36,7 +54,8 @@ export default function ReviewTasks() {
   });
 
   const query = searchTerm.trim().toLocaleLowerCase('vi');
-  const filteredTasks = (progress?.activeTasks ?? []).filter((task) =>
+  const allTasks = progress?.activeTasks ?? [];
+  const filteredTasks = allTasks.filter((task) =>
     (task.description ?? '').toLocaleLowerCase('vi').includes(query),
   );
 
@@ -80,22 +99,23 @@ export default function ReviewTasks() {
             </thead>
             <tbody className="divide-y divide-[#F0EEE6] type-ui">
               {paginatedTasks.length > 0 ? paginatedTasks.map((task, idx) => {
+                const kind = taskKind(task);
                 return (
-                  <tr key={task.taskId} className="hover:bg-[#F7F5EF]/70 transition-colors">
+                  // Task video có 2 dòng cùng taskId (2 bước) -> khoá gồm cả loại và bước
+                  <tr key={`${task.taskId}-${task.taskType}-${task.stage ?? ''}`} className="hover:bg-[#F7F5EF]/70 transition-colors">
                     <td className="py-1.5 px-3 text-center whitespace-nowrap">
                       <span className="text-[#9A9CA3] type-meta">{(currentPage - 1) * pageSize + idx + 1}</span>
                     </td>
                     <td className="py-1.5 px-3 text-left">
                       <p className="text-ui font-emphasis text-[#16171C] break-words">{task.description || `Nhiệm vụ #${task.taskId}`}</p>
-                      {/* API này chỉ trả task duyệt ghi âm */}
                       <span className="mt-0.5 flex items-center gap-1 type-meta text-[#6E7078]">
-                        <Headphones className="w-3 h-3" /> Duyệt ghi âm
+                        <kind.Icon className="w-3 h-3" /> {kind.label}
                       </span>
                     </td>
                     <td className="py-1.5 px-3 text-left">
                       <div className="flex flex-col gap-1 max-w-[180px]">
                         <div className="flex justify-between gap-2 whitespace-nowrap type-meta text-[#6E7078]">
-                          <span>{task.done}/{task.targetQty} bản</span>
+                          <span>{task.done}/{task.targetQty} {kind.unit}</span>
                           <span className="font-emphasis text-[#16171C] tabular-nums">{task.percent}%</span>
                         </div>
                         <div className="w-full bg-[#F0EEE6] h-1.5 rounded-full overflow-hidden">
@@ -111,7 +131,7 @@ export default function ReviewTasks() {
                     </td>
                     <td className="py-1.5 px-3 text-left whitespace-nowrap">
                       <button
-                        onClick={() => navigate(`/reviewer/recording?taskId=${task.taskId}`)}
+                        onClick={() => navigate(kind.path)}
                         className="h-7 px-3 rounded-lg border bg-white type-label flex items-center gap-1 text-(--accent) border-(--accent) hover:bg-(--accent) hover:text-white transition-colors cursor-pointer"
                         style={{ '--accent': ACCENT }}
                       >
@@ -123,7 +143,7 @@ export default function ReviewTasks() {
               }) : (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-[#9A9CA3] text-meta">
-                    {progress?.activeTasks?.length ? 'Không tìm thấy nhiệm vụ nào phù hợp với từ khoá.' : 'Bạn chưa được giao nhiệm vụ duyệt nào.'}
+                    {allTasks.length ? 'Không tìm thấy nhiệm vụ nào phù hợp.' : 'Bạn chưa được giao nhiệm vụ duyệt nào.'}
                   </td>
                 </tr>
               )}

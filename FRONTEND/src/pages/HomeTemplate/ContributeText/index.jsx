@@ -2,12 +2,12 @@ import { useState, useMemo } from 'react';
 import { Send, Check, Trash2, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { contributeScriptApi } from '../../../services/speakerApi';
+import { contributeScriptApi, getSpeakerProgressApi } from '../../../services/speakerApi';
 import { getTopicsApi } from '../../../services/configApi';
 import { evaluateSentence } from '../../../utils/sentenceValidation';
 import Loading from '../../../components/Loading/Loading';
 import ErrorState from '../../../components/ErrorState/ErrorState';
-import { CONTRIBUTE_SCRIPT_API, GET_SPEAKER_CONTRIBUTION_HISTORY_API, GET_SPEAKER_STATS_API, GET_TOPICS_API } from '../../../utils/queryKey';
+import { CONTRIBUTE_SCRIPT_API, GET_SPEAKER_CONTRIBUTION_HISTORY_API, GET_SPEAKER_PROGRESS_API, GET_SPEAKER_STATS_API, GET_TOPICS_API } from '../../../utils/queryKey';
 import {
   SPEAKER_ACCENT_ACTIVE_ICON as ACCENT, // xanh lá thương hiệu
   SUCCESS, WARNING,
@@ -83,52 +83,86 @@ function RadioGroup({ label, options, value, onChange, renderLabel = (o) => o })
   );
 }
 
-// TODO: dữ liệu mẫu - chưa có API nhiệm vụ đóng góp. Khi có API thì thay bằng các task taskType "Contribution"
-// của GET /api/speaker/progress ({ taskId, description, deadline, myProgress: { targetQty, done } })
-// và gửi kèm taskId khi đóng góp. Mảng rỗng -> ẩn thẻ nhiệm vụ.
-const MOCK_CONTRIBUTION_TASKS = [
-  { taskId: 1, description: 'Đóng góp câu chủ đề Công nghệ thông tin', deadline: '2026-11-30T00:00:00Z', myProgress: { targetQty: 20, done: 3 } },
-  { taskId: 2, description: 'Đóng góp câu hội thoại hằng ngày', deadline: '2026-12-15T00:00:00Z', myProgress: { targetQty: 10, done: 6 } },
-];
+const FREE = 'free'; // giá trị ô chọn "Đóng góp tự do" (không gửi kèm taskId)
 
 const formatDate = (iso) => (iso ? new Date(iso).toLocaleDateString('vi-VN') : '—');
 
-// Thẻ nhiệm vụ đóng góp: chọn nhiệm vụ · tiến độ · hạn chót (cùng kiểu trang ghi âm)
-function ContributionTaskBar({ tasks, selectedTask, onChange }) {
-  const targetQty = selectedTask.myProgress?.targetQty ?? 0;
-  const done = selectedTask.myProgress?.done ?? 0;
-  const percent = targetQty ? Math.min(100, Math.round((done / targetQty) * 100)) : 0;
-  const barColor = percent >= 50 ? SUCCESS : WARNING;
-
+// Ô chọn nhiệm vụ đóng góp + lựa chọn "Đóng góp tự do"
+function TaskSelect({ tasks, value, onChange }) {
   return (
+    <div className="relative min-w-0 sm:w-[38%] sm:pr-4 sm:border-r" style={{ borderColor: BORDER_LIGHT }}>
+      {tasks.length > 0 ? (
+        <>
+          <select
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            aria-label="Chọn nhiệm vụ đóng góp"
+            className="w-full appearance-none bg-transparent text-ui font-label pr-6 outline-none cursor-pointer truncate"
+            style={{ color: TEXT_HEADING }}
+          >
+            {tasks.map((t) => (
+              <option key={t.taskId} value={String(t.taskId)}>
+                {t.taskTitle || t.description || `Nhiệm vụ #${t.taskId}`}
+              </option>
+            ))}
+            <option value={FREE}>Đóng góp tự do</option>
+          </select>
+          <ChevronDown className="w-4 h-4 absolute right-6 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: TEXT_BODY }} />
+          <p className="text-caption font-label mt-1.5" style={{ color: TEXT_FAINT }}>Nhấn để đổi nhiệm vụ</p>
+        </>
+      ) : (
+        <>
+          <p className="text-ui font-label" style={{ color: TEXT_HEADING }}>Đóng góp tự do</p>
+          <p className="text-caption font-label mt-1.5" style={{ color: TEXT_FAINT }}>Bạn chưa có nhiệm vụ đóng góp nào</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Thẻ tiến độ: nhiệm vụ (đã duyệt / chỉ tiêu, phần chờ duyệt tô nhạt) hoặc đóng góp tự do (không có chỉ tiêu)
+function ContributionTaskBar({ tasks, value, onChange, selectedTask }) {
+  const shell = (children) => (
     <div
       className="relative z-10 rounded-2xl shadow-[0_1px_3px_rgba(16,17,20,0.04)] p-4 flex flex-col sm:flex-row sm:items-center gap-4"
       style={{ background: '#FFFFFF', border: `1px solid ${BORDER_LIGHT}` }}
     >
-      <div className="relative min-w-0 sm:w-[38%] sm:pr-4 sm:border-r" style={{ borderColor: BORDER_LIGHT }}>
-        <select
-          value={selectedTask.taskId}
-          onChange={(e) => onChange(e.target.value)}
-          className="w-full appearance-none bg-transparent text-ui font-label pr-6 outline-none cursor-pointer truncate"
-          style={{ color: TEXT_HEADING }}
-        >
-          {tasks.map((t) => (
-            <option key={t.taskId} value={t.taskId}>
-              {t.description || `Nhiệm vụ #${t.taskId}`}
-            </option>
-          ))}
-        </select>
-        <ChevronDown className="w-4 h-4 absolute right-6 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: TEXT_BODY }} />
-        <p className="text-caption font-label mt-1.5" style={{ color: TEXT_FAINT }}>Nhấn để đổi nhiệm vụ</p>
-      </div>
+      <TaskSelect tasks={tasks} value={value} onChange={onChange} />
+      {children}
+    </div>
+  );
 
+  // Đóng góp tự do: không có chỉ tiêu nên không có thanh tiến độ; chỉ 1 dòng để thẻ giữ nguyên chiều cao
+  if (!selectedTask) {
+    return shell(
+      <p className="flex-1 min-w-0 text-caption font-label" style={{ color: TEXT_BODY }}>
+        Câu gửi ở chế độ tự do không tính vào nhiệm vụ nào.
+      </p>
+    );
+  }
+
+  // Nhiệm vụ: myProgress.done = câu đã duyệt đạt, submitted = đã gửi (gồm câu đang chờ duyệt)
+  const targetQty = selectedTask.myProgress?.targetQty ?? 0;
+  const done = selectedTask.myProgress?.done ?? 0;
+  const submitted = Math.max(done, selectedTask.myProgress?.submitted ?? done);
+  const waiting = submitted - done;
+  const pct = (n) => (targetQty ? Math.min(100, Math.round((n / targetQty) * 100)) : 0);
+  const percent = pct(done);
+  const waitingPct = Math.max(0, pct(submitted) - percent);
+  const barColor = percent >= 50 ? SUCCESS : WARNING;
+
+  return shell(
+    <>
       <div className="flex-1 min-w-0">
-        <div className="flex justify-between text-caption font-label mb-1.5">
-          <span style={{ color: TEXT_BODY }}>Tiến độ</span>
+        <div className="flex justify-between gap-2 text-caption font-label mb-1.5">
+          <span style={{ color: TEXT_BODY }}>
+            Tiến độ{waiting > 0 && <span style={{ color: TEXT_FAINT }}> · {waiting} câu chờ duyệt</span>}
+          </span>
           <span className="tabular-nums" style={{ color: TEXT_HEADING }}>{done}/{targetQty} · {percent}%</span>
         </div>
-        <div className="h-2 rounded-full overflow-hidden" style={{ background: SURFACE_MUTED }}>
-          <div className="h-full rounded-full transition-all duration-500" style={{ width: `${percent}%`, background: barColor }} />
+        <div className="h-2 rounded-full overflow-hidden flex" style={{ background: SURFACE_MUTED }}>
+          <div className="h-full transition-all duration-500" style={{ width: `${percent}%`, background: barColor }} />
+          <div className="h-full transition-all duration-500" style={{ width: `${waitingPct}%`, background: `${barColor}55` }} />
         </div>
       </div>
 
@@ -136,16 +170,26 @@ function ContributionTaskBar({ tasks, selectedTask, onChange }) {
         <p className="text-caption font-label" style={{ color: TEXT_BODY }}>Hạn chót</p>
         <p className="text-ui font-label tabular-nums" style={{ color: TEXT_HEADING }}>{formatDate(selectedTask.deadline)}</p>
       </div>
-    </div>
+    </>
   );
 }
 
 export default function ContributeText() {
-  const contributionTasks = MOCK_CONTRIBUTION_TASKS;
-  const [selectedTaskId, setSelectedTaskId] = useState(contributionTasks[0]?.taskId);
-  const selectedTask = contributionTasks.find((t) => String(t.taskId) === String(selectedTaskId)) ?? contributionTasks[0];
-
   const queryClient = useQueryClient();
+
+  // Nhiệm vụ đóng góp còn hạn: GET /api/speaker/progress (lọc taskType "Contribution")
+  const { data: progress, isLoading: isLoadingProgress } = useQuery({
+    queryKey: [GET_SPEAKER_PROGRESS_API],
+    queryFn: getSpeakerProgressApi,
+  });
+  const contributionTasks = (progress?.activeTasks ?? []).filter((t) => t.taskType === 'Contribution');
+
+  // Chưa chọn thì mặc định nhiệm vụ đầu tiên; không có nhiệm vụ -> đóng góp tự do
+  const [selectedTaskId, setSelectedTaskId] = useState(null);
+  const selectedTask = selectedTaskId === FREE
+    ? null
+    : contributionTasks.find((t) => String(t.taskId) === String(selectedTaskId)) ?? contributionTasks[0] ?? null;
+  const selectValue = selectedTask ? String(selectedTask.taskId) : FREE;
 
   // Call API lấy danh sách chủ đề (cố định, ít khi đổi nên giữ cache suốt phiên)
   const {
@@ -188,6 +232,7 @@ export default function ContributeText() {
       // Lịch sử đóng góp có thêm câu mới -> tải lại khi mở trang lịch sử
       queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_CONTRIBUTION_HISTORY_API] });
       queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_STATS_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PROGRESS_API] });
       toast.success('Đã gửi đóng góp!', { description: 'Câu của bạn đang chờ duyệt.' });
       resetForm();
     },
@@ -203,6 +248,8 @@ export default function ContributeText() {
       viRaw: viEquivalent.trim(),
       domain: category,
       relation: 'DirectTranslation',
+      // Có chọn nhiệm vụ thì câu được tính vào nhiệm vụ đó; tự do thì không gửi taskId
+      ...(selectedTask ? { taskId: selectedTask.taskId } : {}),
     });
   };
 
@@ -250,8 +297,13 @@ export default function ContributeText() {
         </p>
       </div>
 
-      {selectedTask && (
-        <ContributionTaskBar tasks={contributionTasks} selectedTask={selectedTask} onChange={setSelectedTaskId} />
+      {!isLoadingProgress && (
+        <ContributionTaskBar
+          tasks={contributionTasks}
+          value={selectValue}
+          onChange={setSelectedTaskId}
+          selectedTask={selectedTask}
+        />
       )}
 
       {/* Form dọc: Chủ đề → 2 câu */}
