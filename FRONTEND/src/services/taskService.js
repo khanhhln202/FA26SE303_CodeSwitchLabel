@@ -145,8 +145,13 @@ export const taskService = {
   },
 
   // API lưu danh sách phân công kèm Quota/TargetQty từng user
-  setAssignments: async (id, assignments) => {
-    const payload = Array.isArray(assignments) ? { assignments } : assignments;
+  setAssignments: async (id, data) => {
+    const payload = Array.isArray(data)
+      ? { assignments: data }
+      : {
+          assignments: data?.assignments || [],
+          ...(data?.reviewers !== undefined ? { reviewers: data.reviewers } : {}),
+        };
     const res = await apiClient.put(`/api/tasks/${id}/assignments`, payload);
     return res.data;
   },
