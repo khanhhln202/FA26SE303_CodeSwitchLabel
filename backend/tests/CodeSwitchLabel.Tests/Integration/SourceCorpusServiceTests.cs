@@ -29,6 +29,27 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task VideoTask_AllowsMoreThanThreeVideos()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var videos = new List<SourceVideo>();
+        for (var i = 0; i < 4; i++)
+            videos.Add(await SeedReadyVideoAsync($"vdo{i:D8}", ct));
+
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video,
+            Deadline = DateTimeOffset.UtcNow.AddDays(1),
+            VideoIds = [.. videos.Select(video => video.SourceVideoId)],
+            AssigneeUserIds = [ReviewerUserId]
+        }, ManagerUserId, false, ct);
+
+        var assignedCount = await Db.TaskVideos.CountAsync(
+            item => item.TaskId == task.Summary.TaskId, ct);
+        Assert.Equal(videos.Count, assignedCount);
+    }
+
+    [Fact]
     public async Task Submit_ChuanHoaLink_VaChanGuiTrung()
     {
         var ct = TestContext.Current.CancellationToken;

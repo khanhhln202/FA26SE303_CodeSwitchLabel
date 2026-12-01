@@ -317,9 +317,6 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         if (task.TaskType != TaskType.Video)
             throw new UnprocessableException("task_not_video", "Task này không phải task Video.");
 
-        if (request.Videos.Count > 3)
-            throw new UnprocessableException("video_task_limit", "Một task Video chỉ được gắn tối đa 3 video.");
-
         var duplicate = request.Videos.GroupBy(v => v.SourceVideoId).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null)
             throw new UnprocessableException("video_duplicate", $"Video #{duplicate.Key} bị chọn nhiều lần.");

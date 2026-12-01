@@ -130,8 +130,6 @@ public class TaskService(
         var now = clock.GetUtcNow();
 
         var videoIds = request.VideoIds?.Distinct().ToList() ?? [];
-        if (request.TaskType == TaskType.Video && videoIds.Count > 3)
-            throw new UnprocessableException("video_task_limit", "Một task Video chỉ được gắn tối đa 3 video.");
         if (request.TaskType == TaskType.Video && videoIds.Count == 0 && !request.TargetQty.HasValue)
             throw new UnprocessableException("target_required", "Phải chọn ít nhất 1 video hoặc đặt chỉ tiêu.");
         if (request.TaskType != TaskType.Video && !request.TargetQty.HasValue)
