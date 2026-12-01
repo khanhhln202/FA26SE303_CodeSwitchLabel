@@ -377,20 +377,23 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
 
       if (type === "Video") {
         const defaultDomain = topics[0]?.code || "DailyLife";
+        const selectedVideoIds = form.videoIds.map((id) => Number(id));
         const created = await taskService.createTask({
           waveId: null,
           taskType: "Video",
           domain: defaultDomain,
           description: taskName,
-          targetQty: form.videoIds.length,
+          targetQty: selectedVideoIds.length,
           deadline: deadlineIso,
+          managerId: managerIdNum,
           assignedToUserId: managerIdNum,
+          videoIds: selectedVideoIds,
         });
         const newTaskId = created?.summary?.taskId ?? created?.taskId;
         if (newTaskId) {
           await taskService.setTaskVideos(
             newTaskId,
-            form.videoIds.map((sourceVideoId) => ({ sourceVideoId: Number(sourceVideoId) }))
+            selectedVideoIds.map((sourceVideoId) => ({ sourceVideoId }))
           );
         }
         await onCreate();
@@ -429,6 +432,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
         description: taskName,
         targetQty: initialTaskTarget,
         deadline: deadlineIso,
+        managerId: managerIdNum,
         assignedToUserId: managerIdNum,
       });
 
@@ -835,12 +839,27 @@ export default function AdminAssignTasks() {
             (t.waveId == null && (t.taskType === "Contribution" || t.taskType === "Video")))
       );
 
+      const videoTasks = visibleTasks.filter((t) => t.taskType === "Video");
+      const videoEntries = await Promise.all(
+        videoTasks.map(async (vt) => {
+          try {
+            const list = await taskService.getTaskVideos(vt.taskId);
+            const arr = Array.isArray(list) ? list : list?.items || [];
+            return [Number(vt.taskId), arr.filter((v) => v.status !== "Reassigned" && v.status !== "Cancelled")];
+          } catch {
+            return [Number(vt.taskId), []];
+          }
+        })
+      );
+      const videosByTaskId = new Map(videoEntries);
+
       const mappedTasks = visibleTasks
         .map((t) => {
           const hasWave = t.waveId != null;
           const wId = hasWave ? Number(t.waveId) : null;
           const wave = hasWave ? waveMap.get(wId) || null : null;
           const managerId =
+            t.managerId ??
             wave?.assignedToUserId ??
             wave?.managerId ??
             wave?.ownerUserId ??
@@ -848,6 +867,7 @@ export default function AdminAssignTasks() {
             t.assignedByUserId ??
             t.createdBy;
           const managerName =
+            t.managerName ||
             wave?.assignedToFullName ||
             wave?.assignedToName ||
             wave?.managerName ||
@@ -867,6 +887,7 @@ export default function AdminAssignTasks() {
           }));
 
           const isVideoTask = t.taskType === "Video";
+          const taskVideos = isVideoTask ? (videosByTaskId.get(Number(t.taskId)) || t.videos || []) : [];
 
           return {
             taskId: t.taskId,
@@ -885,13 +906,13 @@ export default function AdminAssignTasks() {
             deadline: (t.deadline || "").slice(0, 10),
             createdAt: t.createdAt,
             progress: {
-              targetQty: t.progress?.targetQty ?? 0,
+              targetQty: isVideoTask ? (taskVideos.length || t.progress?.targetQty || 0) : (t.progress?.targetQty ?? 0),
               done: t.progress?.done ?? 0,
               submitted: t.progress?.submitted ?? t.progress?.done ?? 0,
             },
             assignees: isVideoTask ? [] : people,
-            reviewers: isVideoTask ? people : (t.reviewers || []),
-            videos: t.videos || [],
+            reviewers: isVideoTask ? buildVideoReviewersFromTaskVideos(taskVideos, people) : (t.reviewers || []),
+            videos: taskVideos,
           };
         })
         .sort((a, b) => {
