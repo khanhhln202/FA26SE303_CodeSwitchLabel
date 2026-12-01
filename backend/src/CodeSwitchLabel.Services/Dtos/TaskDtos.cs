@@ -322,7 +322,7 @@ public record AssignTaskVideoRequest
 
 public record SetTaskVideosRequest
 {
-    [Required, MinLength(1)]
+    [Required]
     public List<AssignTaskVideoRequest> Videos { get; init; } = [];
 }
 

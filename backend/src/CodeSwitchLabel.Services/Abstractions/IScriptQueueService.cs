@@ -37,7 +37,8 @@ public interface IScriptQueueService
         long reviewerId, ContributionSearchRequest request, CancellationToken ct = default);
 
     Task<PagedResult<PendingItemDto>> ListUnifiedPendingAsync(
-        long reviewerId, string? type, string? domain, int page, int pageSize, CancellationToken ct = default);
+        long reviewerId, string? type, string? domain, long? taskId,
+        int page, int pageSize, CancellationToken ct = default);
 
     /// <summary>Chia lô câu chờ duyệt cho một task (yêu cầu 2.2 — mặc định 100 câu/người).</summary>
     Task<AssignTextBatchResult> ClaimTextBatchAsync(

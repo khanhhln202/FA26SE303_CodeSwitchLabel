@@ -138,7 +138,11 @@ public record ReviewTaskProgressDto(
     int Percent,
     DateTimeOffset? Deadline,
     double? HoursRemaining,
-    bool IsOverdue);
+    bool IsOverdue)
+{
+    public TaskType TaskType { get; init; } = TaskType.Review;
+    public string? Stage { get; init; }
+}
 
 public record ReviewerProgressDto(int TotalReviews, IReadOnlyList<ReviewTaskProgressDto> ActiveTasks);
 
