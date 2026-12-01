@@ -1,11 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { CalendarPlus, Check, ChevronDown, Mic, RefreshCw, Search, ShieldCheck, Users, X } from "lucide-react";
+import { AlertTriangle, CalendarPlus, Check, ChevronDown, Mic, PencilLine, RefreshCw, Search, ShieldCheck, Trash2, Users, X } from "lucide-react";
 import Pagination from "../../../components/Pagination/Pagination";
 import { DANGER, TASK_MANAGER_ACCENT } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
 import { CARD, DeadlineCell, FilterDropdown, PeopleSection, POP_CSS, ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskList";
+import RenameTaskDialog from "../../AdminTemplate/AdminAssignTasks/RenameTaskDialog";
 import { DONE, REVIEW, STATUS, TYPE_ICON, TYPE_LABEL, VIDEO_STATUS, mmss, statusOf } from "../../AdminTemplate/AdminAssignTasks/taskShared";
 import ExtendDialog from "./ExtendDialog";
 import SplitTaskDialog from "./SplitTaskDialog";
@@ -55,7 +56,7 @@ function isNeedsSplit(t) {
   if (base === "done" || base === "cancelled") return false;
   if (t.taskType === "Video") return !t.videos?.some((v) => v.reviewerId);
   const target = t.progress.targetQty;
-  return Boolean(t.draft || sumOf(t.assignees) !== target || sumOf(t.reviewers) !== target);
+  return Boolean(t.draft || sumOf(t.assignees) + sumOf(t.reviewers) !== target);
 }
 
 const STATUS_DISPLAY = {
@@ -104,15 +105,18 @@ function VideoSection({ videos, reviewersPool = [] }) {
         </p>
       </div>
       <div className="mt-2.5 space-y-2">
-        {videos.map((v) => (
-          <div key={v.sourceVideoId} className="grid grid-cols-[minmax(0,1fr)_56px_44px_72px_78px] items-center gap-3 type-meta">
-            <span className="truncate text-[#16171C] dark:text-gray-200" title={v.title}>{v.title}</span>
-            <span className="tabular-nums text-right text-[#6E7078]">{v.sentenceCount} câu</span>
-            <span className="tabular-nums text-right text-[#9A9CA3]">{mmss(v.durationSec)}</span>
-            <span className="truncate text-[#6E7078] dark:text-gray-400">{nameOf(v.reviewerId, v.reviewerName)}</span>
-            <span className={`justify-self-end px-1.5 py-px rounded type-caption whitespace-nowrap ${VIDEO_STATUS[v.status]?.cls}`}>{VIDEO_STATUS[v.status]?.label}</span>
-          </div>
-        ))}
+        {videos.map((v) => {
+          const reviewerLabel = nameOf(v.reviewerId, v.reviewerName);
+          return (
+            <div key={v.sourceVideoId} className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto] items-center gap-3 type-meta">
+              <span className="truncate text-[#16171C] dark:text-gray-200" title={v.title}>{v.title}</span>
+              <span className="tabular-nums text-right text-[#6E7078] whitespace-nowrap">{v.sentenceCount} câu</span>
+              <span className="tabular-nums text-right text-[#9A9CA3] whitespace-nowrap">{mmss(v.durationSec)}</span>
+              <span className="text-[#6E7078] dark:text-gray-400 whitespace-nowrap" title={reviewerLabel}>{reviewerLabel}</span>
+              <span className={`justify-self-end px-1.5 py-px rounded type-caption whitespace-nowrap ${VIDEO_STATUS[v.status]?.cls}`}>{VIDEO_STATUS[v.status]?.label}</span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -121,6 +125,47 @@ function VideoSection({ videos, reviewersPool = [] }) {
 // Nút phụ (viền) dùng trong phần mở rộng
 const GHOST_BTN =
   "h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] cursor-pointer transition-colors";
+
+// Đồng bộ chia đều tổng mục tiêu của đợt cho tất cả nhiệm vụ thuộc đợt đó (cộng dư cho task đầu tiên)
+async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
+  const wId = Number(waveId);
+  if (!wId) return;
+
+  const tasksRes = await taskService.getTasks({ page: 1, pageSize: 500 }).catch(() => ({ items: [] }));
+  const rawTasks = tasksRes?.items || tasksRes || [];
+  const waveTasks = rawTasks
+    .filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType !== "Review")
+    .sort((a, b) => Number(a.taskId || a.id) - Number(b.taskId || b.id));
+
+  if (waveTasks.length === 0) return;
+
+  const totalBatchTarget = Number(waveTargetQty || 2000);
+  const baseTaskTarget = Math.floor(totalBatchTarget / waveTasks.length);
+  const remainder = totalBatchTarget % waveTasks.length;
+
+  await Promise.all(
+    waveTasks.map(async (t, taskIndex) => {
+      const tId = Number(t.taskId || t.id);
+      const newTaskTarget = taskIndex === 0 ? baseTaskTarget + remainder : baseTaskTarget;
+      const currentTarget = Number(t.progress?.targetQty ?? t.targetQty ?? 0);
+
+      if (currentTarget !== newTaskTarget) {
+        await taskService.updateTask(tId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
+      }
+
+      const assignees = t.assignees || [];
+      if (assignees.length > 0 && typeof taskService.setAssignments === "function") {
+        const baseUserTarget = Math.floor(newTaskTarget / assignees.length);
+        const userRemainder = newTaskTarget % assignees.length;
+        const assignmentsPayload = assignees.map((a, idx) => ({
+          userId: Number(a.userId),
+          targetQty: idx === 0 ? baseUserTarget + userRemainder : baseUserTarget,
+        }));
+        await taskService.setAssignments(tId, assignmentsPayload).catch((err) => console.warn(err));
+      }
+    })
+  );
+}
 
 function computeSpeakerFromDetail(people, detail) {
   if (!people?.length) return [];
@@ -264,6 +309,9 @@ export default function TaskManagerReceivedTasks() {
   const [openId, setOpenId] = useState(null);
   const [splitting, setSplitting] = useState(null);
   const [extending, setExtending] = useState(null);
+  const [renaming, setRenaming] = useState(null);
+  const [deletingTask, setDeletingTask] = useState(null);
+  const [deletingLoading, setDeletingLoading] = useState(false);
   const [statusDialogTask, setStatusDialogTask] = useState(null);
   const [nextStatus, setNextStatus] = useState("Completed");
   const [statusUpdating, setStatusUpdating] = useState(false);
@@ -302,7 +350,7 @@ export default function TaskManagerReceivedTasks() {
         return {
           userId: Number(u.userId),
           fullName: u.fullName,
-          otherLoad: Number(info?.activeTaskCount ?? 0),
+          otherLoad: Number(info?.activeVideoCount ?? info?.activeTaskCount ?? 0),
         };
       });
       const activeTopics = (Array.isArray(topicsRes) ? topicsRes : topicsRes?.items || []).filter((t) => t.isActive !== false);
@@ -327,6 +375,7 @@ export default function TaskManagerReceivedTasks() {
                 (a) => String(a.role || "").toLowerCase() === "taskmanager"
               );
               const mgrId =
+                t.managerId ??
                 tmAssignee?.userId ??
                 wave?.assignedToUserId ??
                 wave?.managerId ??
@@ -610,18 +659,16 @@ export default function TaskManagerReceivedTasks() {
         await taskService.setTaskVideos(taskId, videoPayload);
       } else {
         const { assignees = [], reviewers = [] } = changes;
-        const payload = [
-          ...assignees.map((p) => ({
+        const payload = {
+          assignments: assignees.map((p) => ({
             userId: Number(p.userId),
-            targetQty: Number(p.targetQty) || 0,
-            role: "Speaker",
+            targetQty: Number(p.targetQty) > 0 ? Number(p.targetQty) : null,
           })),
-          ...reviewers.map((p) => ({
+          reviewers: reviewers.map((p) => ({
             userId: Number(p.userId),
-            targetQty: Number(p.targetQty) || 0,
-            role: "Reviewer",
+            targetQty: Number(p.targetQty) > 0 ? Number(p.targetQty) : null,
           })),
-        ];
+        };
         await taskService.setAssignments(taskId, payload);
       }
       setSplitting(null);
@@ -641,6 +688,48 @@ export default function TaskManagerReceivedTasks() {
       toast.success(`Đã gia hạn đến ${dmy(ext.deadline)}.`);
     } catch (err) {
       toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Gia hạn thất bại.");
+    }
+  };
+
+  const handleRenameTask = async (task, newName) => {
+    const trimmedTitle = (newName || "").trim();
+    if (!trimmedTitle) {
+      toast.error("Tên nhiệm vụ không được để trống!");
+      return false;
+    }
+
+    try {
+      await taskService.updateTask(task.taskId, {
+        description: trimmedTitle,
+        title: trimmedTitle,
+      });
+
+      await loadAll();
+      toast.success("Đã đổi tên task thành công!");
+      return true;
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Đổi tên task thất bại!");
+      return false;
+    }
+  };
+
+  const handleConfirmDeleteTask = async () => {
+    if (!deletingTask || deletingLoading) return;
+    setDeletingLoading(true);
+    try {
+      if (deletingTask.batchId) {
+        await taskService.deleteTaskFromWave(deletingTask.batchId, deletingTask.taskId);
+        await rebalanceWaveTaskTargets(deletingTask.batchId, deletingTask.batchTargetQty || 2000);
+      } else {
+        await taskService.deleteTask(deletingTask.taskId);
+      }
+      setDeletingTask(null);
+      await loadAll();
+      toast.success("Đã xóa nhiệm vụ thành công!");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Xóa nhiệm vụ thất bại!");
+    } finally {
+      setDeletingLoading(false);
     }
   };
 
@@ -724,7 +813,7 @@ export default function TaskManagerReceivedTasks() {
                 const pending = Math.max(0, submitted - done);
                 const pct = targetQty ? Math.min(100, Math.round((done / targetQty) * 100)) : 0;
                 const isVideo = t.taskType === "Video";
-                const unit = isVideo ? "video" : "câu";
+                const unit = isVideo ? (targetQty >= 2 ? "videos" : "video") : "câu";
                 const { Icon: TypeIcon, cls: typeCls } = TYPE_ICON[t.taskType] || TYPE_ICON.Recording;
                 const needsSplit = t.needsSplit;
                 const canChangeStatus = t.baseStatus === "inProgress" || t.baseStatus === "done";
@@ -879,6 +968,16 @@ export default function TaskManagerReceivedTasks() {
                                     <RefreshCw className="w-4 h-4" /> Đổi trạng thái
                                   </button>
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setRenaming(t);
+                                  }}
+                                  className={GHOST_BTN}
+                                >
+                                  <PencilLine className="w-4 h-4" /> Đổi tên nhiệm vụ
+                                </button>
                                 {(t.baseStatus === "inProgress" || t.baseStatus === "overdue") && (
                                   <button
                                     type="button"
@@ -906,6 +1005,16 @@ export default function TaskManagerReceivedTasks() {
                                     <CalendarPlus className="w-4 h-4" /> Gia hạn
                                   </button>
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDeletingTask(t);
+                                  }}
+                                  className="h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#B42318] hover:text-[#B42318] active:border-[#B42318] active:text-[#B42318] cursor-pointer transition-colors"
+                                >
+                                  <Trash2 className="w-4 h-4" /> Xóa
+                                </button>
                               </div>
                             </div>
                           </div>
@@ -945,6 +1054,21 @@ export default function TaskManagerReceivedTasks() {
           />
         </div>
       </div>
+
+      {renaming && (
+        <RenameTaskDialog
+          task={renaming}
+          topics={topics}
+          accent={TASK_MANAGER_ACCENT}
+          onClose={() => setRenaming(null)}
+          onConfirm={async (task, newName) => {
+            const ok = await handleRenameTask(task, newName);
+            if (ok !== false) {
+              setRenaming(null);
+            }
+          }}
+        />
+      )}
 
       {splitting &&
         (splitting.taskType === "Video" ? (
@@ -1085,6 +1209,58 @@ export default function TaskManagerReceivedTasks() {
                   className="flex-1 py-2.5 text-white rounded-xl type-button hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
                 >
                   {statusUpdating ? "Đang cập nhật..." : "Xác nhận"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL XÓA NHIỆM VỤ */}
+      {deletingTask && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#16171C]/55 backdrop-blur-xs"
+          onClick={() => !deletingLoading && setDeletingTask(null)}
+        >
+          <div
+            className="border border-[#E5E2D8] dark:border-gray-800 bg-white dark:bg-[#1C1D22] rounded-[24px] w-full max-w-sm shadow-[0_20px_50px_rgba(16,17,20,0.25)] overflow-hidden transition-colors animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ backgroundColor: DANGER }} className="h-1.5 w-full shrink-0" />
+            <div className="p-6 text-center space-y-3.5">
+              <div
+                style={{ backgroundColor: "rgba(243, 114, 127, 0.15)", color: DANGER }}
+                className="w-11 h-11 rounded-full flex items-center justify-center mx-auto"
+              >
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="type-section text-[#16171C] dark:text-gray-100">Xác nhận xóa nhiệm vụ</h3>
+                <p className="type-ui mt-1 break-words text-[#6E7078] dark:text-gray-400">
+                  Bạn có chắc muốn xóa nhiệm vụ{" "}
+                  <span className="font-bold text-[#16171C] dark:text-gray-200">
+                    "{deletingTask.taskName || deletingTask.batchName}"
+                  </span>
+                  ?
+                </p>
+              </div>
+              <div className="flex gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeletingTask(null)}
+                  disabled={deletingLoading}
+                  className="flex-1 py-2.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 type-button text-[#6E7078] dark:text-gray-300 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E] cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteTask}
+                  disabled={deletingLoading}
+                  style={{ backgroundColor: DANGER, boxShadow: `0 10px 24px ${DANGER}40` }}
+                  className="flex-1 py-2.5 text-white rounded-xl type-button hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {deletingLoading ? "Đang xóa..." : "Xóa ngay"}
                 </button>
               </div>
             </div>

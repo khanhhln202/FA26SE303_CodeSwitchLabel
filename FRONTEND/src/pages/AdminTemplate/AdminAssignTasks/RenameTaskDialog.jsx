@@ -5,7 +5,7 @@ import { topicName } from "../AdminRecordingBatches/batchHelpers";
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 
-export default function RenameTaskDialog({ task, topics = [], onClose, onConfirm }) {
+export default function RenameTaskDialog({ task, topics = [], accent = ADMIN_ACCENT, onClose, onConfirm }) {
   const currentName =
     task.taskName ||
     (task.taskType === "Recording" ? task.batchName : `Câu đóng góp · ${topicName(task.domain, topics)}`) ||
@@ -23,6 +23,7 @@ export default function RenameTaskDialog({ task, topics = [], onClose, onConfirm
   const trimmed = name.trim();
   const valid = trimmed.length > 0 && trimmed !== currentName.trim();
   const { targetQty, done } = task.progress;
+  const unit = task.taskType === "Video" ? (targetQty >= 2 ? "videos" : "video") : "câu";
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -54,7 +55,7 @@ export default function RenameTaskDialog({ task, topics = [], onClose, onConfirm
               Đổi tên nhiệm vụ
             </p>
             <p className="mt-0.5 type-caption text-[#9A9CA3] truncate">
-              {currentName} · {task.managerName} · {fmt(done)} / {fmt(targetQty)} câu
+              {[currentName, task.managerName, `${fmt(done)} / ${fmt(targetQty)} ${unit}`].filter(Boolean).join(" · ")}
             </p>
           </div>
           <button
@@ -94,7 +95,11 @@ export default function RenameTaskDialog({ task, topics = [], onClose, onConfirm
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Nhập tên nhiệm vụ mới"
-              className="mt-1 w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              style={{
+                "--focus-accent": accent,
+                "--focus-ring": `${accent}1A`,
+              }}
+              className="mt-1 w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[var(--focus-accent)] focus:shadow-[0_0_0_4px_var(--focus-ring)]"
             />
             {!trimmed && (
               <span className="mt-1 block type-caption text-[#B42318]">
@@ -116,7 +121,7 @@ export default function RenameTaskDialog({ task, topics = [], onClose, onConfirm
           <button
             type="submit"
             disabled={!valid || submitting}
-            style={{ backgroundColor: ADMIN_ACCENT }}
+            style={{ backgroundColor: accent }}
             className="h-9 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Check className="w-4 h-4" /> {submitting ? "Đang lưu..." : "Lưu tên mới"}

@@ -262,6 +262,15 @@ public class ScriptsController(IScriptService scriptService, ILabelingService la
     public async Task<ActionResult<ImportBatchDetailDto>> GetBatch(long batchId, CancellationToken ct)
         => Ok(await scriptService.GetBatchAsync(batchId, ct));
 
+    /// <summary>Danh sách câu trong một batch, kèm trạng thái kho và lịch sử xử lý.</summary>
+    [HttpGet("import/batches/{batchId:long}/scripts")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> GetBatchScripts(
+        long batchId, [FromQuery] PageRequest request, CancellationToken ct)
+        => Ok(await scriptService.GetBatchScriptsAsync(batchId, request, ct));
+
     /// <summary>Gộp câu sẵn sàng của nhiều đợt nhập cùng chủ đề thành một đợt mới.</summary>
     [HttpPost("import/batches/merge")]
     [Authorize(Roles = "Admin")]

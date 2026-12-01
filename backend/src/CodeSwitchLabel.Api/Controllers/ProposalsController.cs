@@ -28,6 +28,8 @@ public class ProposalsController(IScriptProposalService proposalService) : Contr
     ///
     /// Lọc theo `kind`, `domain`, tìm theo `keyword` (nội dung câu, bản sửa, tên người gửi).
     /// `?sort=` nhận `proposalId`, `createdAt`, `kind`, `scriptId`.
+    /// `?taskId=` chỉ lấy đề xuất thuộc task đóng góp đó; `?freePoolOnly=true`
+    /// chỉ lấy kho duyệt tự do (bao gồm câu Speaker báo lỗi không thuộc task).
     /// </remarks>
     [HttpGet("api/reviewer/proposals")]
     [Authorize(Roles = "Reviewer")]

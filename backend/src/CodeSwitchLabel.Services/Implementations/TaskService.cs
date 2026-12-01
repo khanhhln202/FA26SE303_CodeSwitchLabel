@@ -66,7 +66,7 @@ internal static class TaskMapper
             r.Domain,
             r.Description,
             r.Status,
-            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty))],
+            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed))],
             r.Deadline,
             r.CreatedAt,
             r.ProgressOf(now),
@@ -77,7 +77,7 @@ internal static class TaskMapper
             r.ManagerName,
             r.BatchId,
             r.BatchName,
-            r.Reviewers?.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty)).ToList());
+            r.Reviewers?.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed)).ToList());
     }
 
     // Speaker thấy task của chính mình nên không cần thời điểm tạo.
@@ -105,7 +105,7 @@ internal static class TaskMapper
             // còn lấy chỉ tiêu của cả nhóm cho myProgress.
             r.ProgressOf(now, myDone, mySubmitted, myTargetQty),
             r.ProgressOf(now, r.SubmittedPairs),
-            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty))]);
+            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed))]);
 }
 
 public class TaskService(
@@ -130,6 +130,12 @@ public class TaskService(
         var now = clock.GetUtcNow();
 
         var videoIds = request.VideoIds?.Distinct().ToList() ?? [];
+        var excludedVideoIds = request.ExcludedVideoIds?.Distinct().ToList() ?? [];
+        if (request.TaskType != TaskType.Video && excludedVideoIds.Count > 0)
+            throw new UnprocessableException("video_exclusions_only_for_video_task", "Chỉ task Video mới dùng được excludedVideoIds.");
+        if (request.TaskType == TaskType.Video && videoIds.Intersect(excludedVideoIds).Any())
+            throw new UnprocessableException("video_selection_conflict", "Không thể vừa chọn vừa loại cùng một video.");
+
         if (request.TaskType == TaskType.Video && videoIds.Count == 0 && !request.TargetQty.HasValue)
             throw new UnprocessableException("target_required", "Phải chọn ít nhất 1 video hoặc đặt chỉ tiêu.");
         if (request.TaskType != TaskType.Video && !request.TargetQty.HasValue)
@@ -138,6 +144,12 @@ public class TaskService(
         var targetQty = request.TaskType == TaskType.Video && videoIds.Count > 0
             ? request.TargetQty ?? videoIds.Count
             : request.TargetQty!.Value;
+        if (request.TaskType == TaskType.Video && (targetQty < 2 || targetQty > 3))
+        {
+            throw new UnprocessableException(
+                "video_task_size_invalid",
+                "Nhiệm vụ duyệt video phải gồm từ 2 đến 3 video.");
+        }
         var deadline = ToUtcFuture(request.Deadline!.Value, now);
 
         if (request.ManagerId.HasValue)
@@ -322,6 +334,21 @@ public class TaskService(
             assignableVideos = await tasks.GetAssignableVideosByIdsAsync(videoIds, ct);
             if (assignableVideos.Count != videoIds.Count)
                 throw new UnprocessableException("videos_not_assignable", "Có video không tồn tại, chưa sẵn sàng duyệt, hoặc đang thuộc task khác.");
+        }
+
+        if (request.TaskType == TaskType.Video && targetQty > videoIds.Count)
+        {
+            var autoFilledVideos = await tasks.GetAssignableVideosForAutoFillAsync(
+                targetQty - videoIds.Count, [.. videoIds, .. excludedVideoIds], ct);
+            assignableVideos = [.. assignableVideos ?? [], .. autoFilledVideos];
+        }
+
+        if (request.TaskType == TaskType.Video &&
+            (assignableVideos?.Count ?? videoIds.Count) != targetQty)
+        {
+            throw new UnprocessableException(
+                "video_task_insufficient_videos",
+                $"Task duyệt video cần đủ {targetQty} video sẵn sàng; số video tìm được không đủ.");
         }
 
         var task = new WorkTask
@@ -540,10 +567,16 @@ public class TaskService(
         TaskSearchRequest request, long? callerId = null, bool isAdmin = false, CancellationToken ct = default)
     {
         var now = clock.GetUtcNow();
+        var overdue = request.Overdue;
+
+        // Speaker/Reviewer nhận task và Task Manager quản lý phải không còn nhìn task đã quá hạn.
+        // Admin vẫn xem được để gia hạn hoặc xử lý. explicit overdue=true vẫn ưu tiên cho luồng quản trị.
+        if (callerId.HasValue && !isAdmin && overdue is null)
+            overdue = false;
 
         // Truyền request.Domain xuống repository
         var (rows, total) = await tasks.SearchAsync(
-            request.TaskType, request.Status, request.AssigneeId, request.Domain, request.Overdue,
+            request.TaskType, request.Status, request.AssigneeId, request.Domain, overdue,
             now, request.Page, request.PageSize, request.ToSort<TaskSortField>(),
             callerId, isAdmin, ct, request.ManagerId);
 

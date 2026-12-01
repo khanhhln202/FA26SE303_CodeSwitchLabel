@@ -71,6 +71,10 @@ public enum ProposalStatus { Pending, Accepted, Rejected, Deleted }
 /// </summary>
 public enum ScriptWordRelation { SemanticEquivalent, ProperNoun }
 
+/// <summary>
+/// Recording: thu âm cặp câu. Contribution: nhận câu đóng góp. Review: duyệt bản ghi.
+/// Video: xử lý transcript và nhãn cho video.
+/// </summary>
 public enum TaskType { Recording, Contribution, Review, Video }
 
 /// <summary>

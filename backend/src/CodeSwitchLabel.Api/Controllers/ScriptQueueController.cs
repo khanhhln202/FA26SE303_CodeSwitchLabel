@@ -74,7 +74,8 @@ public class ScriptQueueController(IScriptQueueService queue) : ControllerBase
     /// Không truyền `taskId` thì trả kho duyệt tự do: câu đóng góp ngoài task và các câu Speaker báo lỗi.
     /// Truyền `taskId` thì chỉ trả câu đóng góp được tạo trong task đó; task phải được giao cho Reviewer.
     /// Dùng `?type=contribution|report|all` (mặc định all), `?domain=` lọc chủ đề,
-    /// `?page=` và `?pageSize=` phân trang. `report` chỉ có trong kho tự do.
+    /// `?page=` và `?pageSize=` phân trang. `report` chỉ có trong kho tự do; báo lỗi phát sinh
+    /// trong task ghi âm sẽ tự quay về kho tự do sau khi Speaker gửi.
     /// </remarks>
     [HttpGet("api/reviewer/pending-items")]
     [Authorize(Roles = "Reviewer")]

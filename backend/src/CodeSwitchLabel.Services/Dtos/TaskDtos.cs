@@ -10,7 +10,11 @@ public record CreateTaskRequest
     [Range(1, long.MaxValue, ErrorMessage = "Chiến dịch không hợp lệ.")]
     public long? WaveId { get; init; }
 
-    [Required(ErrorMessage = "Phải chọn loại task: Recording, Contribution hoặc Review.")]
+    /// <summary>
+    /// Loại task bắt buộc. Recording cần Speaker và câu thu âm; Contribution nhận câu đóng góp;
+    /// Review cần Reviewer và bản ghi; Video cần video hoặc chỉ tiêu.
+    /// </summary>
+    [Required(ErrorMessage = "Phải chọn loại task: Recording, Contribution, Review hoặc Video.")]
     public TaskType? TaskType { get; init; }
 
     /// <summary>
@@ -34,8 +38,11 @@ public record CreateTaskRequest
     [Range(1, long.MaxValue, ErrorMessage = "Đợt nhập không hợp lệ.")]
     public long? BatchId { get; init; }
 
-    /// <summary>Task Video: danh sách mã video cần đưa vào task.</summary>
+    /// <summary>Task Video: danh sách mã video ưu tiên đưa vào task.</summary>
     public List<long>? VideoIds { get; init; }
+
+    /// <summary>Task Video: video không được tự động chọn để lấp chỉ tiêu.</summary>
+    public List<long>? ExcludedVideoIds { get; init; }
 
     /// <summary>Gửi kèm múi giờ nào cũng được; backend đổi sang UTC trước khi lưu.</summary>
     [Required(ErrorMessage = "Phải đặt hạn hoàn thành.")]
@@ -188,7 +195,9 @@ public record AttachTaskRequest
 
 /// <summary>một người đang nhận task. Trước đây chỉ có một assigneeId/assigneeName.</summary>
 /// <param name="TargetQty">Chỉ tiêu riêng của người này; null với lượt giao cũ chưa có quota.</param>
-public record TaskAssigneeDto(long UserId, string FullName, int? TargetQty);
+/// <param name="Done">Số mục người này đã hoàn thành.</param>
+/// <param name="Failed">Số lượt duyệt người này chấm không đạt.</param>
+public record TaskAssigneeDto(long UserId, string FullName, int? TargetQty, int Done = 0, int Failed = 0);
 
 /// <param name="CanDelete">Task rảnh (chưa gắn đợt, chưa có ai nhận, chưa có mục) thì xoá cứng được.</param>
 /// <param name="DeleteBlockedReason">Vì sao không xoá được — tiếng Việt để frontend hiện thẳng cho người dùng.</param>
