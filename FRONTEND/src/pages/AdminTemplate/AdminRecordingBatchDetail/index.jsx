@@ -376,7 +376,7 @@ export default function AdminRecordingBatchDetail() {
                 <th className="pl-4 pr-2 py-2 w-[88px]">Mã</th>
                 <th className="px-2 py-2">Câu</th>
                 <th className="px-2 py-2 w-[140px]">Trạng thái</th>
-                <th className="px-2 py-2 w-[200px]">Người / task</th>
+                <th className="px-2 py-2 w-[200px]">Người / nhiệm vụ</th>
                 <th className="pr-4 py-2 w-[48px]" aria-label="Thao tác" />
               </tr>
             </thead>

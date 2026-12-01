@@ -450,7 +450,7 @@ export default function AssignedTaskList({
                           </span>
                         </div>
                         <p className="mt-0.5 type-caption text-[#9A9CA3] tabular-nums">
-                          {fmt(done)} / {fmt(targetQty)} {t.taskType === "Video" ? "video" : "câu"}
+                          {fmt(done)} / {fmt(targetQty)} {t.taskType === "Video" ? (targetQty >= 2 ? "videos" : "video") : "câu"}
                           {pending > 0 && <span className="text-[#0B4FB3] dark:text-[#9DBDF2]"> · {fmt(pending)} chờ duyệt</span>}
                         </p>
                       </td>
