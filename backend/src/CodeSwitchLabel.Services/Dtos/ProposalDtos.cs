@@ -185,6 +185,13 @@ public record ProposalQueueQuery : PageRequest
     public ProposalKind? Kind { get; init; }
     public string? Domain { get; init; }
     public string? Keyword { get; init; }
+
+    /// <summary>Chỉ lấy đề xuất thuộc task đóng góp cụ thể.</summary>
+    [Range(1, long.MaxValue)]
+    public long? TaskId { get; init; }
+
+    /// <summary>true: chỉ lấy đề xuất trong kho duyệt tự do, không thuộc task đóng góp nào.</summary>
+    public bool FreePoolOnly { get; init; }
 }
 
 /// <summary>Lọc lịch sử đề xuất của Speaker. Bỏ trống cả hai = xem tất cả.</summary>

@@ -249,7 +249,7 @@ public class ScriptProposalService(
     {
         var (items, total) = await proposals.ListPendingAsync(
             query.Kind, query.Domain, query.Keyword, query.Page, query.PageSize,
-            query.ToSort<ProposalSortField>(), ct);
+            query.ToSort<ProposalSortField>(), query.TaskId, query.FreePoolOnly, ct);
 
         return new PagedResult<ProposalQueueItemDto>(
             [.. items.Select(ToQueueItem)], query.Page, query.PageSize, total);

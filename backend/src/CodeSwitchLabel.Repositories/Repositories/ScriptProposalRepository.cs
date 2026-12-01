@@ -33,7 +33,8 @@ public interface IScriptProposalRepository
     /// <summary>Hàng chờ Reviewer: chỉ đề xuất Pending, mặc định cũ nhất trước (FIFO).</summary>
     Task<(IReadOnlyList<ScriptProposal> Items, int Total)> ListPendingAsync(
         ProposalKind? kind, string? domain, string? keyword,
-        int page, int pageSize, SortSpec<ProposalSortField> sort, CancellationToken ct = default);
+        int page, int pageSize, SortSpec<ProposalSortField> sort,
+        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default);
 
     /// <summary>
     /// Lịch sử đề xuất của MỘT người gửi — mọi trạng thái, mặc định mới nhất trước.
@@ -73,7 +74,8 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
 
     public async Task<(IReadOnlyList<ScriptProposal> Items, int Total)> ListPendingAsync(
         ProposalKind? kind, string? domain, string? keyword,
-        int page, int pageSize, SortSpec<ProposalSortField> sort, CancellationToken ct = default)
+        int page, int pageSize, SortSpec<ProposalSortField> sort,
+        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default)
     {
         var query = db.ScriptProposals.AsNoTracking()
             .Include(p => p.Script).ThenInclude(s => s.Words)
@@ -83,6 +85,18 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
 
         if (kind.HasValue) query = query.Where(p => p.Kind == kind.Value);
         if (domain is not null) query = query.Where(p => p.Script.Domain == domain);
+        if (taskId.HasValue)
+        {
+            query = query.Where(p =>
+                p.Script.ContributionTaskId == taskId.Value ||
+                (p.ReportTaskScriptId.HasValue && p.ReportTaskScript!.TaskId == taskId.Value));
+        }
+        if (freePoolOnly)
+        {
+            query = query.Where(p =>
+                p.Script.ContributionTaskId == null &&
+                (p.ReportTaskScriptId == null || p.ReportTaskScript == null));
+        }
 
         if (!string.IsNullOrWhiteSpace(keyword))
         {

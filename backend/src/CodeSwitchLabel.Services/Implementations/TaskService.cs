@@ -144,6 +144,12 @@ public class TaskService(
         var targetQty = request.TaskType == TaskType.Video && videoIds.Count > 0
             ? request.TargetQty ?? videoIds.Count
             : request.TargetQty!.Value;
+        if (request.TaskType == TaskType.Video && (targetQty < 2 || targetQty > 3))
+        {
+            throw new UnprocessableException(
+                "video_task_size_invalid",
+                "Nhiệm vụ duyệt video phải gồm từ 2 đến 3 video.");
+        }
         var deadline = ToUtcFuture(request.Deadline!.Value, now);
 
         if (request.ManagerId.HasValue)
@@ -335,6 +341,14 @@ public class TaskService(
             var autoFilledVideos = await tasks.GetAssignableVideosForAutoFillAsync(
                 targetQty - videoIds.Count, [.. videoIds, .. excludedVideoIds], ct);
             assignableVideos = [.. assignableVideos ?? [], .. autoFilledVideos];
+        }
+
+        if (request.TaskType == TaskType.Video &&
+            (assignableVideos?.Count ?? videoIds.Count) != targetQty)
+        {
+            throw new UnprocessableException(
+                "video_task_insufficient_videos",
+                $"Task duyệt video cần đủ {targetQty} video sẵn sàng; số video tìm được không đủ.");
         }
 
         var task = new WorkTask
@@ -553,10 +567,16 @@ public class TaskService(
         TaskSearchRequest request, long? callerId = null, bool isAdmin = false, CancellationToken ct = default)
     {
         var now = clock.GetUtcNow();
+        var overdue = request.Overdue;
+
+        // Speaker/Reviewer nhận task và Task Manager quản lý phải không còn nhìn task đã quá hạn.
+        // Admin vẫn xem được để gia hạn hoặc xử lý. explicit overdue=true vẫn ưu tiên cho luồng quản trị.
+        if (callerId.HasValue && !isAdmin && overdue is null)
+            overdue = false;
 
         // Truyền request.Domain xuống repository
         var (rows, total) = await tasks.SearchAsync(
-            request.TaskType, request.Status, request.AssigneeId, request.Domain, request.Overdue,
+            request.TaskType, request.Status, request.AssigneeId, request.Domain, overdue,
             now, request.Page, request.PageSize, request.ToSort<TaskSortField>(),
             callerId, isAdmin, ct, request.ManagerId);
 
