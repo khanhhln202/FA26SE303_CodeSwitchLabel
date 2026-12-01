@@ -89,7 +89,7 @@ function PersonCell({ s }) {
 function Expanded({ s }) {
   const hasAudio = s.status === "recorded" || s.status === "pendingReview";
   return (
-    <div className="pl-[88px] pr-4 pb-4 pt-1 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="pl-[64px] pr-4 pb-4 pt-1 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="space-y-3">
         <div>
           <p className="type-caption font-label text-[#9A9CA3]">Tiếng Việt tương đương</p>
@@ -141,13 +141,19 @@ export default function AdminRecordingBatchDetail() {
     async function load() {
       setLoading(true);
       try {
-        const [waveRes, importBatchesRes, topicsRes] = await Promise.all([
+        const [waveRes, wavesListRes, importBatchesRes, topicsRes] = await Promise.all([
           taskService.getWaveById(batchId),
+          taskService.getWaves({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
           adminService.getImportBatches({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
           adminService.getTopics(),
         ]);
         if (cancelled) return;
         const w = waveRes?.summary || waveRes;
+        const rawWavesList = wavesListRes?.items || wavesListRes || [];
+        const sortedWaves = [...rawWavesList].sort((a, b) => Number(a.waveId || a.id) - Number(b.waveId || b.id));
+        const foundIdx = sortedWaves.findIndex((item) => Number(item.waveId ?? item.id) === Number(w.waveId ?? batchId));
+        const waveNumber = foundIdx >= 0 ? foundIdx + 1 : w.waveId;
+
         const rawImportBatches = importBatchesRes?.items || importBatchesRes || [];
         const activeTopics = (Array.isArray(topicsRes) ? topicsRes : topicsRes?.items || []).filter((t) => t.isActive !== false);
         setTopics(activeTopics);
@@ -165,13 +171,11 @@ export default function AdminRecordingBatchDetail() {
         const resolvedImportBatchId = link?.importBatchId ?? matchedImport?.batchId ?? matchedImport?.id ?? null;
 
         let rawScripts = [];
-        let batchFileName = link?.fileName || matchedImport?.fileName || "";
 
         if (resolvedImportBatchId != null) {
           const batchDetail = await adminService.getImportBatchDetail(resolvedImportBatchId).catch(() => null);
           if (cancelled) return;
           if (batchDetail) {
-            batchFileName = batchDetail.fileName || batchFileName;
             const directScripts = batchDetail.scripts || batchDetail.items;
             if (Array.isArray(directScripts) && directScripts.length > 0) {
               rawScripts = directScripts;
@@ -225,8 +229,9 @@ export default function AdminRecordingBatchDetail() {
         setSentences(mapped);
         setBatch({
           batchId: w.waveId,
+          waveNumber,
           batchName: w.waveName,
-          fileName: batchFileName || `Đợt #${w.waveId}`,
+          targetQty: target,
           domain: w.domain,
           rawStatus: w.status,
           createdAt: w.startDate || w.createdAt || new Date().toISOString(),
@@ -314,7 +319,7 @@ export default function AdminRecordingBatchDetail() {
             <span className={`px-2 py-0.5 rounded-md type-caption font-label ${status.cls}`}>{status.label}</span>
           </div>
           <p className="mt-0.5 type-caption text-[#9A9CA3]">
-            {batch.fileName} · {fmt(total)} câu · {topicName(batch.domain, topics)} · nhập {batch.createdAt.slice(0, 10).split("-").reverse().join("/")}
+            Đợt {batch.waveNumber} · {fmt(batch.targetQty)} câu · {topicName(batch.domain, topics)} · nhập {batch.createdAt.slice(0, 10).split("-").reverse().join("/")}
           </p>
         </div>
         <button
@@ -373,15 +378,15 @@ export default function AdminRecordingBatchDetail() {
           <table className="w-full min-w-[860px] text-left border-collapse type-ui">
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
-                <th className="pl-4 pr-2 py-2 w-[88px]">Mã</th>
-                <th className="px-2 py-2">Câu</th>
+                <th className="pl-4 pr-2 py-2 w-[64px] text-center">STT</th>
+                <th className="px-2 py-2">Nội dung câu</th>
                 <th className="px-2 py-2 w-[140px]">Trạng thái</th>
                 <th className="px-2 py-2 w-[200px]">Người / nhiệm vụ</th>
                 <th className="pr-4 py-2 w-[48px]" aria-label="Thao tác" />
               </tr>
             </thead>
             <tbody>
-              {rows.map((s) => {
+              {rows.map((s, index) => {
                 const open = openId === s.id;
                 const playable = s.status === "recorded";
                 return (
@@ -393,7 +398,9 @@ export default function AdminRecordingBatchDetail() {
                         open ? "bg-[#F7F5EF] dark:bg-[#25272E] border-b-0" : "hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"
                       }`}
                     >
-                      <td className="pl-4 pr-2 py-2.5 tabular-nums text-[#9A9CA3] type-meta">#{s.id}</td>
+                      <td className="pl-4 pr-2 py-2.5 text-center tabular-nums text-[#9A9CA3] type-meta">
+                        {(current - 1) * PAGE_SIZE + index + 1}
+                      </td>
                       <td className="px-2 py-2.5 text-[#16171C] dark:text-gray-100">
                         <CodeSwitchText transcript={s.tagged} accent={ADMIN_ACCENT} />
                       </td>
