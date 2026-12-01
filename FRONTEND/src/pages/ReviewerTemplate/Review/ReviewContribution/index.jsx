@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, XCircle, X, AlertTriangle, ArrowRight, ArrowLeft, ClipboardCheck, Check, Plus, FolderKanban, Inbox, Pencil, Trash2 } from 'lucide-react';
+import { CheckCircle2, XCircle, X, AlertTriangle, ArrowRight, ArrowLeft, ClipboardCheck, Check, ChevronDown, Plus, FolderKanban, Inbox, Pencil, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT, AUDIO_PRIMARY } from '../../../../constants/theme'; // ACCENT = xanh lá thương hiệu, AUDIO_PRIMARY = màu phần tiếng Anh
 import Pagination from '../../../../components/Pagination/Pagination';
@@ -369,8 +369,10 @@ export default function ReviewContribution() {
   // Call API lấy nhiệm vụ duyệt đang giao. Mặc định "Duyệt tự do" (không ?taskId=): không tiến độ, không tính vào nhiệm vụ nào;
   // chọn một nhiệm vụ thì hiện tiến độ và kết quả báo lỗi được tính vào chỉ tiêu nhiệm vụ đó
   const { data: progress } = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
-  const tasks = progress?.activeTasks ?? [];
+  // Chỉ nhiệm vụ đóng góp (bỏ nhiệm vụ duyệt ghi âm / video)
+  const tasks = (progress?.activeTasks ?? []).filter((t) => t.taskType === 'Contribution');
   const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get('taskId')) ?? null;
+  const taskId = selectedTask?.taskId; // undefined = duyệt tự do
   const FREE_MODE = 'free';
 
   // 1 danh sách chung: đề xuất (Báo lỗi / Đề xuất sửa) xếp trước, câu đóng góp xếp sau
@@ -387,17 +389,19 @@ export default function ReviewContribution() {
   const { data: topics = [] } = useQuery({ queryKey: [GET_TOPICS_API], queryFn: getTopicsApi, staleTime: Infinity });
   const topicName = (code) => topics.find((t) => t.code === code)?.name ?? code;
 
-  // Call API lấy tổng số của 2 hàng chờ -> ghép 2 API thành 1 danh sách phân trang
+  // Call API lấy tổng số của 2 hàng chờ -> ghép 2 API thành 1 danh sách phân trang.
+  // Báo lỗi chỉ nằm ở kho tự do -> chọn nhiệm vụ thì không lấy đề xuất, chỉ lấy câu đóng góp của nhiệm vụ đó
   const proposalCountQuery = useQuery({
     queryKey: [GET_REVIEWER_PROPOSALS_API, 'count'],
     queryFn: () => getReviewerProposalsApi({ page: 1, pageSize: 1 }),
+    enabled: !taskId,
   });
   const contributionCountQuery = useQuery({
-    queryKey: [GET_REVIEWER_CONTRIBUTIONS_API, 'count'],
-    queryFn: () => getReviewerContributionsApi({ page: 1, pageSize: 1 }),
+    queryKey: [GET_REVIEWER_CONTRIBUTIONS_API, taskId ?? 'free', 'count'],
+    queryFn: () => getReviewerContributionsApi({ taskId, page: 1, pageSize: 1 }),
   });
-  const countsReady = Boolean(proposalCountQuery.data && contributionCountQuery.data);
-  const proposalTotal = proposalCountQuery.data?.total ?? 0;
+  const countsReady = Boolean((taskId || proposalCountQuery.data) && contributionCountQuery.data);
+  const proposalTotal = taskId ? 0 : proposalCountQuery.data?.total ?? 0;
   const contributionTotal = contributionCountQuery.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil((proposalTotal + contributionTotal) / PAGE_SIZE));
 
@@ -411,7 +415,7 @@ export default function ReviewContribution() {
   const proposalQuery = useQuery({
     queryKey: [GET_REVIEWER_PROPOSALS_API, page],
     queryFn: () => getReviewerProposalsApi({ page, pageSize: PAGE_SIZE }),
-    enabled: countsReady && proposalsOnPage > 0,
+    enabled: !taskId && countsReady && proposalsOnPage > 0,
     placeholderData: keepPreviousData,
   });
 
@@ -424,8 +428,8 @@ export default function ReviewContribution() {
     : [];
   const contributionQueries = useQueries({
     queries: contributionPages.map((n) => ({
-      queryKey: [GET_REVIEWER_CONTRIBUTIONS_API, n],
-      queryFn: () => getReviewerContributionsApi({ page: n, pageSize: PAGE_SIZE }),
+      queryKey: [GET_REVIEWER_CONTRIBUTIONS_API, taskId ?? 'free', n],
+      queryFn: () => getReviewerContributionsApi({ taskId, page: n, pageSize: PAGE_SIZE }),
       placeholderData: keepPreviousData,
     })),
   });
@@ -563,18 +567,21 @@ export default function ReviewContribution() {
 
       {/* ================= THANH ĐẦU TRANG ================= */}
       <div className="shrink-0 bg-white rounded-2xl border border-[#E5E2D8] px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <div className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style={{ background: `${ACCENT}1A` }}>
             <ClipboardCheck className="w-3.5 h-3.5" style={{ color: ACCENT }} />
           </div>
           {selectedTask
             ? <FolderKanban className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />
             : <Inbox className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />}
+          {/* Ô chọn rộng cố định, tên dài thì cắt "..." -> đổi nhiệm vụ không làm thanh giãn ngang */}
+          <div className="relative w-[260px] max-w-[60vw] shrink-0">
           <select
             value={selectedTask?.taskId ?? FREE_MODE}
             onChange={(e) => { setSearchParams(e.target.value === FREE_MODE ? {} : { taskId: e.target.value }); setPage(1); setSelectedKey(null); }}
             aria-label="Chọn chế độ duyệt"
-            className="type-label border border-[#E5E2D8] rounded-lg px-2 py-1 bg-white text-[#16171C] outline-none focus:border-[#16A34A] max-w-[280px]"
+            title={selectedTask?.description || 'Duyệt tự do'}
+            className="w-full appearance-none truncate type-label border border-[#E5E2D8] rounded-lg pl-2 pr-7 py-1 bg-white text-[#16171C] outline-none focus:border-[#16A34A] cursor-pointer"
           >
             <option value={FREE_MODE}>Duyệt tự do</option>
             {tasks.length > 0 && (
@@ -583,7 +590,11 @@ export default function ReviewContribution() {
               </optgroup>
             )}
           </select>
-          {!selectedTask && <p className="type-meta text-[#9A9CA3]">Câu đóng góp và báo lỗi · không tính vào nhiệm vụ nào</p>}
+          <ChevronDown className="w-3.5 h-3.5 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[#6E7078]" />
+          </div>
+          <p className="type-meta text-[#9A9CA3] truncate min-w-0 hidden sm:block">
+            {selectedTask ? 'Câu đóng góp của nhiệm vụ · tính vào tiến độ' : 'Câu đóng góp và báo lỗi · không tính vào nhiệm vụ nào'}
+          </p>
         </div>
         <button onClick={() => navigate('/reviewer/task')} className="ml-auto type-label flex items-center gap-1.5 hover:underline shrink-0 whitespace-nowrap cursor-pointer" style={{ color: ACCENT }}>
           <ArrowLeft className="w-3.5 h-3.5" /> Về danh sách nhiệm vụ
