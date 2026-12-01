@@ -153,30 +153,19 @@ public class TaskService(
 
         if (assigneeUserIds.Count > 0)
         {
-            var roles = new Dictionary<long, RoleName>();
             foreach (var userId in assigneeUserIds)
             {
-                var assignee = await EnsureEligibleAssigneeAsync(userId, request.TaskType!.Value, ct);
-                roles.Add(userId, assignee.Role.RoleName);
+                await EnsureEligibleAssigneeAsync(userId, request.TaskType!.Value, ct);
             }
 
-            var groups = assigneeUserIds.GroupBy(userId => roles[userId]).ToList();
-            var quotaByUser = new Dictionary<long, int>();
-            foreach (var group in groups)
+            if (targetQty < assigneeUserIds.Count)
             {
-                var members = group.ToList();
-                if (targetQty < members.Count)
-                {
-                    throw new UnprocessableException(
-                        "target_less_than_assignees",
-                        $"Chỉ tiêu {targetQty} nhỏ hơn số người nhận cùng vai ({members.Count}). Mỗi người nhận cần ít nhất 1 mục.");
-                }
-
-                var quotas = SplitQuota(targetQty, members.Count);
-                for (var i = 0; i < members.Count; i++)
-                    quotaByUser.Add(members[i], quotas[i]);
+                throw new UnprocessableException(
+                    "target_less_than_assignees",
+                    $"Chỉ tiêu {targetQty} nhỏ hơn số người nhận ({assigneeUserIds.Count}). Mỗi người nhận cần ít nhất 1 mục.");
             }
-            assignmentQuotas = [.. assigneeUserIds.Select(userId => quotaByUser[userId])];
+
+            assignmentQuotas = SplitQuota(targetQty, assigneeUserIds.Count);
         }
 
         // waveId null = task độc lập (C1): bỏ qua mọi kiểm tra chiến dịch.
@@ -1150,14 +1139,57 @@ public class TaskService(
                 $"Người #{duplicate.Key} xuất hiện nhiều lần trong danh sách giao việc.");
         }
 
-        var quotas = ResolveAssignmentQuotas(task.TargetQty, requested);
-
         foreach (var item in requested)
         {
-            await EnsureEligibleAssigneeAsync(item.UserId, task.TaskType, ct);
+            var user = await EnsureEligibleAssigneeAsync(item.UserId, task.TaskType, ct);
+            if ((task.TaskType is TaskType.Recording or TaskType.Contribution) &&
+                user.Role.RoleName != RoleName.Speaker)
+                throw new UnprocessableException(
+                    "assignee_role_mismatch", $"Người #{item.UserId} phải là Speaker trong danh sách Speaker.");
         }
 
         var activeAll = await tasks.GetOpenAssignmentsAsync(taskId, ct);
+        var reviewersRequested = request.Reviewers is { Count: > 0 };
+        var supportsReviewers = task.TaskType is TaskType.Recording or TaskType.Contribution;
+        if (reviewersRequested && !supportsReviewers)
+            throw new UnprocessableException("reviewers_not_supported", "Chỉ task Ghi âm hoặc Đóng góp mới chia thêm Reviewer.");
+
+        var reviewerAssignments = supportsReviewers
+            ? reviewersRequested
+                ? request.Reviewers!
+                : activeAll
+                .Where(a => a.User?.Role?.RoleName == RoleName.Reviewer)
+                .Select(a => new AssignmentQuotaRequest { UserId = a.UserId, TargetQty = a.TargetQty })
+                .ToList()
+            : [];
+
+        if (reviewersRequested)
+        {
+            var dupRev = reviewerAssignments.GroupBy(r => r.UserId).FirstOrDefault(g => g.Count() > 1);
+            if (dupRev is not null)
+                throw new UnprocessableException("assignment_duplicate_user", $"Reviewer #{dupRev.Key} xuất hiện nhiều lần.");
+
+            var overlap = reviewerAssignments.Select(r => r.UserId).FirstOrDefault(id => requested.Any(a => a.UserId == id));
+            if (overlap != 0)
+                throw new UnprocessableException("assignment_duplicate_user", $"Người #{overlap} không thể vừa là Speaker vừa là Reviewer.");
+
+            foreach (var reviewer in reviewerAssignments)
+                await EnsureEligibleAssigneeAsync(reviewer.UserId, TaskType.Review, ct);
+        }
+
+        var allRequested = requested.Concat(reviewerAssignments).ToList();
+        var duplicateAcrossRoles = allRequested
+            .GroupBy(a => a.UserId)
+            .FirstOrDefault(g => g.Count() > 1);
+        if (duplicateAcrossRoles is not null)
+            throw new UnprocessableException(
+                "assignment_duplicate_user",
+                $"Người #{duplicateAcrossRoles.Key} không thể vừa là Speaker vừa là Reviewer.");
+
+        var allQuotas = ResolveAssignmentQuotas(task.TargetQty, allRequested);
+        var quotas = allQuotas[..requested.Count];
+        var revQuotas = allQuotas[requested.Count..];
+
         var active = (task.TaskType == TaskType.Recording || task.TaskType == TaskType.Contribution)
             ? activeAll.Where(a => a.User?.Role?.RoleName != RoleName.Reviewer).ToList()
             : activeAll;
@@ -1229,29 +1261,12 @@ public class TaskService(
             });
         }
 
-        if (request.Reviewers is { Count: > 0 })
+        if (reviewerAssignments.Count > 0)
         {
-            if (task.TaskType != TaskType.Recording && task.TaskType != TaskType.Contribution)
-                throw new UnprocessableException("reviewers_not_supported", "Chỉ task Ghi âm hoặc Đóng góp mới chia thêm Reviewer.");
-
-            var dupRev = request.Reviewers.GroupBy(r => r.UserId).FirstOrDefault(g => g.Count() > 1);
-            if (dupRev is not null)
-                throw new UnprocessableException("assignment_duplicate_user", $"Reviewer #{dupRev.Key} xuất hiện nhiều lần.");
-
-            var overlap = request.Reviewers.Select(r => r.UserId).FirstOrDefault(id => wanted.Contains(id));
-            if (overlap != 0)
-                throw new UnprocessableException("assignment_duplicate_user", $"Người #{overlap} không thể vừa là Speaker vừa là Reviewer.");
-
-            var revQuotas = ResolveAssignmentQuotas(task.TargetQty, request.Reviewers);
-            foreach (var rev in request.Reviewers)
-            {
-                await EnsureEligibleAssigneeAsync(rev.UserId, TaskType.Review, ct);
-            }
-
             var revActive = activeAll.Where(a => a.User?.Role?.RoleName == RoleName.Reviewer).ToList();
-            var revWanted = request.Reviewers.Select(r => r.UserId).ToHashSet();
+            var revWanted = reviewerAssignments.Select(r => r.UserId).ToHashSet();
             var revByUser = revActive.ToDictionary(a => a.UserId);
-            var revQuotaByUser = request.Reviewers
+            var revQuotaByUser = reviewerAssignments
                 .Select((r, i) => new { r.UserId, TargetQty = revQuotas[i] })
                 .ToDictionary(x => x.UserId, x => x.TargetQty);
 
@@ -1263,7 +1278,7 @@ public class TaskService(
                     a.AssignmentStatus = AssignmentStatus.Reassigned;
             }
 
-            foreach (var rev in request.Reviewers.Where(r => !revByUser.ContainsKey(r.UserId)))
+            foreach (var rev in reviewerAssignments.Where(r => !revByUser.ContainsKey(r.UserId)))
             {
                 tasks.AddAssignment(new TaskAssignment
                 {

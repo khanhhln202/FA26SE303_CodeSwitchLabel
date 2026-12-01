@@ -319,7 +319,7 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task CreateContribution_WithSpeakersAndReviewers_SplitsTargetForEachRole()
+    public async Task CreateContribution_WithSpeakersAndReviewers_SplitsTargetAcrossAllAssignees()
     {
         var ct = TestContext.Current.CancellationToken;
         var speakers = new[]
@@ -342,15 +342,47 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
             AssigneeUserIds = [.. speakers.Select(s => s.UserId), .. reviewers.Select(r => r.UserId)]
         }, ManagerUserId, false, ct);
 
-        Assert.Equal(750, QuotaOf(detail, speakers[0].UserId));
-        Assert.Equal(750, QuotaOf(detail, speakers[1].UserId));
-        Assert.Equal(500, QuotaOf(detail, reviewers[0].UserId));
-        Assert.Equal(500, QuotaOf(detail, reviewers[1].UserId));
-        Assert.Equal(500, QuotaOf(detail, reviewers[2].UserId));
+        Assert.Equal(300, QuotaOf(detail, speakers[0].UserId));
+        Assert.Equal(300, QuotaOf(detail, speakers[1].UserId));
+        Assert.Equal(300, QuotaOf(detail, reviewers[0].UserId));
+        Assert.Equal(300, QuotaOf(detail, reviewers[1].UserId));
+        Assert.Equal(300, QuotaOf(detail, reviewers[2].UserId));
+        Assert.Equal(1500, detail.Assignments
+            .Where(a => a.Status == AssignmentStatus.Active)
+            .Sum(a => a.TargetQty));
 
         var assignable = await TaskService.GetAssignableUsersAsync(TaskType.Contribution, ct);
         Assert.Contains(assignable, user => user.UserId == speakers[0].UserId && user.Role == RoleName.Speaker);
         Assert.Contains(assignable, user => user.UserId == reviewers[0].UserId && user.Role == RoleName.Reviewer);
+    }
+
+    [Fact]
+    public async Task SetAssignments_WithSpeakerAndReviewer_SplitsOneSharedTarget()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var speaker = await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Shared quota speaker");
+        var reviewer = await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Shared quota reviewer");
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Contribution,
+            TargetQty = 1000,
+            Deadline = DateTimeOffset.UtcNow.AddDays(7)
+        }, ManagerUserId, false, ct);
+
+        var detail = await TaskService.SetAssignmentsAsync(
+            task.Summary.TaskId,
+            new SetTaskAssignmentsRequest
+            {
+                Assignments = [new AssignmentQuotaRequest { UserId = speaker.UserId }],
+                Reviewers = [new AssignmentQuotaRequest { UserId = reviewer.UserId }]
+            },
+            ct, ManagerUserId, isAdmin: false);
+
+        Assert.Equal(500, QuotaOf(detail, speaker.UserId));
+        Assert.Equal(500, QuotaOf(detail, reviewer.UserId));
+        Assert.Equal(1000, detail.Assignments
+            .Where(a => a.Status == AssignmentStatus.Active)
+            .Sum(a => a.TargetQty));
     }
 
     [Fact]
