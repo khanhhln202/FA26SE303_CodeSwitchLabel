@@ -116,6 +116,20 @@ const routes = [
           () => import("../pages/ReviewerTemplate/Review/ReviewSourceVideo/index"),
         ),
       },
+      // TRANG MẪU thiết kế duyệt hội thoại (dữ liệu giả) - xoá khi làm xong bản thật
+      {
+        path: "source-video-demo",
+        element: lazy(
+          () => import("../pages/ReviewerTemplate/Review/ReviewSourceVideoDemo/index"),
+        ),
+      },
+      // TRANG MẪU tổng quan luồng duyệt hội thoại mới (dữ liệu giả)
+      {
+        path: "conversation-demo",
+        element: lazy(
+          () => import("../pages/ReviewerTemplate/Review/ConversationReviewDemo/index"),
+        ),
+      },
       // Lịch sử kiểm duyệt
       {
         path: "history-recording",
