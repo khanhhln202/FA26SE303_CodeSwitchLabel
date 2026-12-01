@@ -546,7 +546,10 @@ public class ReviewService(
     public async Task<ReviewerProgressDto> GetProgressAsync(long reviewerId, CancellationToken ct = default)
     {
         var now = clock.GetUtcNow();
-        var tasks = await reviews.GetActiveTaskProgressAsync(reviewerId, ct);
+        var tasks = (await reviews.GetActiveTaskProgressAsync(reviewerId, now, ct))
+            .Concat(await reviews.GetActiveContributionTaskProgressAsync(reviewerId, now, ct))
+            .Concat(await reviews.GetActiveVideoTaskProgressAsync(reviewerId, now, ct))
+            .ToList();
 
         var items = tasks
             .Select(t => new ReviewTaskProgressDto(
@@ -557,7 +560,11 @@ public class ReviewService(
                 WorkTasks.TaskStateMachine.Percent(t.Done, t.TargetQty),
                 t.Deadline,
                 t.Deadline.HasValue ? Math.Round((t.Deadline.Value - now).TotalHours, 1) : null,
-                t.Deadline.HasValue && t.Deadline.Value < now))
+                t.Deadline.HasValue && t.Deadline.Value < now)
+            {
+                TaskType = t.TaskType,
+                Stage = t.Stage
+            })
             .ToList();
 
         return new ReviewerProgressDto(await reviews.CountReviewsByAsync(reviewerId, ct), items);

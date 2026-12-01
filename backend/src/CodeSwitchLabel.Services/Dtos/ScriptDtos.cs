@@ -310,6 +310,10 @@ public record ContributionSearchRequest : PageRequest
 {
     public string? Domain { get; init; }
     public bool OnlyReviewable { get; init; }
+
+    /// <summary>Filter to contributions created for this task; omitted means the free pool.</summary>
+    [Range(1, long.MaxValue)]
+    public long? TaskId { get; init; }
 }
 
 public record ScriptSearchRequest : PageRequest
@@ -379,4 +383,5 @@ public record PendingItemDto(
 {
     public bool CanReview => Blocker == ContributionBlocker.None;
     public string? Comment { get; init; }
+    public long? TaskId { get; init; }
 }

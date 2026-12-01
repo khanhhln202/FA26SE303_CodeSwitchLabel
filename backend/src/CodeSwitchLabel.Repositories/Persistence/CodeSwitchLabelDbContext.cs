@@ -619,6 +619,10 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.Property(x => x.ClipKey).HasMaxLength(1024);
             e.Property(x => x.StartSec).HasPrecision(10, 3);
             e.Property(x => x.EndSec).HasPrecision(10, 3);
+            e.HasOne<AppUser>().WithMany().HasForeignKey(x => x.TranscriptReviewedBy)
+                .OnDelete(DeleteBehavior.SetNull);
+            e.HasOne<AppUser>().WithMany().HasForeignKey(x => x.LabelsReviewedBy)
+                .OnDelete(DeleteBehavior.SetNull);
 
             e.HasIndex(x => new { x.SourceVideoId, x.Position }).IsUnique();
         });

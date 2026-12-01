@@ -161,7 +161,10 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await reviewService.GetHistoryAsync(id, User.GetUserId(), ViewerRoleOf(User), ct));
 
     /// <summary>Tiến độ duyệt của chính mình.</summary>
-    /// <remarks>Số đã duyệt, chỉ tiêu, phần trăm và thời gian còn lại cho từng task đang giao.</remarks>
+    /// <remarks>
+    /// Số đã duyệt, chỉ tiêu, phần trăm và thời gian còn lại cho từng task chưa quá hạn,
+    /// gồm task duyệt câu, đóng góp và video (theo bước).
+    /// </remarks>
     [HttpGet("api/reviewer/progress")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewerProgressDto), StatusCodes.Status200OK)]

@@ -55,13 +55,21 @@ public record SaveSourceSegmentLabelsRequest
     public List<SourceSegmentLabelInput> Segments { get; init; } = [];
 }
 
+public record SetSourceSegmentProgressRequest
+{
+    public SourceVideoReviewStage Stage { get; init; }
+    public bool Completed { get; init; }
+}
+
 public record SourceSegmentDto(
     long SourceSegmentId,
     int Position,
     decimal StartSec,
     decimal EndSec,
     string Text,
-    string? Language);
+    string? Language,
+    long? TranscriptReviewedBy = null,
+    long? LabelsReviewedBy = null);
 
 public record SourceSegmentGapDto(decimal StartSec, decimal EndSec);
 

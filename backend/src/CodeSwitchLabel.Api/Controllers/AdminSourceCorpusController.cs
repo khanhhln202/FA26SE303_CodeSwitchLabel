@@ -40,8 +40,8 @@ public class AdminSourceCorpusController(ISourceVideoService sourceVideos) : Con
         return NoContent();
     }
 
-    /// <summary>Gán Reviewer riêng cho một video ở bước transcript hoặc nhãn.</summary>
-    /// <remarks>Chỉ Admin được gọi. Một video chỉ được gán cho một Reviewer tại mỗi bước; gán lại sẽ thay thế Reviewer cũ.</remarks>
+    /// <summary>Gán Reviewer cho video đang thuộc một task Video, ở bước transcript hoặc nhãn.</summary>
+    /// <remarks>Chỉ Admin được gọi. Không thể giao Reviewer cho video nằm ngoài task Video.</remarks>
     [HttpPut("source-videos/{id:long}/reviewer")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]

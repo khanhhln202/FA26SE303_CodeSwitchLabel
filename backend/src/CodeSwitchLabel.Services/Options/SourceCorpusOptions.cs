@@ -36,9 +36,6 @@ public class SourceCorpusOptions
     /// <summary>Số lần thử trước khi chuyển job sang Failed.</summary>
     public int MaxAttempts { get; set; } = 3;
 
-    /// <summary>Thời gian một Reviewer giữ job trước khi job quay lại hàng đợi.</summary>
-    public int ClaimMinutes { get; set; } = 60;
-
     /// <summary>Nhịp quét hàng đợi khi không có việc.</summary>
     public int PollSeconds { get; set; } = 10;
 }

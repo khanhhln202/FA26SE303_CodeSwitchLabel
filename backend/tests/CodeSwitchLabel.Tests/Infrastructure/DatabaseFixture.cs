@@ -279,6 +279,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using var stageReviewersMigration = new NpgsqlCommand(
             await File.ReadAllTextAsync(stageReviewersMigrationPath, TestContext.Current.CancellationToken), connection);
         await stageReviewersMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+        var videoProgressMigrationPath = FindV49Migration();
+        await using var videoProgressMigration = new NpgsqlCommand(
+            await File.ReadAllTextAsync(videoProgressMigrationPath, TestContext.Current.CancellationToken), connection);
+        await videoProgressMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()
@@ -312,6 +317,17 @@ public sealed class DatabaseFixture : IAsyncLifetime
         }
 
         throw new FileNotFoundException("V46 migration file not found under the repository.");
+    }
+
+    private static string FindV49Migration()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "migrations", "V49__task_video_progress_without_claim_expiry.sql");
+            if (File.Exists(path)) return path;
+        }
+
+        throw new FileNotFoundException("V49 migration file not found under the repository.");
     }
 
 private async Task SeedTestDataAsync()

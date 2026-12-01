@@ -8,7 +8,8 @@ namespace CodeSwitchLabel.Repositories.Repositories;
 
 /// <summary>Một task duyệt đang giao cho Reviewer, kèm số bản người đó đã duyệt trong task.</summary>
 public record ReviewTaskProgress(
-    long TaskId, string? Description, int TargetQty, int Done, DateTimeOffset? Deadline);
+    long TaskId, string? Description, int TargetQty, int Done, DateTimeOffset? Deadline,
+    TaskType TaskType = TaskType.Review, string? Stage = null);
 
 /// <summary>
 /// Một hàng trong danh sách bản ghi của task duyệt. Chỉ mang con số lượt đã có và cờ
@@ -139,7 +140,13 @@ public interface IReviewRepository
         string[] scriptIds, long viewerId, CancellationToken ct = default);
 
     Task<List<ReviewTaskProgress>> GetActiveTaskProgressAsync(
-        long reviewerId, CancellationToken ct = default);
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default);
+
+    Task<List<ReviewTaskProgress>> GetActiveContributionTaskProgressAsync(
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default);
+
+    Task<List<ReviewTaskProgress>> GetActiveVideoTaskProgressAsync(
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default);
 
     Task<int> CountReviewsByAsync(long reviewerId, CancellationToken ct = default);
 
@@ -472,7 +479,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
     }
 
     public Task<List<ReviewTaskProgress>> GetActiveTaskProgressAsync(
-        long reviewerId, CancellationToken ct = default) =>
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default) =>
         db.TaskAssignments
             .AsNoTracking()
             .Where(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)
@@ -480,15 +487,83 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
             // trả cả task đã đủ chỉ tiêu — Reviewer vẫn vào duyệt thêm được,
             // màn hình cá nhân phải còn thấy task để mở.
             .Where(a => a.Task.Status != WorkTaskStatus.Cancelled)
+            .Where(a => a.Task.Deadline == null || a.Task.Deadline > now)
             .OrderBy(a => a.Task.Deadline)
             .Select(a => new ReviewTaskProgress(
                 a.TaskId,
                 a.Task.Description,
-                a.Task.TargetQty,
+                a.TargetQty ?? a.Task.TargetQty,
                 db.Reviews.Where(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId)
                     .Select(v => v.RecordingId).Distinct().Count(),
-                a.Task.Deadline))
+                a.Task.Deadline,
+                TaskType.Review))
             .ToListAsync(ct);
+
+    public Task<List<ReviewTaskProgress>> GetActiveContributionTaskProgressAsync(
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default) =>
+        db.TaskAssignments
+            .AsNoTracking()
+            .Where(a => a.UserId == reviewerId &&
+                        a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                        a.AssignmentStatus != AssignmentStatus.Cancelled)
+            .Where(a => a.Task.TaskType == TaskType.Contribution &&
+                        a.Task.Status != WorkTaskStatus.Cancelled &&
+                        (a.Task.Deadline == null || a.Task.Deadline > now))
+            .OrderBy(a => a.Task.Deadline)
+            .Select(a => new ReviewTaskProgress(
+                a.TaskId,
+                a.Task.Description,
+                a.TargetQty ?? a.Task.TargetQty,
+                db.ScriptReviews
+                    .Where(r => r.UserId == reviewerId && r.Script.ContributionTaskId == a.TaskId)
+                    .Select(r => r.ScriptId)
+                    .Distinct()
+                    .Count(),
+                a.Task.Deadline,
+                TaskType.Contribution))
+            .ToListAsync(ct);
+
+    public async Task<List<ReviewTaskProgress>> GetActiveVideoTaskProgressAsync(
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default)
+    {
+        var transcript = await db.TaskVideos
+            .AsNoTracking()
+            .Where(tv => tv.TranscriptReviewerUserId == reviewerId &&
+                         tv.Status != TaskVideoStatus.Reassigned &&
+                         tv.Status != TaskVideoStatus.Cancelled &&
+                         tv.Task.Status != WorkTaskStatus.Cancelled &&
+                         (tv.Task.Deadline == null || tv.Task.Deadline > now))
+            .GroupBy(tv => new { tv.TaskId, tv.Task.Description, tv.Task.Deadline })
+            .Select(g => new ReviewTaskProgress(
+                g.Key.TaskId,
+                g.Key.Description,
+                g.Count(),
+                g.Count(tv => tv.Video.TranscriptReviewedBy == reviewerId),
+                g.Key.Deadline,
+                TaskType.Video,
+                "Transcript"))
+            .ToListAsync(ct);
+
+        var labels = await db.TaskVideos
+            .AsNoTracking()
+            .Where(tv => tv.LabelsReviewerUserId == reviewerId &&
+                         tv.Status != TaskVideoStatus.Reassigned &&
+                         tv.Status != TaskVideoStatus.Cancelled &&
+                         tv.Task.Status != WorkTaskStatus.Cancelled &&
+                         (tv.Task.Deadline == null || tv.Task.Deadline > now))
+            .GroupBy(tv => new { tv.TaskId, tv.Task.Description, tv.Task.Deadline })
+            .Select(g => new ReviewTaskProgress(
+                g.Key.TaskId,
+                g.Key.Description,
+                g.Count(),
+                g.Count(tv => tv.Video.LabelsReviewedBy == reviewerId),
+                g.Key.Deadline,
+                TaskType.Video,
+                "Labels"))
+            .ToListAsync(ct);
+
+        return [.. transcript, .. labels];
+    }
 
     public Task<int> CountReviewsByAsync(long reviewerId, CancellationToken ct = default) =>
         db.Reviews.AsNoTracking().CountAsync(v => v.ReviewerId == reviewerId, ct);
