@@ -124,9 +124,12 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
                 Completed = true
             }, ct);
         Assert.Equal(ReviewerUserId, checkedSegment.Segments[0].TranscriptReviewedBy);
+            Assert.True(checkedSegment.Segments[0].TranscriptCompleted);
+            Assert.False(checkedSegment.Segments[0].LabelsCompleted);
 
         var savedAgain = await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId, segmentRequest, ct);
         Assert.Equal(ReviewerUserId, savedAgain.Segments[0].TranscriptReviewedBy);
+            Assert.True(savedAgain.Segments[0].TranscriptCompleted);
         var claimedVideo = await Db.SourceVideos.SingleAsync(v => v.SourceVideoId == video.SourceVideoId, ct);
         claimedVideo.ClaimExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-61);
         await Db.SaveChangesAsync(ct);

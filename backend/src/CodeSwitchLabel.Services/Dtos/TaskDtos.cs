@@ -10,7 +10,11 @@ public record CreateTaskRequest
     [Range(1, long.MaxValue, ErrorMessage = "Chiến dịch không hợp lệ.")]
     public long? WaveId { get; init; }
 
-    [Required(ErrorMessage = "Phải chọn loại task: Recording, Contribution hoặc Review.")]
+    /// <summary>
+    /// Loại task bắt buộc. Recording cần Speaker và câu thu âm; Contribution nhận câu đóng góp;
+    /// Review cần Reviewer và bản ghi; Video cần video hoặc chỉ tiêu.
+    /// </summary>
+    [Required(ErrorMessage = "Phải chọn loại task: Recording, Contribution, Review hoặc Video.")]
     public TaskType? TaskType { get; init; }
 
     /// <summary>
