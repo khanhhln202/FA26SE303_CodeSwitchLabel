@@ -534,7 +534,7 @@ export default function AdminRecordingBatches() {
         taskService.getWaves({ page: 1, pageSize: 200 }),
         adminService.getImportBatches({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
         adminService.getTopics(),
-        adminService.getUsers({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
+        adminService.getUsers({ role: "TaskManager", status: "Active", page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
       ]);
       const rawWaves = wavesRes?.items || wavesRes || [];
       const rawImportBatches = importBatchesRes?.items || importBatchesRes || [];
@@ -590,7 +590,7 @@ export default function AdminRecordingBatches() {
           w.importFileName ||
           "";
         const resolvedManagerId =
-          w.assignedToUserId ?? w.managerId ?? w.assignedTo?.userId ?? null;
+          w.assignedToUserId ?? w.managerId ?? w.assignedTo?.userId ?? w.assignedTo ?? null;
         const resolvedManagerName =
           w.assignedToName ?? w.assignedToFullName ?? w.managerName ?? w.assignedTo?.fullName ?? "";
 
