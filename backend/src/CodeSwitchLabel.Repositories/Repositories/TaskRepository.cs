@@ -43,7 +43,7 @@ public record TaskRow(
 
 /// <summary>một người đang nhận task. Trước đây TaskRow chỉ giữ một người đầu tiên.</summary>
 /// <param name="TargetQty">Quota riêng của người này; null = lượt giao cũ chưa có quota.</param>
-public record TaskAssigneeRow(long UserId, string FullName, int? TargetQty = null);
+public record TaskAssigneeRow(long UserId, string FullName, int? TargetQty = null, int Done = 0, int Failed = 0);
 
 public record AssigneeSummaryRow(
     long UserId, string FullName, RoleName Role, int ActiveTasks, int TotalTarget, int TotalDone, int OverdueTasks);
@@ -1216,7 +1216,33 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                     (t.TaskType == TaskType.Review || t.TaskType == TaskType.Video || a.User.Role.RoleName != RoleName.Reviewer))
                 .OrderBy(a => a.User.FullName)
                 .ThenBy(a => a.UserId)
-                .Select(a => new TaskAssigneeRow(a.UserId, a.User.FullName, a.TargetQty))
+                .Select(a => new TaskAssigneeRow(
+                    a.UserId,
+                    a.User.FullName,
+                    a.TargetQty,
+                    t.TaskType == TaskType.Recording
+                        ? db.TaskScripts.Count(ts => ts.TaskId == t.TaskId &&
+                            (ts.Status == TaskScriptStatus.Completed || ts.Status == TaskScriptStatus.Reported) &&
+                            (ts.AssigneeUserId == a.UserId ||
+                             (ts.AssigneeUserId == null && ts.Script.Recordings.Any(r =>
+                                 r.SpeakerId == a.UserId && r.Status == RecordingStatus.Approved))))
+                        : t.TaskType == TaskType.Contribution
+                            ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId &&
+                                s.CreatedBy == a.UserId && s.Status == ScriptStatus.Validated)
+                            : t.TaskType == TaskType.Video
+                                ? t.TaskVideos.Count(tv =>
+                                    tv.Status == TaskVideoStatus.Reviewed &&
+                                    (tv.TranscriptReviewerUserId == a.UserId || tv.LabelsReviewerUserId == a.UserId))
+                                : db.Reviews.Count(rv => rv.TaskId == t.TaskId && rv.ReviewerId == a.UserId) +
+                                  db.ScriptProposals.Count(p => p.Kind == ProposalKind.Report &&
+                                      p.ReviewTaskId == t.TaskId && p.DecidedBy == a.UserId),
+                    t.TaskType == TaskType.Review
+                        ? db.Reviews.Count(rv => rv.TaskId == t.TaskId && rv.ReviewerId == a.UserId &&
+                            rv.Decision == ReviewDecision.Rejected) +
+                          db.ScriptProposals.Count(p => p.Kind == ProposalKind.Report &&
+                              p.ReviewTaskId == t.TaskId && p.DecidedBy == a.UserId &&
+                              p.Status == ProposalStatus.Rejected)
+                        : 0))
                 .ToList(),
             t.TaskType == TaskType.Recording
                 ? db.Recordings.Count(r => r.TaskId == t.TaskId && r.Status != RecordingStatus.QcFailed)
@@ -1276,7 +1302,34 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                         a.User.Role.RoleName == RoleName.Reviewer)
                     .OrderBy(a => a.User.FullName)
                     .ThenBy(a => a.UserId)
-                    .Select(a => new TaskAssigneeRow(a.UserId, a.User.FullName, a.TargetQty))
+                    .Select(a => new TaskAssigneeRow(
+                        a.UserId,
+                        a.User.FullName,
+                        a.TargetQty,
+                        t.TaskType == TaskType.Recording
+                            ? db.Reviews.Count(rv => rv.ReviewerId == a.UserId &&
+                                db.TaskScripts.Any(ts => ts.TaskId == t.TaskId &&
+                                    ts.ScriptId == rv.Recording.ScriptId)) +
+                              db.ScriptProposals.Count(p => p.Kind == ProposalKind.Report &&
+                                  p.ReportTaskScript != null && p.ReportTaskScript.TaskId == t.TaskId &&
+                                  p.DecidedBy == a.UserId)
+                            : t.TaskType == TaskType.Contribution
+                                ? db.ScriptReviews.Count(sr => sr.UserId == a.UserId &&
+                                    sr.Script.ContributionTaskId == t.TaskId)
+                                : 0,
+                        t.TaskType == TaskType.Recording
+                            ? db.Reviews.Count(rv => rv.ReviewerId == a.UserId &&
+                                rv.Decision == ReviewDecision.Rejected &&
+                                db.TaskScripts.Any(ts => ts.TaskId == t.TaskId &&
+                                    ts.ScriptId == rv.Recording.ScriptId)) +
+                              db.ScriptProposals.Count(p => p.Kind == ProposalKind.Report &&
+                                  p.ReportTaskScript != null && p.ReportTaskScript.TaskId == t.TaskId &&
+                                  p.DecidedBy == a.UserId && p.Status == ProposalStatus.Rejected)
+                            : t.TaskType == TaskType.Contribution
+                                ? db.ScriptReviews.Count(sr => sr.UserId == a.UserId &&
+                                    sr.Script.ContributionTaskId == t.TaskId &&
+                                    sr.Action == ScriptReviewAction.Rejected)
+                                : 0))
                     .ToList()
                 : null));
     }

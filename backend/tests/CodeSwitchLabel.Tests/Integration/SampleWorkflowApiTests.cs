@@ -47,6 +47,55 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
     }
 
     [Fact]
+    public async Task GetBatchScripts_ReturnsPagedProcessingHistory()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var batch = new ImportBatch
+        {
+            ImportedBy = AdminUserId,
+            FileName = "detail.json",
+            BatchName = "Batch chi tiết",
+            ScriptCount = 1,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        Db.ImportBatches.Add(batch);
+        await Db.SaveChangesAsync(ct);
+
+        var script = await CreateValidatedScriptAsync(
+            $"[vi]Câu [en]detail {Guid.NewGuid():N}.",
+            $"[vi]Câu chi tiết {Guid.NewGuid():N}.",
+            "ItTechnology",
+            AdminUserId);
+        script.ImportBatchId = batch.BatchId;
+
+        var task = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+        Db.TaskScripts.Add(new TaskScript
+        {
+            TaskId = task.TaskId,
+            ScriptId = script.ScriptId,
+            AssigneeUserId = SpeakerUserId,
+            Status = TaskScriptStatus.Pending,
+            IncludedAt = DateTimeOffset.UtcNow
+        });
+        var recording = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        recording.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+
+        var result = await ScriptService.GetBatchScriptsAsync(
+            batch.BatchId, new PageRequest { Page = 1, PageSize = 1 }, ct);
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal(1, result.Total);
+        Assert.Equal(script.ScriptId, item.ScriptId);
+        Assert.Equal(task.TaskId, item.TaskId);
+        Assert.Equal("Test Speaker", item.SpeakerName);
+        Assert.Equal("PendingReview", item.InventoryStatus);
+        Assert.Contains(item.History, e => e.Type == "Imported");
+        Assert.Contains(item.History, e => e.Type == "Task");
+        Assert.Contains(item.History, e => e.Type == "Recording");
+    }
+
+    [Fact]
     public async Task CreateTaskFromBatchAndSplitWithReviewers_WorksEndToEnd()
     {
         var ct = TestContext.Current.CancellationToken;

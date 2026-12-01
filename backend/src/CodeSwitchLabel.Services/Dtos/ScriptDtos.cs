@@ -97,6 +97,27 @@ public record ImportBatchDetailDto(
     DateTimeOffset CreatedAt,
     IReadOnlyList<string> ScriptIds);
 
+public record ImportBatchScriptDto(
+    string ScriptId,
+    string CsContent,
+    string ViContent,
+    ScriptStatus Status,
+    string InventoryStatus,
+    string Domain,
+    DateTimeOffset CreatedAt,
+    long? TaskId,
+    string? TaskName,
+    string? SpeakerName,
+    string? ReviewerName,
+    string? ErrorReason,
+    IReadOnlyList<ImportBatchScriptEventDto> History);
+
+public record ImportBatchScriptEventDto(
+    DateTimeOffset At,
+    string Type,
+    string? Actor,
+    string Details);
+
 public record ScriptListItemDto(
     string ScriptId,
     string CsContent,

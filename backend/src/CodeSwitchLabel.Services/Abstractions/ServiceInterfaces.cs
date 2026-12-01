@@ -73,6 +73,9 @@ public interface IScriptService
 
     Task<ImportBatchDetailDto> GetBatchAsync(long batchId, CancellationToken ct = default);
 
+    Task<PagedResult<ImportBatchScriptDto>> GetBatchScriptsAsync(
+        long batchId, PageRequest request, CancellationToken ct = default);
+
     Task<ImportBatchDto> MergeBatchesAsync(MergeImportBatchesRequest request, long mergedById, CancellationToken ct = default);
 
     /// <summary>Duyệt nội dung: chấp nhận, sửa cả cặp, hoặc từ chối kèm lý do.</summary>

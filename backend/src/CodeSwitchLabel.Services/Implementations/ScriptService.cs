@@ -565,6 +565,135 @@ public class ScriptService(
         return new ImportBatchDetailDto(batch.BatchId, batch.BatchName, batch.FileName, batch.ScriptCount, batch.ImportedBy, batch.CreatedAt, scriptIds);
     }
 
+    public async Task<PagedResult<ImportBatchScriptDto>> GetBatchScriptsAsync(
+        long batchId, PageRequest request, CancellationToken ct = default)
+    {
+        var batch = await repository.GetBatchAsync(batchId, ct)
+            ?? throw new NotFoundException("batch_not_found", $"Không tìm thấy batch #{batchId}.");
+
+        var query = _db.Scripts.AsNoTracking().Where(s => s.ImportBatchId == batchId);
+        var total = await query.CountAsync(ct);
+        var scripts = await query
+            .OrderBy(s => s.ScriptId)
+            .Skip((request.Page - 1) * request.PageSize)
+            .Take(request.PageSize)
+            .AsSplitQuery()
+            .Include(s => s.Creator)
+            .Include(s => s.Reviews).ThenInclude(r => r.User)
+            .Include(s => s.Reviews).ThenInclude(r => r.ErrorReason)
+            .Include(s => s.TaskScripts).ThenInclude(ts => ts.Task)
+            .Include(s => s.TaskScripts).ThenInclude(ts => ts.AssigneeUser)
+            .Include(s => s.Recordings).ThenInclude(r => r.Speaker)
+            .Include(s => s.Recordings).ThenInclude(r => r.Reviews).ThenInclude(r => r.Reviewer)
+            .Include(s => s.Recordings).ThenInclude(r => r.Reviews)
+                .ThenInclude(r => r.RejectionReasons).ThenInclude(r => r.Reason)
+            .Include(s => s.Proposals).ThenInclude(p => p.Proposer)
+            .Include(s => s.Proposals).ThenInclude(p => p.DecidedByUser)
+            .Include(s => s.Proposals).ThenInclude(p => p.ErrorReason)
+            .ToListAsync(ct);
+
+        return new PagedResult<ImportBatchScriptDto>(
+            [.. scripts.Select(script => MapBatchScript(script, batch.BatchName))],
+            request.Page,
+            request.PageSize,
+            total);
+    }
+
+    private static ImportBatchScriptDto MapBatchScript(Script script, string batchName)
+    {
+        var activeTaskScripts = script.TaskScripts
+            .Where(ts => ts.Task.TaskType == TaskType.Recording && ts.Task.Status != WorkTaskStatus.Cancelled)
+            .OrderByDescending(ts => ts.IncludedAt)
+            .ToList();
+        var latestTaskScript = activeTaskScripts.FirstOrDefault()
+            ?? script.TaskScripts.OrderByDescending(ts => ts.IncludedAt).FirstOrDefault();
+        var latestRecording = script.Recordings.OrderByDescending(r => r.RecordedAt).FirstOrDefault();
+        var latestAudioReview = script.Recordings
+            .SelectMany(r => r.Reviews)
+            .OrderByDescending(r => r.ReviewedAt)
+            .FirstOrDefault();
+        var latestScriptReview = script.Reviews.OrderByDescending(r => r.ReviewedAt).FirstOrDefault();
+        var latestProposal = script.Proposals.OrderByDescending(p => p.CreatedAt).FirstOrDefault();
+
+        var inventoryStatus = script.Status switch
+        {
+            ScriptStatus.PendingValidation => "PendingReview",
+            ScriptStatus.Rejected or ScriptStatus.Deactivated => "Locked",
+            _ when activeTaskScripts.Any(ts => ts.Status == TaskScriptStatus.Reported) => "Locked",
+            _ when script.Recordings.Any(r => r.Status == RecordingStatus.PendingReview) => "PendingReview",
+            _ when activeTaskScripts.Any(ts => ts.Status == TaskScriptStatus.Completed) => "Recorded",
+            _ when script.Recordings.Any(r => r.Status == RecordingStatus.Approved) => "Recorded",
+            _ when activeTaskScripts.Any(ts => ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer) => "Waiting",
+            _ => "Available"
+        };
+
+        var history = new List<ImportBatchScriptEventDto>
+        {
+            new(script.CreatedAt, "Imported", script.Creator.FullName, $"Nhập vào batch {batchName}.")
+        };
+
+        history.AddRange(script.Reviews.Select(r => new ImportBatchScriptEventDto(
+            r.ReviewedAt, "TextReview", r.User.FullName,
+            $"Duyệt nội dung: {r.Action}" +
+            (r.ErrorReason is null ? "" : $" · {r.ErrorReason.ReasonCode}") +
+            (string.IsNullOrWhiteSpace(r.Comment) ? "" : $" · {r.Comment}"))));
+
+        history.AddRange(script.TaskScripts.Select(ts => new ImportBatchScriptEventDto(
+            ts.IncludedAt, "Task", ts.AssigneeUser?.FullName,
+            $"Thêm vào T-{ts.TaskId} {ts.Task.Description ?? ""} · {ts.Status}".Trim())));
+
+        foreach (var recording in script.Recordings)
+        {
+            history.Add(new ImportBatchScriptEventDto(
+                recording.RecordedAt, "Recording", recording.Speaker.FullName,
+                $"Thu bản {recording.SentenceVariant} · {recording.Status}"));
+
+            history.AddRange(recording.Reviews.Select(review => new ImportBatchScriptEventDto(
+                review.ReviewedAt, "RecordingReview", review.Reviewer.FullName,
+                $"Duyệt vòng {review.ReviewRound}: {review.Decision}" +
+                (review.RejectionReasons.Count == 0
+                    ? ""
+                    : $" · {string.Join(", ", review.RejectionReasons.Select(reason => reason.Reason.ReasonCode))}"))));
+        }
+
+        history.AddRange(script.Proposals.SelectMany(proposal =>
+        {
+            var events = new List<ImportBatchScriptEventDto>
+            {
+                new(proposal.CreatedAt, "Proposal", proposal.Proposer.FullName,
+                    $"Báo lỗi câu: {proposal.ErrorReason?.ReasonCode ?? proposal.Kind.ToString()}")
+            };
+            if (proposal.DecidedAt.HasValue)
+            {
+                events.Add(new ImportBatchScriptEventDto(
+                    proposal.DecidedAt.Value, "ProposalResolution", proposal.DecidedByUser?.FullName,
+                    $"Xử lý báo lỗi: {proposal.Status}"));
+            }
+            return events;
+        }));
+
+        var latestErrorReason = latestAudioReview?.RejectionReasons
+            .Select(reason => reason.Reason.ReasonCode)
+            .FirstOrDefault()
+            ?? latestScriptReview?.ErrorReason?.ReasonCode
+            ?? latestProposal?.ErrorReason?.ReasonCode;
+
+        return new ImportBatchScriptDto(
+            script.ScriptId,
+            script.CsContent,
+            script.ViContent,
+            script.Status,
+            inventoryStatus,
+            script.Domain,
+            script.CreatedAt,
+            latestTaskScript?.TaskId ?? latestRecording?.TaskId,
+            latestTaskScript?.Task.Description,
+            latestRecording?.Speaker.FullName ?? latestTaskScript?.AssigneeUser?.FullName,
+            latestAudioReview?.Reviewer.FullName ?? latestScriptReview?.User.FullName ?? latestProposal?.DecidedByUser?.FullName,
+            latestErrorReason,
+            [.. history.OrderBy(item => item.At)]);
+    }
+
     /// <summary>Accept pending scripts in an imported batch.</summary>
     /// <remarks>
     /// The calling Admin is recorded as reviewer for each Accepted review. Reuses ReviewAsync

@@ -66,7 +66,7 @@ internal static class TaskMapper
             r.Domain,
             r.Description,
             r.Status,
-            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty))],
+            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed))],
             r.Deadline,
             r.CreatedAt,
             r.ProgressOf(now),
@@ -77,7 +77,7 @@ internal static class TaskMapper
             r.ManagerName,
             r.BatchId,
             r.BatchName,
-            r.Reviewers?.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty)).ToList());
+            r.Reviewers?.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed)).ToList());
     }
 
     // Speaker thấy task của chính mình nên không cần thời điểm tạo.
@@ -105,7 +105,7 @@ internal static class TaskMapper
             // còn lấy chỉ tiêu của cả nhóm cho myProgress.
             r.ProgressOf(now, myDone, mySubmitted, myTargetQty),
             r.ProgressOf(now, r.SubmittedPairs),
-            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty))]);
+            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed))]);
 }
 
 public class TaskService(

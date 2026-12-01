@@ -195,7 +195,9 @@ public record AttachTaskRequest
 
 /// <summary>một người đang nhận task. Trước đây chỉ có một assigneeId/assigneeName.</summary>
 /// <param name="TargetQty">Chỉ tiêu riêng của người này; null với lượt giao cũ chưa có quota.</param>
-public record TaskAssigneeDto(long UserId, string FullName, int? TargetQty);
+/// <param name="Done">Số mục người này đã hoàn thành.</param>
+/// <param name="Failed">Số lượt duyệt người này chấm không đạt.</param>
+public record TaskAssigneeDto(long UserId, string FullName, int? TargetQty, int Done = 0, int Failed = 0);
 
 /// <param name="CanDelete">Task rảnh (chưa gắn đợt, chưa có ai nhận, chưa có mục) thì xoá cứng được.</param>
 /// <param name="DeleteBlockedReason">Vì sao không xoá được — tiếng Việt để frontend hiện thẳng cho người dùng.</param>
