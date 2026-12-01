@@ -50,6 +50,34 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task CreateVideoTask_AutoFillsTarget_RespectingIncludedAndExcludedVideos()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var included = await SeedReadyVideoAsync(Guid.NewGuid().ToString("N")[..11], ct);
+        var excluded = await SeedReadyVideoAsync(Guid.NewGuid().ToString("N")[..11], ct);
+        await SeedReadyVideoAsync(Guid.NewGuid().ToString("N")[..11], ct);
+        await SeedReadyVideoAsync(Guid.NewGuid().ToString("N")[..11], ct);
+
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video,
+            TargetQty = 3,
+            VideoIds = [included.SourceVideoId],
+            ExcludedVideoIds = [excluded.SourceVideoId],
+            Deadline = DateTimeOffset.UtcNow.AddDays(1)
+        }, ManagerUserId, false, ct);
+
+        var assignedIds = await Db.TaskVideos
+            .Where(item => item.TaskId == task.Summary.TaskId)
+            .Select(item => item.SourceVideoId)
+            .ToListAsync(ct);
+
+        Assert.Equal(3, assignedIds.Count);
+        Assert.Contains(included.SourceVideoId, assignedIds);
+        Assert.DoesNotContain(excluded.SourceVideoId, assignedIds);
+    }
+
+    [Fact]
     public async Task Submit_ChuanHoaLink_VaChanGuiTrung()
     {
         var ct = TestContext.Current.CancellationToken;

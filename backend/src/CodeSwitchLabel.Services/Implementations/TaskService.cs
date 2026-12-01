@@ -130,6 +130,12 @@ public class TaskService(
         var now = clock.GetUtcNow();
 
         var videoIds = request.VideoIds?.Distinct().ToList() ?? [];
+        var excludedVideoIds = request.ExcludedVideoIds?.Distinct().ToList() ?? [];
+        if (request.TaskType != TaskType.Video && excludedVideoIds.Count > 0)
+            throw new UnprocessableException("video_exclusions_only_for_video_task", "Chỉ task Video mới dùng được excludedVideoIds.");
+        if (request.TaskType == TaskType.Video && videoIds.Intersect(excludedVideoIds).Any())
+            throw new UnprocessableException("video_selection_conflict", "Không thể vừa chọn vừa loại cùng một video.");
+
         if (request.TaskType == TaskType.Video && videoIds.Count == 0 && !request.TargetQty.HasValue)
             throw new UnprocessableException("target_required", "Phải chọn ít nhất 1 video hoặc đặt chỉ tiêu.");
         if (request.TaskType != TaskType.Video && !request.TargetQty.HasValue)
@@ -322,6 +328,13 @@ public class TaskService(
             assignableVideos = await tasks.GetAssignableVideosByIdsAsync(videoIds, ct);
             if (assignableVideos.Count != videoIds.Count)
                 throw new UnprocessableException("videos_not_assignable", "Có video không tồn tại, chưa sẵn sàng duyệt, hoặc đang thuộc task khác.");
+        }
+
+        if (request.TaskType == TaskType.Video && targetQty > videoIds.Count)
+        {
+            var autoFilledVideos = await tasks.GetAssignableVideosForAutoFillAsync(
+                targetQty - videoIds.Count, [.. videoIds, .. excludedVideoIds], ct);
+            assignableVideos = [.. assignableVideos ?? [], .. autoFilledVideos];
         }
 
         var task = new WorkTask

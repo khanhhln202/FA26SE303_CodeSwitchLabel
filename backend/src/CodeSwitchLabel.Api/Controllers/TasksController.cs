@@ -53,9 +53,12 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     ///   Task không nhận mục thủ công bằng `scriptIds`, `batchId` hoặc `videoIds`.
     /// - **Review:** gửi `targetQty`, có thể thêm `domain`, `assigneeUserIds` và `managerId`.
     ///   Assignee phải là Reviewer. Không gửi assignee thì task được tạo trống, có thể giao sau.
-    /// - **Video:** gửi `videoIds` để gắn video cụ thể (khi đó `targetQty` có thể bỏ trống;
-    ///   backend dùng số video), hoặc gửi `targetQty` khi chưa chọn video. Chỉ có thể gắn video
-    ///   đang sẵn sàng và chưa thuộc task khác. Assignee phải là Reviewer.
+    /// - **Video:** gửi `targetQty` để tự chọn video đang sẵn sàng, hoặc dùng `videoIds` để ưu tiên
+    ///   các video cụ thể và `excludedVideoIds` để loại video khỏi phần tự chọn. Backend tự lấp
+    ///   các vị trí còn thiếu bằng video sẵn sàng mới nhất; nếu không đủ video phù hợp, task vẫn
+    ///   được tạo với những video tìm được. Nếu bỏ `targetQty`, chỉ các `videoIds` được chọn mới
+    ///   được thêm và chỉ tiêu bằng số đó. Video được chọn phải chưa thuộc task khác. Assignee phải
+    ///   là Reviewer.
     ///
     /// `waveId` là tùy chọn. Task gắn chiến dịch phải thuộc cùng chủ đề và hạn nằm trong khoảng
     /// ngày của chiến dịch; task độc lập bỏ qua hai ràng buộc này. Hạn có thể gửi kèm múi giờ,

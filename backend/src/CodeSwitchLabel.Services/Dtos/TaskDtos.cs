@@ -38,8 +38,11 @@ public record CreateTaskRequest
     [Range(1, long.MaxValue, ErrorMessage = "Đợt nhập không hợp lệ.")]
     public long? BatchId { get; init; }
 
-    /// <summary>Task Video: danh sách mã video cần đưa vào task.</summary>
+    /// <summary>Task Video: danh sách mã video ưu tiên đưa vào task.</summary>
     public List<long>? VideoIds { get; init; }
+
+    /// <summary>Task Video: video không được tự động chọn để lấp chỉ tiêu.</summary>
+    public List<long>? ExcludedVideoIds { get; init; }
 
     /// <summary>Gửi kèm múi giờ nào cũng được; backend đổi sang UTC trước khi lưu.</summary>
     [Required(ErrorMessage = "Phải đặt hạn hoàn thành.")]

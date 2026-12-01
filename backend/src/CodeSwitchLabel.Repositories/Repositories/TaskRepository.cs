@@ -143,6 +143,8 @@ public interface ITaskRepository
     Task<(ImportBatch? Batch, string? Domain)> GetImportBatchWithDomainAsync(long batchId, CancellationToken ct = default);
     Task<List<string>> GetAvailableScriptIdsInBatchAsync(long batchId, int count, CancellationToken ct = default);
     Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default);
+    Task<List<SourceVideo>> GetAssignableVideosForAutoFillAsync(
+        int count, IReadOnlyList<long> excludedVideoIds, CancellationToken ct = default);
     void AddTaskVideos(IEnumerable<TaskVideo> videos);
 
     /// <summary>
@@ -1329,6 +1331,22 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                 tv.Status != TaskVideoStatus.Reassigned &&
                 tv.Status != TaskVideoStatus.Cancelled))
             .ToListAsync(ct);
+
+    public Task<List<SourceVideo>> GetAssignableVideosForAutoFillAsync(
+        int count, IReadOnlyList<long> excludedVideoIds, CancellationToken ct = default) =>
+        db.SourceVideos.FromSqlInterpolated($"""
+            SELECT * FROM source_video
+            WHERE status = 'ready_for_transcript_review'
+              AND source_video_id <> ALL ({excludedVideoIds.ToArray()})
+              AND NOT EXISTS (
+                  SELECT 1 FROM task_video
+                  WHERE task_video.source_video_id = source_video.source_video_id
+                    AND task_video.status IN ('queued', 'in_review')
+              )
+            ORDER BY created_at DESC
+            LIMIT {count}
+            FOR UPDATE SKIP LOCKED
+            """).ToListAsync(ct);
 
     public void AddTaskVideos(IEnumerable<TaskVideo> videos) => db.TaskVideos.AddRange(videos);
 }
