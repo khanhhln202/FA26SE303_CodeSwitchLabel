@@ -45,7 +45,7 @@ public sealed class ReviewerUnifiedPendingQueueTests(DatabaseFixture fixture) : 
         var task = await TaskService.CreateAsync(new CreateTaskRequest
         {
             TaskType = TaskType.Contribution,
-            TargetQty = 1,
+            TargetQty = 2,
             Deadline = DateTimeOffset.UtcNow.AddDays(1),
             AssigneeUserIds = [SpeakerUserId, ReviewerUserId]
         }, ManagerUserId, false, ct);
