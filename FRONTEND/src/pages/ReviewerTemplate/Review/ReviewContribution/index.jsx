@@ -1,16 +1,18 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, XCircle, X, AlertTriangle, ArrowRight, ArrowLeft, ClipboardCheck, Check, Plus, Trash2 } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, XCircle, X, AlertTriangle, ArrowRight, ArrowLeft, ClipboardCheck, Check, Plus, FolderKanban, Inbox, Pencil, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT, AUDIO_PRIMARY } from '../../../../constants/theme'; // ACCENT = xanh lá thương hiệu, AUDIO_PRIMARY = màu phần tiếng Anh
 import Pagination from '../../../../components/Pagination/Pagination';
+import CodeSwitchText from '../../../../components/CodeSwitchText/CodeSwitchText';
 import Loading from '../../../../components/Loading/Loading';
 import ErrorState from '../../../../components/ErrorState/ErrorState';
-import { getReviewerProposalsApi, resolveProposalApi, getReviewerContributionsApi } from '../../../../services/reviewerApi';
+import { getReviewerProgressApi, getReviewerProposalsApi, resolveProposalApi, getReviewerContributionsApi } from '../../../../services/reviewerApi';
 import { getScriptDetailApi, getScriptErrorReasonsApi, reviewScriptApi } from '../../../../services/scriptApi';
 import { getTopicsApi } from '../../../../services/configApi';
 import {
+  GET_REVIEWER_PROGRESS_API,
   GET_REVIEWER_PROPOSALS_API,
   RESOLVE_PROPOSAL_API,
   GET_TOPICS_API,
@@ -29,12 +31,6 @@ const PROPOSAL_KIND = {
   Edit: { label: 'Đề xuất sửa', bg: '#EAF7EF', text: '#1F5C3F' },
 };
 const CONTRIBUTION_TAG = { label: 'Đóng góp', bg: '#E6F0FE', text: '#1E40AF' };
-
-// 2 luồng API khác nhau -> 2 tab
-const TABS = [
-  { key: 'proposals', label: 'Đề xuất & báo lỗi' },
-  { key: 'contributions', label: 'Câu đóng góp' },
-];
 
 // Số dòng nghĩa từ tối đa khi API không cho biết số từ tiếng Anh
 const MAX_EN_WORDS = 3;
@@ -64,7 +60,14 @@ function InlineLabel({ variant, className = 'h-4' }) {
 const toPairs = (alignment = []) => alignment.map(({ source, target }) => ({ source, target }));
 
 // Bản sẽ lưu điền sẵn từ một câu của API ({ csContent, viContent, alignment })
-const draftOf = (sentence) => ({ cs: sentence?.csContent ?? '', vi: sentence?.viContent ?? '', pairs: toPairs(sentence?.alignment) });
+// csPlain / viPlain giữ chữ đang gõ ở ô câu thường (không suy lại từ câu gắn nhãn để gõ dấu cách không bị mất)
+const draftOf = (sentence) => ({
+  cs: sentence?.csContent ?? '',
+  vi: sentence?.viContent ?? '',
+  csPlain: sentence?.csPlain ?? plainOf(sentence?.csContent ?? ''),
+  viPlain: sentence?.viPlain ?? plainOf(sentence?.viContent ?? ''),
+  pairs: toPairs(sentence?.alignment),
+});
 
 // alignment gửi lên API
 const alignmentOf = (pairs) =>
@@ -76,106 +79,205 @@ const alignmentOf = (pairs) =>
     relation: 'semantic_equivalent',
   }));
 
-// Kiểm tra bản sẽ lưu: đủ thẻ, có dấu kết thúc câu và các ô đã nhập - reviewer toàn quyền sửa nội dung
+// Kiểm tra bản sẽ lưu: đủ thẻ và các ô đã nhập - reviewer toàn quyền sửa nội dung
 function fixChecks(draft) {
   const cs = draft.cs.trim();
   const vi = draft.vi.trim();
   return [
     { ok: /^\[(vi|en)\]/.test(cs) && cs.includes('[vi]') && cs.includes('[en]'), label: 'Câu Việt-Anh bắt đầu bằng thẻ và có đủ [vi], [en]' },
     { ok: vi.startsWith('[vi]') && !vi.includes('[en]'), label: 'Câu tiếng Việt bắt đầu bằng [vi] và không có [en]' },
-    { ok: /[.?!]$/.test(cs) && /[.?!]$/.test(vi), label: 'Hai câu kết thúc bằng dấu . ! ?' },
     { ok: draft.pairs.length > 0 && draft.pairs.every((p) => p.source.trim() && p.target.trim()), label: 'Mỗi dòng nghĩa từ có đủ từ tiếng Anh và nghĩa tiếng Việt' },
   ];
 }
 
-/** Bảng so sánh: cột trái là câu gốc (chỉ xem), cột phải là bản sẽ lưu (sửa trực tiếp) + danh sách kiểm tra. */
-function DraftEditor({ original, draft, onChange, leftTitle, rightTitle, rightHint, maxWords }) {
+// Câu thường suy ra từ câu gắn nhãn: bỏ thẻ [vi]/[en] và gộp khoảng trắng
+const plainOf = (tagged) => tagged.replace(/\[(vi|en)\]/g, ' ').replace(/\s+/g, ' ').trim();
+
+// Gắn lại thẻ cho câu Việt-Anh thường: cụm từ trùng với từ tiếng Anh trong Nghĩa từ -> [en], còn lại -> [vi].
+// API chốt đề xuất chỉ nhận câu gắn nhãn nên sửa câu thường phải đổi được ngược ra câu gắn nhãn.
+const wordKey = (w) => w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+function retagCs(plain, pairs) {
+  const words = plain.trim().split(/\s+/).filter(Boolean);
+  const sources = pairs.map((p) => p.source.trim().split(/\s+/).map(wordKey)).filter((ws) => ws[0]).sort((a, b) => b.length - a.length);
+  const segments = []; // [{ lang, words }]
+  const push = (lang, ws) => {
+    const last = segments[segments.length - 1];
+    if (last?.lang === lang) last.words.push(...ws);
+    else segments.push({ lang, words: [...ws] });
+  };
+  for (let i = 0; i < words.length;) {
+    const hit = sources.find((src) => src.every((w, k) => wordKey(words[i + k] ?? '') === w));
+    if (hit) { push('en', words.slice(i, i + hit.length)); i += hit.length; }
+    else { push('vi', [words[i]]); i += 1; }
+  }
+  return segments.map((seg) => `[${seg.lang}]${seg.words.join(' ')}`).join(' ');
+}
+const retagVi = (plain) => (plain.trim() ? `[vi]${plain.trim()}` : '');
+
+// Đánh dấu từ khác bản gốc (so khớp theo từ bằng dãy con chung dài nhất) -> tô nền chỗ vừa thay đổi
+function diffWords(before, after) {
+  const a = before.split(/\s+/).filter(Boolean);
+  const b = after.split(/\s+/).filter(Boolean);
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  }
+  const out = [];
+  for (let i = 0, j = 0; j < b.length;) {
+    if (i < a.length && a[i] === b[j]) { out.push({ word: b[j], changed: false }); i += 1; j += 1; }
+    else if (i < a.length && dp[i + 1][j] >= dp[i][j + 1]) i += 1;
+    else { out.push({ word: b[j], changed: true }); j += 1; }
+  }
+  return out;
+}
+
+/** Một câu = 1 khung như ô nhập: dòng "Câu" (câu thường) + dòng "Có thẻ". Bấm vào dòng nào thì dòng đó thành ô gõ,
+ *  dòng có thẻ tô nền chỗ khác với câu trong kho. */
+// readOnly: chỉ xem (câu đóng góp) - cùng khung nhưng không bút chì, không bấm để sửa
+function SentenceFields({ variant, aria, plain, tagged, originalTagged, onPlainChange, onTaggedChange, readOnly = false }) {
+  const [editing, setEditing] = useState(null); // 'plain' | 'tagged' | null
+  const caretToEnd = (e) => { const n = e.target.value.length; e.target.setSelectionRange(n, n); };
+
+  const row = (kind) => {
+    const isPlain = kind === 'plain';
+    const active = editing === kind;
+    const text = isPlain ? plain : tagged;
+    const status = readOnly ? null : active
+      ? <span className="type-caption text-[#1F5C3F] shrink-0 pt-1">Đang sửa</span>
+      : <Pencil className="w-3.5 h-3.5 text-[#B7B4A9] group-hover/row:text-[#3FA66B] shrink-0 mt-1 transition-colors" />;
+    const textClass = isPlain ? 'type-body text-[#16171C]' : 'font-mono text-[13px] leading-6 text-[#4A4C53]';
+    return (
+      <div className={`group/row flex items-start gap-2 px-3 py-2 ${isPlain ? 'bg-white' : 'bg-[#F9F8F4] border-t border-[#EEECE5]'}`}>
+        <span className={`w-12 shrink-0 pt-1 type-caption ${active ? 'text-[#1F5C3F]' : 'text-[#9A9CA3]'}`}>{isPlain ? 'Câu' : 'Có thẻ'}</span>
+        {active ? (
+          <textarea
+            autoFocus
+            rows={1}
+            value={text}
+            onFocus={caretToEnd}
+            onChange={(e) => (isPlain ? onPlainChange : onTaggedChange)(e.target.value)}
+            onBlur={() => setEditing(null)}
+            onKeyDown={(e) => { if (e.key === 'Escape') e.currentTarget.blur(); }}
+            aria-label={`${aria} (${isPlain ? 'câu thường' : 'có thẻ'})`}
+            className={`flex-1 min-w-0 field-sizing-content bg-transparent outline-none resize-none p-0 ${textClass}`}
+          />
+        ) : readOnly ? (
+          <p className={`flex-1 min-w-0 break-words ${textClass}`}>
+            {isPlain && variant === 'cs' && tagged ? <CodeSwitchText transcript={tagged} accent={AUDIO_PRIMARY} /> : text}
+          </p>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setEditing(kind)}
+            aria-label={`Sửa ${aria.toLowerCase()} (${isPlain ? 'câu thường' : 'có thẻ'})`}
+            className={`flex-1 min-w-0 text-left break-words cursor-text ${textClass}`}
+          >
+            {!text.trim() ? <span className="text-[#B7B4A9]">Bấm để nhập câu</span>
+              : isPlain ? (variant === 'cs' ? <CodeSwitchText transcript={tagged} accent={AUDIO_PRIMARY} /> : text)
+                : originalTagged ? diffWords(originalTagged, tagged).map((t, i) => (
+                  <span key={i}>{i > 0 && ' '}<span className={t.changed ? 'bg-[#FCEFC7] rounded-sm' : undefined}>{t.word}</span></span>
+                )) : text}
+          </button>
+        )}
+        {status}
+      </div>
+    );
+  };
+
+  return (
+    <div className={`rounded-xl border overflow-hidden transition-all ${readOnly ? 'border-[#E5E2D8]' : editing ? 'border-[#3FA66B] ring-4 ring-[#3FA66B]/10' : 'border-[#D9D5CA] hover:border-[#BDB8AA]'}`}>
+      {row('plain')}
+      {row('tagged')}
+    </div>
+  );
+}
+
+/** Cùng bố cục với khung Đóng góp (Nội dung + Nghĩa từ) nhưng sửa được:
+ *  dòng gắn nhãn là ô sửa, câu thường phía trên tự cập nhật theo; nghĩa từ là các chip sửa được. */
+function DraftEditor({ original, draft, onChange, showOriginal, maxWords }) {
   const updatePair = (i, key, value) => onChange({ pairs: draft.pairs.map((p, idx) => (idx === i ? { ...p, [key]: value } : p)) });
-  const originalPairs = original?.alignment ?? [];
   return (
     <>
       <div>
-        <p className="type-label text-[#16171C] mb-2">So sánh</p>
-        <div className="rounded-xl border border-[#E5E2D8] overflow-hidden type-ui">
-          <div className="grid grid-cols-[64px_1fr_1fr] bg-[#F7F5EF] type-label text-[#9A9CA3]">
-            <span className="px-2.5 py-1.5" />
-            <span className="px-2.5 py-1.5">{leftTitle}</span>
-            <span className="px-2.5 py-1.5">{rightTitle} <span className="font-regular">· {rightHint}</span></span>
-          </div>
+        <div className="flex items-center gap-2 mb-2">
+          <p className="type-label text-[#16171C]">Nội dung</p>
+          <span className="inline-flex items-center gap-1 h-5 px-2 rounded-full type-caption bg-[#EDF7F0] text-[#1F5C3F]">
+            <Pencil className="w-3 h-3" /> Bấm vào câu để sửa
+          </span>
+        </div>
+        <div className="space-y-3">
           {[['cs', 'csContent', 'csPlain', 'Câu Việt-Anh sẽ lưu'], ['vi', 'viContent', 'viPlain', 'Câu tiếng Việt sẽ lưu']].map(([variant, key, plainKey, aria]) => (
-            <div key={variant} className="grid grid-cols-[64px_1fr_1fr] border-t border-[#F0EEE6]">
-              <span className="flex px-2.5 pt-3.5"><InlineLabel variant={variant} /></span>
-              <div className="px-2.5 py-[11px]"><SentencePair plain={original?.[plainKey]} tagged={original?.[key]} /></div>
-              <div className="px-2 py-1.5 min-w-0">
-                <textarea
-                  rows={2}
-                  value={draft[variant]}
-                  onChange={(e) => onChange({ [variant]: e.target.value })}
-                  aria-label={aria}
-                  className="w-full field-sizing-content min-h-[54px] type-body text-[#16171C] border border-[#E5E2D8] rounded-lg px-2 py-1 outline-none resize-none focus:border-[#3FA66B] focus:ring-4 focus:ring-[#3FA66B]/10 transition-all"
+            <div key={variant} className="flex items-start gap-2.5">
+              <InlineLabel variant={variant} className="h-5 mt-2.5" />
+              <div className="flex-1 min-w-0">
+                <SentenceFields
+                  variant={variant}
+                  aria={aria}
+                  plain={draft[plainKey]}
+                  tagged={draft[variant]}
+                  originalTagged={original?.[key]}
+                  // Câu thường sửa -> gắn lại thẻ; dòng có thẻ sửa -> câu thường bỏ thẻ
+                  onPlainChange={(value) => onChange({ [plainKey]: value, [variant]: variant === 'cs' ? retagCs(value, draft.pairs) : retagVi(value) })}
+                  onTaggedChange={(value) => onChange({ [variant]: value, [plainKey]: plainOf(value) })}
                 />
+                {/* Đề xuất sửa: còn hiện câu đang có trong kho để đối chiếu */}
+                {showOriginal && original?.[key] && original[key] !== draft[variant].trim() && (
+                  <p className="type-meta text-[#9A9CA3] mt-1 break-words"><span className="font-label">Trong kho:</span> {original[plainKey]}</p>
+                )}
               </div>
             </div>
           ))}
-          {/* Nghĩa từ tiếng Anh - mỗi từ 1 dòng, bản gốc bên trái, ô sửa bên phải */}
-          <div className="px-2.5 py-1.5 border-t border-[#F0EEE6] bg-[#F7F5EF] flex items-center justify-between">
-            <p className="type-label text-[#9A9CA3]">
-              Nghĩa tiếng Việt của các từ tiếng Anh <span className="font-regular">· tối đa {maxWords} từ</span>
-            </p>
+        </div>
+      </div>
+
+      <div>
+        <p className="type-label text-[#16171C] mb-2">
+          Nghĩa từ <span className="font-regular text-[#9A9CA3]">· tối đa {maxWords} từ</span>
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {draft.pairs.map((pair, i) => (
+            <span
+              key={i}
+              className={`h-7 flex items-center gap-1.5 bg-[#F4F3EE] rounded-md pl-2 pr-1 border transition-colors focus-within:border-[#3FA66B] focus-within:bg-white ${pair.source.trim() && pair.target.trim() ? 'border-transparent' : 'border-[#E0564F]'}`}
+            >
+              <input
+                type="text"
+                value={pair.source}
+                onChange={(e) => updatePair(i, 'source', e.target.value)}
+                placeholder="từ tiếng Anh"
+                aria-label={`Từ tiếng Anh ${i + 1}`}
+                className="field-sizing-content min-w-[3ch] bg-transparent outline-none type-ui font-mono placeholder:text-[#B7B4A9]"
+                style={{ color: AUDIO_PRIMARY }}
+              />
+              <ArrowRight className="w-3 h-3 text-[#B7B4A9] shrink-0" />
+              <input
+                type="text"
+                value={pair.target}
+                onChange={(e) => updatePair(i, 'target', e.target.value)}
+                placeholder="nghĩa tiếng Việt"
+                aria-label={`Nghĩa tiếng Việt ${i + 1}`}
+                className="field-sizing-content min-w-[3ch] bg-transparent outline-none type-ui text-[#16171C] placeholder:text-[#B7B4A9]"
+              />
+              <button
+                type="button"
+                onClick={() => onChange({ pairs: draft.pairs.filter((_, idx) => idx !== i) })}
+                aria-label={`Xoá nghĩa từ ${i + 1}`}
+                className="w-5 h-5 rounded flex items-center justify-center text-[#9A9CA3] hover:bg-[#FDEAEA] hover:text-[#C63B3B] transition-colors cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          ))}
+          {draft.pairs.length < maxWords && (
             <button
               type="button"
               onClick={() => onChange({ pairs: [...draft.pairs, { source: '', target: '' }] })}
-              disabled={draft.pairs.length >= maxWords}
-              className="flex items-center gap-1 type-label hover:underline cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
+              className="h-7 px-2 rounded-md border border-dashed border-[#CFCBBF] flex items-center gap-1 type-label hover:bg-[#F7F5EF] cursor-pointer"
               style={{ color: ACCENT }}
             >
               <Plus className="w-3.5 h-3.5" /> Thêm từ
             </button>
-          </div>
-          <div className="py-1">
-            {Array.from({ length: Math.max(originalPairs.length, draft.pairs.length) }, (_, i) => {
-              const old = originalPairs[i];
-              const pair = draft.pairs[i];
-              return (
-                <div key={i} className="grid grid-cols-[64px_1fr_1fr] items-center">
-                  <span />
-                  <p className="px-2.5 py-1 type-ui text-[#6E7078] min-w-0 truncate">
-                    {old && <><span className="font-mono">{old.source}</span> <ArrowRight className="inline w-3 h-3 text-[#B7B4A9]" /> {old.target}</>}
-                  </p>
-                  {pair ? (
-                    <div className="px-2 py-1 grid grid-cols-[1fr_12px_1.3fr_24px] gap-1.5 items-center min-w-0">
-                      <input
-                        type="text"
-                        value={pair.source}
-                        onChange={(e) => updatePair(i, 'source', e.target.value)}
-                        placeholder="Từ tiếng Anh"
-                        aria-label={`Từ tiếng Anh ${i + 1}`}
-                        className={`h-7 px-2 rounded-md border type-ui font-mono outline-none focus:border-[#3FA66B] focus:ring-4 focus:ring-[#3FA66B]/10 transition-all min-w-0 ${pair.source.trim() ? 'border-[#E5E2D8]' : 'border-[#E0564F]'}`}
-                        style={{ color: AUDIO_PRIMARY }}
-                      />
-                      <ArrowRight className="w-3 h-3 text-[#B7B4A9]" />
-                      <input
-                        type="text"
-                        value={pair.target}
-                        onChange={(e) => updatePair(i, 'target', e.target.value)}
-                        placeholder="Nghĩa tiếng Việt"
-                        aria-label={`Nghĩa tiếng Việt ${i + 1}`}
-                        className={`h-7 px-2 rounded-md border type-ui text-[#16171C] outline-none focus:border-[#3FA66B] focus:ring-4 focus:ring-[#3FA66B]/10 transition-all min-w-0 ${pair.target.trim() ? 'border-[#E5E2D8]' : 'border-[#E0564F]'}`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => onChange({ pairs: draft.pairs.filter((_, idx) => idx !== i) })}
-                        aria-label="Xoá dòng"
-                        className="w-6 h-6 rounded-md flex items-center justify-center text-[#9A9CA3] hover:bg-[#FDEAEA] hover:text-[#C63B3B] transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : <span />}
-                </div>
-              );
-            })}
-          </div>
+          )}
         </div>
       </div>
 
@@ -194,25 +296,22 @@ function DraftEditor({ original, draft, onChange, leftTitle, rightTitle, rightHi
   );
 }
 
-/** Một bản câu theo API: câu thường (csPlain / viPlain) rồi câu gắn nhãn (csContent / viContent) ngay dưới. */
-function SentencePair({ plain, tagged, className = 'type-body' }) {
-  return (
-    <div className="min-w-0">
-      <p className={`${className} text-[#16171C] break-words`}>{plain}</p>
-      <p className="type-meta text-[#9A9CA3] break-words mt-0.5">{tagged}</p>
-    </div>
-  );
-}
-
 /** Nội dung câu chỉ xem - đủ 4 câu của API (VI-EN thường + gắn nhãn, VI thường + gắn nhãn) + nghĩa từ. */
 function SentenceView({ sentence }) {
   return (
     <>
       <div>
         <p className="type-label text-[#16171C] mb-2">Nội dung</p>
-        <div className="space-y-2.5">
-          <div className="flex items-baseline gap-2.5"><InlineLabel variant="cs" /><SentencePair plain={sentence.csPlain} tagged={sentence.csContent} /></div>
-          <div className="flex items-baseline gap-2.5"><InlineLabel variant="vi" /><SentencePair plain={sentence.viPlain} tagged={sentence.viContent} /></div>
+        {/* Cùng khung với phần Báo lỗi nhưng chỉ xem */}
+        <div className="space-y-3">
+          {[['cs', sentence.csPlain, sentence.csContent, 'Câu Việt-Anh'], ['vi', sentence.viPlain, sentence.viContent, 'Câu tiếng Việt']].map(([variant, plain, tagged, aria]) => (
+            <div key={variant} className="flex items-start gap-2.5">
+              <InlineLabel variant={variant} className="h-5 mt-2.5" />
+              <div className="flex-1 min-w-0">
+                <SentenceFields readOnly variant={variant} aria={aria} plain={plain ?? plainOf(tagged ?? '')} tagged={tagged ?? ''} />
+              </div>
+            </div>
+          ))}
         </div>
       </div>
       {sentence.alignment?.length > 0 && (
@@ -265,16 +364,19 @@ function EmptyDone({ text }) {
 export default function ReviewContribution() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState('proposals');
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  // ---------- Tab Đề xuất & báo lỗi ----------
+  // Call API lấy nhiệm vụ duyệt đang giao. Mặc định "Duyệt tự do" (không ?taskId=): không tiến độ, không tính vào nhiệm vụ nào;
+  // chọn một nhiệm vụ thì hiện tiến độ và kết quả báo lỗi được tính vào chỉ tiêu nhiệm vụ đó
+  const { data: progress } = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
+  const tasks = progress?.activeTasks ?? [];
+  const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get('taskId')) ?? null;
+  const FREE_MODE = 'free';
+
+  // 1 danh sách chung: đề xuất (Báo lỗi / Đề xuất sửa) xếp trước, câu đóng góp xếp sau
   const [page, setPage] = useState(1);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedKey, setSelectedKey] = useState(null); // 'p-<proposalId>' | 's-<scriptId>'
   const [drafts, setDrafts] = useState({}); // bản sẽ lưu của từng đề xuất, giữ lại khi chuyển qua lại
-
-  // ---------- Tab Câu đóng góp ----------
-  const [scriptPage, setScriptPage] = useState(1);
-  const [selectedScriptId, setSelectedScriptId] = useState(null);
 
   // ---------- Popup từ chối ----------
   const [rejectTarget, setRejectTarget] = useState(null); // { type: 'proposal' | 'script', item }
@@ -285,46 +387,76 @@ export default function ReviewContribution() {
   const { data: topics = [] } = useQuery({ queryKey: [GET_TOPICS_API], queryFn: getTopicsApi, staleTime: Infinity });
   const topicName = (code) => topics.find((t) => t.code === code)?.name ?? code;
 
-  // Call API lấy 1 trang hàng chờ đề xuất
-  const {
-    data: proposalPage,
-    isLoading: isLoadingProposals,
-    isError: isProposalsError,
-    error: proposalsError,
-    refetch: refetchProposals,
-  } = useQuery({
-    queryKey: [GET_REVIEWER_PROPOSALS_API, page],
-    queryFn: () => getReviewerProposalsApi({ page, pageSize: PAGE_SIZE }),
-    placeholderData: keepPreviousData,
-  });
-  // Call API lấy tổng số đề xuất đang chờ (số trên tab)
-  const { data: proposalCount } = useQuery({
+  // Call API lấy tổng số của 2 hàng chờ -> ghép 2 API thành 1 danh sách phân trang
+  const proposalCountQuery = useQuery({
     queryKey: [GET_REVIEWER_PROPOSALS_API, 'count'],
     queryFn: () => getReviewerProposalsApi({ page: 1, pageSize: 1 }),
   });
+  const contributionCountQuery = useQuery({
+    queryKey: [GET_REVIEWER_CONTRIBUTIONS_API, 'count'],
+    queryFn: () => getReviewerContributionsApi({ page: 1, pageSize: 1 }),
+  });
+  const countsReady = Boolean(proposalCountQuery.data && contributionCountQuery.data);
+  const proposalTotal = proposalCountQuery.data?.total ?? 0;
+  const contributionTotal = contributionCountQuery.data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil((proposalTotal + contributionTotal) / PAGE_SIZE));
 
-  // Call API lấy 1 trang câu đóng góp chờ duyệt (chỉ đọc, không giữ chỗ câu)
-  const {
-    data: contributionPage,
-    isLoading: isLoadingScripts,
-    isError: isScriptsError,
-    error: scriptsError,
-    refetch: refetchScripts,
-  } = useQuery({
-    queryKey: [GET_REVIEWER_CONTRIBUTIONS_API, scriptPage],
-    queryFn: () => getReviewerContributionsApi({ page: scriptPage, pageSize: PAGE_SIZE }),
+  // Vị trí trang hiện tại trong danh sách chung
+  const start = (page - 1) * PAGE_SIZE;
+  const proposalsOnPage = Math.min(PAGE_SIZE, Math.max(0, proposalTotal - start));
+  const contributionOffset = Math.max(0, start - proposalTotal);
+  const contributionsNeeded = PAGE_SIZE - proposalsOnPage;
+
+  // Call API lấy trang đề xuất (cùng cỡ trang nên trang N của danh sách chung = trang N của đề xuất)
+  const proposalQuery = useQuery({
+    queryKey: [GET_REVIEWER_PROPOSALS_API, page],
+    queryFn: () => getReviewerProposalsApi({ page, pageSize: PAGE_SIZE }),
+    enabled: countsReady && proposalsOnPage > 0,
     placeholderData: keepPreviousData,
   });
-  const pagedScripts = contributionPage?.items ?? [];
-  const scriptTotalPages = Math.max(1, contributionPage?.totalPages ?? 1);
-  const currentScriptPage = scriptPage;
-  const script = pagedScripts.find((it) => it.scriptId === selectedScriptId) ?? pagedScripts[0] ?? null;
 
-  // Call API lấy chi tiết câu đang chọn - danh sách không kèm nghĩa từ (alignment)
+  // Call API lấy câu đóng góp lấp phần còn lại của trang (có thể vắt qua 2 trang của API)
+  const contributionPages = countsReady && contributionsNeeded > 0 && contributionOffset < contributionTotal
+    ? [...new Set([
+      Math.floor(contributionOffset / PAGE_SIZE) + 1,
+      Math.floor((contributionOffset + contributionsNeeded - 1) / PAGE_SIZE) + 1,
+    ])]
+    : [];
+  const contributionQueries = useQueries({
+    queries: contributionPages.map((n) => ({
+      queryKey: [GET_REVIEWER_CONTRIBUTIONS_API, n],
+      queryFn: () => getReviewerContributionsApi({ page: n, pageSize: PAGE_SIZE }),
+      placeholderData: keepPreviousData,
+    })),
+  });
+
+  const proposals = proposalsOnPage > 0 ? (proposalQuery.data?.items ?? []).slice(0, proposalsOnPage) : [];
+  const skipInFirstPage = contributionPages.length ? contributionOffset - (contributionPages[0] - 1) * PAGE_SIZE : 0;
+  const scripts = contributionQueries
+    .flatMap((q) => q.data?.items ?? [])
+    .slice(skipInFirstPage, skipInFirstPage + contributionsNeeded);
+
+  const items = [
+    ...proposals.map((p) => ({ key: `p-${p.proposalId}`, type: 'proposal', data: p })),
+    ...scripts.map((s) => ({ key: `s-${s.scriptId}`, type: 'script', data: s })),
+  ];
+  const current = items.find((it) => it.key === selectedKey) ?? items[0] ?? null;
+  const selected = current?.type === 'proposal' ? current.data : null;
+  const script = current?.type === 'script' ? current.data : null;
+
+  const listQueries = [proposalCountQuery, contributionCountQuery, proposalQuery, ...contributionQueries];
+  const isLoadingList = listQueries.some((q) => q.isLoading);
+  const listError = listQueries.find((q) => q.isError)?.error;
+  const refetchList = () => {
+    queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROPOSALS_API] });
+    queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_CONTRIBUTIONS_API] });
+  };
+
+  // Call API lấy chi tiết câu đóng góp đang chọn - danh sách không kèm nghĩa từ (alignment)
   const { data: scriptDetail } = useQuery({
     queryKey: [GET_SCRIPT_DETAIL_API, script?.scriptId],
     queryFn: () => getScriptDetailApi(script.scriptId),
-    enabled: tab === 'contributions' && Boolean(script?.scriptId),
+    enabled: Boolean(script?.scriptId),
   });
 
   // Call API lấy lý do lỗi câu - chỉ khi từ chối câu đóng góp
@@ -335,9 +467,6 @@ export default function ReviewContribution() {
     staleTime: Infinity,
   });
 
-  const proposals = proposalPage?.items ?? [];
-  const totalPages = Math.max(1, proposalPage?.totalPages ?? 1);
-  const selected = proposals.find((p) => p.proposalId === selectedId) ?? proposals[0] ?? null;
   const draft = selected ? drafts[selected.proposalId] ?? draftOf(selected.proposed ?? selected.original) : null;
   const failedChecks = draft ? fixChecks(draft).filter((c) => !c.ok) : [];
   const updateDraft = (patch) => setDrafts((prev) => ({ ...prev, [selected.proposalId]: { ...draft, ...patch } }));
@@ -348,18 +477,23 @@ export default function ReviewContribution() {
     setRejectComment('');
   };
 
-  // Mutation chốt đề xuất (duyệt / từ chối) - xong thì mục rời hàng chờ, chuyển sang mục kế tiếp
+  // Mục vừa xử lý rời hàng chờ -> chọn mục kế tiếp trong danh sách chung
+  const selectNextAfter = (key) => {
+    const idx = items.findIndex((it) => it.key === key);
+    setSelectedKey((items[idx + 1] ?? items[idx - 1])?.key ?? null);
+  };
+
+  // Mutation chốt đề xuất (duyệt / từ chối)
   const { mutate: resolveProposal, isPending: isResolving } = useMutation({
     mutationKey: [RESOLVE_PROPOSAL_API],
     mutationFn: resolveProposalApi,
     onSuccess: (_, variables) => {
-      const idx = proposals.findIndex((p) => p.proposalId === variables.proposalId);
-      const next = proposals[idx + 1] ?? proposals[idx - 1] ?? null;
-      setSelectedId(next?.proposalId ?? null);
-      toast.success(variables.decision === 'Accepted' ? 'Đã duyệt và cập nhật câu.' : 'Đã từ chối đề xuất.');
+      selectNextAfter(`p-${variables.proposalId}`);
+      toast.success({ Accepted: 'Đã duyệt và cập nhật câu.', Rejected: 'Đã từ chối đề xuất.', Deleted: 'Đã xoá câu khỏi kho.' }[variables.decision]);
       closeReject();
       queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROPOSALS_API] });
       queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_CONTRIBUTION_HISTORY_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROGRESS_API] });
     },
     // 409 đã có người chốt, 422 bản chốt sai luật, chưa được phân chủ đề... -> hiện đúng câu backend trả
     onError: (error) => {
@@ -368,18 +502,17 @@ export default function ReviewContribution() {
     },
   });
 
-  // Mutation duyệt nội dung câu đóng góp (Chấp nhận / Từ chối) - xong thì câu rời danh sách, chuyển câu kế tiếp
+  // Mutation duyệt nội dung câu đóng góp (Chấp nhận / Từ chối)
   const { mutate: reviewScript, isPending: isReviewing } = useMutation({
     mutationKey: [REVIEW_SCRIPT_API],
     mutationFn: reviewScriptApi,
     onSuccess: (_, variables) => {
-      const idx = pagedScripts.findIndex((it) => it.scriptId === variables.scriptId);
-      const next = pagedScripts[idx + 1] ?? pagedScripts[idx - 1] ?? null;
-      setSelectedScriptId(next?.scriptId ?? null);
+      selectNextAfter(`s-${variables.scriptId}`);
       closeReject();
       toast.success(variables.action === 'Accepted' ? 'Đã duyệt câu đóng góp.' : 'Đã từ chối câu.');
       queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_CONTRIBUTIONS_API] });
       queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_CONTRIBUTION_HISTORY_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROGRESS_API] });
     },
     // 403 câu thuộc lô người khác, 409 đã có người duyệt... -> hiện đúng câu backend trả, tải lại danh sách
     onError: (error) => {
@@ -393,6 +526,8 @@ export default function ReviewContribution() {
     resolveProposal({
       proposalId: selected.proposalId,
       decision: 'Accepted',
+      // Báo lỗi: kết quả tính vào chỉ tiêu của nhiệm vụ duyệt đang chọn
+      reviewTaskId: selectedTask?.taskId,
       appliedCsContent: draft.cs.trim(),
       appliedViContent: draft.vi.trim(),
       appliedAlignment: alignmentOf(draft.pairs),
@@ -407,203 +542,185 @@ export default function ReviewContribution() {
   const handleRejectSubmit = (e) => {
     e.preventDefault();
     if (!rejectTarget) return;
-    if (rejectTarget.type === 'proposal') {
+    if (rejectTarget.type === 'delete') {
+      // Xoá câu: câu chuyển deactivated, rời mọi hàng đợi; lý do không bắt buộc
+      resolveProposal({ proposalId: rejectTarget.item.proposalId, decision: 'Deleted', comment: rejectComment.trim() || null, reviewTaskId: selectedTask?.taskId });
+    } else if (rejectTarget.type === 'proposal') {
       // Từ chối đề xuất: bắt buộc ghi lý do, câu giữ nguyên
-      resolveProposal({ proposalId: rejectTarget.item.proposalId, decision: 'Rejected', comment: rejectComment.trim() });
+      resolveProposal({ proposalId: rejectTarget.item.proposalId, decision: 'Rejected', comment: rejectComment.trim(), reviewTaskId: selectedTask?.taskId });
     } else {
       // Từ chối câu đóng góp: bắt buộc mã lỗi từ GET /api/script-error-reasons
       reviewScript({ scriptId: rejectTarget.item.scriptId, action: 'Rejected', errorReasonCode: rejectReasonCode, comment: rejectComment.trim() || null });
     }
   };
 
-  const rejectSentence = rejectTarget?.type === 'proposal' ? rejectTarget.item.proposed ?? rejectTarget.item.original : rejectTarget?.item;
+  const rejectSentence = rejectTarget?.type === 'delete' ? rejectTarget.item.original
+    : rejectTarget?.type === 'proposal' ? rejectTarget.item.proposed ?? rejectTarget.item.original : rejectTarget?.item;
+  const isDelete = rejectTarget?.type === 'delete';
 
   return (
     <div className="h-full min-h-0 flex flex-col gap-2.5 text-left font-sans">
 
-      {/* ================= TAB + BỘ LỌC (1 hàng) ================= */}
+      {/* ================= THANH ĐẦU TRANG ================= */}
       <div className="shrink-0 bg-white rounded-2xl border border-[#E5E2D8] px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <div className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style={{ background: `${ACCENT}1A` }}>
             <ClipboardCheck className="w-3.5 h-3.5" style={{ color: ACCENT }} />
           </div>
-          <div role="tablist" aria-label="Loại việc duyệt câu" className="flex gap-1 rounded-lg bg-[#F7F5EF] p-1">
-            {TABS.map((t) => (
-              <button
-                key={t.key}
-                role="tab"
-                aria-selected={tab === t.key}
-                onClick={() => setTab(t.key)}
-                className={`px-3 py-1 rounded-md type-label transition-colors cursor-pointer ${tab === t.key ? 'bg-white shadow-sm' : 'text-[#6E7078] hover:text-[#16171C]'}`}
-                style={tab === t.key ? { color: '#15803D' } : undefined}
-              >
-                {t.label}
-                <span className="ml-1 text-[#9A9CA3] tabular-nums">{(t.key === 'proposals' ? proposalCount : contributionPage)?.total ?? '·'}</span>
-              </button>
-            ))}
-          </div>
+          {selectedTask
+            ? <FolderKanban className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />
+            : <Inbox className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />}
+          <select
+            value={selectedTask?.taskId ?? FREE_MODE}
+            onChange={(e) => { setSearchParams(e.target.value === FREE_MODE ? {} : { taskId: e.target.value }); setPage(1); setSelectedKey(null); }}
+            aria-label="Chọn chế độ duyệt"
+            className="type-label border border-[#E5E2D8] rounded-lg px-2 py-1 bg-white text-[#16171C] outline-none focus:border-[#16A34A] max-w-[280px]"
+          >
+            <option value={FREE_MODE}>Duyệt tự do</option>
+            {tasks.length > 0 && (
+              <optgroup label="Nhiệm vụ đóng góp">
+                {tasks.map((t) => <option key={t.taskId} value={t.taskId}>{t.description || `Nhiệm vụ #${t.taskId}`}</option>)}
+              </optgroup>
+            )}
+          </select>
+          {!selectedTask && <p className="type-meta text-[#9A9CA3]">Câu đóng góp và báo lỗi · không tính vào nhiệm vụ nào</p>}
         </div>
         <button onClick={() => navigate('/reviewer/task')} className="ml-auto type-label flex items-center gap-1.5 hover:underline shrink-0 whitespace-nowrap cursor-pointer" style={{ color: ACCENT }}>
           <ArrowLeft className="w-3.5 h-3.5" /> Về danh sách nhiệm vụ
         </button>
       </div>
 
-      {/* ================= TAB ĐỀ XUẤT & BÁO LỖI ================= */}
-      {tab === 'proposals' && (
-        isLoadingProposals ? <Loading /> : isProposalsError ? <ErrorState message={proposalsError.message} onRetry={refetchProposals} /> : (
-          <div className="flex-1 min-h-0 grid gap-2.5 lg:grid-cols-[minmax(280px,0.34fr)_minmax(0,0.66fr)]">
-            <aside className="min-h-[300px] bg-white rounded-2xl border border-[#E5E2D8] flex flex-col overflow-hidden" aria-label="Hàng chờ đề xuất">
-              {/* Cùng kiểu tab Câu đóng góp: 10 ô cao bằng nhau, mỗi ô hiện cả cặp câu (VI-EN rồi VI) */}
-              <ul className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)] gap-0.5 p-1.5 [@media(max-height:820px)]:gap-0 [@media(max-height:820px)]:p-1 overflow-auto" style={{ gridTemplateRows: `repeat(${PAGE_SIZE}, minmax(44px, 1fr))` }} aria-label="Danh sách đề xuất">
-                {[...proposals, ...Array(Math.max(0, PAGE_SIZE - proposals.length)).fill(null)].map((p, i) => {
-                  if (!p) {
-                    return (
-                      <li key={`empty-${i}`} aria-hidden={proposals.length > 0 || i > 0} className="flex items-center justify-center type-meta text-[#9A9CA3]">
-                        {proposals.length === 0 && i === 0 && 'Không có đề xuất nào đang chờ.'}
-                      </li>
-                    );
-                  }
-                  const tag = PROPOSAL_KIND[p.kind] ?? PROPOSAL_KIND.Report;
-                  const active = selected?.proposalId === p.proposalId;
-                  // Bản đề xuất (Edit) nếu có, không thì câu gốc (Report)
-                  const sentence = p.proposed ?? p.original;
+      {isLoadingList ? <Loading /> : listError ? <ErrorState message={listError.message} onRetry={refetchList} /> : (
+        <div className="flex-1 min-h-0 grid gap-2.5 lg:grid-cols-[minmax(280px,0.34fr)_minmax(0,0.66fr)]">
+          <aside className="min-h-[300px] bg-white rounded-2xl border border-[#E5E2D8] flex flex-col overflow-hidden" aria-label="Hàng chờ duyệt câu">
+            {/* Tiến độ nhiệm vụ đang chọn - cùng kiểu trang Duyệt ghi âm */}
+            {selectedTask && (
+              <div className="shrink-0 px-3.5 pt-3 pb-3 border-b border-[#F0EEE6]">
+                <div className="flex items-baseline justify-between">
+                  <p className="type-label text-[#6E7078]">Tiến độ</p>
+                  <p className="type-meta text-[#9A9CA3]">
+                    <span className="font-emphasis text-[#16171C]">{selectedTask.done}</span>/{selectedTask.targetQty} đã xử lý
+                    {selectedTask.isOverdue && <span className="ml-1.5 text-[#C63B3B]">· Trễ hạn</span>}
+                  </p>
+                </div>
+                <div className="mt-2 h-1.5 bg-[#F0EEE6] rounded-full overflow-hidden">
+                  <div className="h-full rounded-full transition-all duration-300" style={{ width: `${Math.min(100, selectedTask.percent ?? 0)}%`, background: ACCENT }} />
+                </div>
+              </div>
+            )}
+            {/* Luôn chia đúng PAGE_SIZE ô cao bằng nhau lấp đầy cột -> 10 câu vừa 1 màn hình; màn quá thấp (ô < 44px) mới cuộn */}
+            <ul className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)] gap-0.5 p-1.5 [@media(max-height:820px)]:gap-0 [@media(max-height:820px)]:p-1 overflow-auto" style={{ gridTemplateRows: `repeat(${PAGE_SIZE}, minmax(44px, 1fr))` }} aria-label="Danh sách câu chờ duyệt">
+              {[...items, ...Array(Math.max(0, PAGE_SIZE - items.length)).fill(null)].map((it, i) => {
+                if (!it) {
                   return (
-                    <li key={p.proposalId} className="min-h-0 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedId(p.proposalId)}
-                        className={`w-full h-full min-w-0 text-left px-2.5 rounded-lg border transition-colors cursor-pointer flex flex-col justify-center overflow-hidden ${active ? 'bg-[#EDF7F0] border-[#BFE3CB]' : 'border-transparent hover:bg-[#F7F5EF]'}`}
-                      >
-                        <span className="flex items-center gap-2 w-full min-w-0">
-                          <span className="text-meta font-label leading-4 [@media(max-height:820px)]:leading-[14px] text-[#16171C] truncate flex-1 min-w-0">{p.proposerName}</span>
-                          <span className="w-[76px] h-4 rounded type-caption inline-flex items-center justify-center shrink-0" style={{ background: tag.bg, color: tag.text }}>{tag.label}</span>
-                        </span>
-                        {[['cs', sentence?.csPlain], ['vi', sentence?.viPlain]].map(([variant, text]) => (
-                          <span key={variant} className="flex items-center gap-2 w-full min-w-0">
-                            <InlineLabel variant={variant} className="h-4 [@media(max-height:820px)]:h-3.5" />
-                            <span className="text-meta leading-4 [@media(max-height:820px)]:text-caption [@media(max-height:820px)]:leading-[14px] text-[#6E7078] truncate min-w-0">{text}</span>
-                          </span>
-                        ))}
-                      </button>
+                    <li key={`empty-${i}`} aria-hidden={items.length > 0 || i > 0} className="flex items-center justify-center type-meta text-[#9A9CA3]">
+                      {items.length === 0 && i === 0 && 'Không có câu nào đang chờ duyệt.'}
                     </li>
                   );
-                })}
-              </ul>
-              <div className="shrink-0 border-t border-[#F0EEE6] px-2 flex justify-center">
-                <Pagination currentPage={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); setSelectedId(null); }} accent={ACCENT} variant="soft" showPageSize={false} compact />
-              </div>
-            </aside>
+                }
+                const isProposal = it.type === 'proposal';
+                const tag = isProposal ? PROPOSAL_KIND[it.data.kind] ?? PROPOSAL_KIND.Report : CONTRIBUTION_TAG;
+                const name = isProposal ? it.data.proposerName : it.data.contributor?.fullName ?? '—';
+                // Đề xuất: bản sửa (Edit) nếu có, không thì câu gốc (Report). Đóng góp: chính câu đó
+                const sentence = isProposal ? it.data.proposed ?? it.data.original : it.data;
+                const active = current?.key === it.key;
+                // Câu đóng góp đã chia cho lô người khác (canReview: false) thì làm mờ
+                const dimmed = !isProposal && !it.data.canReview && !active;
+                return (
+                  <li key={it.key} className="min-h-0 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedKey(it.key)}
+                      className={`w-full h-full min-w-0 text-left px-2.5 rounded-lg border transition-colors cursor-pointer flex flex-col justify-center overflow-hidden ${active ? 'bg-[#EDF7F0] border-[#BFE3CB]' : 'border-transparent hover:bg-[#F7F5EF]'} ${dimmed ? 'opacity-55' : ''}`}
+                    >
+                      <span className="flex items-center gap-2 w-full min-w-0">
+                        <span className="text-meta font-label leading-4 [@media(max-height:820px)]:leading-[14px] text-[#16171C] truncate flex-1 min-w-0">{name}</span>
+                        <span className="w-[76px] h-4 rounded type-caption inline-flex items-center justify-center shrink-0" style={{ background: tag.bg, color: tag.text }}>{tag.label}</span>
+                      </span>
+                      {[['cs', sentence?.csPlain], ['vi', sentence?.viPlain]].map(([variant, text]) => (
+                        <span key={variant} className="flex items-center gap-2 w-full min-w-0">
+                          <InlineLabel variant={variant} className="h-4 [@media(max-height:820px)]:h-3.5" />
+                          <span className="text-meta leading-4 [@media(max-height:820px)]:text-caption [@media(max-height:820px)]:leading-[14px] text-[#6E7078] truncate min-w-0">{text}</span>
+                        </span>
+                      ))}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="shrink-0 border-t border-[#F0EEE6] px-2 flex justify-center">
+              <Pagination currentPage={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); setSelectedKey(null); }} accent={ACCENT} variant="soft" showPageSize={false} compact />
+            </div>
+          </aside>
 
-            <section className="min-h-[420px] flex flex-col bg-white rounded-2xl border border-[#E5E2D8] overflow-hidden" aria-label="Chi tiết đề xuất">
-              {selected ? <>
-                <div className="shrink-0 px-4 py-3 border-b border-[#E5E2D8] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="type-card-title text-[#16171C]">{(PROPOSAL_KIND[selected.kind] ?? PROPOSAL_KIND.Report).label}</p>
-                    <p className="type-meta text-[#6E7078]">
-                      {selected.proposerName} · {topicName(selected.domain)} · <span className="tabular-nums">{formatDateTime(selected.createdAt)}</span>
-                    </p>
+          <section className="min-h-[420px] flex flex-col bg-white rounded-2xl border border-[#E5E2D8] overflow-hidden" aria-label="Chi tiết câu chờ duyệt">
+            {selected && <>
+              <div className="shrink-0 px-4 py-3 border-b border-[#E5E2D8] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="type-card-title text-[#16171C]">{(PROPOSAL_KIND[selected.kind] ?? PROPOSAL_KIND.Report).label}</p>
+                  <p className="type-meta text-[#6E7078]">
+                    {selected.proposerName} · {topicName(selected.domain)} · <span className="tabular-nums">{formatDateTime(selected.createdAt)}</span>
+                  </p>
+                </div>
+                <ActionButtons
+                  onReject={() => setRejectTarget({ type: 'proposal', item: selected })}
+                  onApprove={handleApproveProposal}
+                  // Câu hỏng không sửa được -> xoá (soft-delete), mở popup xác nhận vì không hoàn tác được
+                  extra={(
+                    <button
+                      type="button"
+                      onClick={() => setRejectTarget({ type: 'delete', item: selected })}
+                      disabled={isResolving}
+                      className="h-7 px-2.5 rounded-lg type-label flex items-center gap-1 bg-white border border-[#E5E2D8] text-[#6E7078] hover:bg-[#FDEAEA] hover:border-[#F3C9C9] hover:text-[#C63B3B] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Xoá câu
+                    </button>
+                  )}
+                  blockedText={failedChecks.length ? `Còn ${failedChecks.length} mục chưa đạt` : null}
+                  disabled={isResolving}
+                />
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4">
+                {(selected.errorReasonDescription || selected.comment) && (
+                  <div className="rounded-xl border border-[#F5DFC0] bg-[#FFF8EE] px-3 py-2 type-meta text-[#8B5E0F]">
+                    {selected.errorReasonDescription && <p><span className="font-label">Lý do:</span> {selected.errorReasonDescription}</p>}
+                    {selected.comment && <p className="mt-0.5"><span className="font-label">Ghi chú:</span> {selected.comment}</p>}
                   </div>
+                )}
+                <DraftEditor
+                  original={selected.original}
+                  draft={draft}
+                  onChange={updateDraft}
+                  showOriginal={Boolean(selected.proposed)}
+                  maxWords={Math.max(MAX_EN_WORDS, selected.original?.alignment?.length ?? 0)}
+                />
+              </div>
+            </>}
+            {script && <>
+              <div className="shrink-0 px-4 py-3 border-b border-[#E5E2D8] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="type-card-title text-[#16171C]">Đóng góp</p>
+                  <p className="type-meta text-[#6E7078]">
+                    {script.contributor?.fullName ?? '—'} · {topicName(script.domain)} · <span className="tabular-nums">{formatDateTime(script.createdAt)}</span>
+                  </p>
+                </div>
+                {script.canReview ? (
                   <ActionButtons
-                    onReject={() => setRejectTarget({ type: 'proposal', item: selected })}
-                    onApprove={handleApproveProposal}
-                    blockedText={failedChecks.length ? `Còn ${failedChecks.length} mục chưa đạt` : null}
-                    disabled={isResolving}
+                    onReject={() => setRejectTarget({ type: 'script', item: script })}
+                    onApprove={handleApproveScript}
+                    disabled={isReviewing}
                   />
-                </div>
-                <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4">
-                  {(selected.errorReasonDescription || selected.comment) && (
-                    <div className="rounded-xl border border-[#F5DFC0] bg-[#FFF8EE] px-3 py-2 type-meta text-[#8B5E0F]">
-                      {selected.errorReasonDescription && <p><span className="font-label">Lý do:</span> {selected.errorReasonDescription}</p>}
-                      {selected.comment && <p className="mt-0.5"><span className="font-label">Ghi chú:</span> {selected.comment}</p>}
-                    </div>
-                  )}
-                  <DraftEditor
-                    original={selected.original}
-                    draft={draft}
-                    onChange={updateDraft}
-                    leftTitle={selected.proposed ? 'Bản gốc trong kho' : 'Câu hiện tại trong kho'}
-                    rightTitle={selected.proposed ? 'Bản đề xuất' : 'Bản sửa'}
-                    rightHint={selected.proposed ? 'sửa được trước khi duyệt' : 'speaker chỉ báo lỗi, hãy sửa lại câu'}
-                    maxWords={Math.max(MAX_EN_WORDS, selected.original?.alignment?.length ?? 0)}
-                  />
-                </div>
-              </> : <EmptyDone text="Tuyệt vời! Không còn đề xuất nào đang chờ." />}
-            </section>
-          </div>
-        )
-      )}
-
-      {/* ================= TAB CÂU ĐÓNG GÓP - danh sách câu chờ duyệt nội dung (dữ liệu mẫu, chưa gắn API) ================= */}
-      {tab === 'contributions' && (
-        isLoadingScripts ? <Loading /> : isScriptsError ? <ErrorState message={scriptsError.message} onRetry={refetchScripts} /> : (
-          <div className="flex-1 min-h-0 grid gap-2.5 lg:grid-cols-[minmax(280px,0.34fr)_minmax(0,0.66fr)]">
-            <aside className="min-h-[300px] bg-white rounded-2xl border border-[#E5E2D8] flex flex-col overflow-hidden" aria-label="Câu đóng góp chờ duyệt">
-              {/* Luôn chia đúng PAGE_SIZE ô cao bằng nhau lấp đầy cột -> 10 câu vừa 1 màn hình; màn quá thấp (ô < 44px) mới cuộn */}
-              <ul className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)] gap-0.5 p-1.5 [@media(max-height:820px)]:gap-0 [@media(max-height:820px)]:p-1 overflow-auto" style={{ gridTemplateRows: `repeat(${PAGE_SIZE}, minmax(44px, 1fr))` }} aria-label="Danh sách câu đóng góp">
-                {[...pagedScripts, ...Array(Math.max(0, PAGE_SIZE - pagedScripts.length)).fill(null)].map((it, i) => {
-                  if (!it) {
-                    return (
-                      <li key={`empty-${i}`} aria-hidden={pagedScripts.length > 0 || i > 0} className="flex items-center justify-center type-meta text-[#9A9CA3]">
-                        {pagedScripts.length === 0 && i === 0 && 'Không có câu đóng góp nào đang chờ.'}
-                      </li>
-                    );
-                  }
-                  const active = script?.scriptId === it.scriptId;
-                  return (
-                    <li key={it.scriptId} className="min-h-0 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedScriptId(it.scriptId)}
-                        // Câu đã chia cho lô người khác (canReview: false) thì làm mờ
-                        className={`w-full h-full min-w-0 text-left px-2.5 rounded-lg border transition-colors cursor-pointer flex flex-col justify-center overflow-hidden ${active ? 'bg-[#EDF7F0] border-[#BFE3CB]' : 'border-transparent hover:bg-[#F7F5EF]'} ${!it.canReview && !active ? 'opacity-55' : ''}`}
-                      >
-                        <span className="flex items-center gap-2 w-full min-w-0">
-                          <span className="text-meta font-label leading-4 [@media(max-height:820px)]:leading-[14px] text-[#16171C] truncate flex-1 min-w-0">{it.contributor?.fullName ?? '—'}</span>
-                          <span className="w-[76px] h-4 rounded type-caption inline-flex items-center justify-center shrink-0" style={{ background: CONTRIBUTION_TAG.bg, color: CONTRIBUTION_TAG.text }}>{CONTRIBUTION_TAG.label}</span>
-                        </span>
-                        {/* Cặp câu thường (csPlain / viPlain): VI-EN rồi VI */}
-                        {[['cs', it.csPlain], ['vi', it.viPlain]].map(([variant, text]) => (
-                          <span key={variant} className="flex items-center gap-2 w-full min-w-0">
-                            <InlineLabel variant={variant} className="h-4 [@media(max-height:820px)]:h-3.5" />
-                            <span className="text-meta leading-4 [@media(max-height:820px)]:text-caption [@media(max-height:820px)]:leading-[14px] text-[#6E7078] truncate min-w-0">{text}</span>
-                          </span>
-                        ))}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              <div className="shrink-0 border-t border-[#F0EEE6] px-2 flex justify-center">
-                <Pagination currentPage={currentScriptPage} totalPages={scriptTotalPages} onPageChange={(value) => { setScriptPage(value); setSelectedScriptId(null); }} accent={ACCENT} variant="soft" showPageSize={false} compact />
+                ) : (
+                  <span className="type-label shrink-0 text-[#6E7078]">Câu đã chia cho lô của người khác</span>
+                )}
               </div>
-            </aside>
-
-            <section className="min-h-[420px] flex flex-col bg-white rounded-2xl border border-[#E5E2D8] overflow-hidden" aria-label="Chi tiết câu đóng góp">
-              {script ? <>
-                <div className="shrink-0 px-4 py-3 border-b border-[#E5E2D8] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="type-card-title text-[#16171C]">Đóng góp</p>
-                    <p className="type-meta text-[#6E7078]">
-                      {script.contributor?.fullName ?? '—'} · {topicName(script.domain)} · <span className="tabular-nums">{formatDateTime(script.createdAt)}</span>
-                    </p>
-                  </div>
-                  {script.canReview ? (
-                    <ActionButtons
-                      onReject={() => setRejectTarget({ type: 'script', item: script })}
-                      onApprove={handleApproveScript}
-                      disabled={isReviewing}
-                    />
-                  ) : (
-                    <span className="type-label shrink-0 text-[#6E7078]">Câu đã chia cho lô của người khác</span>
-                  )}
-                </div>
-                <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4">
-                  <SentenceView sentence={scriptDetail?.scriptId === script.scriptId ? { ...script, ...scriptDetail } : script} />
-                </div>
-              </> : <EmptyDone text="Tuyệt vời! Không còn câu đóng góp nào đang chờ." />}
-            </section>
-          </div>
-        )
+              <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4">
+                <SentenceView sentence={scriptDetail?.scriptId === script.scriptId ? { ...script, ...scriptDetail } : script} />
+              </div>
+            </>}
+            {!current && <EmptyDone text="Tuyệt vời! Không còn câu nào đang chờ duyệt." />}
+          </section>
+        </div>
       )}
 
       {/* MODAL TỪ CHỐI */}
@@ -618,7 +735,7 @@ export default function ReviewContribution() {
                     <AlertTriangle className="w-[18px] h-[18px] text-[#C63B3B]" />
                   </div>
                   <span className="type-section text-[#16171C]">
-                    {rejectTarget.type === 'proposal' ? `Từ chối đề xuất · ${rejectTarget.item.proposerName}` : 'Từ chối câu đóng góp'}
+                    {isDelete ? 'Xoá câu khỏi kho' : rejectTarget.type === 'proposal' ? `Từ chối đề xuất · ${rejectTarget.item.proposerName}` : 'Từ chối câu đóng góp'}
                   </span>
                 </div>
                 <button onClick={closeReject} aria-label="Đóng" className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[#F0EEE6] transition-colors flex-shrink-0">
@@ -626,6 +743,12 @@ export default function ReviewContribution() {
                 </button>
               </div>
 
+              {isDelete && (
+                <p className="type-meta text-[#8B3A3A] bg-[#FDEAEA] border border-[#F3C9C9] rounded-xl px-3 py-2 mb-3">
+                  Câu sẽ bị gỡ khỏi kho và mọi hàng đợi (kể cả hàng đợi ghi âm). Đề xuất và lịch sử vẫn được giữ lại.
+                  Thao tác này <span className="font-label">không hoàn tác được</span>.
+                </p>
+              )}
               <div className="bg-[#F7F5EF] border border-[#E5E2D8] rounded-xl p-3 mb-2.5 flex items-center gap-2.5">
                 <InlineLabel variant="cs" />
                 <p className="type-body text-[#16171C] break-words min-w-0">{rejectSentence?.csContent}</p>
@@ -653,14 +776,14 @@ export default function ReviewContribution() {
                 )}
                 <div>
                   <label className="block text-meta font-label text-[#16171C] mb-1.5">
-                    Mô tả lý do từ chối {rejectTarget.type === 'script' && <span className="font-regular text-[#9A9CA3]">· tuỳ chọn</span>}
+                    {isDelete ? 'Lý do xoá' : 'Mô tả lý do từ chối'} {rejectTarget.type !== 'proposal' && <span className="font-regular text-[#9A9CA3]">· tuỳ chọn</span>}
                   </label>
                   <textarea
                     required={rejectTarget.type === 'proposal'}
                     rows={3}
                     value={rejectComment}
                     onChange={(e) => setRejectComment(e.target.value)}
-                    placeholder="Ví dụ: Từ 'check-in' chưa gắn nhãn [en]..."
+                    placeholder={isDelete ? 'Ví dụ: Câu sai nghĩa, không sửa được để dùng...' : "Ví dụ: Từ 'check-in' chưa gắn nhãn [en]..."}
                     className="w-full type-ui border border-[#E5E2D8] rounded-xl p-3 outline-none resize-none focus:border-[#C63B3B] focus:ring-4 focus:ring-[#C63B3B]/10 transition-all"
                   />
                 </div>
@@ -670,10 +793,10 @@ export default function ReviewContribution() {
                   </button>
                   <button
                     type="submit"
-                    disabled={isResolving || isReviewing || (rejectTarget.type === 'proposal' ? !rejectComment.trim() : !rejectReasonCode)}
+                    disabled={isResolving || isReviewing || (rejectTarget.type === 'proposal' ? !rejectComment.trim() : rejectTarget.type === 'script' && !rejectReasonCode)}
                     className="flex-1 py-2.5 bg-[#C63B3B] text-white rounded-xl type-button hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    {isResolving || isReviewing ? 'Đang gửi...' : 'Xác nhận từ chối'}
+                    {isResolving || isReviewing ? 'Đang gửi...' : isDelete ? 'Xác nhận xoá câu' : 'Xác nhận từ chối'}
                   </button>
                 </div>
               </form>

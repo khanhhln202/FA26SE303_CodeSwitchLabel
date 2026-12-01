@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Clapperboard, ExternalLink, Play, Square, Plus, Trash2, Save, CheckCircle2, AlertCircle } from "lucide-react";
-import { useMutation } from "@tanstack/react-query";
+import { Clapperboard, ExternalLink, Play, Square, Plus, Trash2, Save, CheckCircle2, AlertCircle, ChevronsUpDown, Check } from "lucide-react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT } from "../../../../constants/theme";
-import { claimNextSourceVideoApi, saveSourceSegmentsApi, approveSourceVideoApi } from "../../../../services/reviewerApi";
-import { CLAIM_SOURCE_VIDEO_API, SAVE_SOURCE_SEGMENTS_API, APPROVE_SOURCE_VIDEO_API } from "../../../../utils/queryKey";
+import { claimNextSourceVideoApi, saveSourceSegmentsApi, approveSourceVideoApi, getReviewerProgressApi, getTaskVideosApi } from "../../../../services/reviewerApi";
+import { getSession } from "../../../../utils/authStorage";
+import { CLAIM_SOURCE_VIDEO_API, SAVE_SOURCE_SEGMENTS_API, APPROVE_SOURCE_VIDEO_API, GET_REVIEWER_PROGRESS_API, GET_TASK_VIDEOS_API } from "../../../../utils/queryKey";
 
 // Backend giữ video cho người nhận 60 phút (SourceCorpus:ClaimMinutes)
 const CLAIM_MINUTES = 60;
@@ -106,6 +108,215 @@ const isClaimLost = (error) => {
   const code = error?.cause?.response?.data?.code;
   return code === "source_video_not_in_review" || code === "source_video_not_claimed" || code === "source_video_not_found";
 };
+
+// Trạng thái video trong nhiệm vụ (TaskVideoStatus của API)
+const TASK_VIDEO_STATUS = {
+  Queued: { label: "Chờ duyệt", bg: "#F0EEE6", text: "#6E7078" },
+  InReview: { label: "Đang duyệt", bg: "#FFF4E5", text: "#8B5E0F" },
+  Reviewed: { label: "Đã xong", bg: "#EAF7EF", text: "#1F5C3F" },
+  Reassigned: { label: "Đã chuyển người", bg: "#F0EEE6", text: "#6E7078" },
+  Cancelled: { label: "Đã huỷ", bg: "#FDEAEA", text: "#9F2D2D" },
+};
+
+// hoursRemaining của API -> "Còn 2 ngày" / "Còn 5 giờ"
+const remainingText = (hours) => {
+  if (hours === null || hours === undefined) return "";
+  return hours >= 24 ? `Còn ${Math.floor(hours / 24)} ngày` : `Còn ${Math.max(0, Math.floor(hours))} giờ`;
+};
+
+// Hạn chót: "05/12" + nhãn "còn 3 ngày" (xám) / "trễ 3 ngày" (đỏ), tính từ hoursRemaining của API
+const deadlineInfo = (task) => {
+  const d = task.deadline ? new Date(task.deadline) : null;
+  const date = d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}` : "—";
+  const h = task.hoursRemaining;
+  if (h === null || h === undefined) return { date, text: "", overdue: Boolean(task.isOverdue) };
+  if (task.isOverdue || h < 0) {
+    const late = Math.abs(h);
+    return { date, overdue: true, text: late >= 24 ? `trễ ${Math.ceil(late / 24)} ngày` : `trễ ${Math.max(1, Math.ceil(late))} giờ` };
+  }
+  return { date, overdue: false, text: remainingText(h).replace("Còn", "còn") };
+};
+
+function DeadlinePill({ info }) {
+  if (!info.text) return null;
+  return (
+    <span className={`h-5 px-2 rounded-full type-caption inline-flex items-center whitespace-nowrap ${info.overdue ? "bg-[#FDEAEA] text-[#C63B3B]" : "bg-[#F0EEE6] text-[#6E7078]"}`}>
+      {info.text}
+    </span>
+  );
+}
+
+// Vòng tiến độ nhỏ; phần trăm rất nhỏ (vd 3/2000) vẫn hiện 1 vệt để không trông như trống
+function ProgressRing({ percent, started }) {
+  const r = 15;
+  const c = 2 * Math.PI * r;
+  const shown = started ? Math.max(percent, 3) : 0;
+  return (
+    <svg width="34" height="34" viewBox="0 0 36 36" className="shrink-0" aria-hidden="true">
+      <circle cx="18" cy="18" r={r} fill="none" stroke="#F0EEE6" strokeWidth="4" />
+      <circle
+        cx="18" cy="18" r={r} fill="none" stroke={ACCENT} strokeWidth="4" strokeLinecap="round"
+        strokeDasharray={`${(shown / 100) * c} ${c}`} transform="rotate(-90 18 18)"
+        className="transition-all duration-300"
+      />
+    </svg>
+  );
+}
+
+// Thời gian giữ video còn lại, cập nhật mỗi 30 giây; dưới 10 phút chuyển màu vàng
+function ClaimCountdown({ claimedAt }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(id);
+  }, []);
+  if (!claimedAt) return <span>giữ video {CLAIM_MINUTES} phút</span>;
+  const left = Math.max(0, Math.ceil((claimedAt + CLAIM_MINUTES * 60000 - now) / 60000));
+  return (
+    <span className={left <= 10 ? "text-[#B7791F]" : undefined}>
+      {left > 0 ? `còn ${left} phút giữ video` : "đã hết thời gian giữ video"}
+    </span>
+  );
+}
+
+/**
+ * Thẻ đầu trang: nhiệm vụ + tiến độ ở hàng trên, video đang duyệt (children) ở dưới.
+ * - Thanh mảnh ở mép trên + vòng tiến độ: done/targetQty của GET /api/reviewer/progress
+ * - Bấm tên nhiệm vụ mở menu: các nhiệm vụ (tiến độ, hạn chót) + video của nhiệm vụ đang chọn (GET /api/tasks/{id}/videos, lỗi quyền thì ẩn)
+ * Chỉ để xem: API nhận video chưa nhận taskId nên đổi nhiệm vụ không đổi video đang duyệt.
+ */
+function VideoTaskCard({ currentVideoId, children }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef(null);
+  const myId = getSession()?.user?.userId;
+
+  // Call API lấy nhiệm vụ duyệt đang giao - chọn theo ?taskId=, mặc định nhiệm vụ đầu tiên
+  const { data: progress } = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
+  const tasks = progress?.activeTasks ?? [];
+  const task = tasks.find((t) => String(t.taskId) === searchParams.get("taskId")) ?? tasks[0];
+
+  // Call API lấy video của nhiệm vụ đang chọn (lỗi quyền thì không thử lại, ẩn phần video trong menu)
+  const { data: videos, isError } = useQuery({
+    queryKey: [GET_TASK_VIDEOS_API, task?.taskId],
+    queryFn: () => getTaskVideosApi(task.taskId),
+    enabled: Boolean(task?.taskId),
+    retry: false,
+  });
+
+  // Đóng menu khi bấm ra ngoài hoặc nhấn Esc
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => { if (!menuRef.current?.contains(e.target)) setOpen(false); };
+    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (!task && !children) return null;
+  const percent = task ? Math.min(100, Math.max(0, task.percent ?? 0)) : 0;
+  // Đã làm được ít nhất 1 video nhưng API làm tròn về 0% -> vòng/thanh vẫn hiện vệt nhỏ
+  const started = Boolean(task?.done > 0);
+  const deadline = task ? deadlineInfo(task) : null;
+
+  return (
+    <section className="bg-white rounded-2xl border border-[#E5E2D8] shadow-[0_1px_3px_rgba(16,17,20,0.04)]">
+      {task && <>
+        {/* Thanh tiến độ mảnh ở mép trên thẻ */}
+        <div className="h-[3px] bg-[#F0EEE6] rounded-t-2xl overflow-hidden">
+          <div className="h-full transition-all duration-300" style={{ width: `${started ? Math.max(percent, 1) : 0}%`, background: ACCENT }} />
+        </div>
+
+        <div className={`flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 ${children ? "border-b border-[#F0EEE6]" : ""}`}>
+          {/* Tên nhiệm vụ = nút mở menu */}
+          <div ref={menuRef} className="relative min-w-0">
+            <p className="type-caption text-[#9A9CA3]">Nhiệm vụ</p>
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              aria-haspopup="listbox"
+              aria-expanded={open}
+              className="flex items-center gap-1 type-label text-[#16171C] hover:text-[#1F5C3F] cursor-pointer max-w-[360px]"
+            >
+              <span className="truncate">{task.description || `Nhiệm vụ #${task.taskId}`}</span>
+              <ChevronsUpDown className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />
+            </button>
+
+            {open && (
+              <div className="absolute left-0 top-full mt-1.5 z-30 w-[360px] max-w-[calc(100vw-32px)] bg-white rounded-xl border border-[#E5E2D8] shadow-[0_12px_32px_rgba(16,17,20,0.14)] p-1">
+                <ul role="listbox" aria-label="Chọn nhiệm vụ">
+                  {tasks.map((t) => {
+                    const active = t.taskId === task.taskId;
+                    const info = deadlineInfo(t);
+                    return (
+                      <li key={t.taskId}>
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => { setSearchParams({ taskId: String(t.taskId) }); setOpen(false); }}
+                          className={`w-full text-left flex items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer ${active ? "bg-[#EDF7F0]" : "hover:bg-[#F7F5EF]"}`}
+                        >
+                          <span className="flex-1 min-w-0 truncate type-meta text-[#16171C]">{t.description || `Nhiệm vụ #${t.taskId}`}</span>
+                          <span className="type-caption text-[#9A9CA3] tabular-nums shrink-0">{t.done}/{t.targetQty}</span>
+                          <DeadlinePill info={info} />
+                          {active && <Check className="w-3.5 h-3.5 text-[#1F5C3F] shrink-0" />}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {!isError && videos?.length > 0 && (
+                  <div className="mt-1 pt-2 px-2.5 pb-1.5 border-t border-[#F0EEE6]">
+                    <p className="type-caption text-[#9A9CA3] mb-1">Video trong nhiệm vụ · {videos.length}</p>
+                    <ul className="space-y-1 max-h-48 overflow-y-auto" aria-label="Video của nhiệm vụ">
+                      {videos.map((v) => {
+                        const st = TASK_VIDEO_STATUS[v.status] ?? TASK_VIDEO_STATUS.Queued;
+                        const holding = v.sourceVideoId === currentVideoId;
+                        const mine = myId && (v.transcriptReviewerUserId === myId || v.labelsReviewerUserId === myId);
+                        return (
+                          <li key={v.sourceVideoId} className="flex items-center gap-2">
+                            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: st.text }} />
+                            <span className="flex-1 min-w-0 truncate type-meta text-[#16171C]" title={v.title}>{v.title || `Video #${v.sourceVideoId}`}</span>
+                            {holding ? <span className="type-caption text-[#1F5C3F] shrink-0">Đang giữ</span>
+                              : mine && <span className="type-caption text-[#9A9CA3] shrink-0">Của bạn</span>}
+                            <span className="h-4 px-1.5 rounded type-caption inline-flex items-center shrink-0" style={{ background: st.bg, color: st.text }}>{st.label}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Tiến độ + hạn chót */}
+          <div className="ml-auto flex items-center gap-4">
+            <div className="flex items-center gap-2">
+              <ProgressRing percent={percent} started={started} />
+              <p className="type-meta text-[#6E7078] tabular-nums"><span className="font-emphasis text-[#16171C]">{task.done}</span>/{task.targetQty}</p>
+            </div>
+            <span className="w-px h-7 bg-[#F0EEE6]" />
+            <div className="leading-tight">
+              <p className="type-caption text-[#9A9CA3]">Hạn chót</p>
+              <div className="flex items-center gap-1.5">
+                <span className="type-meta text-[#16171C] tabular-nums">{deadline.date}</span>
+                <DeadlinePill info={deadline} />
+              </div>
+            </div>
+          </div>
+        </div>
+      </>}
+
+      {children && <div className="p-4">{children}</div>}
+    </section>
+  );
+}
 
 export default function ReviewSourceVideo() {
   const [session, setSession] = useState(loadStored); // { video, rows, claimedAt, dirty }
@@ -257,7 +468,8 @@ export default function ReviewSourceVideo() {
   // ① Chưa giữ video
   if (!video) {
     return (
-      <div className="max-w-3xl mx-auto mt-6">
+      <div className="max-w-3xl mx-auto mt-6 flex flex-col gap-4">
+        <VideoTaskCard />
         <div className="bg-white rounded-2xl border border-[#E5E2D8] px-6 py-12 text-center shadow-[0_1px_3px_rgba(16,17,20,0.04)]">
           <div className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center mb-4" style={{ background: `${ACCENT}14` }}>
             <Clapperboard className="w-7 h-7" style={{ color: ACCENT }} />
@@ -285,13 +497,13 @@ export default function ReviewSourceVideo() {
   // ② Đang duyệt
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-4 pb-4">
-      {/* Video */}
-      <section className="bg-white rounded-2xl border border-[#E5E2D8] p-4 shadow-[0_1px_3px_rgba(16,17,20,0.04)]">
+      {/* Nhiệm vụ + video đang duyệt chung 1 thẻ */}
+      <VideoTaskCard currentVideoId={video.sourceVideoId}>
         <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
           <div className="min-w-0">
             <p className="type-label text-[#16171C] break-words">{video.title || `Video #${video.sourceVideoId}`}</p>
             <p className="type-meta text-[#9A9CA3]">
-              Thời lượng {formatDuration(video.durationSec)} · Đang giữ trong {CLAIM_MINUTES} phút kể từ lúc nhận
+              {formatDuration(video.durationSec)} · {rows.length} câu · <ClaimCountdown claimedAt={session?.claimedAt} />
             </p>
           </div>
           <a
@@ -317,7 +529,7 @@ export default function ReviewSourceVideo() {
         ) : (
           <p className="type-meta text-[#9F2D2D]">Video chưa có file âm thanh.</p>
         )}
-      </section>
+      </VideoTaskCard>
 
       {/* Danh sách câu */}
       <section className="bg-white rounded-2xl border border-[#E5E2D8] shadow-[0_1px_3px_rgba(16,17,20,0.04)] overflow-hidden">

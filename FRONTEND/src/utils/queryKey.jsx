@@ -103,6 +103,7 @@ export const RESOLVE_PROPOSAL_API = 'RESOLVE_PROPOSAL_API'
 // Câu đóng góp chờ duyệt của Reviewer (GET /api/reviewer/contributions)
 export const GET_REVIEWER_CONTRIBUTIONS_API = 'GET_REVIEWER_CONTRIBUTIONS_API'
 export const CLAIM_SOURCE_VIDEO_API = 'CLAIM_SOURCE_VIDEO_API'
+export const GET_TASK_VIDEOS_API = 'GET_TASK_VIDEOS_API'
 export const SAVE_SOURCE_SEGMENTS_API = 'SAVE_SOURCE_SEGMENTS_API'
 export const APPROVE_SOURCE_VIDEO_API = 'APPROVE_SOURCE_VIDEO_API'
 // Admin - video hội thoại YouTube (GET /api/admin/source-videos, retry, export)

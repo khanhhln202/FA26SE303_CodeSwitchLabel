@@ -230,6 +230,20 @@ const sourceCorpusError = (error, fallback) => {
   return new Error(message, { cause: error });
 };
 
+// Video của một nhiệm vụ video: GET /api/tasks/{id}/videos
+// Mỗi mục: { sourceVideoId, title, youtubeUrl, status: Queued|InReview|Reviewed|Reassigned|Cancelled,
+//   transcriptReviewerUserId, labelsReviewerUserId, durationSec, sentenceCount }
+// API thuộc nhóm Tasks - Reviewer chưa chắc được gọi; lỗi thì trang ẩn danh sách video
+export const getTaskVideosApi = async (taskId) => {
+  try {
+    const response = await httpClient.get(`/api/tasks/${taskId}/videos`);
+    return response.data ?? [];
+  } catch (error) {
+    const message = error.response?.data?.title || "Không lấy được danh sách video của nhiệm vụ!";
+    throw new Error(message, { cause: error });
+  }
+};
+
 // Nhận video kế tiếp: GET /api/reviewer/source-videos/next - 204 (trả null) khi không còn video chờ duyệt
 // Lưu ý: đang giữ 1 video thì API cũng trả 204 (mỗi người chỉ giữ 1 video, giữ 60 phút)
 export const claimNextSourceVideoApi = async () => {
