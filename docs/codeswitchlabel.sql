@@ -1117,11 +1117,13 @@ CREATE TRIGGER trg_task_wave_target
     FOR EACH ROW EXECUTE FUNCTION fn_validate_wave_task_target();
 
 -- [TEAM_001 / ERD / TASK] A Task Manager creates tasks only inside waves the
--- Admin assigned to them; a wave with assigned_to NULL accepts no tasks yet.
+-- Admin assigned to them; Admin may create tasks in any assigned wave. A wave
+-- with assigned_to NULL accepts no tasks yet.
 -- The service layer returns a friendly 422 first; this trigger is the safety net.
 CREATE OR REPLACE FUNCTION fn_validate_task_creator_assigned() RETURNS trigger AS $$
 DECLARE
     v_assigned_to BIGINT;
+    v_creator_role VARCHAR(32);
 BEGIN
     -- Standalone task: no wave assignment rule applies.
     IF NEW.wave_id IS NULL THEN
@@ -1144,9 +1146,17 @@ BEGIN
     END IF;
 
     IF v_assigned_to IS DISTINCT FROM NEW.created_by THEN
-        RAISE EXCEPTION
-            'task creator (user %) must be the assigned task manager (user %) of wave %',
-            NEW.created_by, v_assigned_to, NEW.wave_id;
+        SELECT r.role_name
+          INTO v_creator_role
+          FROM app_user u
+          JOIN role r ON r.role_id = u.role_id
+         WHERE u.user_id = NEW.created_by;
+
+        IF v_creator_role IS DISTINCT FROM 'admin' THEN
+            RAISE EXCEPTION
+                'task creator (user %) must be the assigned task manager (user %) or an admin of wave %',
+                NEW.created_by, v_assigned_to, NEW.wave_id;
+        END IF;
     END IF;
 
     RETURN NEW;
