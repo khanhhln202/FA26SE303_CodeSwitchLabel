@@ -197,10 +197,11 @@ function DomainChip({ domain, topics }) {
   );
 }
 
-function ImportBatchModal({ topics, onClose, onImported }) {
+function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
   const today = todayISO();
   const [batchName, setBatchName] = useState("");
   const [file, setFile] = useState(null);
+  const [assignedToUserId, setAssignedToUserId] = useState("");
   const [domain, setDomain] = useState("");
   const [targetQty, setTargetQty] = useState("");
   const [startDate, setStartDate] = useState(today);
@@ -230,6 +231,7 @@ function ImportBatchModal({ topics, onClose, onImported }) {
         targetQty: parsedTarget,
         startDate,
         endDate,
+        assignedToUserId: assignedToUserId ? Number(assignedToUserId) : null,
       });
 
       const newWaveId = createdWave?.waveId ?? createdWave?.id;
@@ -282,6 +284,23 @@ function ImportBatchModal({ topics, onClose, onImported }) {
             <span className={`type-ui truncate ${file ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3]"}`}>{file ? file.name : "Chọn file trên máy"}</span>
             <input type="file" accept=".json,.txt" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
           </label>
+        </Field>
+        <Field
+          label="Giao cho Task Manager"
+          hint="Tùy chọn: có thể giao ngay cho 1 Task Manager quản lý hoặc để trống để giao sau."
+        >
+          <select
+            value={assignedToUserId}
+            onChange={(e) => setAssignedToUserId(e.target.value)}
+            className={`${INPUT} cursor-pointer`}
+          >
+            <option value="">Không giao cho Task Manager nào</option>
+            {taskManagers.map((tm) => (
+              <option key={tm.userId} value={tm.userId}>
+                {tm.fullName}{tm.email ? ` (${tm.email})` : ""}
+              </option>
+            ))}
+          </select>
         </Field>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Chủ đề của đợt" error={touched && !domain ? "Chọn chủ đề cho đợt nhập." : ""}>
@@ -496,6 +515,8 @@ function MergeModal({ batches, onClose, onMerge }) {
 export default function AdminRecordingBatches() {
   const [batches, setBatches] = useState([]);
   const [topics, setTopics] = useState([]);
+  const [taskManagers, setTaskManagers] = useState([]);
+  const [assigningWaveId, setAssigningWaveId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(() => new Set());
   const [modal, setModal] = useState(null);
@@ -509,15 +530,30 @@ export default function AdminRecordingBatches() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [wavesRes, importBatchesRes, topicRes] = await Promise.all([
+      const [wavesRes, importBatchesRes, topicRes, usersRes] = await Promise.all([
         taskService.getWaves({ page: 1, pageSize: 200 }),
         adminService.getImportBatches({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
         adminService.getTopics(),
+        adminService.getUsers({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
       ]);
       const rawWaves = wavesRes?.items || wavesRes || [];
       const rawImportBatches = importBatchesRes?.items || importBatchesRes || [];
       const activeTopics = (Array.isArray(topicRes) ? topicRes : topicRes?.items || []).filter((t) => t.isActive !== false);
       setTopics(activeTopics);
+
+      const rawUsers = usersRes?.items || usersRes || [];
+      const activeManagers = rawUsers
+        .filter((u) => {
+          const role = String(u.role || u.roleName || "").replace("_", "").toLowerCase();
+          const status = String(u.status || "Active").toLowerCase();
+          return role === "taskmanager" && status === "active";
+        })
+        .map((u) => ({
+          userId: Number(u.userId ?? u.id),
+          fullName: u.fullName || u.name || u.email || `User #${u.userId ?? u.id}`,
+          email: u.email || "",
+        }));
+      setTaskManagers(activeManagers);
 
       const storedLinks = readWaveBatchLinks();
       const batchById = new Map();
@@ -553,6 +589,10 @@ export default function AdminRecordingBatches() {
           w.originalFileName ||
           w.importFileName ||
           "";
+        const resolvedManagerId =
+          w.assignedToUserId ?? w.managerId ?? w.assignedTo?.userId ?? null;
+        const resolvedManagerName =
+          w.assignedToName ?? w.assignedToFullName ?? w.managerName ?? w.assignedTo?.fullName ?? "";
 
         return {
           batchId: wId,
@@ -561,6 +601,8 @@ export default function AdminRecordingBatches() {
           batchName: w.waveName,
           fileName: rawFileName,
           domain: w.domain,
+          assignedToUserId: resolvedManagerId != null ? Number(resolvedManagerId) : null,
+          assignedToName: resolvedManagerName,
           rawStatus: w.status,
           startDate: (w.startDate || "").slice(0, 10),
           endDate: (w.endDate || w.deadline || "").slice(0, 10),
@@ -630,6 +672,36 @@ export default function AdminRecordingBatches() {
     }
   };
 
+  const handleAssignManager = async (waveId, rawValue) => {
+    if (assigningWaveId === waveId) return;
+    const nextManagerId = rawValue ? Number(rawValue) : null;
+    setAssigningWaveId(waveId);
+    try {
+      await taskService.assignWave(waveId, nextManagerId);
+      const targetManager = taskManagers.find((tm) => tm.userId === nextManagerId);
+      setBatches((prev) =>
+        prev.map((item) =>
+          item.batchId === waveId
+            ? {
+                ...item,
+                assignedToUserId: nextManagerId,
+                assignedToName: targetManager?.fullName || "",
+              }
+            : item
+        )
+      );
+      toast.success(
+        nextManagerId
+          ? `Đã giao đợt cho ${targetManager?.fullName || "Task Manager"}.`
+          : "Đã hủy giao Task Manager cho đợt."
+      );
+    } catch (err) {
+      toast.error(err?.response?.data?.title || err?.message || "Cập nhật người quản lý thất bại.");
+    } finally {
+      setAssigningWaveId(null);
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!deletingBatch || deletingLoading) return;
     setDeletingLoading(true);
@@ -695,7 +767,7 @@ export default function AdminRecordingBatches() {
         )}
 
         <div className="flex-1 min-h-0 overflow-auto">
-          <table className={`w-full min-w-[1040px] text-left border-collapse type-ui ${pageBatches.length === pageSize ? "h-full" : ""}`}>
+          <table className={`w-full min-w-[1220px] text-left border-collapse type-ui ${pageBatches.length === pageSize ? "h-full" : ""}`}>
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
                 <th className="pl-4 pr-1 py-2 w-[36px]" aria-label="Chọn" />
@@ -703,7 +775,8 @@ export default function AdminRecordingBatches() {
                 <th className="px-3 py-2 font-label">Đợt nhập</th>
                 <th className="px-3 py-2 font-label w-[130px]">Chủ đề</th>
                 <th className="px-3 py-2 font-label w-[140px]">Trạng thái</th>
-                <th className="px-3 py-2 font-label w-[24%]">Tồn kho</th>
+                <th className="px-3 py-2 font-label w-[180px] min-w-[180px]">Quản lý</th>
+                <th className="px-3 py-2 font-label w-[22%]">Tồn kho</th>
                 <th className="px-3 py-2 font-label text-right w-[90px] whitespace-nowrap">Sẵn sàng</th>
                 <th className="px-3 py-2 font-label w-[185px] whitespace-nowrap">Thời gian đợt</th>
                 <th className="px-3 py-2 font-label w-[110px] whitespace-nowrap">Ngày nhập</th>
@@ -762,9 +835,7 @@ export default function AdminRecordingBatches() {
                       <p className="type-caption text-[#9A9CA3] truncate">
                         {b.mergedInto
                           ? `Câu sẵn sàng đã gộp vào "${b.mergedInto}"`
-                          : b.fileName
-                            ? `${b.fileName} · ${fmt(totalOf(b.counts))} câu`
-                            : `${fmt(totalOf(b.counts))} câu`}
+                          : `${fmt(totalOf(b.counts))} câu`}
                       </p>
                     </td>
                     <td className="px-3 py-1.5">
@@ -774,6 +845,28 @@ export default function AdminRecordingBatches() {
                       <span className="inline-flex px-2 py-0.5 rounded-full type-caption font-label whitespace-nowrap" style={{ background: status.bg, color: status.color }}>
                         {status.label}
                       </span>
+                    </td>
+                    <td className="px-3 py-1.5 w-[180px] min-w-[180px]" onClick={(e) => e.stopPropagation()}>
+                      <select
+                        value={b.assignedToUserId ?? ""}
+                        disabled={assigningWaveId === b.batchId}
+                        onChange={(e) => handleAssignManager(b.batchId, e.target.value)}
+                        aria-label={`Quản lý ${b.batchName}`}
+                        className="w-[156px] min-w-[156px] h-8 px-2.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-lg type-caption text-[#16171C] dark:text-gray-100 outline-none transition-all focus:border-[#0052CC] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <option value="">Chưa giao</option>
+                        {b.assignedToUserId != null &&
+                          !taskManagers.some((tm) => tm.userId === b.assignedToUserId) && (
+                            <option value={b.assignedToUserId}>
+                              {b.assignedToName || `Task Manager #${b.assignedToUserId}`}
+                            </option>
+                          )}
+                        {taskManagers.map((tm) => (
+                          <option key={tm.userId} value={tm.userId}>
+                            {tm.fullName}
+                          </option>
+                        ))}
+                      </select>
                     </td>
                     <td className="px-3 py-1.5">
                       <StockBar counts={b.counts} />
@@ -816,7 +909,7 @@ export default function AdminRecordingBatches() {
               })}
               {!loading && batches.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
+                  <td colSpan={11} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
                     Chưa có đợt nào.
                   </td>
                 </tr>
@@ -842,7 +935,7 @@ export default function AdminRecordingBatches() {
         </div>
       </div>
 
-      {modal === "import" && <ImportBatchModal topics={topics} onClose={() => setModal(null)} onImported={loadData} />}
+      {modal === "import" && <ImportBatchModal topics={topics} taskManagers={taskManagers} onClose={() => setModal(null)} onImported={loadData} />}
       {modal === "merge" && <MergeModal batches={selectedBatches} onClose={() => setModal(null)} onMerge={handleMerge} />}
       {editingBatch && <EditBatchModal batch={editingBatch} onClose={() => setEditingBatch(null)} onSaved={loadData} />}
 
