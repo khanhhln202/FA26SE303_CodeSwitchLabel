@@ -47,6 +47,86 @@ public class TaskRepositoryTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task GetRowAsync_IncludesProgressForEachAssignedPerson()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var recordingTask = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+        Db.TaskAssignments.Add(new TaskAssignment
+        {
+            TaskId = recordingTask.TaskId,
+            UserId = SpeakerUserId,
+            TargetQty = 1,
+            AssignmentStatus = AssignmentStatus.Active,
+            AssignedAt = DateTimeOffset.UtcNow
+        });
+        Db.TaskAssignments.Add(new TaskAssignment
+        {
+            TaskId = recordingTask.TaskId,
+            UserId = ReviewerUserId,
+            TargetQty = 1,
+            AssignmentStatus = AssignmentStatus.Active,
+            AssignedAt = DateTimeOffset.UtcNow
+        });
+        var script = await CreateValidatedScriptAsync(
+            "[vi]Câu [en]progress [vi]mẫu", "[vi]Câu tiến độ mẫu",
+            "ItTechnology", AdminUserId);
+        Db.TaskScripts.Add(new TaskScript
+        {
+            TaskId = recordingTask.TaskId,
+            ScriptId = script.ScriptId,
+            AssigneeUserId = SpeakerUserId,
+            Status = TaskScriptStatus.Completed,
+            IncludedAt = DateTimeOffset.UtcNow
+        });
+        await Db.SaveChangesAsync(ct);
+
+        var reviewTask = await CreateTaskAsync(WaveId, TaskType.Review, 1, ManagerUserId);
+        Db.TaskAssignments.Add(new TaskAssignment
+        {
+            TaskId = reviewTask.TaskId,
+            UserId = ReviewerUserId,
+            TargetQty = 1,
+            AssignmentStatus = AssignmentStatus.Active,
+            AssignedAt = DateTimeOffset.UtcNow
+        });
+        var recording = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        Db.TaskRecordings.Add(new TaskRecording
+        {
+            TaskId = reviewTask.TaskId,
+            RecordingId = recording.RecordingId,
+            Status = TaskRecordingStatus.Queued,
+            IncludedAt = DateTimeOffset.UtcNow
+        });
+        var rejectionReason = await Db.RejectionReasons.FirstAsync(ct);
+        var review = new TestDataBuilders.ReviewBuilder()
+            .WithRecordingId(recording.RecordingId)
+            .WithReviewerId(ReviewerUserId)
+            .WithTaskId(reviewTask.TaskId)
+            .WithDecision(ReviewDecision.Rejected)
+            .Build();
+        review.RejectionReasons.Add(new ReviewRejectionReason
+        {
+            ReasonId = rejectionReason.ReasonId,
+            Review = review
+        });
+        Db.Reviews.Add(review);
+        await Db.SaveChangesAsync(ct);
+
+        var speakerRow = await Tasks.GetRowAsync(recordingTask.TaskId, ct);
+        var speaker = Assert.Single(speakerRow!.Assignees);
+        Assert.Equal(1, speaker.Done);
+        Assert.Equal(0, speaker.Failed);
+        var taskReviewer = Assert.Single(speakerRow.Reviewers!);
+        Assert.Equal(1, taskReviewer.Done);
+        Assert.Equal(1, taskReviewer.Failed);
+
+        var reviewerRow = await Tasks.GetRowAsync(reviewTask.TaskId, ct);
+        var reviewer = Assert.Single(reviewerRow!.Assignees);
+        Assert.Equal(1, reviewer.Done);
+        Assert.Equal(1, reviewer.Failed);
+    }
+
+    [Fact]
     public async Task SearchAsync_ReturnsTasks_WhenTasksExist()
     {
         // Arrange
