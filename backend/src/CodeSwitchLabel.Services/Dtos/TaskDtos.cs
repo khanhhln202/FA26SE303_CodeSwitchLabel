@@ -314,6 +314,11 @@ public record TaskVideoDto(
     int DurationSec = 0,
     int SentenceCount = 0);
 
+/// <summary>Gán mỗi video cho một Reviewer chịu trách nhiệm cả transcript và nhãn.</summary>
+/// <remarks>
+/// Có thể gửi <see cref="ReviewerUserId"/> hoặc cặp trường theo bước; nếu gửi cả hai trường
+/// theo bước thì chúng phải cùng một người. Tiến độ task chỉ tính video hoàn thành cả hai bước.
+/// </remarks>
 public record AssignTaskVideoRequest
 {
     [Range(1, long.MaxValue)]

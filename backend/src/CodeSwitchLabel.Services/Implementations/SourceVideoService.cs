@@ -147,7 +147,9 @@ public class SourceVideoService(
                 }
 
                 video.TranscriptAssignedTo = request.ReviewerId;
+                video.LabelsAssignedTo = request.ReviewerId;
                 assignment.TranscriptReviewerUserId = request.ReviewerId;
+                assignment.LabelsReviewerUserId = request.ReviewerId;
                 video.Status = SourceVideoStatus.ReadyForTranscriptReview;
                 break;
             case SourceVideoReviewStage.Labels:
@@ -164,7 +166,9 @@ public class SourceVideoService(
                         "source_video_claim_active", "Không thể đổi Reviewer khi video còn đang được giữ.");
                 }
 
+                video.TranscriptAssignedTo = request.ReviewerId;
                 video.LabelsAssignedTo = request.ReviewerId;
+                assignment.TranscriptReviewerUserId = request.ReviewerId;
                 assignment.LabelsReviewerUserId = request.ReviewerId;
                 video.Status = SourceVideoStatus.ReadyForLabelReview;
                 break;
@@ -214,28 +218,26 @@ public class SourceVideoService(
     }
 
     public async Task<SourceVideoDto?> ClaimNextAsync(
-        long reviewerId, long taskId, CancellationToken ct = default,
-        SourceVideoReviewStage stage = SourceVideoReviewStage.Transcript)
+        long reviewerId, long? taskId, CancellationToken ct = default,
+        SourceVideoReviewStage? stage = null)
     {
         var now = clock.GetUtcNow();
-        var claimedStatus = stage switch
+        var assignmentQuery = db.TaskVideos.AsNoTracking()
+            .Where(tv => tv.Task.TaskType == TaskType.Video &&
+                         tv.Task.Status != WorkTaskStatus.Cancelled &&
+                         tv.Status != TaskVideoStatus.Reassigned &&
+                         tv.Status != TaskVideoStatus.Cancelled &&
+                         tv.TranscriptReviewerUserId == reviewerId &&
+                         tv.LabelsReviewerUserId == reviewerId);
+        if (taskId.HasValue)
+            assignmentQuery = assignmentQuery.Where(tv => tv.TaskId == taskId.Value);
+
+        if (!await assignmentQuery.AnyAsync(ct))
         {
-            SourceVideoReviewStage.Transcript => SourceVideoStatus.TranscriptInReview,
-            SourceVideoReviewStage.Labels => SourceVideoStatus.LabelInReview,
-            _ => throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.")
-        };
-        var assignmentExists = await db.TaskVideos.AnyAsync(tv =>
-            tv.TaskId == taskId &&
-            tv.Task.TaskType == TaskType.Video &&
-            tv.Task.Status != WorkTaskStatus.Cancelled &&
-            tv.Status != TaskVideoStatus.Reassigned &&
-            tv.Status != TaskVideoStatus.Cancelled &&
-            (stage == SourceVideoReviewStage.Transcript
-                ? tv.TranscriptReviewerUserId == reviewerId
-                : tv.LabelsReviewerUserId == reviewerId), ct);
-        if (!assignmentExists)
+            if (!taskId.HasValue) return null;
             throw new ForbiddenException(
-                "video_task_not_assigned", $"Task Video #{taskId} không được giao cho bạn ở bước {stage}.");
+                "video_task_not_assigned", $"Task Video #{taskId} không được giao cho bạn.");
+        }
 
         // Transaction của riêng mình khi chạy thật; trong test tích hợp đã có transaction
         // bao ngoài thì dùng luôn, vì EF không mở transaction lồng nhau.
@@ -249,78 +251,92 @@ public class SourceVideoService(
             // nhận video kế tiếp, không bao giờ cùng một video.
             // ToListAsync chứ không FirstOrDefaultAsync: câu SQL đã có LIMIT 1, để EF ghép thêm
             // LIMIT lần nữa quanh một câu có FOR UPDATE là chỗ dễ sinh SQL không hợp lệ.
-            var rows = stage == SourceVideoReviewStage.Transcript
-                ? await db.SourceVideos.FromSqlInterpolated($"""
-                    SELECT * FROM source_video
-                    WHERE (status = 'ready_for_transcript_review'
-                           OR (status = 'transcript_in_review' AND claimed_by = {reviewerId}))
-                      AND transcript_assigned_to = {reviewerId}
-                      AND EXISTS (
-                          SELECT 1
-                          FROM task_video tv JOIN task t ON t.task_id = tv.task_id
-                          WHERE tv.source_video_id = source_video.source_video_id
-                            AND tv.task_id = {taskId}
-                            AND tv.reviewer_user_id = {reviewerId}
-                            AND tv.status IN ('queued', 'in_review')
-                            AND t.task_type = 'video'
-                            AND t.status = 'in_progress'
-                            AND (t.deadline IS NULL OR t.deadline > {now}
-                                 OR (source_video.status = 'transcript_in_review'
-                                     AND source_video.claimed_by = {reviewerId})))
-                      AND NOT EXISTS (
-                          SELECT 1 FROM source_video held
-                          WHERE held.claimed_by = {reviewerId}
-                            AND held.status = 'transcript_in_review'
-                            AND held.source_video_id <> source_video.source_video_id)
-                    ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
-                    """).ToListAsync(ct)
-                : await db.SourceVideos.FromSqlInterpolated($"""
-                    SELECT * FROM source_video
-                    WHERE (status = 'ready_for_label_review'
-                           OR (status = 'label_in_review' AND claimed_by = {reviewerId}))
-                      AND labels_assigned_to = {reviewerId}
-                      AND EXISTS (
-                          SELECT 1
-                          FROM task_video tv JOIN task t ON t.task_id = tv.task_id
-                          WHERE tv.source_video_id = source_video.source_video_id
-                            AND tv.task_id = {taskId}
-                            AND tv.labels_reviewer_user_id = {reviewerId}
-                            AND tv.status IN ('queued', 'in_review')
-                            AND t.task_type = 'video'
-                            AND t.status = 'in_progress'
-                            AND (t.deadline IS NULL OR t.deadline > {now}
-                                 OR (source_video.status = 'label_in_review'
-                                     AND source_video.claimed_by = {reviewerId})))
-                      AND NOT EXISTS (
-                          SELECT 1 FROM source_video held
-                          WHERE held.claimed_by = {reviewerId}
-                            AND held.status = 'label_in_review'
-                            AND held.source_video_id <> source_video.source_video_id)
-                    ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
-                    """).ToListAsync(ct);
+            var stages = stage.HasValue
+                ? new[] { stage.Value }
+                : new[] { SourceVideoReviewStage.Labels, SourceVideoReviewStage.Transcript };
+            var filterByTaskId = taskId.HasValue;
+            var requestedTaskId = taskId.GetValueOrDefault();
 
-            var video = rows.FirstOrDefault();
-
-            if (video is null)
+            foreach (var reviewStage in stages)
             {
+                if (reviewStage is not (SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Labels))
+                    throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.");
+
+                var rows = reviewStage == SourceVideoReviewStage.Transcript
+                    ? await db.SourceVideos.FromSqlInterpolated($"""
+                        SELECT * FROM source_video
+                        WHERE (status = 'ready_for_transcript_review'
+                               OR (status = 'transcript_in_review' AND claimed_by = {reviewerId}))
+                          AND transcript_assigned_to = {reviewerId}
+                          AND EXISTS (
+                              SELECT 1
+                              FROM task_video tv JOIN task t ON t.task_id = tv.task_id
+                              WHERE tv.source_video_id = source_video.source_video_id
+                                AND ({filterByTaskId} = false OR tv.task_id = {requestedTaskId})
+                                AND tv.reviewer_user_id = {reviewerId}
+                                AND tv.labels_reviewer_user_id = {reviewerId}
+                                AND tv.status IN ('queued', 'in_review')
+                                AND t.task_type = 'video'
+                                AND t.status = 'in_progress'
+                                AND (t.deadline IS NULL OR t.deadline > {now}
+                                     OR (source_video.status = 'transcript_in_review'
+                                         AND source_video.claimed_by = {reviewerId})))
+                          AND NOT EXISTS (
+                              SELECT 1 FROM source_video held
+                              WHERE held.claimed_by = {reviewerId}
+                                AND held.status = 'transcript_in_review'
+                                AND held.source_video_id <> source_video.source_video_id)
+                        ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
+                        FOR UPDATE SKIP LOCKED
+                        LIMIT 1
+                        """).ToListAsync(ct)
+                    : await db.SourceVideos.FromSqlInterpolated($"""
+                        SELECT * FROM source_video
+                        WHERE (status = 'ready_for_label_review'
+                               OR (status = 'label_in_review' AND claimed_by = {reviewerId}))
+                          AND labels_assigned_to = {reviewerId}
+                          AND EXISTS (
+                              SELECT 1
+                              FROM task_video tv JOIN task t ON t.task_id = tv.task_id
+                              WHERE tv.source_video_id = source_video.source_video_id
+                                AND ({filterByTaskId} = false OR tv.task_id = {requestedTaskId})
+                                AND tv.labels_reviewer_user_id = {reviewerId}
+                                AND tv.reviewer_user_id = {reviewerId}
+                                AND tv.status IN ('queued', 'in_review')
+                                AND t.task_type = 'video'
+                                AND t.status = 'in_progress'
+                                AND (t.deadline IS NULL OR t.deadline > {now}
+                                     OR (source_video.status = 'label_in_review'
+                                         AND source_video.claimed_by = {reviewerId})))
+                          AND NOT EXISTS (
+                              SELECT 1 FROM source_video held
+                              WHERE held.claimed_by = {reviewerId}
+                                AND held.status = 'label_in_review'
+                                AND held.source_video_id <> source_video.source_video_id)
+                        ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
+                        FOR UPDATE SKIP LOCKED
+                        LIMIT 1
+                        """).ToListAsync(ct);
+
+                var video = rows.FirstOrDefault();
+                if (video is null) continue;
+
+                video.Status = reviewStage == SourceVideoReviewStage.Transcript
+                    ? SourceVideoStatus.TranscriptInReview
+                    : SourceVideoStatus.LabelInReview;
+                video.ClaimedBy = reviewerId;
+                video.ClaimExpiresAt = null;
+                video.UpdatedAt = now;
+                await SetTaskVideoStatusAsync(video.SourceVideoId, TaskVideoStatus.InReview, ct);
+
+                await db.SaveChangesAsync(ct);
                 if (tx is not null) await tx.CommitAsync(ct);
-                return null;
+
+                return await ToDtoAsync(video, ct);
             }
 
-            video.Status = claimedStatus;
-            video.ClaimedBy = reviewerId;
-            video.ClaimExpiresAt = null;
-            video.UpdatedAt = now;
-            await SetTaskVideoStatusAsync(video.SourceVideoId, TaskVideoStatus.InReview, ct);
-
-            await db.SaveChangesAsync(ct);
             if (tx is not null) await tx.CommitAsync(ct);
-
-            return await ToDtoAsync(video, ct);
+            return null;
         }
         finally
         {
@@ -443,6 +459,21 @@ public class SourceVideoService(
             Text = s.Text,
             Language = s.Language
         }).ToList());
+
+        var suggestions = await labeling.SuggestLanguagesAsync(
+            segments.Select(segment => segment.Text).ToList(), ct);
+        if (suggestions.Count != segments.Count)
+            throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
+
+        var languages = new string[segments.Count];
+        for (var i = 0; i < segments.Count; i++)
+            languages[i] = SourceCorpusRules.NormalizeLanguage(suggestions[i], segments[i].Position)
+                ?? throw new UnprocessableException(
+                    "source_segment_language_required",
+                    $"AI không gợi ý được nhãn vi/en cho câu {segments[i].Position}.");
+
+        for (var i = 0; i < segments.Count; i++)
+            segments[i].Language = languages[i];
 
         var now = clock.GetUtcNow();
         video.Transcript = string.Join(" ", segments.Select(s => s.Text.Trim()));
@@ -1228,12 +1259,11 @@ public class SourceVideoService(
                 tv.LabelsReviewerUserId
             })
             .FirstOrDefaultAsync(ct);
-        var assignedReviewer = stage == SourceVideoReviewStage.Transcript
-            ? taskVideo?.TranscriptReviewerUserId
-            : taskVideo?.LabelsReviewerUserId;
-        if (assignedReviewer != reviewerId)
+        if (taskVideo is null ||
+            taskVideo.TranscriptReviewerUserId != reviewerId ||
+            taskVideo.LabelsReviewerUserId != reviewerId)
             throw new ForbiddenException(
-                "video_task_not_assigned", "Video không thuộc task Video đang giao cho bạn ở bước này.");
+                "video_task_not_assigned", "Cả hai bước của video phải được giao cho bạn.");
 
         return video;
     }
