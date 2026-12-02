@@ -14,6 +14,19 @@ export const getReviewerProgressApi = async () => {
   }
 };
 
+// Nhiệm vụ đang giao cho mình (gồm Review, Contribution, Video): GET /api/reviewer/tasks
+// Mỗi mục: { taskId, description, targetQty, done, percent, deadline, hoursRemaining, isOverdue,
+//   taskType: "Review" | "Contribution" | "Video", stage, recordingTaskId, contributionTaskId }
+export const getReviewerTasksApi = async () => {
+  try {
+    const response = await httpClient.get("/api/reviewer/tasks");
+    return response.data ?? [];
+  } catch (error) {
+    const message = error.response?.data?.title || "Không lấy được nhiệm vụ duyệt!";
+    throw new Error(message, { cause: error });
+  }
+};
+
 // Danh sách bản ghi trong một task duyệt: GET /api/reviewer/tasks/{taskId}/recordings?page=&pageSize=&groupBy=
 // Trả về { items, page, pageSize, total, totalPages, hasNext }
 // Mỗi phần tử: { recordingId, speakerId, scriptId, sentenceVariant, scriptText, durationSec, status, queueStatus,
@@ -245,11 +258,11 @@ export const getTaskVideosApi = async (taskId) => {
   }
 };
 
-// Nhận video kế tiếp: GET /api/reviewer/source-videos/next - 204 (trả null) khi không còn video chờ duyệt
-// Lưu ý: đang giữ 1 video thì API cũng trả 204 (mỗi người chỉ giữ 1 video, giữ 60 phút)
-export const claimNextSourceVideoApi = async () => {
+// Nhận video kế tiếp của nhiệm vụ: GET /api/reviewer/source-videos/next?taskId=&stage=Transcript|Labels
+// Đang giữ video ở bước đó thì trả lại đúng video đang giữ (giữ không hết hạn); 204 (trả null) khi hết video
+export const claimNextSourceVideoApi = async ({ taskId, stage = "Transcript" }) => {
   try {
-    const response = await httpClient.get("/api/reviewer/source-videos/next");
+    const response = await httpClient.get("/api/reviewer/source-videos/next", { params: { taskId, stage } });
     return response.status === 204 ? null : response.data;
   } catch (error) {
     throw sourceCorpusError(error, "Không nhận được video, vui lòng thử lại!");
@@ -264,6 +277,40 @@ export const saveSourceSegmentsApi = async ({ sourceVideoId, segments }) => {
     return response.data;
   } catch (error) {
     throw sourceCorpusError(error, "Lưu danh sách câu thất bại!");
+  }
+};
+
+// Đánh dấu / bỏ dấu 1 câu đã kiểm tra: PATCH /api/reviewer/source-videos/{id}/segments/{segmentId}/progress
+// body { stage: "Transcript" | "Labels", completed } - trả lại cả video (segments có transcriptCompleted / labelsCompleted)
+export const setSourceSegmentProgressApi = async ({ sourceVideoId, segmentId, stage = "Transcript", completed }) => {
+  try {
+    const response = await httpClient.patch(
+      `/api/reviewer/source-videos/${sourceVideoId}/segments/${segmentId}/progress`, { stage, completed });
+    return response.data;
+  } catch (error) {
+    throw sourceCorpusError(error, "Không lưu được dấu đã duyệt của câu!");
+  }
+};
+
+// Duyệt xong bước 1 (sửa câu) cho cả video: POST /api/reviewer/source-videos/{id}/approve-transcript
+// Video chuyển sang chờ duyệt nhãn (ReadyForLabelReview)
+export const approveSourceTranscriptApi = async (sourceVideoId) => {
+  try {
+    const response = await httpClient.post(`/api/reviewer/source-videos/${sourceVideoId}/approve-transcript`);
+    return response.data;
+  } catch (error) {
+    throw sourceCorpusError(error, "Duyệt video thất bại!");
+  }
+};
+
+// Lưu nhãn câu ở bước 2: PUT /api/reviewer/source-videos/{id}/labels
+// segments: [{ position, language: "vi" | "en" }] - phải gửi đủ mọi câu; đổi nhãn câu nào thì câu đó mất dấu đã duyệt
+export const saveSourceLabelsApi = async ({ sourceVideoId, segments }) => {
+  try {
+    const response = await httpClient.put(`/api/reviewer/source-videos/${sourceVideoId}/labels`, { segments });
+    return response.data;
+  } catch (error) {
+    throw sourceCorpusError(error, "Lưu nhãn thất bại!");
   }
 };
 

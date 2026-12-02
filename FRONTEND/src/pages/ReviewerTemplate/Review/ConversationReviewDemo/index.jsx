@@ -385,13 +385,13 @@ function VideoHeader({ video, vs, onBack, stepLabel }) {
   );
 }
 
-function ResumeBanner({ lastPos, savedAt, doneCount, total, nextPos, onContinue }) {
+function ResumeBanner({ doneCount, total, nextPos, onContinue }) {
   return (
     <div className="flex flex-wrap items-center gap-3 px-4 py-3 rounded-2xl border border-[#BFE3CC] bg-[#EDF7F0]">
       <span className="w-9 h-9 rounded-full bg-white flex items-center justify-center shrink-0"><History className="w-4.5 h-4.5" style={{ color: ACCENT }} /></span>
       <div className="flex-1 min-w-0">
-        <p className="type-label text-[#1F5C3F]">Bạn dừng ở câu {lastPos}{savedAt ? ` lúc ${whenText(savedAt)}` : ""}</p>
-        <p className="type-meta text-[#3F7A5A]">Đã duyệt {doneCount}/{total} câu · còn {total - doneCount} câu</p>
+        <p className="type-label text-[#1F5C3F]">Bạn đã duyệt {doneCount}/{total} câu</p>
+        <p className="type-meta text-[#3F7A5A]">Còn {total - doneCount} câu chưa duyệt</p>
       </div>
       <button type="button" onClick={onContinue} className="h-10 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 cursor-pointer" style={{ background: ACCENT }}>
         Tiếp tục từ câu {nextPos} <ArrowRight className="w-4 h-4" />
@@ -488,7 +488,7 @@ function TranscriptView({ video, vs, patch, onBack, onApproved }) {
     <>
       <VideoHeader video={video} vs={vs} onBack={onBack} stepLabel="Bước 1 · Nghe và sửa câu" />
       {showResume && firstTodo && (
-        <ResumeBanner lastPos={vs.lastPosition || doneCount} savedAt={vs.savedAt} doneCount={doneCount} total={rows.length} nextPos={firstTodo.pos} onContinue={() => open(firstTodo.pos)} />
+        <ResumeBanner doneCount={doneCount} total={rows.length} nextPos={firstTodo.pos} onContinue={() => open(firstTodo.pos)} />
       )}
 
       <section className={card}>
@@ -674,7 +674,7 @@ function LabelView({ video, vs, patch, onBack }) {
     <>
       <VideoHeader video={video} vs={vs} onBack={onBack} stepLabel={readonly ? "Đã hoàn tất" : "Bước 2 · Duyệt nhãn ngôn ngữ"} />
       {showResume && firstTodo && !readonly && (
-        <ResumeBanner lastPos={vs.lastPosition || doneCount} savedAt={vs.savedAt} doneCount={doneCount} total={rows.length} nextPos={firstTodo.pos} onContinue={() => open(firstTodo.pos)} />
+        <ResumeBanner doneCount={doneCount} total={rows.length} nextPos={firstTodo.pos} onContinue={() => open(firstTodo.pos)} />
       )}
 
       <section className={card}>

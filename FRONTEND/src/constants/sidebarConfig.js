@@ -102,8 +102,6 @@ export const SIDEBAR_CONFIG = {
           { name: 'Duyệt đề xuất câu', to: '/reviewer/contribution', icon: FileText },
           // Corpus hội thoại từ YouTube: nhận video đã phiên âm, sửa câu, gắn nhãn vi/en rồi duyệt
           { name: 'Duyệt hội thoại', to: '/reviewer/source-video', icon: Clapperboard },
-          // TRANG MẪU thiết kế duyệt hội thoại (dữ liệu giả) - xoá khi làm xong bản thật
-          { name: 'Video mẫu', to: '/reviewer/source-video-demo', icon: FlaskConical },
           // TRANG MẪU tổng quan luồng duyệt hội thoại mới (dữ liệu giả)
           { name: 'Hội thoại (mẫu)', to: '/reviewer/conversation-demo', icon: FlaskConical },
         ],
