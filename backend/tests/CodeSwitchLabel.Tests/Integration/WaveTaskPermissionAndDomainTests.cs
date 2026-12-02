@@ -77,6 +77,35 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
     }
 
     [Fact]
+    public async Task Admin_TaoTaskTrongDot_DuocGiaoChoTaskManager()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        var managerToken = await GetManagerTokenAsync();
+        var managerId = await LayUserIdAsync(managerToken);
+        var waveId = await TaoDotChoManagerAsync(managerToken);
+
+        var response = await PostAsync("/api/tasks", new
+        {
+            waveId,
+            taskType = "Recording",
+            domain = "ItTechnology",
+            description = "Task do Admin giao cho Task Manager",
+            targetQty = 1,
+            deadline = DateTimeOffset.UtcNow.AddDays(7),
+            managerId
+        }, adminToken);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var taskId = doc.RootElement.GetProperty("summary").GetProperty("taskId").GetInt64();
+        Assert.Equal(managerId, doc.RootElement.GetProperty("summary").GetProperty("managerId").GetInt64());
+
+        var managerView = await GetAsync($"/api/tasks/{taskId}", managerToken);
+        Assert.Equal(HttpStatusCode.OK, managerView.StatusCode);
+    }
+
+    [Fact]
     public async Task TaskManager_TaoTaskTrongChienDichChinhMinh_ThanhCong()
     {
         var managerToken = await GetManagerTokenAsync();

@@ -147,7 +147,9 @@ public class SourceVideoService(
                 }
 
                 video.TranscriptAssignedTo = request.ReviewerId;
+                video.LabelsAssignedTo = request.ReviewerId;
                 assignment.TranscriptReviewerUserId = request.ReviewerId;
+                assignment.LabelsReviewerUserId = request.ReviewerId;
                 video.Status = SourceVideoStatus.ReadyForTranscriptReview;
                 break;
             case SourceVideoReviewStage.Labels:
@@ -164,7 +166,9 @@ public class SourceVideoService(
                         "source_video_claim_active", "Không thể đổi Reviewer khi video còn đang được giữ.");
                 }
 
+                video.TranscriptAssignedTo = request.ReviewerId;
                 video.LabelsAssignedTo = request.ReviewerId;
+                assignment.TranscriptReviewerUserId = request.ReviewerId;
                 assignment.LabelsReviewerUserId = request.ReviewerId;
                 video.Status = SourceVideoStatus.ReadyForLabelReview;
                 break;
@@ -214,28 +218,26 @@ public class SourceVideoService(
     }
 
     public async Task<SourceVideoDto?> ClaimNextAsync(
-        long reviewerId, long taskId, CancellationToken ct = default,
-        SourceVideoReviewStage stage = SourceVideoReviewStage.Transcript)
+        long reviewerId, long? taskId, CancellationToken ct = default,
+        SourceVideoReviewStage? stage = null)
     {
         var now = clock.GetUtcNow();
-        var claimedStatus = stage switch
+        var assignmentQuery = db.TaskVideos.AsNoTracking()
+            .Where(tv => tv.Task.TaskType == TaskType.Video &&
+                         tv.Task.Status != WorkTaskStatus.Cancelled &&
+                         tv.Status != TaskVideoStatus.Reassigned &&
+                         tv.Status != TaskVideoStatus.Cancelled &&
+                         tv.TranscriptReviewerUserId == reviewerId &&
+                         tv.LabelsReviewerUserId == reviewerId);
+        if (taskId.HasValue)
+            assignmentQuery = assignmentQuery.Where(tv => tv.TaskId == taskId.Value);
+
+        if (!await assignmentQuery.AnyAsync(ct))
         {
-            SourceVideoReviewStage.Transcript => SourceVideoStatus.TranscriptInReview,
-            SourceVideoReviewStage.Labels => SourceVideoStatus.LabelInReview,
-            _ => throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.")
-        };
-        var assignmentExists = await db.TaskVideos.AnyAsync(tv =>
-            tv.TaskId == taskId &&
-            tv.Task.TaskType == TaskType.Video &&
-            tv.Task.Status != WorkTaskStatus.Cancelled &&
-            tv.Status != TaskVideoStatus.Reassigned &&
-            tv.Status != TaskVideoStatus.Cancelled &&
-            (stage == SourceVideoReviewStage.Transcript
-                ? tv.TranscriptReviewerUserId == reviewerId
-                : tv.LabelsReviewerUserId == reviewerId), ct);
-        if (!assignmentExists)
+            if (!taskId.HasValue) return null;
             throw new ForbiddenException(
-                "video_task_not_assigned", $"Task Video #{taskId} không được giao cho bạn ở bước {stage}.");
+                "video_task_not_assigned", $"Task Video #{taskId} không được giao cho bạn.");
+        }
 
         // Transaction của riêng mình khi chạy thật; trong test tích hợp đã có transaction
         // bao ngoài thì dùng luôn, vì EF không mở transaction lồng nhau.
@@ -249,78 +251,92 @@ public class SourceVideoService(
             // nhận video kế tiếp, không bao giờ cùng một video.
             // ToListAsync chứ không FirstOrDefaultAsync: câu SQL đã có LIMIT 1, để EF ghép thêm
             // LIMIT lần nữa quanh một câu có FOR UPDATE là chỗ dễ sinh SQL không hợp lệ.
-            var rows = stage == SourceVideoReviewStage.Transcript
-                ? await db.SourceVideos.FromSqlInterpolated($"""
-                    SELECT * FROM source_video
-                    WHERE (status = 'ready_for_transcript_review'
-                           OR (status = 'transcript_in_review' AND claimed_by = {reviewerId}))
-                      AND transcript_assigned_to = {reviewerId}
-                      AND EXISTS (
-                          SELECT 1
-                          FROM task_video tv JOIN task t ON t.task_id = tv.task_id
-                          WHERE tv.source_video_id = source_video.source_video_id
-                            AND tv.task_id = {taskId}
-                            AND tv.reviewer_user_id = {reviewerId}
-                            AND tv.status IN ('queued', 'in_review')
-                            AND t.task_type = 'video'
-                            AND t.status = 'in_progress'
-                            AND (t.deadline IS NULL OR t.deadline > {now}
-                                 OR (source_video.status = 'transcript_in_review'
-                                     AND source_video.claimed_by = {reviewerId})))
-                      AND NOT EXISTS (
-                          SELECT 1 FROM source_video held
-                          WHERE held.claimed_by = {reviewerId}
-                            AND held.status = 'transcript_in_review'
-                            AND held.source_video_id <> source_video.source_video_id)
-                    ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
-                    """).ToListAsync(ct)
-                : await db.SourceVideos.FromSqlInterpolated($"""
-                    SELECT * FROM source_video
-                    WHERE (status = 'ready_for_label_review'
-                           OR (status = 'label_in_review' AND claimed_by = {reviewerId}))
-                      AND labels_assigned_to = {reviewerId}
-                      AND EXISTS (
-                          SELECT 1
-                          FROM task_video tv JOIN task t ON t.task_id = tv.task_id
-                          WHERE tv.source_video_id = source_video.source_video_id
-                            AND tv.task_id = {taskId}
-                            AND tv.labels_reviewer_user_id = {reviewerId}
-                            AND tv.status IN ('queued', 'in_review')
-                            AND t.task_type = 'video'
-                            AND t.status = 'in_progress'
-                            AND (t.deadline IS NULL OR t.deadline > {now}
-                                 OR (source_video.status = 'label_in_review'
-                                     AND source_video.claimed_by = {reviewerId})))
-                      AND NOT EXISTS (
-                          SELECT 1 FROM source_video held
-                          WHERE held.claimed_by = {reviewerId}
-                            AND held.status = 'label_in_review'
-                            AND held.source_video_id <> source_video.source_video_id)
-                    ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
-                    """).ToListAsync(ct);
+            var stages = stage.HasValue
+                ? new[] { stage.Value }
+                : new[] { SourceVideoReviewStage.Labels, SourceVideoReviewStage.Transcript };
+            var filterByTaskId = taskId.HasValue;
+            var requestedTaskId = taskId.GetValueOrDefault();
 
-            var video = rows.FirstOrDefault();
-
-            if (video is null)
+            foreach (var reviewStage in stages)
             {
+                if (reviewStage is not (SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Labels))
+                    throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.");
+
+                var rows = reviewStage == SourceVideoReviewStage.Transcript
+                    ? await db.SourceVideos.FromSqlInterpolated($"""
+                        SELECT * FROM source_video
+                        WHERE (status = 'ready_for_transcript_review'
+                               OR (status = 'transcript_in_review' AND claimed_by = {reviewerId}))
+                          AND transcript_assigned_to = {reviewerId}
+                          AND EXISTS (
+                              SELECT 1
+                              FROM task_video tv JOIN task t ON t.task_id = tv.task_id
+                              WHERE tv.source_video_id = source_video.source_video_id
+                                AND ({filterByTaskId} = false OR tv.task_id = {requestedTaskId})
+                                AND tv.reviewer_user_id = {reviewerId}
+                                AND tv.labels_reviewer_user_id = {reviewerId}
+                                AND tv.status IN ('queued', 'in_review')
+                                AND t.task_type = 'video'
+                                AND t.status = 'in_progress'
+                                AND (t.deadline IS NULL OR t.deadline > {now}
+                                     OR (source_video.status = 'transcript_in_review'
+                                         AND source_video.claimed_by = {reviewerId})))
+                          AND NOT EXISTS (
+                              SELECT 1 FROM source_video held
+                              WHERE held.claimed_by = {reviewerId}
+                                AND held.status = 'transcript_in_review'
+                                AND held.source_video_id <> source_video.source_video_id)
+                        ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
+                        FOR UPDATE SKIP LOCKED
+                        LIMIT 1
+                        """).ToListAsync(ct)
+                    : await db.SourceVideos.FromSqlInterpolated($"""
+                        SELECT * FROM source_video
+                        WHERE (status = 'ready_for_label_review'
+                               OR (status = 'label_in_review' AND claimed_by = {reviewerId}))
+                          AND labels_assigned_to = {reviewerId}
+                          AND EXISTS (
+                              SELECT 1
+                              FROM task_video tv JOIN task t ON t.task_id = tv.task_id
+                              WHERE tv.source_video_id = source_video.source_video_id
+                                AND ({filterByTaskId} = false OR tv.task_id = {requestedTaskId})
+                                AND tv.labels_reviewer_user_id = {reviewerId}
+                                AND tv.reviewer_user_id = {reviewerId}
+                                AND tv.status IN ('queued', 'in_review')
+                                AND t.task_type = 'video'
+                                AND t.status = 'in_progress'
+                                AND (t.deadline IS NULL OR t.deadline > {now}
+                                     OR (source_video.status = 'label_in_review'
+                                         AND source_video.claimed_by = {reviewerId})))
+                          AND NOT EXISTS (
+                              SELECT 1 FROM source_video held
+                              WHERE held.claimed_by = {reviewerId}
+                                AND held.status = 'label_in_review'
+                                AND held.source_video_id <> source_video.source_video_id)
+                        ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
+                        FOR UPDATE SKIP LOCKED
+                        LIMIT 1
+                        """).ToListAsync(ct);
+
+                var video = rows.FirstOrDefault();
+                if (video is null) continue;
+
+                video.Status = reviewStage == SourceVideoReviewStage.Transcript
+                    ? SourceVideoStatus.TranscriptInReview
+                    : SourceVideoStatus.LabelInReview;
+                video.ClaimedBy = reviewerId;
+                video.ClaimExpiresAt = null;
+                video.UpdatedAt = now;
+                await SetTaskVideoStatusAsync(video.SourceVideoId, TaskVideoStatus.InReview, ct);
+
+                await db.SaveChangesAsync(ct);
                 if (tx is not null) await tx.CommitAsync(ct);
-                return null;
+
+                return await ToDtoAsync(video, ct);
             }
 
-            video.Status = claimedStatus;
-            video.ClaimedBy = reviewerId;
-            video.ClaimExpiresAt = null;
-            video.UpdatedAt = now;
-            await SetTaskVideoStatusAsync(video.SourceVideoId, TaskVideoStatus.InReview, ct);
-
-            await db.SaveChangesAsync(ct);
             if (tx is not null) await tx.CommitAsync(ct);
-
-            return await ToDtoAsync(video, ct);
+            return null;
         }
         finally
         {
@@ -371,6 +387,7 @@ public class SourceVideoService(
                             segment.Text == text && segment.Language == language;
             segment.StartSec = start;
             segment.EndSec = end;
+            if (segment.Text != text) segment.TaggedText = null;
             segment.Text = text;
             segment.Language = language;
             if (!unchanged)
@@ -444,6 +461,48 @@ public class SourceVideoService(
             Language = s.Language
         }).ToList());
 
+        IReadOnlyList<string>? suggestions = null;
+        IReadOnlyList<string>? tagged = null;
+        try
+        {
+            suggestions = await labeling.SuggestLanguagesAsync(
+                segments.Select(segment => segment.Text).ToList(), ct);
+            tagged = await labeling.TagVideoSegmentsAsync(
+                segments.Select(segment => segment.Text).ToList(), ct);
+            if (suggestions.Count != segments.Count || tagged.Count != segments.Count)
+                throw new UnprocessableException("llm_parse_error", "LLM không trả đủ nhãn cho các segment.");
+        }
+        catch (UnprocessableException ex) when (
+            ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error")
+        {
+            logger.LogWarning(ex, "LLM unavailable while approving transcript for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
+            foreach (var segment in segments)
+            {
+                var result = RuleBasedLabeler.Label(segment.Text, string.Empty);
+                var spans = CodeSwitchText.Parse(result.CsTagged);
+                var languageCounts = spans.SelectMany(span => CodeSwitchText.Tokenize(span.Text)
+                        .Select(_ => span.IsEnglish ? "en" : "vi"))
+                    .GroupBy(language => language)
+                    .ToDictionary(group => group.Key, group => group.Count());
+                segment.Language = languageCounts.GetValueOrDefault("en") > languageCounts.GetValueOrDefault("vi")
+                    ? "en"
+                    : "vi";
+                segment.TaggedText = result.CsTagged;
+            }
+        }
+
+        if (suggestions is not null && tagged is not null)
+        {
+            for (var i = 0; i < segments.Count; i++)
+            {
+                segments[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], segments[i].Position)
+                    ?? throw new UnprocessableException(
+                        "source_segment_language_required",
+                        $"AI không gợi ý được nhãn vi/en cho câu {segments[i].Position}.");
+                segments[i].TaggedText = tagged[i];
+            }
+        }
+
         var now = clock.GetUtcNow();
         video.Transcript = string.Join(" ", segments.Select(s => s.Text.Trim()));
         foreach (var segment in segments)
@@ -471,30 +530,98 @@ public class SourceVideoService(
             .OrderBy(s => s.Position)
             .ToListAsync(ct);
 
-        if (request.Segments.Count != segments.Count
-            || request.Segments.Select(s => s.Position).Distinct().Count() != request.Segments.Count)
+        if (request.Segments.Count < segments.Count
+            || request.Segments.Select(s => s.Position).Distinct().Count() != request.Segments.Count
+            || !request.Segments.Select(s => s.Position).Order().SequenceEqual(
+                Enumerable.Range(1, request.Segments.Count)))
         {
             throw new UnprocessableException(
                 "source_segment_labels_mismatch",
-                "Phải gửi đúng một nhãn cho mỗi segment hiện có, không trùng vị trí.");
+                "Phải gửi đủ các câu theo thứ tự, không trùng hoặc bỏ vị trí.");
         }
 
-        var labels = request.Segments.ToDictionary(s => s.Position, s => s.Language);
+        var labels = request.Segments.ToDictionary(s => s.Position);
+        var transcriptChanged = false;
         foreach (var segment in segments)
         {
-            if (!labels.TryGetValue(segment.Position, out var language))
+            if (!labels.TryGetValue(segment.Position, out var input))
             {
                 throw new UnprocessableException(
                     "source_segment_labels_mismatch",
                     $"Thiếu nhãn cho segment {segment.Position}.");
             }
 
-            var normalized = SourceCorpusRules.NormalizeLanguage(language, segment.Position)
+            if (input.StartSec is not null || input.EndSec is not null)
+            {
+                if (input.StartSec is null || input.EndSec is null)
+                    throw new UnprocessableException("source_segment_time_invalid", $"Câu {segment.Position} cần đủ hai mốc thời gian.");
+                var start = Math.Round(input.StartSec.Value, 3);
+                var end = Math.Round(input.EndSec.Value, 3);
+                if (segment.StartSec != start || segment.EndSec != end)
+                {
+                    transcriptChanged = true;
+                    segment.TranscriptReviewedBy = null;
+                    segment.LabelsReviewedBy = null;
+                }
+                segment.StartSec = start;
+                segment.EndSec = end;
+            }
+            if (input.Text is not null && segment.Text != input.Text.Trim())
+            {
+                transcriptChanged = true;
+                segment.Text = input.Text.Trim();
+                segment.TaggedText = null;
+                segment.TranscriptReviewedBy = null;
+                segment.LabelsReviewedBy = null;
+            }
+
+            var normalized = SourceCorpusRules.NormalizeLanguage(input.Language, segment.Position)
                 ?? throw new UnprocessableException(
                     "source_segment_language_required", $"Câu {segment.Position} chưa có nhãn vi/en.");
             if (segment.Language != normalized)
                 segment.LabelsReviewedBy = null;
             segment.Language = normalized;
+        }
+
+        for (var position = segments.Count + 1; position <= request.Segments.Count; position++)
+        {
+            transcriptChanged = true;
+            var input = labels[position];
+            if (string.IsNullOrWhiteSpace(input.Text) || input.StartSec is null || input.EndSec is null)
+                throw new UnprocessableException(
+                    "source_segment_fields_required", $"Câu mới {position} cần nội dung và hai mốc thời gian.");
+            var language = SourceCorpusRules.NormalizeLanguage(input.Language, position)
+                ?? throw new UnprocessableException("source_segment_language_required", $"Câu {position} chưa có nhãn vi/en.");
+            db.SourceSegments.Add(new SourceSegment
+            {
+                SourceVideoId = sourceVideoId,
+                Position = position,
+                StartSec = Math.Round(input.StartSec.Value, 3),
+                EndSec = Math.Round(input.EndSec.Value, 3),
+                Text = input.Text.Trim(),
+                Language = language
+            });
+        }
+
+        SourceCorpusRules.ValidateSegments(request.Segments.Select(input => new SourceSegmentInput
+        {
+            StartSec = Math.Round(input.StartSec ?? segments[input.Position - 1].StartSec, 3),
+            EndSec = Math.Round(input.EndSec ?? segments[input.Position - 1].EndSec, 3),
+            Text = input.Text ?? segments[input.Position - 1].Text,
+            Language = input.Language
+        }).ToList());
+
+        if (transcriptChanged)
+        {
+            video.Transcript = string.Join(" ", request.Segments
+                .OrderBy(input => input.Position)
+                .Select(input => (input.Text ?? segments[input.Position - 1].Text).Trim()));
+            video.TranscriptReviewedBy = null;
+            video.TranscriptReviewedAt = null;
+            video.Status = SourceVideoStatus.ReadyForTranscriptReview;
+            video.ClaimedBy = null;
+            video.ClaimExpiresAt = null;
+            await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Queued, ct);
         }
 
         video.UpdatedAt = clock.GetUtcNow();
@@ -514,13 +641,31 @@ public class SourceVideoService(
         var pending = segments.Where(s => s.Language is null).ToList();
         if (pending.Count == 0) return await ToDtoAsync(video, ct);
 
-        var suggestions = await labeling.SuggestLanguagesAsync(
-            pending.Select(s => s.Text).ToList(), ct);
-        if (suggestions.Count != pending.Count)
-            throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
+        try
+        {
+            var suggestions = await labeling.SuggestLanguagesAsync(
+                pending.Select(s => s.Text).ToList(), ct);
+            if (suggestions.Count != pending.Count)
+                throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
 
-        for (var i = 0; i < pending.Count; i++)
-            pending[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], pending[i].Position);
+            for (var i = 0; i < pending.Count; i++)
+                pending[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], pending[i].Position);
+        }
+        catch (UnprocessableException ex) when (
+            ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error")
+        {
+            logger.LogWarning(ex, "LLM language suggestion unavailable for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
+            foreach (var segment in pending)
+            {
+                var result = RuleBasedLabeler.Label(segment.Text, string.Empty);
+                var spans = CodeSwitchText.Parse(result.CsTagged);
+                var english = spans.Where(span => span.IsEnglish)
+                    .Sum(span => CodeSwitchText.Tokenize(span.Text).Length);
+                var vietnamese = spans.Where(span => !span.IsEnglish)
+                    .Sum(span => CodeSwitchText.Tokenize(span.Text).Length);
+                segment.Language = english > vietnamese ? "en" : "vi";
+            }
+        }
 
         video.UpdatedAt = clock.GetUtcNow();
         await db.SaveChangesAsync(ct);
@@ -685,6 +830,7 @@ public class SourceVideoService(
                     start = decimal.ToInt64(decimal.Round(s.StartSec * 1000, 0)),
                     end = decimal.ToInt64(decimal.Round(s.EndSec * 1000, 0)),
                     text = s.Text,
+                    tagged_text = s.TaggedText,
                     language = s.Language
                 }).ToList();
                 var json = JsonSerializer.Serialize(new
@@ -735,6 +881,7 @@ public class SourceVideoService(
                         end_sec = segment.EndSec,
                         language = segment.Language,
                         text = segment.Text,
+                        tagged_text = segment.TaggedText,
                         wav = $"{segmentId}.wav",
                         text_file = $"{segmentId}.txt"
                     });
@@ -1228,12 +1375,11 @@ public class SourceVideoService(
                 tv.LabelsReviewerUserId
             })
             .FirstOrDefaultAsync(ct);
-        var assignedReviewer = stage == SourceVideoReviewStage.Transcript
-            ? taskVideo?.TranscriptReviewerUserId
-            : taskVideo?.LabelsReviewerUserId;
-        if (assignedReviewer != reviewerId)
+        if (taskVideo is null ||
+            taskVideo.TranscriptReviewerUserId != reviewerId ||
+            taskVideo.LabelsReviewerUserId != reviewerId)
             throw new ForbiddenException(
-                "video_task_not_assigned", "Video không thuộc task Video đang giao cho bạn ở bước này.");
+                "video_task_not_assigned", "Cả hai bước của video phải được giao cho bạn.");
 
         return video;
     }
@@ -1245,7 +1391,7 @@ public class SourceVideoService(
             .Where(s => s.SourceVideoId == video.SourceVideoId)
             .OrderBy(s => s.Position)
             .Select(s => new SourceSegmentDto(
-                s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language,
+                s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
                 s.TranscriptReviewedBy, s.LabelsReviewedBy))
             .ToListAsync(ct);
 

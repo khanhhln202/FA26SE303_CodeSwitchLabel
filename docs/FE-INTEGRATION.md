@@ -727,7 +727,10 @@ ngoài danh sách này thì lượt duyệt của mình không chốt được c
 duyệt câu nên lọc theo đúng các chủ đề này. Chủ đề đã bị xóa mềm vẫn nằm trong danh sách nếu đã phân từ trước;
 danh sách này có thể chứa `code` không còn trong `GET /api/config/topics`.
 
-**Tiến độ** — `GET /api/reviewer/progress`, trả `activeTasks` kèm `taskId` để gọi danh sách ở trên.
+**Tiến độ** — `GET /api/reviewer/progress` và `GET /api/reviewer/tasks` trả `activeTasks` kèm
+`taskId` để gọi danh sách ở trên, `recordingTaskId` hoặc `contributionTaskId` cho biết task nguồn ghép cặp
+(null nếu task cũ chưa ghép). `GET /api/reviewer/tasks/{taskId}` cũng trả hai trường này trong chi tiết task.
+Với task Contribution ghép cặp, lấy câu chờ duyệt qua `GET /api/reviewer/tasks/{reviewTaskId}/contributions`.
 Reviewer cũng dùng được màn hình **duyệt câu** giống Speaker.
 
 **Thống kê + lịch sử của chính mình (mới — thay `REVIEW_TOTALS`, `REJECT_STATS_DATA`, `TOP_REJECTED_*`)**
@@ -792,6 +795,7 @@ giao) — các dòng có `canReview: false`, nộp duyệt vẫn trả 403 `task
 | Đếm script trống theo chủ đề | `GET /api/waves/available-scripts?domain=ItTechnology` → `{ "domain": "ItTechnology", "count": 120 }`; chỉ đếm script `Validated` chưa thuộc wave, chưa nằm trong task chưa huỷ, và chưa có recording `PendingReview`/`Approved` |
 | Danh sách task | `GET /api/tasks` — lọc tuỳ chọn: `taskType`, `status`, `assigneeId`, `overdue`, `page`, `pageSize`. Mỗi dòng kèm `waveId`, `waveName` |
 | Tạo task | `POST /api/tasks` `{ "waveId": 2, "taskType": "Recording", "description": "…", "targetQty": 10, "deadline": "2026-09-30T17:00:00+07:00", "assigneeUserIds": [6, 7] }` — `waveId` để trống/`null` = task độc lập; `assigneeUserIds` tuỳ chọn, bỏ qua hoặc `[]` để tạo chưa phân công. Recording tạo kèm người nhận vẫn tạo được khi kho câu ít hơn `targetQty`; mỗi Speaker nhận tối đa số câu còn thu được, nhiều Speaker có thể nhận cùng cặp |
+| Tạo cặp Contribution + Review | `POST /api/tasks/contribution-review` `{ "contribution": { ...taskType: "Contribution" }, "review": { ...taskType: "Review" } }` — cùng `waveId` hoặc cùng độc lập (`null`); response `review.contributionTaskId` cho biết task đóng góp ghép cặp |
 | Gắn/chuyển/gỡ chiến dịch | `PATCH /api/tasks/{id}/wave` `{ "waveId": 2 }` — `null` = gỡ về độc lập |
 | Xoá task khỏi chiến dịch (vĩnh viễn) | `DELETE /api/waves/{id}/tasks/{taskId}` → 204 — task và dữ liệu điều phối bị xoá; bản ghi thu âm/lượt duyệt giữ lại |
 | Xoá task độc lập | `DELETE /api/tasks/{id}` → 204 — task đã gỡ khỏi chiến dịch và chưa có dữ liệu nộp thật (lượt giao, hàng chờ xoá theo) |
@@ -847,9 +851,10 @@ Speaker được thu cùng một cặp. `POST /api/tasks/{id}/items` chỉ bỏ 
   Task đã `Cancelled` thì khoá, không sửa được nữa (409 `task_cancelled`).
 - **Chỉ tiêu không được vượt số mục trong task.** Giao task mà `targetQty` lớn hơn số mục người nhận làm được
   thì nhận **422 `target_exceeds_items`**. Thêm mục hoặc hạ chỉ tiêu trước khi giao.
-- **Bản ghi chờ duyệt tự vào hàng chờ task duyệt cùng đợt.** Speaker nộp xong một bản `PendingReview`
-  thuộc task thu âm của đợt X thì hệ thống tự thêm nó vào **mọi task duyệt chưa huỷ của đợt X**
-  (kể cả task đã đủ chỉ tiêu — Reviewer vẫn duyệt thêm được). Không phải bấm "Thêm mục";
+- **Bản ghi chờ duyệt tự vào task Review ghép cặp.** Speaker nộp xong một bản `PendingReview`
+  thuộc task thu âm thì hệ thống tự thêm nó vào task Review liên kết với đúng task Recording đó
+  (kể cả task đã đủ chỉ tiêu — Reviewer vẫn duyệt thêm được). Task cũ chưa liên kết dùng định tuyến theo đợt.
+  Không phải bấm "Thêm mục";
   hai cách thêm tay/autoFill ở trên vẫn dùng bình thường. Bản trượt QC không vào hàng chờ;
   bản thu ngoài đợt vẫn để Reviewer nhặt ở hàng chờ chung.
 
@@ -1323,7 +1328,7 @@ Admin: GET /api/admin/source-corpus/export -> ZIP các video đã qua cả hai b
 | PUT | `/api/reviewer/source-videos/{id}/segments` | Reviewer transcript | Ghi đè toàn bộ danh sách. Body `{ segments: [{ startSec, endSec, text }] }`; timestamps phải hợp lệ, sắp thứ tự và không chồng lấn. |
 | POST | `/api/reviewer/source-videos/{id}/approve-transcript` | Reviewer transcript | Hoàn tất transcript, chuyển sang bước nhãn. |
 | POST | `/api/reviewer/source-videos/{id}/suggest-labels` | Reviewer nhãn | Gọi LLM hiện có cho các segment chưa gán nhãn; chỉ là gợi ý, Reviewer vẫn cần xác nhận/sửa. |
-| PUT | `/api/reviewer/source-videos/{id}/labels` | Reviewer nhãn | Ghi nhãn toàn bộ segment bằng `"vi"` hoặc `"en"`. |
+| PUT | `/api/reviewer/source-videos/{id}/labels` | Reviewer nhãn | Ghi nhãn toàn bộ segment bằng `"vi"` hoặc `"en"`; có thể gửi thêm `text`, `startSec`, `endSec` để sửa câu, và thêm câu mới ở position cuối (câu mới bắt buộc đủ cả ba trường). |
 | POST | `/api/reviewer/source-videos/{id}/approve` | Reviewer nhãn | Mọi câu phải có nhãn `vi`/`en`, nếu không `422 source_segment_language_required`. |
 | GET | `/api/tasks/assignable-videos` | TaskManager, Admin | Video đã phiên âm và chưa thuộc task Video đang chạy. |
 | GET | `/api/tasks/{id}/videos` | TaskManager, Admin | Video trong task, trạng thái và hai Reviewer được giao. |

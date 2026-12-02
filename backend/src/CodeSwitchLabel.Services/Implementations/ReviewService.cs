@@ -36,6 +36,7 @@ public class ReviewService(
     IObjectStorage storage,
     ISystemConfigService config,
     ITaskProgressTracker taskTracker,
+    ITaskService taskService,
     TimeProvider clock,
     ILogger<ReviewService> logger) : IReviewService
 {
@@ -65,10 +66,11 @@ public class ReviewService(
         long taskId, long reviewerId, TaskReviewQuery query, CancellationToken ct = default)
     {
         var isActive = await reviews.IsActiveReviewTaskOfAsync(taskId, reviewerId, ct);
+        var isAssignedVideoTask = await reviews.IsVideoReviewTaskOfAsync(taskId, reviewerId, ct);
 
         // task đã đủ chỉ tiêu vẫn duyệt tiếp được (isActive=true);
         // chỉ task đã huỷ mới rơi vào nhánh xem lại read-only dưới đây.
-        if (!isActive && !await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct))
+        if (!isActive && !isAssignedVideoTask && !await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct))
         {
             throw new ForbiddenException(
                 "task_not_reviewable", $"Task #{taskId} không phải task duyệt đang giao cho bạn.");
@@ -163,6 +165,17 @@ public class ReviewService(
             .ToList();
 
         return new PagedResult<TaskReviewItemDto>(items, query.Page, query.PageSize, total);
+    }
+
+    public async Task<TaskDetailDto> GetTaskAsync(
+        long taskId, long reviewerId, CancellationToken ct = default)
+    {
+        if (!await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct) &&
+            !await reviews.IsVideoReviewTaskOfAsync(taskId, reviewerId, ct))
+            throw new ForbiddenException(
+                "task_not_reviewable", $"Task #{taskId} không phải task duyệt được giao cho bạn.");
+
+        return await taskService.GetAsync(taskId, ct: ct);
     }
 
     public async Task<NextReviewDto> GetForReviewAsync(
@@ -563,7 +576,9 @@ public class ReviewService(
                 t.Deadline.HasValue && t.Deadline.Value < now)
             {
                 TaskType = t.TaskType,
-                Stage = t.Stage
+                Stage = t.Stage,
+                RecordingTaskId = t.RecordingTaskId,
+                ContributionTaskId = t.ContributionTaskId
             })
             .ToList();
 

@@ -45,6 +45,13 @@ public class LabelingService(
         Không thêm giải thích hay markdown.
         """;
 
+    private const string VideoTaggingPrompt = """
+        Gắn nhãn từng đoạn ngôn ngữ trong các câu hội thoại Việt–Anh. Trả JSON theo đúng thứ tự:
+        {"tagged_segments":["[vi]Xin chào [en]team"]}
+        Chèn [vi] trước mỗi đoạn tiếng Việt và [en] trước mỗi từ hoặc cụm tiếng Anh.
+        Giữ nguyên toàn bộ từ, thứ tự và dấu câu; chỉ thêm nhãn. Câu trộn phải có nhãn cả hai ngôn ngữ.
+        """;
+
     private LlmOptions Options => options.Value;
 
     public bool IsConfigured =>
@@ -253,6 +260,22 @@ public class LabelingService(
         return start >= 0 && end > start ? content[start..(end + 1)] : content.Trim();
     }
 
+    private static string ReadMessageContent(JsonElement message)
+    {
+        var content = message.GetProperty("content");
+        if (content.ValueKind == JsonValueKind.String)
+            return content.GetString() ?? string.Empty;
+
+        if (content.ValueKind == JsonValueKind.Array)
+            return string.Concat(content.EnumerateArray()
+                .Where(part => part.TryGetProperty("type", out var type) && type.GetString() == "text")
+                .Select(part => part.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String
+                    ? text.GetString()
+                    : null));
+
+        throw new InvalidOperationException("LLM message.content is not text.");
+    }
+
     public async Task<LabeledPair> AutoLabelAsync(string csRaw, string viRaw, CancellationToken ct = default)
     {
         var rules = RuleBasedLabeler.Label(csRaw, viRaw);
@@ -305,8 +328,8 @@ public class LabelingService(
             try
             {
                 using var document = JsonDocument.Parse(answer);
-                var content = document.RootElement.GetProperty("choices")[0]
-                    .GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
+                var content = ReadMessageContent(document.RootElement.GetProperty("choices")[0]
+                    .GetProperty("message"));
                 var result = JsonSerializer.Deserialize<VideoLanguageResponse>(
                     ExtractJson(content), JsonOptions)?.Languages;
                 if (result is null || result.Count != batch.Length ||
@@ -324,6 +347,48 @@ public class LabelingService(
         }
 
         return languages;
+    }
+
+    public async Task<IReadOnlyList<string>> TagVideoSegmentsAsync(
+        IReadOnlyList<string> segments, CancellationToken ct = default)
+    {
+        if (!IsConfigured)
+            throw new UnprocessableException("llm_not_configured", "Chưa cấu hình Llm:Endpoint và Llm:Model để gắn nhãn transcript video.");
+
+        var tagged = new List<string>(segments.Count);
+        foreach (var batch in segments.Chunk(100))
+        {
+            var payload = JsonSerializer.Serialize(new
+            {
+                model = Options.Model, temperature = 0, max_tokens = Math.Max(128, batch.Length * 64),
+                messages = new object[]
+                {
+                    new { role = "system", content = VideoTaggingPrompt },
+                    new { role = "user", content = JsonSerializer.Serialize(new { segments = batch }) }
+                }
+            });
+            var answer = await RequestAsync($"{Options.Endpoint.TrimEnd('/')}/chat/completions", payload, ct);
+            try
+            {
+                using var document = JsonDocument.Parse(answer);
+                var content = ReadMessageContent(document.RootElement.GetProperty("choices")[0].GetProperty("message"));
+                var result = JsonSerializer.Deserialize<VideoTaggedResponse>(ExtractJson(content), JsonOptions)?.TaggedSegments;
+                if (result is null || result.Count != batch.Length || result.Where((text, i) => !HasValidTags(text, batch[i])).Any())
+                    throw ParseError("LLM không trả transcript gắn nhãn hợp lệ cho từng câu.");
+                tagged.AddRange(result);
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                throw ParseError("Phản hồi LLM gắn nhãn transcript video không hợp lệ.");
+            }
+        }
+        return tagged;
+    }
+
+    private static bool HasValidTags(string tagged, string original)
+    {
+        var plain = System.Text.RegularExpressions.Regex.Replace(tagged, @"\[(?:vi|en)\]", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return plain == original && System.Text.RegularExpressions.Regex.IsMatch(tagged, @"\[(?:vi|en)\]", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     private static UnprocessableException ParseError(string message) =>
@@ -348,5 +413,11 @@ public class LabelingService(
     {
         [JsonPropertyName("languages")]
         public List<string>? Languages { get; init; }
+    }
+
+    private sealed record VideoTaggedResponse
+    {
+        [JsonPropertyName("tagged_segments")]
+        public List<string>? TaggedSegments { get; init; }
     }
 }

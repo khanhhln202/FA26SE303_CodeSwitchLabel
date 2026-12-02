@@ -60,6 +60,11 @@ function isNeedsSplit(t) {
 }
 
 const STATUS_DISPLAY = {
+  needsSplit: {
+    label: "Cần chia",
+    dot: "#E0A43B",
+    chip: "bg-[#FEF6E7] text-[#8B5E0F] dark:bg-[#332710] dark:text-[#F4C46A]",
+  },
   inProgress: STATUS.inProgress,
   overdue: STATUS.overdue,
   done: STATUS.done,
@@ -587,10 +592,12 @@ export default function TaskManagerReceivedTasks() {
     () =>
       tasks.map((t) => {
         const base = statusOf(t);
+        const unassigned = !t.assignees.length && !t.reviewers.length;
+        const view = base !== "done" && base !== "cancelled" && unassigned ? "needsSplit" : base;
         return {
           ...t,
           baseStatus: base,
-          view: base,
+          view,
           needsSplit: isNeedsSplit(t),
         };
       }),
@@ -616,8 +623,8 @@ export default function TaskManagerReceivedTasks() {
 
   const statusOptions = [
     { value: "all", label: "Tất cả", count: withView.length },
+    { value: "needsSplit", label: "Cần chia", dot: "#E0A43B", count: count("needsSplit") },
     { value: "inProgress", label: STATUS.inProgress.label, dot: STATUS.inProgress.dot, count: count("inProgress") },
-    { value: "overdue", label: STATUS.overdue.label, dot: STATUS.overdue.dot, count: count("overdue"), danger: true },
     { value: "done", label: STATUS.done.label, dot: STATUS.done.dot, count: count("done") },
     { value: "cancelled", label: STATUS_DISPLAY.cancelled.label, dot: STATUS_DISPLAY.cancelled.dot, count: count("cancelled") },
   ];
@@ -777,8 +784,8 @@ export default function TaskManagerReceivedTasks() {
       <style>{POP_CSS}</style>
       <div className={`${CARD} flex-1 min-h-0 flex flex-col overflow-hidden`}>
         <div className="shrink-0 px-4 py-3 flex flex-wrap items-center gap-2 border-b border-[#E5E2D8] dark:border-gray-800">
-          <FilterDropdown label="Trạng thái" value={statusFilter} options={statusOptions} onChange={filterBy(setStatusFilter)} />
-          <FilterDropdown label="Loại" value={typeFilter} options={typeOptions} onChange={filterBy(setTypeFilter)} />
+          <FilterDropdown label="Trạng thái" value={statusFilter} options={statusOptions} onChange={filterBy(setStatusFilter)} accent={TASK_MANAGER_ACCENT} />
+          <FilterDropdown label="Loại" value={typeFilter} options={typeOptions} onChange={filterBy(setTypeFilter)} accent={TASK_MANAGER_ACCENT} />
           <div className="flex-1" />
           <label className="relative block w-64 max-w-full">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#9A9CA3]" />
@@ -1027,7 +1034,7 @@ export default function TaskManagerReceivedTasks() {
               {rows.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
-                    {tasks.length ? "Không có task nào khớp bộ lọc." : "Admin chưa giao task nào cho bạn."}
+                    {tasks.length ? "Không có nhiệm vụ nào khớp bộ lọc." : "Admin chưa giao nhiệm vụ nào cho bạn."}
                   </td>
                 </tr>
               )}

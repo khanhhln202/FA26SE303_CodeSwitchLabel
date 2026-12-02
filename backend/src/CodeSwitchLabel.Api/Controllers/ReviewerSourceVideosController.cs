@@ -18,16 +18,16 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
 {
     /// <summary>Nhận video kế tiếp của task Video ở bước transcript hoặc labels. 204 nếu hàng bước đó rỗng.</summary>
     /// <remarks>
-    /// Bắt buộc truyền `taskId`; truyền `?stage=Transcript|Labels`, mặc định là Transcript.
-    /// Một Reviewer chỉ giữ một video trong mỗi bước cùng lúc; claim được giữ tới khi hoàn tất
-    /// hoặc được quản lý đổi phân công, không hết hạn theo thời gian.
+    /// `taskId` là tuỳ chọn; bỏ trống để nhận video từ mọi task được giao. `stage` cũng tuỳ chọn:
+    /// nếu bỏ trống, hệ thống ưu tiên video đang chờ duyệt nhãn rồi mới nhận transcript.
+    /// Một Reviewer chỉ giữ một video trong mỗi bước cùng lúc.
     /// </remarks>
     [HttpGet("next")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<ActionResult<SourceVideoDto>> Next(
-        [FromQuery, System.ComponentModel.DataAnnotations.Range(1, long.MaxValue)] long taskId,
-        [FromQuery] SourceVideoReviewStage stage = SourceVideoReviewStage.Transcript,
+        [FromQuery, System.ComponentModel.DataAnnotations.Range(1, long.MaxValue)] long? taskId = null,
+        [FromQuery] SourceVideoReviewStage? stage = null,
         CancellationToken ct = default)
     {
         var video = await sourceVideos.ClaimNextAsync(User.GetUserId(), taskId, ct, stage);
@@ -59,8 +59,11 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
         => await sourceVideos.SetSegmentProgressAsync(
             id, segmentId, User.GetUserId(), request, ct);
 
-    /// <summary>Hoàn tất bước sửa transcript và chuyển video sang chờ duyệt nhãn.</summary>
-    /// <remarks>Chỉ Reviewer đang giữ video đó mới gọi được. Sau khi duyệt, video chuyển sang bước nhãn.</remarks>
+    /// <summary>Hoàn tất transcript, tự gợi ý nhãn và chuyển video sang chờ duyệt nhãn.</summary>
+    /// <remarks>
+    /// Chỉ Reviewer đang giữ video đó mới gọi được. Nếu dịch vụ AI không khả dụng hoặc trả kết quả
+    /// không hợp lệ, hệ thống dùng bộ luật để gợi ý nhãn và tagged text.
+    /// </remarks>
     [HttpPost("{id:long}/approve-transcript")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -68,8 +71,8 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
     public async Task<SourceVideoDto> ApproveTranscript(long id, CancellationToken ct)
         => await sourceVideos.ApproveTranscriptAsync(id, User.GetUserId(), ct);
 
-    /// <summary>Cập nhật nhãn V/N cho các segment trong bước duyệt nhãn.</summary>
-    /// <remarks>Chỉ Reviewer đang giữ video đó mới gọi được. Đầu vào là toàn bộ danh sách segment có nhãn.</remarks>
+    /// <summary>Cập nhật nhãn và nội dung các segment trong bước duyệt nhãn; có thể thêm câu mới.</summary>
+    /// <remarks>Chỉ Reviewer đang giữ video đó mới gọi được. Gửi danh sách đầy đủ theo position; câu mới cần startSec, endSec và text.</remarks>
     [HttpPut("{id:long}/labels")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]

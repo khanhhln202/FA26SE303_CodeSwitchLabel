@@ -21,10 +21,13 @@ public interface ISourceVideoService
     Task<PagedResult<SourceVideoListItem>> ListAsync(
         PageRequest page, SourceVideoStatus? status, CancellationToken ct = default);
 
-    /// <summary>Reviewer nhận video kế tiếp; null khi hàng đợi rỗng.</summary>
+    /// <summary>
+    /// Reviewer nhận video kế tiếp trong task được chọn, hoặc trong mọi task đang giao cho mình
+    /// khi taskId để trống. Không truyền stage sẽ ưu tiên bước nhãn để hoàn tất video đang dở.
+    /// </summary>
     Task<SourceVideoDto?> ClaimNextAsync(
-        long reviewerId, long taskId, CancellationToken ct = default,
-        SourceVideoReviewStage stage = SourceVideoReviewStage.Transcript);
+        long reviewerId, long? taskId, CancellationToken ct = default,
+        SourceVideoReviewStage? stage = null);
 
     Task<SourceVideoDto> SaveSegmentsAsync(
         long sourceVideoId, long reviewerId, SaveSourceSegmentsRequest request,

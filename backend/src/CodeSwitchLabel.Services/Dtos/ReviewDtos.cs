@@ -142,6 +142,8 @@ public record ReviewTaskProgressDto(
 {
     public TaskType TaskType { get; init; } = TaskType.Review;
     public string? Stage { get; init; }
+    public long? RecordingTaskId { get; init; }
+    public long? ContributionTaskId { get; init; }
 }
 
 public record ReviewerProgressDto(int TotalReviews, IReadOnlyList<ReviewTaskProgressDto> ActiveTasks);

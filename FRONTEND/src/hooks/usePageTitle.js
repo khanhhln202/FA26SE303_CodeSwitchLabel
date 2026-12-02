@@ -37,22 +37,17 @@ export const PAGE_TITLES = {
 
   // --- TASK MANAGER ---
   '/task-manager': 'Trang chủ',
-  '/task-manager/management': 'Quản lý nhiệm vụ',
   '/task-manager/received-tasks': 'Nhiệm vụ được giao',
-  '/task-manager/received-tasks-sample': 'Nhiệm vụ được giao mẫu',
   '/task-manager/profile': 'Hồ sơ cá nhân',
 
   // --- ADMIN ---
   '/admin': 'Bảng điều khiển',
   '/admin/users': 'Quản lý người dùng',
-  '/admin/tasks': 'Quản lý nhiệm vụ',
   '/admin/text-data': 'Quản lý dữ liệu văn bản',
   '/admin/recordings': 'Quản lý bản thu và bộ dữ liệu',
   '/admin/source-videos': 'Quản lý video hội thoại',
   '/admin/recording-batches': 'Kho câu theo đợt nhập',
-  '/admin/recording-batches-sample': 'Kho script mẫu',
   '/admin/assign-tasks': 'Giao nhiệm vụ',
-  '/admin/assign-tasks-sample': 'Giao nhiệm vụ mẫu',
   '/admin/configuration/topic': 'Chủ đề',
   '/admin/configuration/text': 'Câu đóng góp',
   '/admin/profile': 'Hồ sơ cá nhân',

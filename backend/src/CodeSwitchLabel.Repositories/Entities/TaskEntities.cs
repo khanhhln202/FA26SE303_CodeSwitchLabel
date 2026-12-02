@@ -58,6 +58,10 @@ public class WorkTask
     public long CreatedBy { get; set; }
     public long? AssignedManagerId { get; set; }
     public long? ImportBatchId { get; set; }
+    /// <summary>Recording task whose submitted audio belongs in this paired Review task.</summary>
+    public long? RecordingTaskId { get; set; }
+    /// <summary>Contribution task whose submitted text belongs in this paired Review task.</summary>
+    public long? ContributionTaskId { get; set; }
     public TaskType TaskType { get; set; }
 
     /// <summary>

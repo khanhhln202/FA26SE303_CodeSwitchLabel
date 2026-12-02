@@ -21,7 +21,7 @@ internal static class RuleBasedLabeler
 {
     private static readonly Regex TokenPattern = new(@"\S+", RegexOptions.Compiled);
 
-    // shortcut: mốc là từ trùng nguyên văn ở cả hai câu; đoạn không có mốc thì chia theo
+    // shortcut: mốc là từ trùng sau khi bỏ dấu/không phân biệt hoa thường; đoạn không có mốc thì chia theo
     // tỉ lệ vị trí. Câu Việt đổi cả từ xung quanh từ tiếng Anh vẫn có thể lệch — nâng cấp
     // bằng từ điển/căn chỉnh thật nếu cần độ chính xác cao hơn.
 
@@ -146,13 +146,15 @@ internal static class RuleBasedLabeler
     /// <summary>Mốc căn chỉnh: các cặp từ giống nhau ở cả hai câu, giữ đúng thứ tự.</summary>
     private static List<(int Cs, int Vi)> LongestCommonSubsequence(string[] cs, string[] vi)
     {
+        var csKeys = cs.Select(TranscriptComparison.FoldDiacritics).ToArray();
+        var viKeys = vi.Select(TranscriptComparison.FoldDiacritics).ToArray();
         var lengths = new int[cs.Length + 1, vi.Length + 1];
 
         for (var i = cs.Length - 1; i >= 0; i--)
         {
             for (var j = vi.Length - 1; j >= 0; j--)
             {
-                lengths[i, j] = cs[i] == vi[j]
+                lengths[i, j] = string.Equals(csKeys[i], viKeys[j], StringComparison.OrdinalIgnoreCase)
                     ? lengths[i + 1, j + 1] + 1
                     : Math.Max(lengths[i + 1, j], lengths[i, j + 1]);
             }
@@ -162,7 +164,7 @@ internal static class RuleBasedLabeler
 
         for (int i = 0, j = 0; i < cs.Length && j < vi.Length;)
         {
-            if (cs[i] == vi[j])
+            if (string.Equals(csKeys[i], viKeys[j], StringComparison.OrdinalIgnoreCase))
             {
                 anchors.Add((i, j));
                 i++;

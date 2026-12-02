@@ -443,6 +443,8 @@ CREATE TABLE task (
     created_by   BIGINT NOT NULL REFERENCES app_user(user_id),
     assigned_manager_id BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,
     import_batch_id BIGINT REFERENCES import_batch(batch_id) ON DELETE SET NULL,
+    recording_task_id BIGINT,
+    contribution_task_id BIGINT,
     task_type    task_type NOT NULL,
     domain       TEXT NOT NULL REFERENCES domain(code),
     description  TEXT,
@@ -453,11 +455,17 @@ CREATE TABLE task (
     enforce_deadline BOOLEAN NOT NULL DEFAULT FALSE,
     imported_qty     INT NOT NULL DEFAULT 0,
     status       task_status NOT NULL DEFAULT 'in_progress',
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_task_review_pair_source CHECK (
+        (recording_task_id IS NULL AND contribution_task_id IS NULL)
+        OR (task_type = 'review' AND NOT (recording_task_id IS NOT NULL AND contribution_task_id IS NOT NULL))
+    )
 );
 
 CREATE INDEX idx_task_wave ON task (wave_id);
 CREATE INDEX idx_task_domain   ON task (domain);
+CREATE UNIQUE INDEX uq_task_review_contribution_pair
+    ON task (contribution_task_id) WHERE contribution_task_id IS NOT NULL;
 
 -- script đứng trước task trong file nên khoá ngoại thêm sau.
 ALTER TABLE script
@@ -829,6 +837,7 @@ CREATE TABLE source_segment (
     start_sec         NUMERIC(10,3) NOT NULL CHECK (start_sec >= 0),
     end_sec           NUMERIC(10,3) NOT NULL CHECK (end_sec > start_sec),
     text              TEXT NOT NULL CHECK (btrim(text) <> ''),
+    tagged_text       TEXT,
     language          VARCHAR(8) CHECK (language IN ('vi','en')),  -- NULL = chưa gán nhãn
     clip_key          VARCHAR(1024),                               -- chỉ có sau khi duyệt
     UNIQUE (source_video_id, position)
@@ -1117,11 +1126,13 @@ CREATE TRIGGER trg_task_wave_target
     FOR EACH ROW EXECUTE FUNCTION fn_validate_wave_task_target();
 
 -- [TEAM_001 / ERD / TASK] A Task Manager creates tasks only inside waves the
--- Admin assigned to them; a wave with assigned_to NULL accepts no tasks yet.
+-- Admin assigned to them; Admin may create tasks in any assigned wave. A wave
+-- with assigned_to NULL accepts no tasks yet.
 -- The service layer returns a friendly 422 first; this trigger is the safety net.
 CREATE OR REPLACE FUNCTION fn_validate_task_creator_assigned() RETURNS trigger AS $$
 DECLARE
     v_assigned_to BIGINT;
+    v_creator_role VARCHAR(32);
 BEGIN
     -- Standalone task: no wave assignment rule applies.
     IF NEW.wave_id IS NULL THEN
@@ -1144,9 +1155,17 @@ BEGIN
     END IF;
 
     IF v_assigned_to IS DISTINCT FROM NEW.created_by THEN
-        RAISE EXCEPTION
-            'task creator (user %) must be the assigned task manager (user %) of wave %',
-            NEW.created_by, v_assigned_to, NEW.wave_id;
+        SELECT r.role_name
+          INTO v_creator_role
+          FROM app_user u
+          JOIN role r ON r.role_id = u.role_id
+         WHERE u.user_id = NEW.created_by;
+
+        IF v_creator_role IS DISTINCT FROM 'admin' THEN
+            RAISE EXCEPTION
+                'task creator (user %) must be the assigned task manager (user %) or an admin of wave %',
+                NEW.created_by, v_assigned_to, NEW.wave_id;
+        END IF;
     END IF;
 
     RETURN NEW;

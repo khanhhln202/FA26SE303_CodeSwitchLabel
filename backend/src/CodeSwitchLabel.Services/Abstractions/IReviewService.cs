@@ -22,6 +22,8 @@ public interface IReviewService
     Task<PagedResult<TaskReviewItemDto>> GetTaskRecordingsAsync(
         long taskId, long reviewerId, TaskReviewQuery query, CancellationToken ct = default);
 
+    Task<TaskDetailDto> GetTaskAsync(long taskId, long reviewerId, CancellationToken ct = default);
+
     /// <summary>
     /// Mở một bản ghi cụ thể để duyệt, thay vì nhận bản do hệ thống chọn. Cùng bộ điều kiện với
     /// <see cref="GetNextAsync"/>; không đủ điều kiện thì ném lỗi nói rõ vì sao.

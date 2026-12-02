@@ -62,24 +62,24 @@ public class TaskProgressTracker(
 
         if (recording.Status == RecordingStatus.PendingReview)
         {
-            await PushToWaveReviewTasksAsync(recording, taskId, ct);
+            await PushToPairedReviewTaskAsync(recording, taskId, ct);
         }
 
         await RefreshStatusAsync(taskId, ct);
     }
 
     /// <summary>
-    /// thêm dòng task_recording (Queued) cho bản ghi vào mọi task duyệt chưa huỷ
-    /// của đợt — gồm cả task đã đủ chỉ tiêu, theo người nhận vẫn duyệt thêm được.
+    /// thêm dòng task_recording (Queued) cho bản ghi vào task Review ghép với Recording;
+    /// task cũ chưa ghép vẫn dùng định tuyến theo đợt.
     /// Bản trượt QC không tới vòng duyệt; bản thu ngoài đợt thì Reviewer nhặt ở hàng chờ chung.
     /// </summary>
-    private async Task PushToWaveReviewTasksAsync(
+    private async Task PushToPairedReviewTaskAsync(
         Recording recording, long taskId, CancellationToken ct)
     {
         var waveId = await tasks.GetWaveIdAsync(taskId, ct);
         if (waveId is null) return;
 
-        var reviewTaskIds = await tasks.GetReviewTaskIdsForWaveAsync(waveId.Value, ct);
+        var reviewTaskIds = await tasks.GetReviewTaskIdsForRecordingTaskAsync(taskId, waveId.Value, ct);
         if (reviewTaskIds.Count == 0) return;
 
         // Bản ghi vừa được tạo nên chưa thể nằm trong task nào — không cần lọc trùng.

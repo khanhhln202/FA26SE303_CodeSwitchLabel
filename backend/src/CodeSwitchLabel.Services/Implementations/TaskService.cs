@@ -2150,7 +2150,9 @@ public class TaskService(
             [.. history.Select(a => new TaskAssignmentDto(
                 a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt))],
             items,
-            row.ImportedQty);
+            row.ImportedQty,
+            row.RecordingTaskId,
+            row.ContributionTaskId);
     }
 
     /// <summary>

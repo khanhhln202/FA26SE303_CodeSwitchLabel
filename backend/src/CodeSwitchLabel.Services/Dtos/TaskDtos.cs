@@ -66,6 +66,28 @@ public record CreateTaskRequest
     public bool EnforceDeadline { get; init; }
 }
 
+/// <summary>Tạo hai task cùng chiến dịch để bản ghi thu âm được chuyển sang hàng chờ duyệt.</summary>
+public record CreateRecordingReviewTasksRequest
+{
+    [Required]
+    public CreateTaskRequest? Recording { get; init; }
+
+    [Required]
+    public CreateTaskRequest? Review { get; init; }
+}
+
+public record CreateContributionReviewTasksRequest
+{
+    [Required]
+    public CreateTaskRequest? Contribution { get; init; }
+
+    [Required]
+    public CreateTaskRequest? Review { get; init; }
+}
+
+public record RecordingReviewTasksDto(TaskDetailDto Recording, TaskDetailDto Review);
+public record ContributionReviewTasksDto(TaskDetailDto Contribution, TaskDetailDto Review);
+
 /// <summary>Trường nào để trống thì giữ nguyên.</summary>
 public record UpdateTaskRequest
 {
@@ -246,7 +268,9 @@ public record TaskDetailDto(
     TaskListItemDto Summary,
     IReadOnlyList<TaskAssignmentDto> Assignments,
     IReadOnlyList<TaskItemDto> Items,
-    int ImportedQty);
+    int ImportedQty,
+    long? RecordingTaskId = null,
+    long? ContributionTaskId = null);
 
 public record SkippedItemDto(string Id, string Reason);
 
@@ -314,6 +338,11 @@ public record TaskVideoDto(
     int DurationSec = 0,
     int SentenceCount = 0);
 
+/// <summary>Gán mỗi video cho một Reviewer chịu trách nhiệm cả transcript và nhãn.</summary>
+/// <remarks>
+/// Có thể gửi <see cref="ReviewerUserId"/> hoặc cặp trường theo bước; nếu gửi cả hai trường
+/// theo bước thì chúng phải cùng một người. Tiến độ task chỉ tính video hoàn thành cả hai bước.
+/// </remarks>
 public record AssignTaskVideoRequest
 {
     [Range(1, long.MaxValue)]

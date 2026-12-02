@@ -28,6 +28,12 @@ export const adminService = {
     const res = await httpClient.post(`/api/users/${id}/unlock`);
     return res.data;
   },
+  downloadUserConsentDocument: async (userId) => {
+    const res = await httpClient.get(`/api/admin/users/${userId}/consent/document`, {
+      responseType: "blob"
+    });
+    return res;
+  },
 
   // 3. Cấu hình Hệ thống (System Config)
   getTextConfig: async (key) => {

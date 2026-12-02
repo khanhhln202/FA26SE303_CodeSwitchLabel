@@ -102,11 +102,14 @@ public class WaveRepositoryTests : IntegrationTestBase
             WaveStatus.Open);
 
         // Act
-        var (items, total) = await Waves.SearchAsync(null, null, 1, 10, default, TestContext.Current.CancellationToken);
+        // Other repository integration tests can create many waves in parallel; keep this
+        // repository-level assertion independent of whichever rows happen to be newest.
+        var (items, _) = await Waves.SearchAsync(null, null, 1, 1000, default, TestContext.Current.CancellationToken);
 
         // Assert
-        Assert.Contains(items, c => c.WaveName == "New Wave");
-        Assert.Equal(2000, items.First(c => c.WaveName == "New Wave").TargetQty);
+        var actual = Assert.Single(items, wave => wave.WaveId == newWave.WaveId);
+        Assert.Equal("New Wave", actual.WaveName);
+        Assert.Equal(2000, actual.TargetQty);
     }
 
     // ---------------------------------------------------------------- sắp xếp

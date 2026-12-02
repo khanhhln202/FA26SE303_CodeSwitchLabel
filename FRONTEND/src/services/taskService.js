@@ -35,6 +35,18 @@ export const taskService = {
     return res.data;
   },
 
+  getAvailableScriptsCount: async (domain) => {
+    const res = await apiClient.get('/api/waves/available-scripts', { params: { domain } });
+    return res.data;
+  },
+
+  createWaveRecordingTask: async (waveId, autoFill = true) => {
+    const res = await apiClient.post(`/api/waves/${Number(waveId)}/recording-task`, null, {
+      params: { autoFill }
+    });
+    return res.data;
+  },
+
   createWave: async (data) => {
     const payload = {
       ...data,

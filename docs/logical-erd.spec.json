@@ -1,0 +1,841 @@
+{
+  "version": 2,
+  "title": "CodeSwitchLabel Logical ERD",
+  "description": "Single consolidated logical ERD based on docs/codeswitchlabel.sql. Enum values remain field types; partition child tables and trigger-only rules are omitted. audit_log.entity_id is polymorphic, not a foreign key. In Mermaid, columns that are both primary and foreign keys display PK only; connectors still show the foreign-key relationships.",
+  "diagrams": [
+    {
+      "id": "complete_logical_erd",
+      "title": "Complete logical ERD",
+      "description": "All 36 logical tables and declared foreign-key relationships in one diagram. Shared entities are represented once.",
+      "accessibility": "One consolidated entity relationship diagram for access, consent, sentence curation, work allocation, source video, recordings, reviews, and datasets.",
+      "kind": "er",
+      "data": {
+        "entities": [
+          {
+            "id": "role",
+            "attributes": [
+              "SMALLINT role_id PK",
+              "VARCHAR role_name UK"
+            ]
+          },
+          {
+            "id": "app_user",
+            "attributes": [
+              "BIGINT user_id PK",
+              "SMALLINT role_id FK",
+              "VARCHAR email UK",
+              "user_status status",
+              "VARCHAR full_name"
+            ]
+          },
+          {
+            "id": "speaker_profile",
+            "attributes": [
+              "BIGINT user_id PK",
+              "speaker_region region",
+              "NUMERIC english_level",
+              "occupation occupation"
+            ]
+          },
+          {
+            "id": "consent_document",
+            "attributes": [
+              "VARCHAR version PK",
+              "BIGINT created_by FK",
+              "BOOLEAN is_active"
+            ]
+          },
+          {
+            "id": "user_consent",
+            "attributes": [
+              "BIGINT user_id PK",
+              "VARCHAR version FK",
+              "TIMESTAMPTZ accepted_at"
+            ]
+          },
+          {
+            "id": "user_consent_signature",
+            "attributes": [
+              "BIGINT signature_id PK",
+              "BIGINT user_id FK",
+              "VARCHAR version FK",
+              "TIMESTAMPTZ accepted_at"
+            ]
+          },
+          {
+            "id": "domain",
+            "attributes": [
+              "TEXT code PK",
+              "CHAR id_digit UK",
+              "TEXT name",
+              "BOOLEAN is_active"
+            ]
+          },
+          {
+            "id": "user_domain",
+            "attributes": [
+              "BIGINT user_id PK",
+              "TEXT domain PK",
+              "TIMESTAMPTZ assigned_at"
+            ]
+          },
+          {
+            "id": "system_config",
+            "attributes": [
+              "SMALLINT config_id PK",
+              "VARCHAR config_key UK",
+              "BIGINT updated_by FK"
+            ]
+          },
+          {
+            "id": "audit_log",
+            "attributes": [
+              "BIGINT audit_id PK",
+              "TIMESTAMPTZ changed_at PK",
+              "BIGINT user_id FK",
+              "VARCHAR entity_type",
+              "VARCHAR entity_id"
+            ]
+          },
+          {
+            "id": "import_batch",
+            "attributes": [
+              "BIGINT batch_id PK",
+              "BIGINT imported_by FK",
+              "BIGINT merged_into_batch_id FK"
+            ]
+          },
+          {
+            "id": "script",
+            "attributes": [
+              "VARCHAR script_id PK",
+              "TEXT cs_content",
+              "TEXT vi_content",
+              "script_status status",
+              "TEXT domain FK",
+              "BIGINT created_by FK",
+              "BIGINT import_batch_id FK",
+              "BIGINT contribution_task_id FK",
+              "BIGINT wave_id FK"
+            ]
+          },
+          {
+            "id": "script_word",
+            "attributes": [
+              "VARCHAR script_id PK",
+              "SMALLINT word_position PK",
+              "VARCHAR en_word",
+              "VARCHAR vi_word"
+            ]
+          },
+          {
+            "id": "script_error_reason",
+            "attributes": [
+              "SMALLINT reason_id PK",
+              "VARCHAR reason_code UK"
+            ]
+          },
+          {
+            "id": "script_review",
+            "attributes": [
+              "BIGINT script_review_id PK",
+              "VARCHAR script_id FK",
+              "BIGINT user_id FK",
+              "SMALLINT error_reason_id FK",
+              "script_review_action action"
+            ]
+          },
+          {
+            "id": "script_proposal",
+            "attributes": [
+              "BIGINT proposal_id PK",
+              "VARCHAR script_id FK",
+              "BIGINT proposer_id FK",
+              "SMALLINT error_reason_id FK",
+              "BIGINT draft_saved_by FK",
+              "BIGINT decided_by FK",
+              "BIGINT report_task_script_id FK",
+              "BIGINT review_task_id FK",
+              "proposal_status status"
+            ]
+          },
+          {
+            "id": "wave",
+            "attributes": [
+              "BIGINT wave_id PK",
+              "TEXT domain FK",
+              "BIGINT created_by FK",
+              "BIGINT assigned_to FK",
+              "wave_status status"
+            ]
+          },
+          {
+            "id": "wave_registration",
+            "attributes": [
+              "BIGINT wave_id PK",
+              "BIGINT speaker_id PK",
+              "TIMESTAMPTZ registered_at"
+            ]
+          },
+          {
+            "id": "task",
+            "attributes": [
+              "BIGINT task_id PK",
+              "BIGINT wave_id FK",
+              "BIGINT created_by FK",
+              "BIGINT assigned_manager_id FK",
+              "BIGINT import_batch_id FK",
+              "TEXT domain FK",
+              "task_type task_type"
+            ]
+          },
+          {
+            "id": "task_assignment",
+            "attributes": [
+              "BIGINT assignment_id PK",
+              "BIGINT task_id FK",
+              "BIGINT user_id FK",
+              "assignment_status status",
+              "INT target_qty"
+            ]
+          },
+          {
+            "id": "task_script",
+            "attributes": [
+              "BIGINT task_script_id PK",
+              "BIGINT task_id FK",
+              "VARCHAR script_id FK",
+              "BIGINT assignee_user_id FK"
+            ]
+          },
+          {
+            "id": "free_batch",
+            "attributes": [
+              "BIGINT free_batch_id PK",
+              "BIGINT created_by FK",
+              "VARCHAR name"
+            ]
+          },
+          {
+            "id": "free_batch_script",
+            "attributes": [
+              "BIGINT free_batch_id PK",
+              "VARCHAR script_id PK",
+              "TIMESTAMPTZ added_at"
+            ]
+          },
+          {
+            "id": "free_batch_source",
+            "attributes": [
+              "BIGINT free_batch_source_id PK",
+              "BIGINT free_batch_id FK",
+              "BIGINT source_free_batch_id FK",
+              "BIGINT source_wave_id FK"
+            ]
+          },
+          {
+            "id": "script_queue",
+            "attributes": [
+              "BIGINT queue_id PK",
+              "VARCHAR script_id FK",
+              "BIGINT claimed_by FK",
+              "BIGINT task_id FK",
+              "queue_stage stage",
+              "queue_state state"
+            ]
+          },
+          {
+            "id": "source_video",
+            "attributes": [
+              "BIGINT source_video_id PK",
+              "BIGINT submitted_by FK",
+              "BIGINT claimed_by FK",
+              "BIGINT transcript_assigned_to FK",
+              "BIGINT labels_assigned_to FK",
+              "BIGINT transcript_reviewed_by FK",
+              "BIGINT labels_reviewed_by FK",
+              "source_video_status status"
+            ]
+          },
+          {
+            "id": "source_segment",
+            "attributes": [
+              "BIGINT source_segment_id PK",
+              "BIGINT source_video_id FK",
+              "INT position",
+              "NUMERIC start_sec",
+              "NUMERIC end_sec",
+              "VARCHAR language"
+            ]
+          },
+          {
+            "id": "task_video",
+            "attributes": [
+              "BIGINT task_id PK",
+              "BIGINT source_video_id PK",
+              "BIGINT reviewer_user_id FK",
+              "BIGINT labels_reviewer_user_id FK",
+              "task_video_status status"
+            ]
+          },
+          {
+            "id": "recording",
+            "attributes": [
+              "VARCHAR recording_id PK",
+              "VARCHAR script_id FK",
+              "BIGINT speaker_id FK",
+              "BIGINT task_id FK",
+              "sentence_variant variant",
+              "recording_status status"
+            ]
+          },
+          {
+            "id": "task_recording",
+            "attributes": [
+              "BIGINT task_id PK",
+              "VARCHAR recording_id PK",
+              "task_recording_status status"
+            ]
+          },
+          {
+            "id": "rejection_reason",
+            "attributes": [
+              "SMALLINT reason_id PK",
+              "VARCHAR reason_code UK",
+              "rejection_category category"
+            ]
+          },
+          {
+            "id": "review",
+            "attributes": [
+              "BIGINT review_id PK",
+              "VARCHAR recording_id FK",
+              "BIGINT reviewer_id FK",
+              "BIGINT task_id FK",
+              "review_decision decision",
+              "SMALLINT review_round"
+            ]
+          },
+          {
+            "id": "review_rejection_reason",
+            "attributes": [
+              "BIGINT review_id PK",
+              "SMALLINT reason_id PK"
+            ]
+          },
+          {
+            "id": "ai_review",
+            "attributes": [
+              "BIGINT ai_review_id PK",
+              "VARCHAR recording_id FK",
+              "BIGINT review_id FK",
+              "VARCHAR model",
+              "NUMERIC wer",
+              "VARCHAR verdict"
+            ]
+          },
+          {
+            "id": "dataset",
+            "attributes": [
+              "BIGINT dataset_id PK",
+              "BIGINT released_by FK",
+              "VARCHAR dataset_name",
+              "VARCHAR version",
+              "dataset_status status"
+            ]
+          },
+          {
+            "id": "dataset_recording",
+            "attributes": [
+              "BIGINT dataset_id PK",
+              "VARCHAR recording_id PK",
+              "TIMESTAMPTZ included_at"
+            ]
+          }
+        ],
+        "relationships": [
+          {
+            "from": "role",
+            "to": "app_user",
+            "cardinality": "||--o{",
+            "label": "assigned role"
+          },
+          {
+            "from": "app_user",
+            "to": "speaker_profile",
+            "cardinality": "||--o|",
+            "label": "profile"
+          },
+          {
+            "from": "app_user",
+            "to": "user_consent",
+            "cardinality": "||--o|",
+            "label": "current consent"
+          },
+          {
+            "from": "consent_document",
+            "to": "user_consent",
+            "cardinality": "||--o{",
+            "label": "accepted version"
+          },
+          {
+            "from": "user_consent",
+            "to": "user_consent_signature",
+            "cardinality": "||--o{",
+            "label": "signature history"
+          },
+          {
+            "from": "consent_document",
+            "to": "user_consent_signature",
+            "cardinality": "||--o{",
+            "label": "signed version"
+          },
+          {
+            "from": "app_user",
+            "to": "consent_document",
+            "cardinality": "o|--o{",
+            "label": "creates"
+          },
+          {
+            "from": "app_user",
+            "to": "user_domain",
+            "cardinality": "||--o{",
+            "label": "domain qualification"
+          },
+          {
+            "from": "domain",
+            "to": "user_domain",
+            "cardinality": "||--o{",
+            "label": "qualified domain"
+          },
+          {
+            "from": "app_user",
+            "to": "system_config",
+            "cardinality": "o|--o{",
+            "label": "updates"
+          },
+          {
+            "from": "app_user",
+            "to": "audit_log",
+            "cardinality": "o|--o{",
+            "label": "actor"
+          },
+          {
+            "from": "app_user",
+            "to": "import_batch",
+            "cardinality": "||--o{",
+            "label": "imports"
+          },
+          {
+            "from": "import_batch",
+            "to": "import_batch",
+            "cardinality": "o|--o{",
+            "label": "merge target"
+          },
+          {
+            "from": "domain",
+            "to": "script",
+            "cardinality": "||--o{",
+            "label": "topic"
+          },
+          {
+            "from": "app_user",
+            "to": "script",
+            "cardinality": "||--o{",
+            "label": "creates"
+          },
+          {
+            "from": "import_batch",
+            "to": "script",
+            "cardinality": "o|--o{",
+            "label": "source batch"
+          },
+          {
+            "from": "task",
+            "to": "script",
+            "cardinality": "o|--o{",
+            "label": "contribution task"
+          },
+          {
+            "from": "wave",
+            "to": "script",
+            "cardinality": "o|--o{",
+            "label": "wave"
+          },
+          {
+            "from": "script",
+            "to": "script_word",
+            "cardinality": "||--o{",
+            "label": "aligned words"
+          },
+          {
+            "from": "script",
+            "to": "script_review",
+            "cardinality": "||--o{",
+            "label": "text reviews"
+          },
+          {
+            "from": "app_user",
+            "to": "script_review",
+            "cardinality": "||--o{",
+            "label": "reviewer"
+          },
+          {
+            "from": "script_error_reason",
+            "to": "script_review",
+            "cardinality": "o|--o{",
+            "label": "optional reason"
+          },
+          {
+            "from": "script",
+            "to": "script_proposal",
+            "cardinality": "||--o{",
+            "label": "proposals"
+          },
+          {
+            "from": "app_user",
+            "to": "script_proposal",
+            "cardinality": "||--o{",
+            "label": "proposer"
+          },
+          {
+            "from": "script_error_reason",
+            "to": "script_proposal",
+            "cardinality": "o|--o{",
+            "label": "optional reason"
+          },
+          {
+            "from": "app_user",
+            "to": "script_proposal",
+            "cardinality": "o|--o{",
+            "label": "draft saver"
+          },
+          {
+            "from": "app_user",
+            "to": "script_proposal",
+            "cardinality": "o|--o{",
+            "label": "decision maker"
+          },
+          {
+            "from": "task_script",
+            "to": "script_proposal",
+            "cardinality": "o|--o{",
+            "label": "reported task item"
+          },
+          {
+            "from": "task",
+            "to": "script_proposal",
+            "cardinality": "o|--o{",
+            "label": "review task"
+          },
+          {
+            "from": "domain",
+            "to": "wave",
+            "cardinality": "||--o{",
+            "label": "topic"
+          },
+          {
+            "from": "app_user",
+            "to": "wave",
+            "cardinality": "||--o{",
+            "label": "creates"
+          },
+          {
+            "from": "wave",
+            "to": "task",
+            "cardinality": "o|--o{",
+            "label": "contains"
+          },
+          {
+            "from": "app_user",
+            "to": "task",
+            "cardinality": "||--o{",
+            "label": "creates"
+          },
+          {
+            "from": "app_user",
+            "to": "task",
+            "cardinality": "o|--o{",
+            "label": "assigned manager"
+          },
+          {
+            "from": "import_batch",
+            "to": "task",
+            "cardinality": "o|--o{",
+            "label": "source batch"
+          },
+          {
+            "from": "domain",
+            "to": "task",
+            "cardinality": "||--o{",
+            "label": "topic"
+          },
+          {
+            "from": "task",
+            "to": "task_script",
+            "cardinality": "||--o{",
+            "label": "sentence work"
+          },
+          {
+            "from": "app_user",
+            "to": "task_script",
+            "cardinality": "o|--o{",
+            "label": "optional assignee"
+          },
+          {
+            "from": "app_user",
+            "to": "wave",
+            "cardinality": "o|--o{",
+            "label": "assigned manager"
+          },
+          {
+            "from": "wave",
+            "to": "wave_registration",
+            "cardinality": "||--o{",
+            "label": "registrations"
+          },
+          {
+            "from": "app_user",
+            "to": "wave_registration",
+            "cardinality": "||--o{",
+            "label": "speaker"
+          },
+          {
+            "from": "task",
+            "to": "task_assignment",
+            "cardinality": "||--o{",
+            "label": "assignments"
+          },
+          {
+            "from": "app_user",
+            "to": "task_assignment",
+            "cardinality": "||--o{",
+            "label": "assignee"
+          },
+          {
+            "from": "script",
+            "to": "task_script",
+            "cardinality": "||--o{",
+            "label": "sentence"
+          },
+          {
+            "from": "app_user",
+            "to": "free_batch",
+            "cardinality": "||--o{",
+            "label": "creates"
+          },
+          {
+            "from": "free_batch",
+            "to": "free_batch_script",
+            "cardinality": "||--o{",
+            "label": "contains"
+          },
+          {
+            "from": "script",
+            "to": "free_batch_script",
+            "cardinality": "||--o{",
+            "label": "included sentence"
+          },
+          {
+            "from": "free_batch",
+            "to": "free_batch_source",
+            "cardinality": "||--o{",
+            "label": "derived pool"
+          },
+          {
+            "from": "free_batch",
+            "to": "free_batch_source",
+            "cardinality": "o|--o{",
+            "label": "source pool"
+          },
+          {
+            "from": "wave",
+            "to": "free_batch_source",
+            "cardinality": "o|--o{",
+            "label": "source wave"
+          },
+          {
+            "from": "script",
+            "to": "script_queue",
+            "cardinality": "||--o{",
+            "label": "queue entries"
+          },
+          {
+            "from": "app_user",
+            "to": "script_queue",
+            "cardinality": "o|--o{",
+            "label": "claim owner"
+          },
+          {
+            "from": "task",
+            "to": "script_queue",
+            "cardinality": "o|--o{",
+            "label": "optional review task"
+          },
+          {
+            "from": "app_user",
+            "to": "source_video",
+            "cardinality": "||--o{",
+            "label": "submits"
+          },
+          {
+            "from": "app_user",
+            "to": "source_video",
+            "cardinality": "o|--o{",
+            "label": "claimed by"
+          },
+          {
+            "from": "app_user",
+            "to": "source_video",
+            "cardinality": "o|--o{",
+            "label": "transcript assignee"
+          },
+          {
+            "from": "app_user",
+            "to": "source_video",
+            "cardinality": "o|--o{",
+            "label": "labels assignee"
+          },
+          {
+            "from": "app_user",
+            "to": "source_video",
+            "cardinality": "o|--o{",
+            "label": "transcript reviewer"
+          },
+          {
+            "from": "app_user",
+            "to": "source_video",
+            "cardinality": "o|--o{",
+            "label": "labels reviewer"
+          },
+          {
+            "from": "source_video",
+            "to": "source_segment",
+            "cardinality": "||--o{",
+            "label": "timed segments"
+          },
+          {
+            "from": "task",
+            "to": "task_video",
+            "cardinality": "||--o{",
+            "label": "video work"
+          },
+          {
+            "from": "source_video",
+            "to": "task_video",
+            "cardinality": "||--o{",
+            "label": "assigned video"
+          },
+          {
+            "from": "app_user",
+            "to": "task_video",
+            "cardinality": "o|--o{",
+            "label": "transcript reviewer"
+          },
+          {
+            "from": "app_user",
+            "to": "task_video",
+            "cardinality": "o|--o{",
+            "label": "labels reviewer"
+          },
+          {
+            "from": "script",
+            "to": "recording",
+            "cardinality": "||--o{",
+            "label": "recorded sentence"
+          },
+          {
+            "from": "app_user",
+            "to": "recording",
+            "cardinality": "||--o{",
+            "label": "speaker"
+          },
+          {
+            "from": "task",
+            "to": "recording",
+            "cardinality": "o|--o{",
+            "label": "optional recording task"
+          },
+          {
+            "from": "task",
+            "to": "task_recording",
+            "cardinality": "||--o{",
+            "label": "review queue"
+          },
+          {
+            "from": "recording",
+            "to": "task_recording",
+            "cardinality": "||--o{",
+            "label": "queued recording"
+          },
+          {
+            "from": "recording",
+            "to": "review",
+            "cardinality": "||--o{",
+            "label": "human reviews"
+          },
+          {
+            "from": "app_user",
+            "to": "review",
+            "cardinality": "||--o{",
+            "label": "reviewer"
+          },
+          {
+            "from": "task",
+            "to": "review",
+            "cardinality": "o|--o{",
+            "label": "optional review task"
+          },
+          {
+            "from": "review",
+            "to": "review_rejection_reason",
+            "cardinality": "||--o{",
+            "label": "rejection reasons"
+          },
+          {
+            "from": "rejection_reason",
+            "to": "review_rejection_reason",
+            "cardinality": "||--o{",
+            "label": "selected reason"
+          },
+          {
+            "from": "recording",
+            "to": "ai_review",
+            "cardinality": "||--o{",
+            "label": "AI analysis"
+          },
+          {
+            "from": "review",
+            "to": "ai_review",
+            "cardinality": "||--o{",
+            "label": "AI review evidence"
+          },
+          {
+            "from": "app_user",
+            "to": "dataset",
+            "cardinality": "o|--o{",
+            "label": "releases"
+          },
+          {
+            "from": "dataset",
+            "to": "dataset_recording",
+            "cardinality": "||--o{",
+            "label": "included recordings"
+          },
+          {
+            "from": "recording",
+            "to": "dataset_recording",
+            "cardinality": "||--o{",
+            "label": "dataset membership"
+          },
+          {
+            "from": "app_user",
+            "to": "recording",
+            "cardinality": "o|--o{",
+            "label": "discard actor"
+          }
+        ]
+      }
+    }
+  ]
+}

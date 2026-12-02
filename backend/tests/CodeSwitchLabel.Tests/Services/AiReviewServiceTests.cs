@@ -368,6 +368,10 @@ public sealed class AiReviewServiceTests
             long taskId, long reviewerId, TaskReviewQuery query, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
+        public Task<TaskDetailDto> GetTaskAsync(
+            long taskId, long reviewerId, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
         public Task<NextReviewDto> GetForReviewAsync(
             string recordingId, long reviewerId, CancellationToken ct = default) =>
             throw new NotSupportedException();

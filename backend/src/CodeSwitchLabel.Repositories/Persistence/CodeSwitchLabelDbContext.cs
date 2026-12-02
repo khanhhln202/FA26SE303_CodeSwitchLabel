@@ -432,6 +432,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
                 .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
             e.HasOne(x => x.ImportBatch).WithMany().HasForeignKey(x => x.ImportBatchId)
                 .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne<WorkTask>().WithMany().HasForeignKey(x => x.RecordingTaskId)
+                .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
             // C1/C2: task độc lập (wave_id NULL); xoá wave giữ lại task (SET NULL).
             e.HasOne(x => x.Wave).WithMany(c => c.Tasks).HasForeignKey(x => x.WaveId)
                 .IsRequired(false)
@@ -615,6 +617,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("source_segment");
             e.HasKey(x => x.SourceSegmentId);
             e.Property(x => x.Text).IsRequired();
+            e.Property(x => x.TaggedText);
             e.Property(x => x.Language).HasMaxLength(8);
             e.Property(x => x.ClipKey).HasMaxLength(1024);
             e.Property(x => x.StartSec).HasPrecision(10, 3);

@@ -53,6 +53,7 @@ public class SourceSegment
     public decimal StartSec { get; set; }
     public decimal EndSec { get; set; }
     public string Text { get; set; } = string.Empty;
+    public string? TaggedText { get; set; }
 
     /// <summary>Nhãn ngôn ngữ của câu: "vi", "en", hoặc null khi Reviewer chưa gán.</summary>
     public string? Language { get; set; }

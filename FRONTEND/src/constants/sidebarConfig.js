@@ -134,9 +134,7 @@ export const SIDEBAR_CONFIG = {
     isThemeable: true,
     items: [
       { name: "Trang chủ", to: "/task-manager", icon: Home, end: true },
-      { name: "Quản lý nhiệm vụ", to: "/task-manager/management", icon: ListTodo },
       { name: "Nhiệm vụ được giao", to: "/task-manager/received-tasks", icon: Inbox },
-      { name: "Nhiệm vụ được giao mẫu", to: "/task-manager/received-tasks-sample", icon: Inbox },
     ],
     promo: null,
   },
@@ -159,14 +157,11 @@ export const SIDEBAR_CONFIG = {
     items: [
       { name: "Bảng điều khiển", to: "/admin", icon: LayoutDashboard, end: true },
       { name: "Quản lý người dùng", to: "/admin/users", icon: Users },
-      { name: "Quản lý nhiệm vụ", to: "/admin/tasks", icon: ListTodo },
       { name: "Quản lý dữ liệu văn bản", to: "/admin/text-data", icon: FileText },
       { name: "Quản lý bản thu và bộ dữ liệu", to: "/admin/recordings", icon: Headphones },
       { name: "Quản lý video hội thoại", to: "/admin/source-videos", icon: Clapperboard },
       { name: "Kho câu theo đợt nhập", to: "/admin/recording-batches", icon: Boxes },
-      { name: "Kho script mẫu", to: "/admin/recording-batches-sample", icon: Boxes },
       { name: "Giao nhiệm vụ", to: "/admin/assign-tasks", icon: ClipboardList },
-      { name: "Giao nhiệm vụ mẫu", to: "/admin/assign-tasks-sample", icon: ClipboardList },
       {
         name: "Thiết lập cấu hình",
         icon: Sliders,
