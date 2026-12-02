@@ -76,7 +76,17 @@ public record CreateRecordingReviewTasksRequest
     public CreateTaskRequest? Review { get; init; }
 }
 
+public record CreateContributionReviewTasksRequest
+{
+    [Required]
+    public CreateTaskRequest? Contribution { get; init; }
+
+    [Required]
+    public CreateTaskRequest? Review { get; init; }
+}
+
 public record RecordingReviewTasksDto(TaskDetailDto Recording, TaskDetailDto Review);
+public record ContributionReviewTasksDto(TaskDetailDto Contribution, TaskDetailDto Review);
 
 /// <summary>Trường nào để trống thì giữ nguyên.</summary>
 public record UpdateTaskRequest
@@ -259,7 +269,8 @@ public record TaskDetailDto(
     IReadOnlyList<TaskAssignmentDto> Assignments,
     IReadOnlyList<TaskItemDto> Items,
     int ImportedQty,
-    long? RecordingTaskId = null);
+    long? RecordingTaskId = null,
+    long? ContributionTaskId = null);
 
 public record SkippedItemDto(string Id, string Reason);
 

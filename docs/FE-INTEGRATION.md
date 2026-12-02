@@ -728,8 +728,9 @@ duyệt câu nên lọc theo đúng các chủ đề này. Chủ đề đã bị
 danh sách này có thể chứa `code` không còn trong `GET /api/config/topics`.
 
 **Tiến độ** — `GET /api/reviewer/progress` và `GET /api/reviewer/tasks` trả `activeTasks` kèm
-`taskId` để gọi danh sách ở trên và `recordingTaskId` cho biết task Recording ghép cặp (null nếu task cũ chưa ghép).
-`GET /api/reviewer/tasks/{taskId}` cũng trả `recordingTaskId` trong chi tiết task.
+`taskId` để gọi danh sách ở trên, `recordingTaskId` hoặc `contributionTaskId` cho biết task nguồn ghép cặp
+(null nếu task cũ chưa ghép). `GET /api/reviewer/tasks/{taskId}` cũng trả hai trường này trong chi tiết task.
+Với task Contribution ghép cặp, lấy câu chờ duyệt qua `GET /api/reviewer/tasks/{reviewTaskId}/contributions`.
 Reviewer cũng dùng được màn hình **duyệt câu** giống Speaker.
 
 **Thống kê + lịch sử của chính mình (mới — thay `REVIEW_TOTALS`, `REJECT_STATS_DATA`, `TOP_REJECTED_*`)**
@@ -794,6 +795,7 @@ giao) — các dòng có `canReview: false`, nộp duyệt vẫn trả 403 `task
 | Đếm script trống theo chủ đề | `GET /api/waves/available-scripts?domain=ItTechnology` → `{ "domain": "ItTechnology", "count": 120 }`; chỉ đếm script `Validated` chưa thuộc wave, chưa nằm trong task chưa huỷ, và chưa có recording `PendingReview`/`Approved` |
 | Danh sách task | `GET /api/tasks` — lọc tuỳ chọn: `taskType`, `status`, `assigneeId`, `overdue`, `page`, `pageSize`. Mỗi dòng kèm `waveId`, `waveName` |
 | Tạo task | `POST /api/tasks` `{ "waveId": 2, "taskType": "Recording", "description": "…", "targetQty": 10, "deadline": "2026-09-30T17:00:00+07:00", "assigneeUserIds": [6, 7] }` — `waveId` để trống/`null` = task độc lập; `assigneeUserIds` tuỳ chọn, bỏ qua hoặc `[]` để tạo chưa phân công. Recording tạo kèm người nhận vẫn tạo được khi kho câu ít hơn `targetQty`; mỗi Speaker nhận tối đa số câu còn thu được, nhiều Speaker có thể nhận cùng cặp |
+| Tạo cặp Contribution + Review | `POST /api/tasks/contribution-review` `{ "contribution": { ...taskType: "Contribution" }, "review": { ...taskType: "Review" } }` — cùng `waveId` hoặc cùng độc lập (`null`); response `review.contributionTaskId` cho biết task đóng góp ghép cặp |
 | Gắn/chuyển/gỡ chiến dịch | `PATCH /api/tasks/{id}/wave` `{ "waveId": 2 }` — `null` = gỡ về độc lập |
 | Xoá task khỏi chiến dịch (vĩnh viễn) | `DELETE /api/waves/{id}/tasks/{taskId}` → 204 — task và dữ liệu điều phối bị xoá; bản ghi thu âm/lượt duyệt giữ lại |
 | Xoá task độc lập | `DELETE /api/tasks/{id}` → 204 — task đã gỡ khỏi chiến dịch và chưa có dữ liệu nộp thật (lượt giao, hàng chờ xoá theo) |

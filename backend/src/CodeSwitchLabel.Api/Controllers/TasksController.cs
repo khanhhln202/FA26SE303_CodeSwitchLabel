@@ -114,8 +114,50 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 
-        var result = new RecordingReviewTasksDto(recording, review);
+        var result = new RecordingReviewTasksDto(
+            recording, review with { RecordingTaskId = recording.Summary.TaskId });
         return CreatedAtAction(nameof(Get), new { id = recording.Summary.TaskId }, result);
+    }
+
+    /// <summary>Tạo task Contribution và Review ghép cặp.</summary>
+    /// <remarks>
+    /// Task Review được liên kết riêng với task Contribution để Reviewer có thể xác định
+    /// task đóng góp tương ứng. Hai task phải cùng thuộc một wave; cả hai có thể độc lập
+    /// nếu cùng gửi waveId null.
+    /// </remarks>
+    [HttpPost("contribution-review")]
+    [Authorize(Roles = "TaskManager,Admin")]
+    [ProducesResponseType(typeof(ContributionReviewTasksDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<ContributionReviewTasksDto>> CreateContributionReview(
+        [FromBody] CreateContributionReviewTasksRequest request, CancellationToken ct)
+    {
+        var contributionRequest = request.Contribution!;
+        var reviewRequest = request.Review!;
+        if (contributionRequest.TaskType != TaskType.Contribution || reviewRequest.TaskType != TaskType.Review)
+            throw new CodeSwitchLabel.Services.Common.UnprocessableException(
+                "task_type_mismatch", "contribution phải có taskType Contribution và review phải có taskType Review.");
+        if (contributionRequest.WaveId != reviewRequest.WaveId)
+            throw new CodeSwitchLabel.Services.Common.UnprocessableException(
+                "task_wave_mismatch", "Hai task phải cùng thuộc một waveId để ghép cặp.");
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var userId = User.GetUserId();
+        var isAdmin = User.IsInRole("Admin");
+        var contribution = await taskService.CreateAsync(contributionRequest, userId, isAdmin, ct);
+        var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct);
+        if (!string.Equals(contribution.Summary.Domain, review.Summary.Domain, StringComparison.OrdinalIgnoreCase))
+            throw new CodeSwitchLabel.Services.Common.UnprocessableException(
+                "task_domain_mismatch", "Hai task ghép cặp phải cùng chủ đề.");
+
+        var reviewTask = await db.WorkTasks.SingleAsync(task => task.TaskId == review.Summary.TaskId, ct);
+        reviewTask.ContributionTaskId = contribution.Summary.TaskId;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+
+        var result = new ContributionReviewTasksDto(
+            contribution, review with { ContributionTaskId = contribution.Summary.TaskId });
+        return CreatedAtAction(nameof(Get), new { id = contribution.Summary.TaskId }, result);
     }
 
     /// <summary>Danh sách task, có lọc và phân trang.</summary>

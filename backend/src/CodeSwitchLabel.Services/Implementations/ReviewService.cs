@@ -577,7 +577,8 @@ public class ReviewService(
             {
                 TaskType = t.TaskType,
                 Stage = t.Stage,
-                RecordingTaskId = t.RecordingTaskId
+                RecordingTaskId = t.RecordingTaskId,
+                ContributionTaskId = t.ContributionTaskId
             })
             .ToList();
 
