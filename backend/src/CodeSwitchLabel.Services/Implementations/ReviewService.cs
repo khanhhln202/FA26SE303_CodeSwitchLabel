@@ -66,10 +66,11 @@ public class ReviewService(
         long taskId, long reviewerId, TaskReviewQuery query, CancellationToken ct = default)
     {
         var isActive = await reviews.IsActiveReviewTaskOfAsync(taskId, reviewerId, ct);
+        var isAssignedVideoTask = await reviews.IsVideoReviewTaskOfAsync(taskId, reviewerId, ct);
 
         // task đã đủ chỉ tiêu vẫn duyệt tiếp được (isActive=true);
         // chỉ task đã huỷ mới rơi vào nhánh xem lại read-only dưới đây.
-        if (!isActive && !await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct))
+        if (!isActive && !isAssignedVideoTask && !await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct))
         {
             throw new ForbiddenException(
                 "task_not_reviewable", $"Task #{taskId} không phải task duyệt đang giao cho bạn.");
