@@ -58,7 +58,7 @@ export function ProgressBar({ done, submitted = done, target, height = "h-1.5", 
   );
 }
 
-export function FilterDropdown({ label, value, options, onChange }) {
+export function FilterDropdown({ label, value, options, onChange, accent = ADMIN_ACCENT }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const current = options.find((o) => o.value === value) || options[0];
@@ -81,11 +81,18 @@ export function FilterDropdown({ label, value, options, onChange }) {
   return (
     <div ref={ref} className="relative">
       <div
+        style={
+          filtering
+            ? { borderColor: accent, backgroundColor: `${accent}0F`, color: accent }
+            : open
+              ? { borderColor: accent, boxShadow: `0 0 0 4px ${accent}1A` }
+              : undefined
+        }
         className={`h-9 rounded-xl border inline-flex items-center type-ui transition-colors ${
           filtering
-            ? "border-[#0052CC] bg-[#0052CC]/[0.06] text-[#0B4FB3] dark:text-[#9DBDF2]"
+            ? ""
             : open
-              ? "border-[#0052CC] bg-white dark:bg-[#25272E] shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              ? "bg-white dark:bg-[#25272E]"
               : "border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] hover:border-[#C9C6BB]"
         }`}
       >
@@ -129,8 +136,9 @@ export function FilterDropdown({ label, value, options, onChange }) {
                     onChange(o.value);
                     setOpen(false);
                   }}
+                  style={active ? { backgroundColor: `${accent}0F`, color: accent } : undefined}
                   className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg type-ui text-left cursor-pointer ${
-                    active ? "bg-[#0052CC]/[0.06] text-[#0B4FB3] dark:text-[#9DBDF2] font-label" : "text-[#16171C] dark:text-gray-200 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
+                    active ? "font-label" : "text-[#16171C] dark:text-gray-200 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
                   }`}
                 >
                   <span className="w-4 shrink-0">{active && <Check className="w-4 h-4" />}</span>
