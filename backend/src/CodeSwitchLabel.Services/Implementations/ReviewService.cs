@@ -36,6 +36,7 @@ public class ReviewService(
     IObjectStorage storage,
     ISystemConfigService config,
     ITaskProgressTracker taskTracker,
+    ITaskService taskService,
     TimeProvider clock,
     ILogger<ReviewService> logger) : IReviewService
 {
@@ -163,6 +164,16 @@ public class ReviewService(
             .ToList();
 
         return new PagedResult<TaskReviewItemDto>(items, query.Page, query.PageSize, total);
+    }
+
+    public async Task<TaskDetailDto> GetTaskAsync(
+        long taskId, long reviewerId, CancellationToken ct = default)
+    {
+        if (!await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct))
+            throw new ForbiddenException(
+                "task_not_reviewable", $"Task #{taskId} không phải task duyệt được giao cho bạn.");
+
+        return await taskService.GetAsync(taskId, ct: ct);
     }
 
     public async Task<NextReviewDto> GetForReviewAsync(
