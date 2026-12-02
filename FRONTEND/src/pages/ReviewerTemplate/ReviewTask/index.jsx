@@ -6,8 +6,8 @@ import Pagination from '../../../components/Pagination/Pagination';
 import Loading from '../../../components/Loading/Loading';
 import ErrorState from '../../../components/ErrorState/ErrorState';
 import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT } from '../../../constants/theme'; // xanh lá thương hiệu
-import { getReviewerProgressApi } from '../../../services/reviewerApi';
-import { GET_REVIEWER_PROGRESS_API } from '../../../utils/queryKey';
+import { getReviewerTasksApi } from '../../../services/reviewerApi';
+import { GET_REVIEWER_TASKS_API } from '../../../utils/queryKey';
 
 // "2026-11-07T23:59:59+00:00" -> "07/11/2026" (giờ máy người dùng)
 function formatDate(iso) {
@@ -23,19 +23,19 @@ function remainingText(hours) {
   return hours >= 24 ? `Còn ${Math.floor(hours / 24)} ngày` : `Còn ${Math.max(0, Math.floor(hours))} giờ`;
 }
 
-// Loại nhiệm vụ theo taskType (+ stage với video) của GET /api/reviewer/progress.
-// Task video được API tách thành 2 dòng: bước Transcript và bước Labels.
+// Loại nhiệm vụ theo taskType (+ stage với video) của GET /api/reviewer/tasks.
+// Task video: API trả 1 dòng/nhiệm vụ (stage null); có stage thì ghi thêm bước.
 function taskKind(task) {
   if (task.taskType === 'Contribution') {
     return { label: 'Duyệt câu đóng góp', Icon: FileText, unit: 'câu', path: `/reviewer/contribution?taskId=${task.taskId}` };
   }
   if (task.taskType === 'Video') {
-    const labels = task.stage === 'Labels';
+    const step = task.stage === 'Labels' ? ' · Bước 2: Duyệt nhãn' : task.stage === 'Transcript' ? ' · Bước 1: Sửa câu' : '';
     return {
-      label: labels ? 'Duyệt hội thoại · Bước 2: Duyệt nhãn' : 'Duyệt hội thoại · Bước 1: Sửa câu',
+      label: `Duyệt hội thoại${step}`,
       Icon: Clapperboard,
       unit: 'video',
-      path: `/reviewer/source-video?taskId=${task.taskId}&stage=${labels ? 'Labels' : 'Transcript'}`,
+      path: `/reviewer/source-video?taskId=${task.taskId}`,
     };
   }
   return { label: 'Duyệt ghi âm', Icon: Headphones, unit: 'bản', path: `/reviewer/recording?taskId=${task.taskId}` };
@@ -47,14 +47,14 @@ export default function ReviewTasks() {
   const [currentPage, setCurrentPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Call API lấy nhiệm vụ duyệt đang giao cho mình (chỉ trả task còn đang chạy)
-  const { data: progress, isLoading, isError, error, refetch } = useQuery({
-    queryKey: [GET_REVIEWER_PROGRESS_API],
-    queryFn: getReviewerProgressApi,
+  // Call API lấy nhiệm vụ đang giao cho mình (gồm duyệt ghi âm, câu đóng góp, hội thoại)
+  const { data: tasks, isLoading, isError, error, refetch } = useQuery({
+    queryKey: [GET_REVIEWER_TASKS_API],
+    queryFn: getReviewerTasksApi,
   });
 
   const query = searchTerm.trim().toLocaleLowerCase('vi');
-  const allTasks = progress?.activeTasks ?? [];
+  const allTasks = tasks ?? [];
   const filteredTasks = allTasks.filter((task) =>
     (task.description ?? '').toLocaleLowerCase('vi').includes(query),
   );

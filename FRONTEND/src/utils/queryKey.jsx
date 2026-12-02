@@ -74,6 +74,7 @@ export const GET_MY_CONSENT_DOCUMENT_API = 'GET_MY_CONSENT_DOCUMENT_API'
 // ===== Reviewer (duyệt bản ghi) =====
 // Tiến độ + nhiệm vụ duyệt đang giao (GET /api/reviewer/progress)
 export const GET_REVIEWER_PROGRESS_API = 'GET_REVIEWER_PROGRESS_API'
+export const GET_REVIEWER_TASKS_API = 'GET_REVIEWER_TASKS_API'
 // Danh sách bản ghi của một task duyệt (GET /api/reviewer/tasks/{taskId}/recordings)
 export const GET_REVIEW_TASK_RECORDINGS_API = 'GET_REVIEW_TASK_RECORDINGS_API'
 // Mở một bản ghi để duyệt (GET /api/reviewer/recordings/{id})
@@ -106,6 +107,8 @@ export const CLAIM_SOURCE_VIDEO_API = 'CLAIM_SOURCE_VIDEO_API'
 export const GET_TASK_VIDEOS_API = 'GET_TASK_VIDEOS_API'
 export const SAVE_SOURCE_SEGMENTS_API = 'SAVE_SOURCE_SEGMENTS_API'
 export const APPROVE_SOURCE_VIDEO_API = 'APPROVE_SOURCE_VIDEO_API'
+export const SET_SOURCE_SEGMENT_PROGRESS_API = 'SET_SOURCE_SEGMENT_PROGRESS_API'
+export const APPROVE_SOURCE_TRANSCRIPT_API = 'APPROVE_SOURCE_TRANSCRIPT_API'
 // Admin - video hội thoại YouTube (GET /api/admin/source-videos, retry, export)
 export const GET_ADMIN_SOURCE_VIDEOS_API = 'GET_ADMIN_SOURCE_VIDEOS_API'
 export const SUBMIT_SOURCE_VIDEO_API = 'SUBMIT_SOURCE_VIDEO_API'

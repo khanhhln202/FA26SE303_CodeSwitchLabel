@@ -1,43 +1,37 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Clapperboard, ExternalLink, Play, Square, Plus, Trash2, Save, CheckCircle2, AlertCircle, ChevronsUpDown, Check } from "lucide-react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+/**
+ * Duyệt hội thoại (video YouTube) - giao diện theo trang "Hội thoại (mẫu)"
+ * - Thẻ nhiệm vụ: nhiệm vụ video đang giao (GET /api/reviewer/progress, taskType "Video")
+ * - Video của bạn: mọi video của nhiệm vụ (GET /api/tasks/{id}/videos), mỗi video API = 1 dòng
+ * - Mở duyệt theo id: video có id trùng video API giao ở bước 1 (GET /api/reviewer/source-videos/next?taskId=&stage=Transcript,
+ *   API trả lại đúng video đang giữ nên thoát ra vào lại vẫn làm tiếp)
+ * - Bước 1 Nghe và sửa câu: tự lưu (PUT segments), ✓ từng câu (PATCH progress), duyệt cả video (approve-transcript)
+ * - Bước 2 Duyệt nhãn: video API giao ở stage=Labels; xem nhãn AI (taggedText), ✓ từng câu
+ *   (PATCH progress stage=Labels), duyệt cả video (POST approve).
+ */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronsUpDown, Clapperboard, ExternalLink,
+  Loader2, Pause, Play, Trash2, AlertCircle, AlertTriangle, X,
+} from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT } from "../../../../constants/theme";
-import { claimNextSourceVideoApi, saveSourceSegmentsApi, approveSourceVideoApi, getReviewerProgressApi, getTaskVideosApi } from "../../../../services/reviewerApi";
-import { getSession } from "../../../../utils/authStorage";
-import { CLAIM_SOURCE_VIDEO_API, SAVE_SOURCE_SEGMENTS_API, APPROVE_SOURCE_VIDEO_API, GET_REVIEWER_PROGRESS_API, GET_TASK_VIDEOS_API } from "../../../../utils/queryKey";
+import {
+  getReviewerProgressApi, claimNextSourceVideoApi, saveSourceSegmentsApi,
+  setSourceSegmentProgressApi, approveSourceTranscriptApi, getTaskVideosApi,
+  approveSourceVideoApi,
+} from "../../../../services/reviewerApi";
+import Loading from "../../../../components/Loading/Loading";
+import ErrorState from "../../../../components/ErrorState/ErrorState";
+import { CLAIM_SOURCE_VIDEO_API, GET_REVIEWER_PROGRESS_API, GET_TASK_VIDEOS_API } from "../../../../utils/queryKey";
 
-// Backend giữ video cho người nhận 60 phút (SourceCorpus:ClaimMinutes)
-const CLAIM_MINUTES = 60;
-
-// TẠM: GET .../next trả 204 khi mình đang giữ 1 video và chưa có API mở lại video đang giữ
-// -> lưu video + bản nháp vào trình duyệt để tải lại trang vẫn làm tiếp được. Bỏ khi backend trả lại video đang giữ.
-const STORAGE_KEY = "csl_reviewer_source_video";
-const loadStored = () => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    if (saved && Date.now() - saved.claimedAt < CLAIM_MINUTES * 60 * 1000) return saved;
-  } catch {
-    /* bộ nhớ trình duyệt bị chặn -> bỏ qua */
-  }
-  return null;
-};
-const storeSession = (value) => {
-  try {
-    if (value) localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
-    else localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    /* bỏ qua */
-  }
-};
-
-// Giây <-> "mm:ss.s"
+// ===== Thời gian: giây <-> "mm:ss.s" =====
 const formatTime = (sec) => {
   if (sec == null || Number.isNaN(Number(sec))) return "";
-  const total = Math.max(0, Number(sec));
-  const m = Math.floor(total / 60);
-  const s = (total - m * 60).toFixed(1).padStart(4, "0");
+  const tenths = Math.round(Math.max(0, Number(sec)) * 10);
+  const m = Math.floor(tenths / 600);
+  const s = ((tenths - m * 600) / 10).toFixed(1).padStart(4, "0");
   return `${String(m).padStart(2, "0")}:${s}`;
 };
 const parseTime = (text) => {
@@ -50,45 +44,33 @@ const parseTime = (text) => {
   return Number(m) * 60 + Number(s);
 };
 const formatDuration = (sec) => (sec ? formatTime(sec).replace(/\.\d$/, "") : "—");
+const whenText = (ts) => {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const time = d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? `${time} hôm nay` : `${time} ${d.toLocaleDateString("vi-VN")}`;
+};
 
-// Ô nhập tự giãn cao theo nội dung (câu dài hiện đủ, không bị cắt)
-function AutoTextarea({ value, className = "", ...props }) {
-  const ref = useRef(null);
-  const fit = () => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + 2}px`;
-  };
-  useLayoutEffect(fit, [value]);
-  // Bảng giãn ngang / font tải xong sau lần đo đầu -> đo lại khi chiều rộng ô đổi
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return undefined;
-    let width = el.offsetWidth;
-    const observer = new ResizeObserver(() => {
-      if (el.offsetWidth !== width) {
-        width = el.offsetWidth;
-        fit();
-      }
-    });
-    observer.observe(el);
-    document.fonts?.ready?.then(fit);
-    return () => observer.disconnect();
-  }, []);
-  return <textarea ref={ref} value={value} rows={1} className={`overflow-hidden resize-none ${className}`} {...props} />;
-}
+// Hạn chót "05/12" + "còn 3 ngày" / "trễ 2 ngày" từ hoursRemaining của API
+const deadlineInfo = (task) => {
+  const d = task?.deadline ? new Date(task.deadline) : null;
+  const date = d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}` : "—";
+  const h = task?.hoursRemaining;
+  if (h === null || h === undefined) return { date, text: "", overdue: Boolean(task?.isOverdue) };
+  if (task.isOverdue || h < 0) {
+    const late = Math.abs(h);
+    return { date, overdue: true, text: late >= 24 ? `trễ ${Math.ceil(late / 24)} ngày` : `trễ ${Math.max(1, Math.ceil(late))} giờ` };
+  }
+  return { date, overdue: false, text: h >= 24 ? `còn ${Math.floor(h / 24)} ngày` : `còn ${Math.max(0, Math.floor(h))} giờ` };
+};
 
-let rowSeq = 0;
-const toRow = (seg) => ({
-  key: `r${++rowSeq}`,
-  start: formatTime(seg?.startSec ?? 0),
-  end: formatTime(seg?.endSec ?? 0),
-  text: seg?.text ?? "",
-  language: seg?.language ?? null,
-});
+// Lỗi giữ video (409/404): video không còn ở bước này hoặc đã đổi người làm
+const isClaimLost = (error) => {
+  const code = error?.cause?.response?.data?.code;
+  return ["source_video_not_in_review", "source_video_not_claimed", "source_video_not_found"].includes(code);
+};
 
-// Lỗi của từng câu theo đúng luật backend (SourceCorpusRules)
+// Lỗi từng câu theo luật backend (SourceCorpusRules)
 function rowErrors(rows) {
   let prevEnd = null;
   return rows.map((r) => {
@@ -104,584 +86,1022 @@ function rowErrors(rows) {
   });
 }
 
-const isClaimLost = (error) => {
-  const code = error?.cause?.response?.data?.code;
-  return code === "source_video_not_in_review" || code === "source_video_not_claimed" || code === "source_video_not_found";
-};
+// Câu của API -> dòng trên giao diện
+const sortedSegments = (video) => [...(video?.segments ?? [])].sort((a, b) => a.position - b.position);
+const toRow = (seg) => ({
+  key: `s${seg.sourceSegmentId}`,
+  id: seg.sourceSegmentId,
+  start: formatTime(seg.startSec),
+  end: formatTime(seg.endSec),
+  text: seg.text ?? "",
+  language: seg.language ?? null,
+  done: Boolean(seg.transcriptCompleted),
+});
 
-// Trạng thái video trong nhiệm vụ (TaskVideoStatus của API)
+// Trạng thái video trong nhiệm vụ (TaskVideoStatus của GET /api/tasks/{id}/videos)
 const TASK_VIDEO_STATUS = {
-  Queued: { label: "Chờ duyệt", bg: "#F0EEE6", text: "#6E7078" },
-  InReview: { label: "Đang duyệt", bg: "#FFF4E5", text: "#8B5E0F" },
+  Queued: { label: "Chưa làm", bg: "#F0EEE6", text: "#6E7078" },
+  InReview: { label: "Đang làm", bg: "#E8F0FB", text: "#1F4E8C" },
   Reviewed: { label: "Đã xong", bg: "#EAF7EF", text: "#1F5C3F" },
-  Reassigned: { label: "Đã chuyển người", bg: "#F0EEE6", text: "#6E7078" },
-  Cancelled: { label: "Đã huỷ", bg: "#FDEAEA", text: "#9F2D2D" },
+  Reassigned: { label: "Đã chuyển người khác", bg: "#FFF4D6", text: "#8A6100" },
+  Cancelled: { label: "Đã huỷ", bg: "#FDEAEA", text: "#C63B3B" },
 };
+const LABEL_STEP_STATUS = { label: "Chờ duyệt nhãn", bg: "#FFF4D6", text: "#8A6100" };
+const STEP_OF = { ReadyForTranscriptReview: 0, TranscriptInReview: 0, Labeling: 1, ReadyForLabelReview: 2, LabelInReview: 2, Approved: 3 };
 
-// hoursRemaining của API -> "Còn 2 ngày" / "Còn 5 giờ"
-const remainingText = (hours) => {
-  if (hours === null || hours === undefined) return "";
-  return hours >= 24 ? `Còn ${Math.floor(hours / 24)} ngày` : `Còn ${Math.max(0, Math.floor(hours))} giờ`;
-};
+const card = "bg-white rounded-2xl border border-[#E5E2D8] shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 
-// Hạn chót: "05/12" + nhãn "còn 3 ngày" (xám) / "trễ 3 ngày" (đỏ), tính từ hoursRemaining của API
-const deadlineInfo = (task) => {
-  const d = task.deadline ? new Date(task.deadline) : null;
-  const date = d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}` : "—";
-  const h = task.hoursRemaining;
-  if (h === null || h === undefined) return { date, text: "", overdue: Boolean(task.isOverdue) };
-  if (task.isOverdue || h < 0) {
-    const late = Math.abs(h);
-    return { date, overdue: true, text: late >= 24 ? `trễ ${Math.ceil(late / 24)} ngày` : `trễ ${Math.max(1, Math.ceil(late))} giờ` };
-  }
-  return { date, overdue: false, text: remainingText(h).replace("Còn", "còn") };
-};
-
-function DeadlinePill({ info }) {
-  if (!info.text) return null;
+// ===== Thành phần nhỏ =====
+// 4 chặng: Sửa câu -> AI gắn nhãn -> Duyệt nhãn -> Xong
+function Stepper({ status, compact = false }) {
+  const current = STEP_OF[status] ?? 0;
+  const steps = ["Sửa câu", "AI gắn nhãn", "Duyệt nhãn", "Xong"];
   return (
-    <span className={`h-5 px-2 rounded-full type-caption inline-flex items-center whitespace-nowrap ${info.overdue ? "bg-[#FDEAEA] text-[#C63B3B]" : "bg-[#F0EEE6] text-[#6E7078]"}`}>
-      {info.text}
-    </span>
+    <ol className="flex items-center gap-1.5" aria-label="Các bước">
+      {steps.map((label, i) => {
+        const done = i < current || status === "Approved";
+        const active = i === current && status !== "Approved";
+        return (
+          <li key={label} className="flex items-center gap-1.5">
+            <span
+              className={`w-5 h-5 rounded-full flex items-center justify-center type-caption shrink-0 ${done ? "text-white" : active ? "border-2" : "border border-[#D9D6CC] text-[#9A9CA3]"}`}
+              style={done ? { background: ACCENT } : active ? { borderColor: ACCENT, color: ACCENT } : undefined}
+            >
+              {done ? <Check className="w-3 h-3" /> : i + 1}
+            </span>
+            {!compact && <span className={`type-caption ${active ? "text-[#16171C] font-emphasis" : "text-[#9A9CA3]"}`}>{label}</span>}
+            {i < steps.length - 1 && <span className={`h-px ${compact ? "w-3" : "w-5"} ${done ? "bg-[#9FD3B2]" : "bg-[#E5E2D8]"}`} />}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
-// Vòng tiến độ nhỏ; phần trăm rất nhỏ (vd 3/2000) vẫn hiện 1 vệt để không trông như trống
-function ProgressRing({ percent, started }) {
+function ProgressRing({ value, total }) {
   const r = 15;
   const c = 2 * Math.PI * r;
-  const shown = started ? Math.max(percent, 3) : 0;
+  const p = total ? Math.min(1, value / total) : 0;
   return (
-    <svg width="34" height="34" viewBox="0 0 36 36" className="shrink-0" aria-hidden="true">
-      <circle cx="18" cy="18" r={r} fill="none" stroke="#F0EEE6" strokeWidth="4" />
-      <circle
-        cx="18" cy="18" r={r} fill="none" stroke={ACCENT} strokeWidth="4" strokeLinecap="round"
-        strokeDasharray={`${(shown / 100) * c} ${c}`} transform="rotate(-90 18 18)"
-        className="transition-all duration-300"
-      />
+    <svg width="38" height="38" viewBox="0 0 38 38" aria-hidden="true">
+      <circle cx="19" cy="19" r={r} fill="none" stroke="#F0EEE6" strokeWidth="4" />
+      <circle cx="19" cy="19" r={r} fill="none" stroke={ACCENT} strokeWidth="4" strokeLinecap="round"
+        strokeDasharray={`${c * p} ${c}`} transform="rotate(-90 19 19)" />
     </svg>
   );
 }
 
-// Thời gian giữ video còn lại, cập nhật mỗi 30 giây; dưới 10 phút chuyển màu vàng
-function ClaimCountdown({ claimedAt }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 30000);
-    return () => clearInterval(id);
-  }, []);
-  if (!claimedAt) return <span>giữ video {CLAIM_MINUTES} phút</span>;
-  const left = Math.max(0, Math.ceil((claimedAt + CLAIM_MINUTES * 60000 - now) / 60000));
+function AutoTextarea({ value, className = "", ...props }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  }, [value]);
+  return <textarea ref={ref} value={value} rows={1} className={`overflow-hidden resize-none ${className}`} {...props} />;
+}
+
+function CheckDot({ done }) {
   return (
-    <span className={left <= 10 ? "text-[#B7791F]" : undefined}>
-      {left > 0 ? `còn ${left} phút giữ video` : "đã hết thời gian giữ video"}
+    <span className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${done ? "text-white" : "border-[1.5px] border-[#D9D6CC]"}`} style={done ? { background: ACCENT } : undefined}>
+      {done && <Check className="w-3 h-3" />}
     </span>
   );
 }
 
-/**
- * Thẻ đầu trang: nhiệm vụ + tiến độ ở hàng trên, video đang duyệt (children) ở dưới.
- * - Thanh mảnh ở mép trên + vòng tiến độ: done/targetQty của GET /api/reviewer/progress
- * - Bấm tên nhiệm vụ mở menu: các nhiệm vụ (tiến độ, hạn chót) + video của nhiệm vụ đang chọn (GET /api/tasks/{id}/videos, lỗi quyền thì ẩn)
- * Chỉ để xem: API nhận video chưa nhận taskId nên đổi nhiệm vụ không đổi video đang duyệt.
- */
-function VideoTaskCard({ currentVideoId, children }) {
+// ===== Trang =====
+export default function ReviewSourceVideo() {
+  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [open, setOpen] = useState(false);
-  const menuRef = useRef(null);
-  const myId = getSession()?.user?.userId;
+  const [open, setOpen] = useState(null); // null | "Transcript" | "Labels"
 
-  // Call API lấy nhiệm vụ duyệt đang giao - chọn theo ?taskId=, mặc định nhiệm vụ đầu tiên
-  const { data: progress } = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
-  const tasks = progress?.activeTasks ?? [];
+  // Call API lấy nhiệm vụ đang giao -> chỉ nhiệm vụ video. API tách mỗi nhiệm vụ video thành 2 dòng (bước Transcript / Labels)
+  const progressQuery = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
+  const tasks = useMemo(() => {
+    const map = new Map();
+    (progressQuery.data?.activeTasks ?? []).filter((t) => t.taskType === "Video").forEach((t) => {
+      const cur = map.get(t.taskId) ?? { taskId: t.taskId, description: t.description, deadline: t.deadline, hoursRemaining: t.hoursRemaining, isOverdue: t.isOverdue };
+      if (t.stage === "Labels") cur.labels = t;
+      else cur.transcript = t;
+      map.set(t.taskId, cur);
+    });
+    return [...map.values()];
+  }, [progressQuery.data]);
   const task = tasks.find((t) => String(t.taskId) === searchParams.get("taskId")) ?? tasks[0];
+  const taskId = task?.taskId;
 
-  // Call API lấy video của nhiệm vụ đang chọn (lỗi quyền thì không thử lại, ẩn phần video trong menu)
-  const { data: videos, isError } = useQuery({
-    queryKey: [GET_TASK_VIDEOS_API, task?.taskId],
-    queryFn: () => getTaskVideosApi(task.taskId),
-    enabled: Boolean(task?.taskId),
-    retry: false,
+  // Call API lấy video bước 1 của nhiệm vụ (đang giữ thì trả lại đúng video đó; null = hết video)
+  const videoQuery = useQuery({
+    queryKey: [CLAIM_SOURCE_VIDEO_API, taskId, "Transcript"],
+    queryFn: () => claimNextSourceVideoApi({ taskId, stage: "Transcript" }),
+    enabled: Boolean(taskId),
+    refetchOnWindowFocus: false,
+  });
+  const video = videoQuery.data ?? null;
+
+  // Call API lấy video bước 2 (duyệt nhãn) của nhiệm vụ
+  const labelQuery = useQuery({
+    queryKey: [CLAIM_SOURCE_VIDEO_API, taskId, "Labels"],
+    queryFn: () => claimNextSourceVideoApi({ taskId, stage: "Labels" }),
+    enabled: Boolean(taskId),
+    refetchOnWindowFocus: false,
+  });
+  const labelVideo = labelQuery.data ?? null;
+
+  // Call API lấy toàn bộ video của nhiệm vụ để hiện danh sách
+  const listQuery = useQuery({
+    queryKey: [GET_TASK_VIDEOS_API, taskId],
+    queryFn: () => getTaskVideosApi(taskId),
+    enabled: Boolean(taskId),
   });
 
-  // Đóng menu khi bấm ra ngoài hoặc nhấn Esc
+  // Mở duyệt theo id: chỉ mở được video mà API đang giao ở bước sửa câu hoặc bước duyệt nhãn
+  const openVideo = (id) => {
+    if (video && video.sourceVideoId === id) {
+      setOpen("Transcript");
+      return;
+    }
+    if (labelVideo && labelVideo.sourceVideoId === id) {
+      setOpen("Labels");
+      return;
+    }
+    toast.info("Video này chưa tới lượt của bạn.", { description: "Hệ thống giao lần lượt từng video; duyệt xong video đang làm sẽ nhận video tiếp theo." });
+  };
+
+  // Duyệt xong bước 1 -> gọi lại next?stage=Labels; trả đúng video vừa duyệt thì mở luôn bước 2
+  const goToLabels = async (id) => {
+    queryClient.invalidateQueries({ queryKey: [CLAIM_SOURCE_VIDEO_API, taskId, "Transcript"] });
+    queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROGRESS_API] });
+    queryClient.invalidateQueries({ queryKey: [GET_TASK_VIDEOS_API] });
+    const { data } = await labelQuery.refetch();
+    if (data?.sourceVideoId === id) {
+      toast.success("Đã duyệt câu. Chuyển sang bước 2 - duyệt nhãn.");
+      setOpen("Labels");
+    } else {
+      toast.success("Đã duyệt câu. Video sẽ vào bước duyệt nhãn khi tới lượt.");
+      setOpen(null);
+    }
+  };
+
+  const backToList = () => {
+    setOpen(null);
+    queryClient.invalidateQueries({ queryKey: [CLAIM_SOURCE_VIDEO_API] });
+    queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROGRESS_API] });
+    queryClient.invalidateQueries({ queryKey: [GET_TASK_VIDEOS_API] });
+  };
+
+  if (progressQuery.isLoading) return <Loading />;
+  if (progressQuery.isError) return <ErrorState message={progressQuery.error.message} onRetry={progressQuery.refetch} />;
+
+  if (!task) {
+    return (
+      <div className={`${card} max-w-3xl mx-auto mt-6 px-6 py-12 text-center`}>
+        <div className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center mb-4" style={{ background: `${ACCENT}14` }}>
+          <Clapperboard className="w-7 h-7" style={{ color: ACCENT }} />
+        </div>
+        <p className="type-label text-[#16171C] mb-1">Bạn chưa có nhiệm vụ duyệt hội thoại nào</p>
+        <p className="type-meta text-[#9A9CA3]">Khi quản lý giao video, nhiệm vụ sẽ hiện ở đây.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-6xl mx-auto flex flex-col gap-4 pb-4">
+      <TaskCard tasks={tasks} task={task} onSelect={(id) => { setOpen(null); setSearchParams({ taskId: String(id) }); }} />
+
+      {open === "Labels" && labelVideo ? (
+        <LabelView
+          key={labelVideo.sourceVideoId}
+          video={labelVideo}
+          onBack={backToList}
+          onLost={() => {
+            toast.error("Video không còn ở bước duyệt nhãn của bạn.", { description: "Có thể quản lý đã đổi người làm." });
+            backToList();
+          }}
+          onApproved={() => {
+            toast.success("Đã duyệt video. Hệ thống đang cắt clip từng câu.");
+            backToList();
+          }}
+        />
+      ) : open === "Transcript" && video ? (
+        <TranscriptView
+          key={video.sourceVideoId}
+          video={video}
+          onBack={backToList}
+          onLost={() => {
+            toast.error("Video không còn ở bước sửa câu của bạn.", { description: "Có thể quản lý đã đổi người làm." });
+            backToList();
+          }}
+          onApproved={() => goToLabels(video.sourceVideoId)}
+        />
+      ) : (
+        <VideoList listQuery={listQuery} claimQuery={videoQuery} labelQuery={labelQuery} onOpen={openVideo} />
+      )}
+    </div>
+  );
+}
+
+// ===== Thẻ nhiệm vụ: chọn nhiệm vụ · số video xong cả 2 bước / chỉ tiêu · hạn chót =====
+function TaskCard({ tasks, task, onSelect }) {
+  const [menu, setMenu] = useState(false);
+  const menuRef = useRef(null);
   useEffect(() => {
-    if (!open) return undefined;
-    const onDown = (e) => { if (!menuRef.current?.contains(e.target)) setOpen(false); };
-    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
+    if (!menu) return undefined;
+    const onDown = (e) => { if (!menuRef.current?.contains(e.target)) setMenu(false); };
+    const onKey = (e) => { if (e.key === "Escape") setMenu(false); };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [menu]);
 
-  if (!task && !children) return null;
-  const percent = task ? Math.min(100, Math.max(0, task.percent ?? 0)) : 0;
-  // Đã làm được ít nhất 1 video nhưng API làm tròn về 0% -> vòng/thanh vẫn hiện vệt nhỏ
-  const started = Boolean(task?.done > 0);
-  const deadline = task ? deadlineInfo(task) : null;
+  // Video xong hẳn = đã qua bước duyệt nhãn
+  const prog = (t) => t.labels ?? t.transcript ?? { done: 0, targetQty: 0 };
+  const { done, targetQty } = prog(task);
+  const deadline = deadlineInfo(task);
+  const name = (t) => t.description || `Nhiệm vụ #${t.taskId}`;
 
   return (
-    <section className="bg-white rounded-2xl border border-[#E5E2D8] shadow-[0_1px_3px_rgba(16,17,20,0.04)]">
-      {task && <>
-        {/* Thanh tiến độ mảnh ở mép trên thẻ */}
-        <div className="h-[3px] bg-[#F0EEE6] rounded-t-2xl overflow-hidden">
-          <div className="h-full transition-all duration-300" style={{ width: `${started ? Math.max(percent, 1) : 0}%`, background: ACCENT }} />
+    <section className={`${card} flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3`}>
+      <div ref={menuRef} className="relative min-w-0">
+        <p className="type-caption text-[#9A9CA3]">Nhiệm vụ</p>
+        <button type="button" onClick={() => setMenu((v) => !v)} aria-haspopup="listbox" aria-expanded={menu}
+          className="type-label text-[#16171C] inline-flex items-center gap-1 cursor-pointer hover:text-[#1F5C3F] max-w-[360px]">
+          <span className="truncate">{name(task)}</span> <ChevronsUpDown className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />
+        </button>
+        {menu && (
+          <ul role="listbox" aria-label="Chọn nhiệm vụ"
+            className="absolute left-0 top-full mt-1.5 z-30 w-[360px] max-w-[calc(100vw-32px)] bg-white rounded-xl border border-[#E5E2D8] shadow-[0_12px_32px_rgba(16,17,20,0.14)] p-1">
+            {tasks.map((t) => {
+              const active = t.taskId === task.taskId;
+              const p = prog(t);
+              return (
+                <li key={t.taskId}>
+                  <button type="button" role="option" aria-selected={active} onClick={() => { setMenu(false); onSelect(t.taskId); }}
+                    className={`w-full text-left flex items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer ${active ? "bg-[#EDF7F0]" : "hover:bg-[#F7F5EF]"}`}>
+                    <span className="flex-1 min-w-0 truncate type-meta text-[#16171C]">{name(t)}</span>
+                    <span className="type-caption text-[#9A9CA3] tabular-nums shrink-0">{p.done}/{p.targetQty}</span>
+                    {active && <Check className="w-3.5 h-3.5 text-[#1F5C3F] shrink-0" />}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      <div className="ml-auto flex items-center gap-4">
+        <div className="flex items-center gap-2">
+          <ProgressRing value={done} total={targetQty} />
+          <p className="type-meta text-[#6E7078] tabular-nums"><span className="font-emphasis text-[#16171C]">{done}</span>/{targetQty}</p>
         </div>
-
-        <div className={`flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 ${children ? "border-b border-[#F0EEE6]" : ""}`}>
-          {/* Tên nhiệm vụ = nút mở menu */}
-          <div ref={menuRef} className="relative min-w-0">
-            <p className="type-caption text-[#9A9CA3]">Nhiệm vụ</p>
-            <button
-              type="button"
-              onClick={() => setOpen((v) => !v)}
-              aria-haspopup="listbox"
-              aria-expanded={open}
-              className="flex items-center gap-1 type-label text-[#16171C] hover:text-[#1F5C3F] cursor-pointer max-w-[360px]"
-            >
-              <span className="truncate">{task.description || `Nhiệm vụ #${task.taskId}`}</span>
-              <ChevronsUpDown className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />
-            </button>
-
-            {open && (
-              <div className="absolute left-0 top-full mt-1.5 z-30 w-[360px] max-w-[calc(100vw-32px)] bg-white rounded-xl border border-[#E5E2D8] shadow-[0_12px_32px_rgba(16,17,20,0.14)] p-1">
-                <ul role="listbox" aria-label="Chọn nhiệm vụ">
-                  {tasks.map((t) => {
-                    const active = t.taskId === task.taskId;
-                    const info = deadlineInfo(t);
-                    return (
-                      <li key={t.taskId}>
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={active}
-                          onClick={() => { setSearchParams({ taskId: String(t.taskId) }); setOpen(false); }}
-                          className={`w-full text-left flex items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer ${active ? "bg-[#EDF7F0]" : "hover:bg-[#F7F5EF]"}`}
-                        >
-                          <span className="flex-1 min-w-0 truncate type-meta text-[#16171C]">{t.description || `Nhiệm vụ #${t.taskId}`}</span>
-                          <span className="type-caption text-[#9A9CA3] tabular-nums shrink-0">{t.done}/{t.targetQty}</span>
-                          <DeadlinePill info={info} />
-                          {active && <Check className="w-3.5 h-3.5 text-[#1F5C3F] shrink-0" />}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-                {!isError && videos?.length > 0 && (
-                  <div className="mt-1 pt-2 px-2.5 pb-1.5 border-t border-[#F0EEE6]">
-                    <p className="type-caption text-[#9A9CA3] mb-1">Video trong nhiệm vụ · {videos.length}</p>
-                    <ul className="space-y-1 max-h-48 overflow-y-auto" aria-label="Video của nhiệm vụ">
-                      {videos.map((v) => {
-                        const st = TASK_VIDEO_STATUS[v.status] ?? TASK_VIDEO_STATUS.Queued;
-                        const holding = v.sourceVideoId === currentVideoId;
-                        const mine = myId && (v.transcriptReviewerUserId === myId || v.labelsReviewerUserId === myId);
-                        return (
-                          <li key={v.sourceVideoId} className="flex items-center gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: st.text }} />
-                            <span className="flex-1 min-w-0 truncate type-meta text-[#16171C]" title={v.title}>{v.title || `Video #${v.sourceVideoId}`}</span>
-                            {holding ? <span className="type-caption text-[#1F5C3F] shrink-0">Đang giữ</span>
-                              : mine && <span className="type-caption text-[#9A9CA3] shrink-0">Của bạn</span>}
-                            <span className="h-4 px-1.5 rounded type-caption inline-flex items-center shrink-0" style={{ background: st.bg, color: st.text }}>{st.label}</span>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                )}
-              </div>
+        <span className="w-px h-7 bg-[#F0EEE6]" />
+        <div className="leading-tight">
+          <p className="type-caption text-[#9A9CA3]">Hạn chót</p>
+          <p className="type-meta text-[#16171C]">
+            {deadline.date}
+            {deadline.text && (
+              <span className={`type-caption rounded px-1.5 ml-1 ${deadline.overdue ? "text-[#C63B3B] bg-[#FDEAEA]" : "text-[#1F5C3F] bg-[#EAF7EF]"}`}>{deadline.text}</span>
             )}
-          </div>
-
-          {/* Tiến độ + hạn chót */}
-          <div className="ml-auto flex items-center gap-4">
-            <div className="flex items-center gap-2">
-              <ProgressRing percent={percent} started={started} />
-              <p className="type-meta text-[#6E7078] tabular-nums"><span className="font-emphasis text-[#16171C]">{task.done}</span>/{task.targetQty}</p>
-            </div>
-            <span className="w-px h-7 bg-[#F0EEE6]" />
-            <div className="leading-tight">
-              <p className="type-caption text-[#9A9CA3]">Hạn chót</p>
-              <div className="flex items-center gap-1.5">
-                <span className="type-meta text-[#16171C] tabular-nums">{deadline.date}</span>
-                <DeadlinePill info={deadline} />
-              </div>
-            </div>
-          </div>
+          </p>
         </div>
-      </>}
-
-      {children && <div className="p-4">{children}</div>}
+      </div>
     </section>
   );
 }
 
-export default function ReviewSourceVideo() {
-  const [session, setSession] = useState(loadStored); // { video, rows, claimedAt, dirty }
-  const [emptyQueue, setEmptyQueue] = useState(false);
+// ===== Màn 1: video của bạn (GET /api/tasks/{id}/videos, mỗi video = 1 dòng) =====
+function VideoList({ listQuery, claimQuery, labelQuery, onOpen }) {
+  const videos = listQuery.data ?? [];
+  const claimed = claimQuery.data ?? null; // video API đang giao ở bước sửa câu
+  const labelClaimed = labelQuery.data ?? null; // video API đang giao ở bước duyệt nhãn
+  const doneCount = videos.filter((v) => v.status === "Reviewed").length;
+
+  return (
+    <section className={card}>
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-[#F0EEE6]">
+        <p className="type-label text-[#16171C]">Video của bạn</p>
+        <p className="type-meta text-[#9A9CA3]">
+          {listQuery.isSuccess ? `${videos.length} video trong nhiệm vụ · ${doneCount} đã xong` : "Nghe và sửa câu từng video"}
+        </p>
+      </div>
+
+      {listQuery.isLoading ? (
+        <Loading text="Đang lấy video..." className="py-10" />
+      ) : listQuery.isError ? (
+        <ErrorState message={listQuery.error.message} onRetry={listQuery.refetch} className="py-10" />
+      ) : videos.length === 0 ? (
+        <p className="px-4 py-10 text-center type-meta text-[#9A9CA3]">Nhiệm vụ này chưa có video nào.</p>
+      ) : (
+        <ul className="divide-y divide-[#F0EEE6]">
+          {videos.map((v) => {
+            const isLabel = labelClaimed?.sourceVideoId === v.sourceVideoId;
+            const isClaimed = !isLabel && claimed?.sourceVideoId === v.sourceVideoId;
+            const s = isLabel ? LABEL_STEP_STATUS : TASK_VIDEO_STATUS[v.status] ?? TASK_VIDEO_STATUS.Queued;
+            const segs = isLabel ? sortedSegments(labelClaimed) : isClaimed ? sortedSegments(claimed) : [];
+            const started = segs.some((x) => (isLabel ? x.labelsCompleted : x.transcriptCompleted));
+            const openable = isLabel || isClaimed;
+            return (
+              <li key={v.sourceVideoId} className="px-4 py-3.5 flex flex-wrap items-center gap-x-5 gap-y-3">
+                <span className="w-10 h-10 rounded-xl bg-[#F7F5EF] flex items-center justify-center shrink-0">
+                  <Clapperboard className="w-5 h-5 text-[#6E7078]" />
+                </span>
+                <div className="min-w-[240px] flex-1">
+                  <div className="flex items-center gap-2 mb-0.5 min-w-0">
+                    <p className="type-label text-[#16171C] truncate">{v.title || `Video #${v.sourceVideoId}`}</p>
+                    <span className="h-6 px-2 rounded-md type-caption inline-flex items-center whitespace-nowrap" style={{ background: s.bg, color: s.text }}>{s.label}</span>
+                  </div>
+                  <p className="type-meta text-[#9A9CA3] flex flex-wrap items-center gap-x-1">
+                    {formatDuration(v.durationSec)} · {v.sentenceCount ?? 0} câu
+                    {v.youtubeUrl && (
+                      <>
+                        {" · "}
+                        <a href={v.youtubeUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-[#1F5C3F]">
+                          Mở YouTube <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </>
+                    )}
+                  </p>
+                </div>
+                <div className="w-[150px] flex justify-end">
+                  {openable ? (
+                    <button type="button" onClick={() => onOpen(v.sourceVideoId)}
+                      className="h-9 px-3.5 rounded-xl type-button whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer text-white" style={{ background: ACCENT }}>
+                      {started ? "Tiếp tục" : isLabel ? "Duyệt nhãn" : "Duyệt"} <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <span className="type-caption text-[#9A9CA3] whitespace-nowrap">
+                      {claimQuery.isLoading || labelQuery.isLoading ? "Đang kiểm tra..."
+                        : v.status === "Reviewed" ? "Đã duyệt xong"
+                          : v.status === "Reassigned" || v.status === "Cancelled" ? "Không còn của bạn" : "Chưa tới lượt"}
+                    </span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// ===== Màn 2: Bước 1 - Nghe và sửa câu =====
+function TranscriptView({ video, onBack, onLost, onApproved }) {
+  const [rows, setRows] = useState(() => sortedSegments(video).map(toRow));
+  const [version, setVersion] = useState(0); // tăng mỗi lần sửa -> kích hoạt tự lưu
+  const [saved, setSaved] = useState({ status: "idle", at: null }); // idle | saving | saved | error
+  const [savedVersion, setSavedVersion] = useState(0); // bản đã lưu lên server (hiện "chưa lưu")
+  const [active, setActive] = useState(null);
+  const [confirmRemove, setConfirmRemove] = useState(null); // câu đang chờ xác nhận xoá
+  const [playing, setPlaying] = useState(null);
+  const [approving, setApproving] = useState(false);
+  const rowsRef = useRef(rows);
+  const versionRef = useRef(version);
+  const savedVersionRef = useRef(0);
+  const savingRef = useRef(Promise.resolve(null));
   const audioRef = useRef(null);
   const stopAtRef = useRef(null);
-  const [playingKey, setPlayingKey] = useState(null);
+  const listRefs = useRef({});
 
-  const video = session?.video;
-  const rows = session?.rows ?? [];
-  const dirty = Boolean(session?.dirty);
-  const errors = rowErrors(rows);
-  const invalidCount = errors.filter((e) => e.length > 0).length;
-  const canSave = rows.length > 0 && invalidCount === 0;
-  const canApprove = canSave;
-
-  // Lưu phiên vào trình duyệt mỗi lần đổi
   useEffect(() => {
-    storeSession(session);
-  }, [session]);
+    rowsRef.current = rows;
+    versionRef.current = version;
+  }, [rows, version]);
 
-  // Cảnh báo khi đóng tab lúc còn thay đổi chưa lưu
+  const view = rows.map((r, i) => ({ ...r, pos: i + 1 }));
+  const errors = rowErrors(rows);
+  const invalidCount = errors.filter((e) => e.length).length;
+  const dirty = version !== savedVersion;
+  const doneCount = rows.filter((r) => r.done).length;
+  const percent = rows.length ? Math.round((doneCount / rows.length) * 100) : 0;
+  const firstTodo = view.find((r) => !r.done);
+
+  const fail = useCallback((error) => {
+    if (isClaimLost(error)) onLost();
+    else toast.error(error.message);
+  }, [onLost]);
+
+  // Cập nhật dấu ✓ theo video API trả về (khớp theo mã câu)
+  const applyDone = (dto) => {
+    const map = new Map((dto?.segments ?? []).map((s) => [s.sourceSegmentId, Boolean(s.transcriptCompleted)]));
+    setRows((prev) => prev.map((r) => (r.id && map.has(r.id) ? { ...r, done: map.get(r.id) } : r)));
+  };
+
+  // Lưu toàn bộ câu (PUT segments). Chạy nối tiếp; câu đã ✓ mà bị mất dấu do dồn thứ tự (xoá câu) thì đánh dấu lại.
+  const flush = useCallback(() => {
+    savingRef.current = savingRef.current.then(async () => {
+      const snapshot = rowsRef.current;
+      const snapVersion = versionRef.current;
+      if (snapVersion === savedVersionRef.current) return { ok: true, rows: snapshot };
+      if (rowErrors(snapshot).some((e) => e.length)) return { ok: false };
+      setSaved((s) => ({ ...s, status: "saving" }));
+      try {
+        let dto = await saveSourceSegmentsApi({
+          sourceVideoId: video.sourceVideoId,
+          segments: snapshot.map((r) => ({
+            startSec: Number(parseTime(r.start).toFixed(3)),
+            endSec: Number(parseTime(r.end).toFixed(3)),
+            text: r.text.trim(),
+            language: r.language,
+          })),
+        });
+        let segs = sortedSegments(dto);
+        const lost = snapshot.map((r, i) => (r.done && segs[i] && !segs[i].transcriptCompleted ? segs[i].sourceSegmentId : null)).filter(Boolean);
+        for (let i = 0; i < lost.length; i += 8) {
+          const results = await Promise.all(lost.slice(i, i + 8).map((segmentId) =>
+            setSourceSegmentProgressApi({ sourceVideoId: video.sourceVideoId, segmentId, completed: true })));
+          dto = results[results.length - 1] ?? dto;
+        }
+        segs = sortedSegments(dto);
+        savedVersionRef.current = snapVersion;
+        setSavedVersion(snapVersion);
+        // Không sửa thêm trong lúc lưu -> lấy đúng bản server; có sửa thêm -> chỉ cập nhật mã câu + dấu ✓ theo vị trí
+        // Giữ nguyên khoá dòng theo vị trí (backend khớp câu theo vị trí) để câu đang mở không nhảy
+        setRows((prev) => (versionRef.current === snapVersion
+          ? segs.map((seg, i) => ({ ...toRow(seg), key: snapshot[i]?.key ?? `s${seg.sourceSegmentId}` }))
+          : prev.map((r, i) => (segs[i] ? { ...r, id: segs[i].sourceSegmentId, done: segs[i].transcriptCompleted } : r))));
+        setSaved({ status: "saved", at: Date.now() });
+        return { ok: true, rows: segs.map(toRow) };
+      } catch (error) {
+        setSaved((s) => ({ ...s, status: "error" }));
+        fail(error);
+        return { ok: false };
+      }
+    });
+    return savingRef.current;
+  }, [video.sourceVideoId, fail]);
+
+  // Tự lưu 1,5 giây sau lần sửa cuối
+  useEffect(() => {
+    if (version === savedVersionRef.current) return undefined;
+    const t = setTimeout(() => { flush(); }, 1500);
+    return () => clearTimeout(t);
+  }, [version, flush]);
+
+  // Cảnh báo đóng tab khi còn thay đổi chưa lưu
   useEffect(() => {
     if (!dirty) return undefined;
-    const handler = (e) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
+    const handler = (e) => { e.preventDefault(); e.returnValue = ""; };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, [dirty]);
 
-  const resetToStart = () => {
-    setSession(null);
-    setPlayingKey(null);
+  const edit = (key, field, value) => {
+    // Sửa câu đã ✓ -> backend bỏ dấu khi lưu, nên bỏ dấu luôn trên giao diện
+    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, [field]: value, done: false } : r)));
+    setVersion((v) => v + 1);
   };
 
-  const { mutate: claimNext, isPending: isClaiming } = useMutation({
-    mutationKey: [CLAIM_SOURCE_VIDEO_API],
-    mutationFn: claimNextSourceVideoApi,
-    onSuccess: (data) => {
-      if (!data) {
-        setEmptyQueue(true);
-        toast.info("Hiện không còn video nào chờ duyệt.");
-        return;
-      }
-      setEmptyQueue(false);
-      const segs = [...(data.segments ?? [])].sort((a, b) => a.position - b.position);
-      setSession({ video: data, rows: segs.map(toRow), claimedAt: Date.now(), dirty: false });
-    },
-    onError: (error) => toast.error(error.message),
-  });
-
-  const buildPayload = () =>
-    rows.map((r) => ({
-      startSec: Number(parseTime(r.start).toFixed(3)),
-      endSec: Number(parseTime(r.end).toFixed(3)),
-      text: r.text.trim(),
-      // Đã ẩn phần gán nhãn trên giao diện: backend bắt buộc mọi câu có nhãn vi/en mới duyệt được
-      // -> giữ nhãn sẵn có, câu chưa có nhãn gửi "vi". Bỏ khi backend đổi luật gán nhãn.
-      language: r.language === "vi" || r.language === "en" ? r.language : "vi",
-    }));
-
-  const handleLost = (error) => {
-    if (isClaimLost(error)) {
-      toast.error("Video đã hết thời gian giữ hoặc không còn chờ duyệt.", { description: "Hãy nhận video mới." });
-      resetToStart();
-      return true;
-    }
-    return false;
+  const openRow = (key) => {
+    setActive(key);
+    requestAnimationFrame(() => listRefs.current[key]?.scrollIntoView({ behavior: "smooth", block: "center" }));
   };
 
-  const { mutate: saveDraft, isPending: isSaving } = useMutation({
-    mutationKey: [SAVE_SOURCE_SEGMENTS_API],
-    mutationFn: saveSourceSegmentsApi,
-    onSuccess: () => {
-      setSession((prev) => prev && { ...prev, dirty: false });
-      toast.success("Đã lưu nháp danh sách câu.");
-    },
-    onError: (error) => {
-      if (!handleLost(error)) toast.error(error.message);
-    },
-  });
-
-  // Duyệt: lưu toàn bộ câu trước rồi mới duyệt
-  const { mutate: approve, isPending: isApproving } = useMutation({
-    mutationKey: [APPROVE_SOURCE_VIDEO_API],
-    mutationFn: async ({ sourceVideoId, segments }) => {
-      await saveSourceSegmentsApi({ sourceVideoId, segments });
-      return approveSourceVideoApi(sourceVideoId);
-    },
-    onSuccess: () => {
-      toast.success("Đã duyệt video.", { description: "Hệ thống đã cắt clip WAV cho từng câu." });
-      resetToStart();
-    },
-    onError: (error) => {
-      if (!handleLost(error)) toast.error(error.message);
-    },
-  });
-
-  const busy = isSaving || isApproving;
-
-  const updateRow = (key, patch) =>
-    setSession((prev) => prev && { ...prev, dirty: true, rows: prev.rows.map((r) => (r.key === key ? { ...r, ...patch } : r)) });
-  const removeRow = (key) =>
-    setSession((prev) => prev && { ...prev, dirty: true, rows: prev.rows.filter((r) => r.key !== key) });
-  const addRow = () =>
-    setSession((prev) => {
-      if (!prev) return prev;
-      const last = prev.rows[prev.rows.length - 1];
-      const start = last ? parseTime(last.end) : 0;
-      const base = Number.isNaN(start) ? 0 : start;
-      return { ...prev, dirty: true, rows: [...prev.rows, toRow({ startSec: base, endSec: base + 2, text: "", language: null })] };
-    });
-
-  // Phát đúng đoạn [bắt đầu, kết thúc] của một câu
-  const playRow = (row) => {
+  // Phát đúng đoạn [bắt đầu, kết thúc] của câu
+  const playRow = (r) => {
     const audio = audioRef.current;
     if (!audio) return;
-    if (playingKey === row.key) {
+    if (playing === r.key) {
       audio.pause();
-      setPlayingKey(null);
+      setPlaying(null);
       return;
     }
-    const start = parseTime(row.start);
-    const end = parseTime(row.end);
+    const start = parseTime(r.start);
+    const end = parseTime(r.end);
     if (Number.isNaN(start)) return;
     audio.currentTime = start;
     stopAtRef.current = Number.isNaN(end) ? null : end;
-    setPlayingKey(row.key);
+    setPlaying(r.key);
     audio.play().catch(() => {
-      setPlayingKey(null);
-      toast.error("Không phát được âm thanh.", { description: "Link nghe có thể đã hết hạn - hãy lưu nháp rồi tải lại trang." });
+      setPlaying(null);
+      toast.error("Không phát được âm thanh.", { description: "Link nghe có thể đã hết hạn - quay lại danh sách rồi mở lại video." });
     });
   };
-  const seekTo = (text) => {
-    const sec = parseTime(text);
-    if (audioRef.current && !Number.isNaN(sec)) audioRef.current.currentTime = sec;
-  };
-  const handleTimeUpdate = () => {
+  const onTimeUpdate = () => {
     const audio = audioRef.current;
     if (audio && stopAtRef.current != null && audio.currentTime >= stopAtRef.current) {
       audio.pause();
       stopAtRef.current = null;
-      setPlayingKey(null);
+      setPlaying(null);
     }
   };
 
-  // ① Chưa giữ video
-  if (!video) {
-    return (
-      <div className="max-w-3xl mx-auto mt-6 flex flex-col gap-4">
-        <VideoTaskCard />
-        <div className="bg-white rounded-2xl border border-[#E5E2D8] px-6 py-12 text-center shadow-[0_1px_3px_rgba(16,17,20,0.04)]">
-          <div className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center mb-4" style={{ background: `${ACCENT}14` }}>
-            <Clapperboard className="w-7 h-7" style={{ color: ACCENT }} />
-          </div>
-          <h2 className="type-h3 text-[#16171C] mb-2">Duyệt hội thoại từ YouTube</h2>
-          <p className="type-body text-[#6E7078] max-w-md mx-auto mb-6">
-            Nhận một video đã được phiên âm tự động, vừa nghe vừa sửa lại từng câu rồi duyệt.
-            Bạn giữ video trong {CLAIM_MINUTES} phút.
-          </p>
-          <button
-            type="button"
-            onClick={() => claimNext()}
-            disabled={isClaiming}
-            className="h-11 px-6 rounded-xl text-white type-button inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-            style={{ background: ACCENT }}
-          >
-            {isClaiming ? "Đang nhận video..." : "Nhận video"}
-          </button>
-          {emptyQueue && <p className="type-meta text-[#9A9CA3] mt-4">Hiện không còn video nào chờ duyệt. Thử lại sau.</p>}
-        </div>
-      </div>
-    );
-  }
+  // Đánh dấu / bỏ dấu 1 câu: lưu nội dung trước (nếu có sửa) rồi mới gọi PATCH progress
+  const setDone = async (r, completed) => {
+    setRows((prev) => prev.map((x) => (x.key === r.key ? { ...x, done: completed } : x)));
+    const result = await flush();
+    if (!result.ok) {
+      setRows((prev) => prev.map((x) => (x.key === r.key ? { ...x, done: !completed } : x)));
+      return;
+    }
+    const segmentId = result.rows[r.pos - 1]?.id ?? r.id;
+    try {
+      applyDone(await setSourceSegmentProgressApi({ sourceVideoId: video.sourceVideoId, segmentId, completed }));
+    } catch (error) {
+      setRows((prev) => prev.map((x) => (x.id === segmentId ? { ...x, done: !completed } : x)));
+      fail(error);
+    }
+  };
 
-  // ② Đang duyệt
+  const markDone = (r) => {
+    if (errors[r.pos - 1]?.length) {
+      toast.error(`Câu ${r.pos}: ${errors[r.pos - 1].join(" · ")}`);
+      return;
+    }
+    setDone(r, true);
+    const next = view.slice(r.pos).find((x) => !x.done);
+    if (next) {
+      openRow(next.key);
+      playRow(next);
+    } else setActive(null);
+  };
+
+  const removeRow = (r) => {
+    const next = view[r.pos]?.key ?? null;
+    setRows((prev) => prev.filter((x) => x.key !== r.key));
+    setVersion((v) => v + 1);
+    setActive(next);
+  };
+
+  useEffect(() => {
+    if (!confirmRemove) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") setConfirmRemove(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmRemove]);
+
+  const pauseAndBack = async () => {
+    const result = await flush();
+    if (!result.ok) return;
+    toast.success(firstTodo ? `Đã lưu. Lần sau tiếp tục từ câu ${firstTodo.pos}.` : "Đã lưu.");
+    onBack();
+  };
+
+  const approve = async () => {
+    setApproving(true);
+    const result = await flush();
+    if (!result.ok) {
+      setApproving(false);
+      return;
+    }
+    try {
+      await approveSourceTranscriptApi(video.sourceVideoId);
+      onApproved();
+    } catch (error) {
+      setApproving(false);
+      fail(error);
+    }
+  };
+
+  const status = video.status === "ReadyForTranscriptReview" ? "TranscriptInReview" : video.status;
+  const savedText = saved.status === "saving" ? "Đang lưu..."
+    : dirty ? "Có thay đổi chưa lưu"
+      : saved.at ? `Tự lưu lúc ${whenText(saved.at)}` : "Chưa có thay đổi";
+
   return (
-    <div className="max-w-6xl mx-auto flex flex-col gap-4 pb-4">
-      {/* Nhiệm vụ + video đang duyệt chung 1 thẻ */}
-      <VideoTaskCard currentVideoId={video.sourceVideoId}>
+    <>
+      {/* Đầu trang: quay lại · các bước · tên video · nghe */}
+      <section className={`${card} p-4`}>
+        <div className="flex flex-wrap items-center gap-3 mb-3">
+          <button type="button" onClick={pauseAndBack} className="h-8 px-2.5 rounded-lg border border-[#E5E2D8] type-meta text-[#16171C] inline-flex items-center gap-1 cursor-pointer hover:bg-[#F7F5EF]">
+            <ArrowLeft className="w-4 h-4" /> Danh sách video
+          </button>
+          <Stepper status={status} />
+        </div>
         <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
           <div className="min-w-0">
+            <p className="type-caption text-[#9A9CA3]">Bước 1 · Nghe và sửa câu</p>
             <p className="type-label text-[#16171C] break-words">{video.title || `Video #${video.sourceVideoId}`}</p>
-            <p className="type-meta text-[#9A9CA3]">
-              {formatDuration(video.durationSec)} · {rows.length} câu · <ClaimCountdown claimedAt={session?.claimedAt} />
-            </p>
           </div>
-          <a
-            href={video.youtubeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="type-meta inline-flex items-center gap-1 hover:underline shrink-0"
-            style={{ color: ACCENT }}
-          >
+          <a href={video.youtubeUrl} target="_blank" rel="noopener noreferrer" className="type-meta inline-flex items-center gap-1 hover:underline shrink-0" style={{ color: ACCENT }}>
             Mở trên YouTube <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>
         {video.audioUrl ? (
-          <audio
-            ref={audioRef}
-            src={video.audioUrl}
-            controls
-            preload="metadata"
-            onTimeUpdate={handleTimeUpdate}
-            onPause={() => setPlayingKey(null)}
-            className="w-full"
-          />
+          <audio ref={audioRef} src={video.audioUrl} controls preload="metadata" onTimeUpdate={onTimeUpdate} onPause={() => setPlaying(null)} className="w-full h-11" />
         ) : (
           <p className="type-meta text-[#9F2D2D]">Video chưa có file âm thanh.</p>
         )}
-      </VideoTaskCard>
+      </section>
 
-      {/* Danh sách câu */}
-      <section className="bg-white rounded-2xl border border-[#E5E2D8] shadow-[0_1px_3px_rgba(16,17,20,0.04)] overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#F0EEE6]">
-          <p className="type-label text-[#16171C]">Danh sách câu ({rows.length})</p>
-          {invalidCount > 0 && <p className="type-meta text-[#C0392B]">{invalidCount} câu cần sửa</p>}
+      <section className={card}>
+        <div className="sticky -top-4 sm:-top-6 lg:-top-8 z-10 bg-white rounded-t-2xl border-b border-[#F0EEE6] px-4 pt-3 pb-2.5">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <p className="type-label text-[#16171C]">Danh sách câu</p>
+            <p className="type-meta text-[#6E7078] tabular-nums"><span className="font-emphasis text-[#16171C]">{doneCount}</span>/{rows.length} đã duyệt · {percent}%</p>
+            {invalidCount > 0 && <p className="type-meta text-[#C0392B]">{invalidCount} câu cần sửa</p>}
+          </div>
+          {/* Thanh tiến độ: tỉ lệ câu đã duyệt (transcriptCompleted) */}
+          <div className="mt-2 flex items-center gap-3">
+            <div className="flex-1 h-2 rounded-full bg-[#F0EEE6] overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={rows.length} aria-valuenow={doneCount} aria-label="Tiến độ duyệt câu">
+              <div className="h-full rounded-full transition-all duration-300" style={{ width: `${percent}%`, background: ACCENT }} />
+            </div>
+            {firstTodo && (
+              <button type="button" onClick={() => openRow(firstTodo.key)} className="shrink-0 h-8 px-3 rounded-lg text-white type-label inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90" style={{ background: ACCENT }}>
+                Tiếp tục từ câu {firstTodo.pos} <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px] border-collapse">
-            <thead>
-              <tr className="type-meta text-[#9A9CA3] text-left bg-[#FAF9F5]">
-                <th className="px-3 py-2 w-10 text-center font-label">#</th>
-                <th className="px-2 py-2 w-28 font-label">Bắt đầu</th>
-                <th className="px-2 py-2 w-28 font-label">Kết thúc</th>
-                <th className="px-2 py-2 font-label">Nội dung</th>
-                <th className="px-2 py-2 w-20" />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, idx) => {
-                const errs = errors[idx];
-                const bad = errs.length > 0;
-                const timeCls = (v) =>
-                  `w-full h-9 px-2 rounded-lg border bg-white type-meta tabular-nums outline-none focus:border-[#9A9CA3] ${
-                    Number.isNaN(parseTime(v)) ? "border-[#E8A5A5]" : "border-[#E5E2D8]"
-                  }`;
-                return (
-                  <tr key={row.key} className={`border-t border-[#F0EEE6] align-top ${bad ? "bg-[#FDF5F5]" : ""}`}>
-                    <td className="px-3 py-2 text-center type-meta text-[#9A9CA3] pt-4">{idx + 1}</td>
-                    <td className="px-2 py-2">
-                      <input
-                        value={row.start}
-                        onChange={(e) => updateRow(row.key, { start: e.target.value })}
-                        onFocus={() => seekTo(row.start)}
-                        placeholder="00:00.0"
-                        className={timeCls(row.start)}
-                        aria-label={`Bắt đầu câu ${idx + 1}`}
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <input
-                        value={row.end}
-                        onChange={(e) => updateRow(row.key, { end: e.target.value })}
-                        onFocus={() => seekTo(row.end)}
-                        placeholder="00:00.0"
-                        className={timeCls(row.end)}
-                        aria-label={`Kết thúc câu ${idx + 1}`}
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <AutoTextarea
-                        value={row.text}
-                        onChange={(e) => updateRow(row.key, { text: e.target.value })}
-                        placeholder="Nội dung câu"
-                        className={`block w-full min-h-9 px-2.5 py-1.5 rounded-lg border bg-white type-body leading-relaxed text-[#16171C] outline-none focus:border-[#9A9CA3] ${
-                          row.text.trim() ? "border-[#E5E2D8]" : "border-[#E8A5A5]"
-                        }`}
-                        aria-label={`Nội dung câu ${idx + 1}`}
-                      />
-                      {bad && <p className="type-meta text-[#C0392B] mt-1">{errs.join(" · ")}</p>}
-                    </td>
-                    <td className="px-2 py-2">
-                      <div className="flex items-center gap-1 h-9">
-                        <button
-                          type="button"
-                          onClick={() => playRow(row)}
-                          disabled={!video.audioUrl}
-                          className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-[#F0EEE6] cursor-pointer disabled:opacity-40"
-                          aria-label={playingKey === row.key ? `Dừng câu ${idx + 1}` : `Nghe câu ${idx + 1}`}
-                          title="Nghe đoạn này"
-                        >
-                          {playingKey === row.key ? (
-                            <Square className="w-3.5 h-3.5" style={{ color: ACCENT }} />
-                          ) : (
-                            <Play className="w-4 h-4" style={{ color: ACCENT }} />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeRow(row.key)}
-                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#9A9CA3] hover:bg-[#FDEAEA] hover:text-[#C0392B] cursor-pointer"
-                          aria-label={`Xoá câu ${idx + 1}`}
-                          title="Xoá câu"
-                        >
-                          <Trash2 className="w-4 h-4" />
+        <ul>
+          {view.map((r) => {
+            const errs = errors[r.pos - 1];
+            const bad = errs.length > 0;
+            const timeCls = (v) => `w-24 h-9 px-2 rounded-lg border bg-white type-meta tabular-nums outline-none focus:border-[#9A9CA3] ${Number.isNaN(parseTime(v)) ? "border-[#E8A5A5]" : "border-[#E5E2D8]"}`;
+            return (
+              <li key={r.key} ref={(el) => { listRefs.current[r.key] = el; }} className="border-t border-[#F0EEE6] first:border-t-0 scroll-mt-48">
+                {r.key === active ? (
+                  <div className="px-4 py-3 bg-[#FAF9F5] border-l-[3px]" style={{ borderLeftColor: ACCENT }}>
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      <CheckDot done={r.done} />
+                      <p className="type-label text-[#16171C]">Câu {r.pos}</p>
+                      <p className="type-meta text-[#9A9CA3]">· {r.done ? "đã duyệt" : "đang duyệt"}</p>
+                      <div className="ml-auto flex items-center gap-1.5">
+                        <input value={r.start} onChange={(e) => edit(r.key, "start", e.target.value)} aria-label={`Bắt đầu câu ${r.pos}`} className={timeCls(r.start)} />
+                        <span className="text-[#9A9CA3]">→</span>
+                        <input value={r.end} onChange={(e) => edit(r.key, "end", e.target.value)} aria-label={`Kết thúc câu ${r.pos}`} className={timeCls(r.end)} />
+                        <button type="button" onClick={() => playRow(r)} disabled={!video.audioUrl} aria-label={`Nghe câu ${r.pos}`}
+                          className="w-9 h-9 rounded-lg border border-[#E5E2D8] bg-white flex items-center justify-center cursor-pointer hover:bg-[#F0EEE6] disabled:opacity-40">
+                          {playing === r.key ? <Pause className="w-4 h-4" style={{ color: ACCENT }} /> : <Play className="w-4 h-4" style={{ color: ACCENT }} />}
                         </button>
                       </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {rows.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center type-meta text-[#9A9CA3]">
-                    Video chưa có câu nào. Bấm "Thêm câu" để nhập.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                    </div>
+                    <AutoTextarea autoFocus value={r.text} onChange={(e) => edit(r.key, "text", e.target.value)} aria-label={`Nội dung câu ${r.pos}`}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          markDone(r);
+                        }
+                      }}
+                      className={`block w-full px-3 py-2 rounded-lg border bg-white type-body leading-relaxed text-[#16171C] outline-none focus:border-[#9A9CA3] ${r.text.trim() ? "border-[#E5E2D8]" : "border-[#E8A5A5]"}`} />
+                    <div className="flex flex-wrap items-center gap-3 mt-2">
+                      {bad
+                        ? <p className="type-meta text-[#C0392B] inline-flex items-center gap-1"><AlertCircle className="w-4 h-4" /> {errs.join(" · ")}</p>
+                        : <p className="type-caption text-[#9A9CA3]"><kbd className="px-1 rounded border border-[#E5E2D8] bg-white">Enter</kbd> xong và sang câu sau</p>}
+                      <div className="ml-auto flex items-center gap-2">
+                        <button type="button" onClick={() => setConfirmRemove(r)}
+                          className="h-9 px-3 rounded-lg text-[#9A9CA3] hover:bg-[#FDEAEA] hover:text-[#C0392B] inline-flex items-center gap-1 type-meta cursor-pointer">
+                          <Trash2 className="w-4 h-4" /> Xoá câu
+                        </button>
+                        {r.done ? (
+                          <button type="button" onClick={() => setDone(r, false)}
+                            className="h-9 px-3 rounded-lg border border-[#E5E2D8] bg-white type-button text-[#16171C] cursor-pointer hover:bg-[#F7F5EF]">
+                            Bỏ đánh dấu
+                          </button>
+                        ) : (
+                          <button type="button" onClick={() => markDone(r)} disabled={bad}
+                            className="h-9 px-4 rounded-lg text-white type-button inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" style={{ background: ACCENT }}>
+                            <Check className="w-4 h-4" /> Xong câu
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => openRow(r.key)}
+                    className={`w-full grid grid-cols-[20px_36px_150px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-left hover:bg-[#FAF9F5] cursor-pointer group ${bad ? "bg-[#FDF5F5]" : ""}`}>
+                    <CheckDot done={r.done} />
+                    <span className="type-meta text-[#9A9CA3] tabular-nums">{r.pos}</span>
+                    <span className="type-meta text-[#9A9CA3] tabular-nums">{r.start} → {r.end}</span>
+                    <span className={`type-meta truncate ${bad ? "text-[#C0392B]" : r.done ? "text-[#9A9CA3]" : "text-[#16171C]"}`}>{r.text || "(chưa có nội dung)"}</span>
+                    <span className="type-caption text-[#9A9CA3] opacity-0 group-hover:opacity-100">Sửa</span>
+                  </button>
+                )}
+              </li>
+            );
+          })}
+          {view.length === 0 && (
+            <li className="px-4 py-10 text-center type-meta text-[#9A9CA3]">Video chưa có câu nào.</li>
+          )}
+        </ul>
 
-        <div className="px-4 py-3 border-t border-[#F0EEE6]">
-          <button
-            type="button"
-            onClick={addRow}
-            className="type-meta font-emphasis inline-flex items-center gap-1.5 cursor-pointer hover:underline"
-            style={{ color: ACCENT }}
-          >
-            <Plus className="w-4 h-4" /> Thêm câu
-          </button>
-        </div>
-
-        {/* Thanh hành động */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[#E5E2D8] bg-[#FAF9F5]">
+        <div className="sticky -bottom-4 sm:-bottom-6 lg:-bottom-8 z-10 flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[#E5E2D8] bg-[#FAF9F5] rounded-b-2xl">
           <p className="type-meta inline-flex items-center gap-1.5 text-[#6E7078]">
-            {dirty ? (
-              <>
-                <span className="w-2 h-2 rounded-full bg-[#E0A100]" /> Có thay đổi chưa lưu
-              </>
-            ) : !canApprove ? (
-              <>
-                <AlertCircle className="w-4 h-4 text-[#C0392B]" /> Mọi câu cần có nội dung và mốc thời gian đúng
-              </>
-            ) : (
-              <>
-                <CheckCircle2 className="w-4 h-4" style={{ color: ACCENT }} /> Sẵn sàng duyệt
-              </>
-            )}
+            {saved.status === "saving" ? <Loader2 className="w-4 h-4 animate-spin" />
+              : dirty || saved.status === "error" ? <span className="w-2 h-2 rounded-full bg-[#E0A100]" />
+                : <CheckCircle2 className="w-4 h-4" style={{ color: ACCENT }} />}
+            {invalidCount > 0 ? `${invalidCount} câu cần sửa trước khi lưu` : savedText}
           </p>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => saveDraft({ sourceVideoId: video.sourceVideoId, segments: buildPayload() })}
-              disabled={!canSave || busy}
-              className="h-10 px-4 rounded-xl border border-[#E5E2D8] bg-white type-button text-[#16171C] inline-flex items-center gap-1.5 cursor-pointer hover:bg-[#F7F5EF] disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Save className="w-4 h-4" /> {isSaving ? "Đang lưu..." : "Lưu nháp"}
+            <button type="button" onClick={pauseAndBack} disabled={approving}
+              className="h-10 px-4 rounded-xl border border-[#E5E2D8] bg-white type-button text-[#16171C] cursor-pointer hover:bg-[#F7F5EF] disabled:opacity-50">
+              Lưu & tạm dừng
             </button>
-            <button
-              type="button"
-              onClick={() => approve({ sourceVideoId: video.sourceVideoId, segments: buildPayload() })}
-              disabled={!canApprove || busy}
-              className="h-10 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              style={{ background: ACCENT }}
-            >
-              <CheckCircle2 className="w-4 h-4" /> {isApproving ? "Đang duyệt..." : "Duyệt video"}
+            <button type="button" onClick={approve} disabled={approving || invalidCount > 0 || rows.length === 0}
+              className="h-10 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 cursor-pointer tabular-nums disabled:opacity-50 disabled:cursor-not-allowed" style={{ background: ACCENT }}>
+              {approving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Duyệt video ({doneCount}/{rows.length})
             </button>
           </div>
         </div>
       </section>
-    </div>
+
+      {/* Hỏi lại trước khi xoá câu */}
+      {confirmRemove && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 lg:pl-64" style={{ background: "rgba(22,23,28,0.55)", backdropFilter: "blur(2px)", WebkitBackdropFilter: "blur(2px)" }} onClick={() => setConfirmRemove(null)}>
+          <div role="dialog" aria-modal="true" className="bg-white rounded-[24px] w-full max-w-md overflow-hidden shadow-[0_20px_50px_rgba(16,17,20,0.25)]" onClick={(e) => e.stopPropagation()}>
+            <div className="h-1.5 w-full bg-[#C63B3B]" />
+            <div className="p-6">
+              <div className="flex justify-between items-center mb-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-full flex items-center justify-center bg-[#FDEAEA] shrink-0">
+                    <AlertTriangle className="w-[18px] h-[18px] text-[#C63B3B]" />
+                  </div>
+                  <span className="type-section text-[#16171C]">Xoá câu {confirmRemove.pos}?</span>
+                </div>
+                <button type="button" onClick={() => setConfirmRemove(null)} aria-label="Đóng" className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[#F0EEE6] cursor-pointer">
+                  <X className="w-[18px] h-[18px] text-[#6E7078]" />
+                </button>
+              </div>
+              <p className="type-meta text-[#6E7078] mb-1">{confirmRemove.start} → {confirmRemove.end}</p>
+              <p className="type-body text-[#16171C] line-clamp-3 mb-4">{confirmRemove.text || "(trống)"}</p>
+              <p className="type-meta text-[#6E7078] mb-5">Câu này sẽ bị bỏ khỏi video khi lưu.</p>
+              <div className="flex justify-end gap-2">
+                <button type="button" autoFocus onClick={() => setConfirmRemove(null)} className="h-10 px-4 rounded-xl border border-[#E5E2D8] bg-white type-button text-[#16171C] cursor-pointer hover:bg-[#F7F5EF]">Huỷ</button>
+                <button type="button" onClick={() => { removeRow(confirmRemove); setConfirmRemove(null); }} className="h-10 px-4 rounded-xl bg-[#C63B3B] text-white type-button inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90">
+                  <Trash2 className="w-4 h-4" /> Xoá câu
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ===== Màn 3: Bước 2 - Duyệt nhãn =====
+// Gợi ý của AI theo từng từ (taggedText "[vi]Hãy [en]subscribe ...") - chỉ để xem, API chỉ lưu 1 nhãn cho mỗi câu
+function TaggedText({ tagged, text }) {
+  if (!tagged) return <span>{text}</span>;
+  const parts = tagged.split(/(\[(?:vi|en)\])/).filter(Boolean);
+  return (
+    <span className="break-words">
+      {parts.map((part, i) =>
+        part === "[en]" ? <span key={i} className="font-mono text-[12px] font-semibold text-[#C2410C]">{part}</span>
+          : part === "[vi]" ? <span key={i} className="font-mono text-[12px] font-semibold text-[#1F5C3F]">{part}</span>
+            : <span key={i}>{part}</span>,
+      )}
+    </span>
+  );
+}
+
+const toLabelRow = (seg) => ({
+  id: seg.sourceSegmentId,
+  pos: seg.position,
+  start: formatTime(seg.startSec),
+  end: formatTime(seg.endSec),
+  startSec: seg.startSec,
+  endSec: seg.endSec,
+  text: seg.text ?? "",
+  tagged: seg.taggedText ?? null,
+  language: seg.language === "vi" || seg.language === "en" ? seg.language : null,
+  done: Boolean(seg.labelsCompleted),
+});
+
+function LabelView({ video, onBack, onLost, onApproved }) {
+  const [rows, setRows] = useState(() => sortedSegments(video).map(toLabelRow));
+  const [saving, setSaving] = useState(0); // số lệnh đang gửi
+  const [savedAt, setSavedAt] = useState(null);
+  const [playing, setPlaying] = useState(null);
+  const [approving, setApproving] = useState(false);
+  const [active, setActive] = useState(null);
+  const listRefs = useRef({});
+  const activeRef = useRef(null);
+  const rowsRef = useRef(rows);
+  const queueRef = useRef(Promise.resolve());
+  const audioRef = useRef(null);
+  const stopAtRef = useRef(null);
+
+  useEffect(() => { rowsRef.current = rows; }, [rows]);
+
+  const doneCount = rows.filter((r) => r.done).length;
+  const missing = rows.filter((r) => !r.language);
+  const percent = rows.length ? Math.round((doneCount / rows.length) * 100) : 0;
+
+  const fail = useCallback((error) => {
+    if (isClaimLost(error)) onLost();
+    else toast.error(error.message);
+  }, [onLost]);
+
+  // Lấy nhãn + dấu ✓ theo video API trả về
+  const applyDto = (dto) => {
+    if (dto?.segments) setRows(sortedSegments(dto).map(toLabelRow));
+  };
+
+  // Gửi lần lượt để các lệnh không đè nhau
+  const enqueue = (job) => {
+    setSaving((n) => n + 1);
+    queueRef.current = queueRef.current.then(job).finally(() => setSaving((n) => n - 1));
+    return queueRef.current;
+  };
+
+  // Đánh dấu / bỏ dấu đã duyệt nhãn 1 câu
+  const setDone = (row, completed) => {
+    if (completed && !row.language) {
+      toast.error(`Câu ${row.pos} chưa có nhãn vi/en.`);
+      return;
+    }
+    setRows((p) => p.map((r) => (r.id === row.id ? { ...r, done: completed } : r)));
+    enqueue(async () => {
+      try {
+        applyDto(await setSourceSegmentProgressApi({ sourceVideoId: video.sourceVideoId, segmentId: row.id, stage: "Labels", completed }));
+        setSavedAt(Date.now());
+      } catch (error) {
+        setRows((p) => p.map((r) => (r.id === row.id ? { ...r, done: !completed } : r)));
+        fail(error);
+      }
+    });
+  };
+
+  // Phát đúng đoạn của câu
+  const playRow = (r) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (playing === r.id) {
+      audio.pause();
+      setPlaying(null);
+      return;
+    }
+    audio.currentTime = r.startSec;
+    stopAtRef.current = r.endSec;
+    setPlaying(r.id);
+    audio.play().catch(() => {
+      setPlaying(null);
+      toast.error("Không phát được âm thanh.", { description: "Link nghe có thể đã hết hạn - quay lại danh sách rồi mở lại video." });
+    });
+  };
+  const onTimeUpdate = () => {
+    const audio = audioRef.current;
+    if (audio && stopAtRef.current != null && audio.currentTime >= stopAtRef.current) {
+      audio.pause();
+      stopAtRef.current = null;
+      setPlaying(null);
+    }
+  };
+
+  const pauseAndBack = async () => {
+    await queueRef.current;
+    const firstTodo = rowsRef.current.find((r) => !r.done);
+    toast.success(firstTodo ? `Đã lưu. Lần sau tiếp tục từ câu ${firstTodo.pos}.` : "Đã lưu.");
+    onBack();
+  };
+
+  const approve = async () => {
+    if (missing.length) {
+      toast.error(`Câu ${missing[0].pos} chưa có nhãn vi/en.`);
+      return;
+    }
+    setApproving(true);
+    await queueRef.current;
+    try {
+      await approveSourceVideoApi(video.sourceVideoId);
+      onApproved();
+    } catch (error) {
+      setApproving(false);
+      fail(error);
+    }
+  };
+
+
+  // Mở 1 câu (cuộn tới, focus để bấm Enter)
+  const openRow = (id) => {
+    setActive(id);
+    requestAnimationFrame(() => {
+      listRefs.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
+      activeRef.current?.focus({ preventScroll: true });
+    });
+  };
+
+  // Xong câu -> sang câu chưa duyệt kế tiếp
+  const markDone = (r) => {
+    if (!r.language) {
+      toast.error(`Câu ${r.pos} chưa có nhãn vi/en.`);
+      return;
+    }
+    setDone(r, true);
+    const idx = rows.findIndex((x) => x.id === r.id);
+    const next = rows.slice(idx + 1).find((x) => !x.done);
+    if (next) {
+      openRow(next.id);
+      playRow(next);
+    } else setActive(null);
+  };
+
+  return (
+    <>
+      <section className={`${card} p-4`}>
+        <div className="flex flex-wrap items-center gap-3 mb-3">
+          <button type="button" onClick={pauseAndBack} className="h-8 px-2.5 rounded-lg border border-[#E5E2D8] type-meta text-[#16171C] inline-flex items-center gap-1 cursor-pointer hover:bg-[#F7F5EF]">
+            <ArrowLeft className="w-4 h-4" /> Danh sách video
+          </button>
+          <Stepper status="LabelInReview" />
+        </div>
+        <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+          <div className="min-w-0">
+            <p className="type-caption text-[#9A9CA3]">Bước 2 · Duyệt nhãn ngôn ngữ</p>
+            <p className="type-label text-[#16171C] break-words">{video.title || `Video #${video.sourceVideoId}`}</p>
+            <p className="type-meta text-[#9A9CA3]">{formatDuration(video.durationSec)} · {rows.length} câu</p>
+          </div>
+          <a href={video.youtubeUrl} target="_blank" rel="noopener noreferrer" className="type-meta inline-flex items-center gap-1 hover:underline shrink-0" style={{ color: ACCENT }}>
+            Mở trên YouTube <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+        {video.audioUrl ? (
+          <audio ref={audioRef} src={video.audioUrl} controls preload="metadata" onTimeUpdate={onTimeUpdate} onPause={() => setPlaying(null)} className="w-full h-11" />
+        ) : (
+          <p className="type-meta text-[#9F2D2D]">Video chưa có file âm thanh.</p>
+        )}
+      </section>
+
+      <section className={card}>
+        <div className="sticky -top-4 sm:-top-6 lg:-top-8 z-10 bg-white rounded-t-2xl border-b border-[#F0EEE6] px-4 pt-3 pb-2.5">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <p className="type-label text-[#16171C]">Câu có nhãn</p>
+            <p className="type-meta text-[#6E7078] tabular-nums"><span className="font-emphasis text-[#16171C]">{doneCount}</span>/{rows.length} đã duyệt · {percent}%</p>
+            {missing.length > 0 && <p className="type-meta text-[#C0392B]">{missing.length} câu chưa có nhãn</p>}
+          </div>
+          <div className="mt-2 h-2 rounded-full bg-[#F0EEE6] overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={rows.length} aria-valuenow={doneCount} aria-label="Tiến độ duyệt nhãn">
+            <div className="h-full rounded-full transition-all duration-300" style={{ width: `${percent}%`, background: ACCENT }} />
+          </div>
+        </div>
+
+        <ul>
+          {rows.map((r) => (
+            <li key={r.id} ref={(el) => { listRefs.current[r.id] = el; }} className="border-t border-[#F0EEE6] first:border-t-0 scroll-mt-48">
+              {r.id === active ? (
+                <div ref={activeRef} tabIndex={-1} className="px-4 py-3 bg-[#FAF9F5] border-l-[3px] outline-none" style={{ borderLeftColor: ACCENT }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); markDone(r); }
+                  }}>
+                  <div className="flex flex-wrap items-center gap-2 mb-2">
+                    <CheckDot done={r.done} />
+                    <p className="type-label text-[#16171C]">Câu {r.pos}</p>
+                    <p className="type-meta text-[#9A9CA3]">· {r.done ? "đã duyệt" : "đang duyệt"}</p>
+                    <div className="ml-auto flex items-center gap-2">
+                      <p className="type-caption text-[#9A9CA3] tabular-nums">{r.start} → {r.end}</p>
+                      <button type="button" onClick={() => playRow(r)} disabled={!video.audioUrl} aria-label={`Nghe câu ${r.pos}`}
+                        className="w-9 h-9 rounded-lg border border-[#E5E2D8] bg-white flex items-center justify-center cursor-pointer hover:bg-[#F0EEE6] disabled:opacity-40">
+                        {playing === r.id ? <Pause className="w-4 h-4" style={{ color: ACCENT }} /> : <Play className="w-4 h-4" style={{ color: ACCENT }} />}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg border border-[#E5E2D8] bg-white font-mono text-[13px] leading-relaxed text-[#16171C] break-words">
+                    {r.tagged || r.text}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 mt-2">
+                    {r.language
+                      ? <p className="type-caption text-[#9A9CA3]"><kbd className="px-1 rounded border border-[#E5E2D8] bg-white">Enter</kbd> xong và sang câu sau</p>
+                      : <p className="type-meta text-[#C0392B] inline-flex items-center gap-1"><AlertCircle className="w-4 h-4" /> Chọn nhãn vi/en cho câu</p>}
+                    <div className="ml-auto flex items-center gap-2">
+                      {r.done ? (
+                        <button type="button" onClick={() => setDone(r, false)}
+                          className="h-9 px-3 rounded-lg border border-[#E5E2D8] bg-white type-button text-[#16171C] cursor-pointer hover:bg-[#F7F5EF]">
+                          Bỏ đánh dấu
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => markDone(r)} disabled={!r.language}
+                          className="h-9 px-4 rounded-lg text-white type-button inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" style={{ background: ACCENT }}>
+                          <Check className="w-4 h-4" /> Xong câu
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" onClick={() => openRow(r.id)}
+                  className={`w-full grid grid-cols-[20px_36px_minmax(0,1fr)_auto] items-start gap-3 px-4 py-2 text-left hover:bg-[#FAF9F5] cursor-pointer group ${r.language ? "" : "bg-[#FDF5F5]"}`}>
+                  <span className="pt-0.5"><CheckDot done={r.done} /></span>
+                  <span className="type-meta text-[#9A9CA3] tabular-nums pt-0.5">{r.pos}</span>
+                  <span className={`type-body leading-relaxed text-[#16171C] ${r.done ? "opacity-60" : ""}`}><TaggedText tagged={r.tagged} text={r.text} /></span>
+                  <span className="type-caption text-[#9A9CA3] opacity-0 group-hover:opacity-100 pt-0.5">Sửa</span>
+                </button>
+              )}
+            </li>
+          ))}
+          {rows.length === 0 && <li className="px-4 py-10 text-center type-meta text-[#9A9CA3]">Video chưa có câu nào.</li>}
+        </ul>
+
+        <div className="sticky -bottom-4 sm:-bottom-6 lg:-bottom-8 z-10 flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[#E5E2D8] bg-[#FAF9F5] rounded-b-2xl">
+          <p className="type-meta inline-flex items-center gap-1.5 text-[#6E7078]">
+            {saving > 0 ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" style={{ color: ACCENT }} />}
+            {saving > 0 ? "Đang lưu..." : missing.length ? `${missing.length} câu cần chọn nhãn` : savedAt ? `Tự lưu lúc ${whenText(savedAt)}` : "Chưa có thay đổi"}
+          </p>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={pauseAndBack} disabled={approving}
+              className="h-10 px-4 rounded-xl border border-[#E5E2D8] bg-white type-button text-[#16171C] cursor-pointer hover:bg-[#F7F5EF] disabled:opacity-50">
+              Lưu & tạm dừng
+            </button>
+            <button type="button" onClick={approve} disabled={approving || rows.length === 0}
+              className="h-10 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 cursor-pointer tabular-nums disabled:opacity-50 disabled:cursor-not-allowed" style={{ background: ACCENT }}>
+              {approving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Duyệt video ({doneCount}/{rows.length})
+            </button>
+          </div>
+        </div>
+      </section>
+    </>
   );
 }
