@@ -182,15 +182,9 @@ const routes = [
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerManagement/index")),
       },
       {
-        // Trang mẫu (chỉ UI): nhận task admin giao và chia cho speaker + reviewer
         path: "received-tasks",
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerReceivedTasks/index")),
-      },
-      {
-        // Trang mẫu (dữ liệu minh hoạ), có thêm loại task "Video hội thoại"
-        path: "received-tasks-sample",
-        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerReceivedTasksSample/index")),
-      },
+      },     
       {
         path: "help-center",
         element: HelpCenterLazy,
@@ -239,12 +233,7 @@ const routes = [
       {
         path: "recording-batches",
         element: lazy(() => import("../pages/AdminTemplate/AdminRecordingBatches/index")),
-      },
-      {
-        // Trang mẫu: giao diện Kho câu với dữ liệu minh hoạ (trước khi gắn API)
-        path: "recording-batches-sample",
-        element: lazy(() => import("../pages/AdminTemplate/AdminRecordingBatchesSample/index")),
-      },
+      },    
       {
         path: "recording-batches/:batchId",
         element: lazy(() => import("../pages/AdminTemplate/AdminRecordingBatchDetail/index")),
@@ -252,12 +241,7 @@ const routes = [
       {
         path: "assign-tasks",
         element: lazy(() => import("../pages/AdminTemplate/AdminAssignTasks/index")),
-      },
-      {
-        // Trang mẫu: giao diện Giao task với dữ liệu minh hoạ (trước khi gắn API)
-        path: "assign-tasks-sample",
-        element: lazy(() => import("../pages/AdminTemplate/AdminAssignTasksSample/index")),
-      },
+      },    
       // ROUTE MỚI: Quản lý Chủ đề tiêu chuẩn
       {
         path: "configuration/topic",
