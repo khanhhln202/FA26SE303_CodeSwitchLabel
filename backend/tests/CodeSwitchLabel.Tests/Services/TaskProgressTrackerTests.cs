@@ -325,8 +325,7 @@ public sealed class TaskProgressTrackerTests
     // ---------------------------------------------------------- tự đẩy vào hàng chờ
 
     /// <summary>
-    /// Bản chờ duyệt của một đợt tự vào hàng chờ của MỌI task duyệt chưa huỷ trong đợt —
-    /// Reviewer nhận việc trước vẫn có việc ngay khi Speaker thu xong.
+    /// Bản chờ duyệt chỉ vào task Review được ghép với task Recording của nó.
     /// </summary>
     [Fact]
     public async Task OnRecordingSubmitted_BanChoTuyetCuaDot_VaoMoiTaskDuyetChuaHuy()
@@ -344,8 +343,8 @@ public sealed class TaskProgressTrackerTests
 
         GivenWaves();
         _tasks.Setup(t => t.GetWaveIdAsync(7, It.IsAny<CancellationToken>())).ReturnsAsync(1);
-        _tasks.Setup(t => t.GetReviewTaskIdsForWaveAsync(1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync([8, 9]);
+        _tasks.Setup(t => t.GetReviewTaskIdsForRecordingTaskAsync(7, 1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([8]);
         _tasks.Setup(t => t.AddRecordingItems(It.IsAny<IEnumerable<TaskRecording>>()))
             .Callback<IEnumerable<TaskRecording>>(items => added.AddRange(items));
         _tasks.Setup(t => t.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
@@ -356,9 +355,9 @@ public sealed class TaskProgressTrackerTests
         // Act
         await Tracker.OnRecordingSubmittedAsync(recording, TestContext.Current.CancellationToken);
 
-        // Assert — hai task duyệt cùng đợt nhận mục Queued, mốc thời gian có thật.
-        Assert.Equal(2, added.Count);
-        Assert.Equal(new long[] { 8, 9 }, added.Select(i => i.TaskId).Order().ToArray());
+        // Assert — chỉ task Review ghép cặp nhận mục Queued.
+        Assert.Single(added);
+        Assert.Equal(8, added[0].TaskId);
         Assert.All(added, i =>
         {
             Assert.Equal(recording.RecordingId, i.RecordingId);

@@ -258,7 +258,8 @@ public record TaskDetailDto(
     TaskListItemDto Summary,
     IReadOnlyList<TaskAssignmentDto> Assignments,
     IReadOnlyList<TaskItemDto> Items,
-    int ImportedQty);
+    int ImportedQty,
+    long? RecordingTaskId = null);
 
 public record SkippedItemDto(string Id, string Reason);
 

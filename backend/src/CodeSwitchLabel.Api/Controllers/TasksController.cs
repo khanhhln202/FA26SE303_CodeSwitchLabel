@@ -84,7 +84,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <remarks>
     /// Gửi hai đối tượng <c>recording</c> và <c>review</c> (mỗi đối tượng dùng schema của POST /api/tasks).
     /// Cả hai phải thuộc cùng một <c>waveId</c>, lần lượt có loại Recording và Review.
-    /// Khi Speaker nộp bản ghi đạt QC trong chiến dịch, backend tự đưa bản ghi vào hàng chờ task Review.
+    /// Task Review được liên kết riêng với task Recording; khi Speaker nộp bản ghi đạt QC,
+    /// backend chỉ đưa bản ghi vào hàng chờ Review ghép với task Recording đó.
     /// Hai task được tạo trong một transaction và trả về cùng response.
     /// </remarks>
     [HttpPost("recording-review")]
@@ -108,6 +109,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         var isAdmin = User.IsInRole("Admin");
         var recording = await taskService.CreateAsync(recordingRequest, userId, isAdmin, ct);
         var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct);
+        var reviewTask = await db.WorkTasks.SingleAsync(task => task.TaskId == review.Summary.TaskId, ct);
+        reviewTask.RecordingTaskId = recording.Summary.TaskId;
+        await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 
         var result = new RecordingReviewTasksDto(recording, review);

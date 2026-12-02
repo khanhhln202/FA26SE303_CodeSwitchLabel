@@ -576,7 +576,8 @@ public class ReviewService(
                 t.Deadline.HasValue && t.Deadline.Value < now)
             {
                 TaskType = t.TaskType,
-                Stage = t.Stage
+                Stage = t.Stage,
+                RecordingTaskId = t.RecordingTaskId
             })
             .ToList();
 
