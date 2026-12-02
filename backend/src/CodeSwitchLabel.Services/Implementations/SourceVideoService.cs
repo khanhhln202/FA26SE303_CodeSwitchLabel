@@ -530,30 +530,98 @@ public class SourceVideoService(
             .OrderBy(s => s.Position)
             .ToListAsync(ct);
 
-        if (request.Segments.Count != segments.Count
-            || request.Segments.Select(s => s.Position).Distinct().Count() != request.Segments.Count)
+        if (request.Segments.Count < segments.Count
+            || request.Segments.Select(s => s.Position).Distinct().Count() != request.Segments.Count
+            || !request.Segments.Select(s => s.Position).Order().SequenceEqual(
+                Enumerable.Range(1, request.Segments.Count)))
         {
             throw new UnprocessableException(
                 "source_segment_labels_mismatch",
-                "Phải gửi đúng một nhãn cho mỗi segment hiện có, không trùng vị trí.");
+                "Phải gửi đủ các câu theo thứ tự, không trùng hoặc bỏ vị trí.");
         }
 
-        var labels = request.Segments.ToDictionary(s => s.Position, s => s.Language);
+        var labels = request.Segments.ToDictionary(s => s.Position);
+        var transcriptChanged = false;
         foreach (var segment in segments)
         {
-            if (!labels.TryGetValue(segment.Position, out var language))
+            if (!labels.TryGetValue(segment.Position, out var input))
             {
                 throw new UnprocessableException(
                     "source_segment_labels_mismatch",
                     $"Thiếu nhãn cho segment {segment.Position}.");
             }
 
-            var normalized = SourceCorpusRules.NormalizeLanguage(language, segment.Position)
+            if (input.StartSec is not null || input.EndSec is not null)
+            {
+                if (input.StartSec is null || input.EndSec is null)
+                    throw new UnprocessableException("source_segment_time_invalid", $"Câu {segment.Position} cần đủ hai mốc thời gian.");
+                var start = Math.Round(input.StartSec.Value, 3);
+                var end = Math.Round(input.EndSec.Value, 3);
+                if (segment.StartSec != start || segment.EndSec != end)
+                {
+                    transcriptChanged = true;
+                    segment.TranscriptReviewedBy = null;
+                    segment.LabelsReviewedBy = null;
+                }
+                segment.StartSec = start;
+                segment.EndSec = end;
+            }
+            if (input.Text is not null && segment.Text != input.Text.Trim())
+            {
+                transcriptChanged = true;
+                segment.Text = input.Text.Trim();
+                segment.TaggedText = null;
+                segment.TranscriptReviewedBy = null;
+                segment.LabelsReviewedBy = null;
+            }
+
+            var normalized = SourceCorpusRules.NormalizeLanguage(input.Language, segment.Position)
                 ?? throw new UnprocessableException(
                     "source_segment_language_required", $"Câu {segment.Position} chưa có nhãn vi/en.");
             if (segment.Language != normalized)
                 segment.LabelsReviewedBy = null;
             segment.Language = normalized;
+        }
+
+        for (var position = segments.Count + 1; position <= request.Segments.Count; position++)
+        {
+            transcriptChanged = true;
+            var input = labels[position];
+            if (string.IsNullOrWhiteSpace(input.Text) || input.StartSec is null || input.EndSec is null)
+                throw new UnprocessableException(
+                    "source_segment_fields_required", $"Câu mới {position} cần nội dung và hai mốc thời gian.");
+            var language = SourceCorpusRules.NormalizeLanguage(input.Language, position)
+                ?? throw new UnprocessableException("source_segment_language_required", $"Câu {position} chưa có nhãn vi/en.");
+            db.SourceSegments.Add(new SourceSegment
+            {
+                SourceVideoId = sourceVideoId,
+                Position = position,
+                StartSec = Math.Round(input.StartSec.Value, 3),
+                EndSec = Math.Round(input.EndSec.Value, 3),
+                Text = input.Text.Trim(),
+                Language = language
+            });
+        }
+
+        SourceCorpusRules.ValidateSegments(request.Segments.Select(input => new SourceSegmentInput
+        {
+            StartSec = Math.Round(input.StartSec ?? segments[input.Position - 1].StartSec, 3),
+            EndSec = Math.Round(input.EndSec ?? segments[input.Position - 1].EndSec, 3),
+            Text = input.Text ?? segments[input.Position - 1].Text,
+            Language = input.Language
+        }).ToList());
+
+        if (transcriptChanged)
+        {
+            video.Transcript = string.Join(" ", request.Segments
+                .OrderBy(input => input.Position)
+                .Select(input => (input.Text ?? segments[input.Position - 1].Text).Trim()));
+            video.TranscriptReviewedBy = null;
+            video.TranscriptReviewedAt = null;
+            video.Status = SourceVideoStatus.ReadyForTranscriptReview;
+            video.ClaimedBy = null;
+            video.ClaimExpiresAt = null;
+            await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Queued, ct);
         }
 
         video.UpdatedAt = clock.GetUtcNow();

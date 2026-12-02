@@ -71,8 +71,8 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
     public async Task<SourceVideoDto> ApproveTranscript(long id, CancellationToken ct)
         => await sourceVideos.ApproveTranscriptAsync(id, User.GetUserId(), ct);
 
-    /// <summary>Cập nhật nhãn V/N cho các segment trong bước duyệt nhãn.</summary>
-    /// <remarks>Chỉ Reviewer đang giữ video đó mới gọi được. Đầu vào là toàn bộ danh sách segment có nhãn.</remarks>
+    /// <summary>Cập nhật nhãn và nội dung các segment trong bước duyệt nhãn; có thể thêm câu mới.</summary>
+    /// <remarks>Chỉ Reviewer đang giữ video đó mới gọi được. Gửi danh sách đầy đủ theo position; câu mới cần startSec, endSec và text.</remarks>
     [HttpPut("{id:long}/labels")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
