@@ -444,6 +444,7 @@ CREATE TABLE task (
     assigned_manager_id BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,
     import_batch_id BIGINT REFERENCES import_batch(batch_id) ON DELETE SET NULL,
     recording_task_id BIGINT,
+    contribution_task_id BIGINT,
     task_type    task_type NOT NULL,
     domain       TEXT NOT NULL REFERENCES domain(code),
     description  TEXT,
@@ -454,11 +455,17 @@ CREATE TABLE task (
     enforce_deadline BOOLEAN NOT NULL DEFAULT FALSE,
     imported_qty     INT NOT NULL DEFAULT 0,
     status       task_status NOT NULL DEFAULT 'in_progress',
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_task_review_pair_source CHECK (
+        (recording_task_id IS NULL AND contribution_task_id IS NULL)
+        OR (task_type = 'review' AND NOT (recording_task_id IS NOT NULL AND contribution_task_id IS NOT NULL))
+    )
 );
 
 CREATE INDEX idx_task_wave ON task (wave_id);
 CREATE INDEX idx_task_domain   ON task (domain);
+CREATE UNIQUE INDEX uq_task_review_contribution_pair
+    ON task (contribution_task_id) WHERE contribution_task_id IS NOT NULL;
 
 -- script đứng trước task trong file nên khoá ngoại thêm sau.
 ALTER TABLE script

@@ -40,7 +40,8 @@ public record TaskRow(
     long? BatchId = null,
     string? BatchName = null,
     IReadOnlyList<TaskAssigneeRow>? Reviewers = null,
-    long? RecordingTaskId = null);
+    long? RecordingTaskId = null,
+    long? ContributionTaskId = null);
 
 /// <summary>một người đang nhận task. Trước đây TaskRow chỉ giữ một người đầu tiên.</summary>
 /// <param name="TargetQty">Quota riêng của người này; null = lượt giao cũ chưa có quota.</param>
@@ -240,6 +241,8 @@ public interface ITaskRepository
     /// Task đúng loại, còn nhận việc (chưa huỷ), đang giao cho người này.     /// task đã đủ chỉ tiêu (Completed) vẫn nhận thêm — KPI không chặn.
     /// </summary>
     Task<bool> IsActiveTaskOfAsync(long taskId, long userId, TaskType type, CancellationToken ct = default);
+    Task<long?> GetContributionTaskIdForReviewTaskAsync(long reviewTaskId, CancellationToken ct = default);
+    Task<bool> IsActiveReviewTaskForContributionAsync(long contributionTaskId, long reviewerId, CancellationToken ct = default);
 
     /// <summary>
     /// Người này có nhận việc thu âm trong phạm vi của task không: chính task đó, hoặc
@@ -899,6 +902,22 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             t.Status != WorkTaskStatus.Cancelled &&
             t.Assignments.Any(a => a.UserId == userId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled), ct);
 
+    public Task<long?> GetContributionTaskIdForReviewTaskAsync(long reviewTaskId, CancellationToken ct = default) =>
+        db.WorkTasks.AsNoTracking()
+            .Where(t => t.TaskId == reviewTaskId && t.TaskType == TaskType.Review)
+            .Select(t => t.ContributionTaskId)
+            .FirstOrDefaultAsync(ct);
+
+    public Task<bool> IsActiveReviewTaskForContributionAsync(
+        long contributionTaskId, long reviewerId, CancellationToken ct = default) =>
+        db.WorkTasks.AsNoTracking().AnyAsync(t =>
+            t.ContributionTaskId == contributionTaskId &&
+            t.TaskType == TaskType.Review &&
+            t.Status != WorkTaskStatus.Cancelled &&
+            t.Assignments.Any(a => a.UserId == reviewerId &&
+                a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                a.AssignmentStatus != AssignmentStatus.Cancelled), ct);
+
     public async Task<bool> IsAssignedToRecordingScopeAsync(
         long taskId, long userId, CancellationToken ct = default)
     {
@@ -1350,7 +1369,8 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                 : 0))
                     .ToList()
                 : null,
-            t.RecordingTaskId));
+            t.RecordingTaskId,
+            t.ContributionTaskId));
     }
 
     public async Task<(ImportBatch? Batch, string? Domain)> GetImportBatchWithDomainAsync(long batchId, CancellationToken ct = default)

@@ -60,7 +60,8 @@ public class ScriptQueueService(
         if (row is null) return false;
 
         if (row.Script.ContributionTaskId is { } contributionTaskId &&
-            !await tasks.IsActiveTaskOfAsync(contributionTaskId, userId, TaskType.Contribution, ct))
+            !await tasks.IsActiveTaskOfAsync(contributionTaskId, userId, TaskType.Contribution, ct) &&
+            !await tasks.IsActiveReviewTaskForContributionAsync(contributionTaskId, userId, ct))
         {
             return false;
         }
@@ -71,11 +72,26 @@ public class ScriptQueueService(
         return await tasks.IsActiveTaskOfAsync(row.TaskId.Value, userId, TaskType.Review, ct);
     }
 
+    public async Task<PagedResult<ContributionReviewItemDto>> ListContributionsForReviewTaskAsync(
+        long reviewerId, long reviewTaskId, ContributionSearchRequest request, CancellationToken ct = default)
+    {
+        if (!await tasks.IsActiveTaskOfAsync(reviewTaskId, reviewerId, TaskType.Review, ct))
+            throw new ForbiddenException("task_not_reviewable", $"Task #{reviewTaskId} không phải task duyệt đang giao cho bạn.");
+
+        var contributionTaskId = await tasks.GetContributionTaskIdForReviewTaskAsync(reviewTaskId, ct);
+        if (!contributionTaskId.HasValue)
+            throw new UnprocessableException("review_task_not_paired", $"Task #{reviewTaskId} không ghép với task đóng góp nào.");
+
+        return await ListPendingContributionsAsync(
+            reviewerId, request with { TaskId = contributionTaskId.Value }, ct);
+    }
+
     public async Task<PagedResult<ContributionReviewItemDto>> ListPendingContributionsAsync(
         long reviewerId, ContributionSearchRequest request, CancellationToken ct = default)
     {
         if (request.TaskId is { } contributionTaskId &&
-            !await tasks.IsActiveTaskOfAsync(contributionTaskId, reviewerId, TaskType.Contribution, ct))
+            !await tasks.IsActiveTaskOfAsync(contributionTaskId, reviewerId, TaskType.Contribution, ct) &&
+            !await tasks.IsActiveReviewTaskForContributionAsync(contributionTaskId, reviewerId, ct))
         {
             throw new ForbiddenException(
                 "task_not_contribution", $"Task #{contributionTaskId} không phải task đóng góp đang giao cho bạn.");
@@ -98,8 +114,8 @@ public class ScriptQueueService(
         foreach (var row in rows)
         {
             var canReviewContributionTask = row.ContributionTaskId is null ||
-                await tasks.IsActiveTaskOfAsync(
-                    row.ContributionTaskId.Value, reviewerId, TaskType.Contribution, ct);
+                await tasks.IsActiveTaskOfAsync(row.ContributionTaskId.Value, reviewerId, TaskType.Contribution, ct) ||
+                await tasks.IsActiveReviewTaskForContributionAsync(row.ContributionTaskId.Value, reviewerId, ct);
             items.Add(new ContributionReviewItemDto(
                 row.ScriptId, row.CsContent, ScriptPairRules.SafeStrip(row.CsContent),
                 row.ViContent, ScriptPairRules.SafeStrip(row.ViContent), row.Domain, row.CreatedAt,
