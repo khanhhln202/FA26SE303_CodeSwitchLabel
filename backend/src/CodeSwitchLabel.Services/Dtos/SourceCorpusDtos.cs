@@ -68,6 +68,7 @@ public record SourceSegmentDto(
     decimal EndSec,
     string Text,
     string? Language,
+    string? TaggedText = null,
     long? TranscriptReviewedBy = null,
     long? LabelsReviewedBy = null)
 {

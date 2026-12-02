@@ -615,6 +615,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("source_segment");
             e.HasKey(x => x.SourceSegmentId);
             e.Property(x => x.Text).IsRequired();
+            e.Property(x => x.TaggedText);
             e.Property(x => x.Language).HasMaxLength(8);
             e.Property(x => x.ClipKey).HasMaxLength(1024);
             e.Property(x => x.StartSec).HasPrecision(10, 3);

@@ -66,6 +66,18 @@ public record CreateTaskRequest
     public bool EnforceDeadline { get; init; }
 }
 
+/// <summary>Tạo hai task cùng chiến dịch để bản ghi thu âm được chuyển sang hàng chờ duyệt.</summary>
+public record CreateRecordingReviewTasksRequest
+{
+    [Required]
+    public CreateTaskRequest? Recording { get; init; }
+
+    [Required]
+    public CreateTaskRequest? Review { get; init; }
+}
+
+public record RecordingReviewTasksDto(TaskDetailDto Recording, TaskDetailDto Review);
+
 /// <summary>Trường nào để trống thì giữ nguyên.</summary>
 public record UpdateTaskRequest
 {

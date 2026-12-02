@@ -40,6 +40,45 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
     public async Task NopKhongKemTaskId_TuGanTaskCuaMinh_VanVaoHangCho()
         => await ChayLuongXepHangChoAsync(kemTaskId: false);
 
+    [Fact]
+    public async Task TaoCapTaskRecordingReview_TraVeCaHaiTask()
+    {
+        var admin = await GetAdminTokenAsync();
+        var manager = await GetManagerTokenAsync();
+        var waveId = await CreateWaveAssignedToAsync(admin, await GetUserIdAsync(manager));
+        var deadline = DateTimeOffset.UtcNow.AddDays(7);
+
+        var response = await PostAsync("/api/tasks/recording-review", new
+        {
+            recording = new
+            {
+                waveId,
+                taskType = "Recording",
+                targetQty = 1,
+                deadline,
+                description = "API pair recording"
+            },
+            review = new
+            {
+                waveId,
+                taskType = "Review",
+                targetQty = 1,
+                deadline,
+                description = "API pair review"
+            }
+        }, manager);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        using var result = await ReadJsonAsync(response);
+        Assert.Equal("Recording", result.RootElement.GetProperty("recording")
+            .GetProperty("summary").GetProperty("taskType").GetString());
+        Assert.Equal("Review", result.RootElement.GetProperty("review")
+            .GetProperty("summary").GetProperty("taskType").GetString());
+        Assert.NotEqual(
+            result.RootElement.GetProperty("recording").GetProperty("summary").GetProperty("taskId").GetInt64(),
+            result.RootElement.GetProperty("review").GetProperty("summary").GetProperty("taskId").GetInt64());
+    }
+
     private async Task ChayLuongXepHangChoAsync(bool kemTaskId)
     {
         var ct = TestContext.Current.CancellationToken;

@@ -527,5 +527,9 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             Task.FromResult<IReadOnlyList<string>>(
                 segments.Select(text => text.Contains("hello", StringComparison.OrdinalIgnoreCase) ? "en" : "vi")
                     .ToArray());
+
+        public Task<IReadOnlyList<string>> TagVideoSegmentsAsync(
+            IReadOnlyList<string> segments, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<string>>(segments.Select(text => $"[vi]{text}").ToArray());
     }
 }
