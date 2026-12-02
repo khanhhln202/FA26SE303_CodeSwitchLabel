@@ -169,7 +169,8 @@ public class ReviewService(
     public async Task<TaskDetailDto> GetTaskAsync(
         long taskId, long reviewerId, CancellationToken ct = default)
     {
-        if (!await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct))
+        if (!await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct) &&
+            !await reviews.IsVideoReviewTaskOfAsync(taskId, reviewerId, ct))
             throw new ForbiddenException(
                 "task_not_reviewable", $"Task #{taskId} không phải task duyệt được giao cho bạn.");
 
