@@ -26,6 +26,27 @@ public sealed class RuleBasedLabelerTests
     }
 
     [Fact]
+    public void GanNhan_MocCanChinhKhongDau_VanCanDuocNghia()
+    {
+        var result = RuleBasedLabeler.Label(
+            "Em upload file tai lieu.",
+            "Em tải tệp tài liệu.");
+
+        Assert.Collection(
+            result.Alignment,
+            upload =>
+            {
+                Assert.Equal("upload", upload.Source);
+                Assert.Equal("tải", upload.Target);
+            },
+            file =>
+            {
+                Assert.Equal("file", file.Source);
+                Assert.Equal("tệp", file.Target);
+            });
+    }
+
+    [Fact]
     public void GanNhan_TuAnhTrungAmTietViet_KhongBiNhanSai()
     {
         var result = RuleBasedLabeler.Label(

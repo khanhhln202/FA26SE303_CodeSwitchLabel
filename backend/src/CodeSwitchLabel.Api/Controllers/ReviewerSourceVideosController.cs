@@ -61,8 +61,8 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
 
     /// <summary>Hoàn tất transcript, tự gợi ý nhãn và chuyển video sang chờ duyệt nhãn.</summary>
     /// <remarks>
-    /// Chỉ Reviewer đang giữ video đó mới gọi được. Nếu AI không gợi ý đủ nhãn hợp lệ, lỗi được trả về
-    /// và video vẫn ở bước transcript để có thể thử lại.
+    /// Chỉ Reviewer đang giữ video đó mới gọi được. Nếu dịch vụ AI không khả dụng hoặc trả kết quả
+    /// không hợp lệ, hệ thống dùng bộ luật để gợi ý nhãn và tagged text.
     /// </remarks>
     [HttpPost("{id:long}/approve-transcript")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
