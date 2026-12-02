@@ -69,6 +69,15 @@ public class ScriptQueueController(IScriptQueueService queue) : ControllerBase
         [FromQuery] ContributionSearchRequest request, CancellationToken ct)
         => Ok(await queue.ListPendingContributionsAsync(User.GetUserId(), request, ct));
 
+    /// <summary>Danh sách câu đóng góp gắn với task Review được giao cho Reviewer.</summary>
+    [HttpGet("api/reviewer/tasks/{id:long}/contributions")]
+    [Authorize(Roles = "Reviewer")]
+    [ProducesResponseType(typeof(PagedResult<ContributionReviewItemDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<PagedResult<ContributionReviewItemDto>>> PairedContributions(
+        long id, [FromQuery] ContributionSearchRequest request, CancellationToken ct)
+        => Ok(await queue.ListContributionsForReviewTaskAsync(User.GetUserId(), id, request, ct));
+
     /// <summary>Hàng đợi chờ thống nhất: câu đóng góp (contribution) và báo lỗi (report).</summary>
     /// <remarks>
     /// Không truyền `taskId` thì trả kho duyệt tự do: câu đóng góp ngoài task và các câu Speaker báo lỗi.

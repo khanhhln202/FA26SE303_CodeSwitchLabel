@@ -36,6 +36,9 @@ public interface IScriptQueueService
     Task<PagedResult<ContributionReviewItemDto>> ListPendingContributionsAsync(
         long reviewerId, ContributionSearchRequest request, CancellationToken ct = default);
 
+    Task<PagedResult<ContributionReviewItemDto>> ListContributionsForReviewTaskAsync(
+        long reviewerId, long reviewTaskId, ContributionSearchRequest request, CancellationToken ct = default);
+
     Task<PagedResult<PendingItemDto>> ListUnifiedPendingAsync(
         long reviewerId, string? type, string? domain, long? taskId,
         int page, int pageSize, CancellationToken ct = default);
