@@ -443,6 +443,7 @@ CREATE TABLE task (
     created_by   BIGINT NOT NULL REFERENCES app_user(user_id),
     assigned_manager_id BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,
     import_batch_id BIGINT REFERENCES import_batch(batch_id) ON DELETE SET NULL,
+    recording_task_id BIGINT,
     task_type    task_type NOT NULL,
     domain       TEXT NOT NULL REFERENCES domain(code),
     description  TEXT,

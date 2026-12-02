@@ -727,7 +727,9 @@ ngoài danh sách này thì lượt duyệt của mình không chốt được c
 duyệt câu nên lọc theo đúng các chủ đề này. Chủ đề đã bị xóa mềm vẫn nằm trong danh sách nếu đã phân từ trước;
 danh sách này có thể chứa `code` không còn trong `GET /api/config/topics`.
 
-**Tiến độ** — `GET /api/reviewer/progress`, trả `activeTasks` kèm `taskId` để gọi danh sách ở trên.
+**Tiến độ** — `GET /api/reviewer/progress` và `GET /api/reviewer/tasks` trả `activeTasks` kèm
+`taskId` để gọi danh sách ở trên và `recordingTaskId` cho biết task Recording ghép cặp (null nếu task cũ chưa ghép).
+`GET /api/reviewer/tasks/{taskId}` cũng trả `recordingTaskId` trong chi tiết task.
 Reviewer cũng dùng được màn hình **duyệt câu** giống Speaker.
 
 **Thống kê + lịch sử của chính mình (mới — thay `REVIEW_TOTALS`, `REJECT_STATS_DATA`, `TOP_REJECTED_*`)**
@@ -847,9 +849,10 @@ Speaker được thu cùng một cặp. `POST /api/tasks/{id}/items` chỉ bỏ 
   Task đã `Cancelled` thì khoá, không sửa được nữa (409 `task_cancelled`).
 - **Chỉ tiêu không được vượt số mục trong task.** Giao task mà `targetQty` lớn hơn số mục người nhận làm được
   thì nhận **422 `target_exceeds_items`**. Thêm mục hoặc hạ chỉ tiêu trước khi giao.
-- **Bản ghi chờ duyệt tự vào hàng chờ task duyệt cùng đợt.** Speaker nộp xong một bản `PendingReview`
-  thuộc task thu âm của đợt X thì hệ thống tự thêm nó vào **mọi task duyệt chưa huỷ của đợt X**
-  (kể cả task đã đủ chỉ tiêu — Reviewer vẫn duyệt thêm được). Không phải bấm "Thêm mục";
+- **Bản ghi chờ duyệt tự vào task Review ghép cặp.** Speaker nộp xong một bản `PendingReview`
+  thuộc task thu âm thì hệ thống tự thêm nó vào task Review liên kết với đúng task Recording đó
+  (kể cả task đã đủ chỉ tiêu — Reviewer vẫn duyệt thêm được). Task cũ chưa liên kết dùng định tuyến theo đợt.
+  Không phải bấm "Thêm mục";
   hai cách thêm tay/autoFill ở trên vẫn dùng bình thường. Bản trượt QC không vào hàng chờ;
   bản thu ngoài đợt vẫn để Reviewer nhặt ở hàng chờ chung.
 

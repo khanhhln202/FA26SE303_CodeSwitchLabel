@@ -39,7 +39,8 @@ public record TaskRow(
     string? ManagerName = null,
     long? BatchId = null,
     string? BatchName = null,
-    IReadOnlyList<TaskAssigneeRow>? Reviewers = null);
+    IReadOnlyList<TaskAssigneeRow>? Reviewers = null,
+    long? RecordingTaskId = null);
 
 /// <summary>một người đang nhận task. Trước đây TaskRow chỉ giữ một người đầu tiên.</summary>
 /// <param name="TargetQty">Quota riêng của người này; null = lượt giao cũ chưa có quota.</param>
@@ -126,6 +127,9 @@ public interface ITaskRepository
     /// Gồm cả task đã đủ chỉ tiêu — người nhận vẫn duyệt thêm được, KPI không chặn.
     /// </summary>
     Task<List<long>> GetReviewTaskIdsForWaveAsync(long waveId, CancellationToken ct = default);
+
+    /// <summary>Paired Review task for one Recording task; legacy tasks fall back to wave routing.</summary>
+    Task<List<long>> GetReviewTaskIdsForRecordingTaskAsync(long recordingTaskId, long waveId, CancellationToken ct = default);
 
     /// <summary>
     /// Task thu âm duy nhất còn sống của một chiến dịch. Dùng cho luồng
@@ -412,6 +416,20 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .OrderBy(t => t.TaskId)
             .Select(t => t.TaskId)
             .ToListAsync(ct);
+
+    public async Task<List<long>> GetReviewTaskIdsForRecordingTaskAsync(
+        long recordingTaskId, long waveId, CancellationToken ct = default)
+    {
+        var paired = await db.WorkTasks.AsNoTracking()
+            .Where(t => t.RecordingTaskId == recordingTaskId &&
+                        t.TaskType == TaskType.Review)
+            .OrderBy(t => t.TaskId)
+            .Select(t => new { t.TaskId, t.Status })
+            .ToListAsync(ct);
+        return paired.Count > 0
+            ? paired.Where(t => t.Status != WorkTaskStatus.Cancelled).Select(t => t.TaskId).ToList()
+            : await GetReviewTaskIdsForWaveAsync(waveId, ct);
+    }
 
     public Task<WorkTask?> GetRecordingTaskForWaveAsync(
         long waveId, CancellationToken ct = default) =>
@@ -1329,9 +1347,10 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                                 ? db.ScriptReviews.Count(sr => sr.UserId == a.UserId &&
                                     sr.Script.ContributionTaskId == t.TaskId &&
                                     sr.Action == ScriptReviewAction.Rejected)
-                                : 0))
+                : 0))
                     .ToList()
-                : null));
+                : null,
+            t.RecordingTaskId));
     }
 
     public async Task<(ImportBatch? Batch, string? Domain)> GetImportBatchWithDomainAsync(long batchId, CancellationToken ct = default)

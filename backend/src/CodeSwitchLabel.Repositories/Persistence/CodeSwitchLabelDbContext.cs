@@ -432,6 +432,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
                 .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
             e.HasOne(x => x.ImportBatch).WithMany().HasForeignKey(x => x.ImportBatchId)
                 .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne<WorkTask>().WithMany().HasForeignKey(x => x.RecordingTaskId)
+                .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
             // C1/C2: task độc lập (wave_id NULL); xoá wave giữ lại task (SET NULL).
             e.HasOne(x => x.Wave).WithMany(c => c.Tasks).HasForeignKey(x => x.WaveId)
                 .IsRequired(false)

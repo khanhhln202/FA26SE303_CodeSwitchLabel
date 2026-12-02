@@ -9,7 +9,7 @@ namespace CodeSwitchLabel.Repositories.Repositories;
 /// <summary>Tiến độ task Review/Contribution/Video của Reviewer; Video đếm hoàn tất cả hai bước.</summary>
 public record ReviewTaskProgress(
     long TaskId, string? Description, int TargetQty, int Done, DateTimeOffset? Deadline,
-    TaskType TaskType = TaskType.Review, string? Stage = null);
+    TaskType TaskType = TaskType.Review, string? Stage = null, long? RecordingTaskId = null);
 
 /// <summary>
 /// Một hàng trong danh sách bản ghi của task duyệt. Chỉ mang con số lượt đã có và cờ
@@ -510,7 +510,9 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
                 db.Reviews.Where(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId)
                     .Select(v => v.RecordingId).Distinct().Count(),
                 a.Task.Deadline,
-                TaskType.Review))
+                TaskType.Review,
+                null,
+                a.Task.RecordingTaskId))
             .ToListAsync(ct);
 
     public Task<List<ReviewTaskProgress>> GetActiveContributionTaskProgressAsync(
