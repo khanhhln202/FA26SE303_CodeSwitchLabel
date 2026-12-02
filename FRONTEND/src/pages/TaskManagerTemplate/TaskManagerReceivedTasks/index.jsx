@@ -1027,7 +1027,7 @@ export default function TaskManagerReceivedTasks() {
               {rows.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
-                    {tasks.length ? "Không có task nào khớp bộ lọc." : "Admin chưa giao task nào cho bạn."}
+                    {tasks.length ? "Không có nhiệm vụ nào khớp bộ lọc." : "Admin chưa giao nhiệm vụ nào cho bạn."}
                   </td>
                 </tr>
               )}

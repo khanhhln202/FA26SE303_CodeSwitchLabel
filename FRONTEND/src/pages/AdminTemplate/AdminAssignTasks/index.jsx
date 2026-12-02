@@ -425,7 +425,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
         await taskService.assignWave(waveId, managerIdNum);
       }
 
-      await taskService.createTask({
+      const createdTask = await taskService.createTask({
         waveId,
         taskType: type,
         domain,
@@ -435,6 +435,54 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
         managerId: managerIdNum,
         assignedToUserId: managerIdNum,
       });
+
+      const createdTaskId = createdTask?.summary?.taskId ?? createdTask?.taskId;
+      if (type === "Recording" && createdTaskId) {
+        let remaining = initialTaskTarget;
+
+        // 1. Ưu tiên nạp các câu nhập riêng của đợt trước (nếu có)
+        let storedLinks = {};
+        try {
+          storedLinks = JSON.parse(localStorage.getItem("csl_wave_import_links") || "{}");
+        } catch {
+          storedLinks = {};
+        }
+        const linkedBatchId = storedLinks[String(waveId)]?.importBatchId ?? batch?.importBatchId ?? null;
+        if (linkedBatchId != null) {
+          const batchDetail = await adminService.getImportBatchDetail(linkedBatchId).catch(() => null);
+          const batchScriptIds = Array.isArray(batchDetail?.scriptIds)
+            ? batchDetail.scriptIds.map(Number).filter((id) => Number.isFinite(id) && id > 0)
+            : Array.isArray(batchDetail?.scripts || batchDetail?.items)
+              ? (batchDetail.scripts || batchDetail.items)
+                  .map((s) => Number(s.scriptId ?? s.id))
+                  .filter((id) => Number.isFinite(id) && id > 0)
+              : [];
+
+          if (batchScriptIds.length > 0) {
+            const firstIds = batchScriptIds.slice(0, remaining);
+            const directRes = await taskService
+              .addTaskItems(createdTaskId, { scriptIds: firstIds })
+              .catch(() => null);
+            const directAdded = Number(directRes?.added ?? 0);
+            if (directAdded > 0) {
+              remaining = Math.max(0, remaining - directAdded);
+            }
+          }
+        }
+
+        // 2. Tự động bốc phần còn thiếu từ kho chung AdminTextData
+        while (remaining > 0) {
+          const batchCount = Math.min(1000, remaining);
+          const fillRes = await taskService.addTaskItems(createdTaskId, {
+            autoFill: true,
+            count: batchCount,
+            domain,
+          });
+          const addedCount = Number(fillRes?.added ?? 0);
+          if (addedCount <= 0) break;
+          remaining -= addedCount;
+        }
+      }
 
       if (waveId) {
         await rebalanceWaveTaskTargets(waveId, waveTotalTarget);

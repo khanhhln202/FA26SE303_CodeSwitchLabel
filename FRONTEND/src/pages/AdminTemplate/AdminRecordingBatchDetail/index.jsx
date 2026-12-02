@@ -56,7 +56,7 @@ function PersonCell({ s }) {
     case "waiting":
       return (
         <span>
-          {s.task ? `Task ${s.task}` : "Đang trong nhiệm vụ"}
+          {s.task || "Đang trong nhiệm vụ"}
           <span className={muted}>{s.speaker ? `${s.speaker} đã nhận` : "chưa có người nhận"}</span>
         </span>
       );
@@ -141,11 +141,12 @@ export default function AdminRecordingBatchDetail() {
     async function load() {
       setLoading(true);
       try {
-        const [waveRes, wavesListRes, importBatchesRes, topicsRes] = await Promise.all([
+        const [waveRes, wavesListRes, importBatchesRes, topicsRes, tasksRes] = await Promise.all([
           taskService.getWaveById(batchId),
           taskService.getWaves({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
           adminService.getImportBatches({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
           adminService.getTopics(),
+          taskService.getTasks({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
         ]);
         if (cancelled) return;
         const w = waveRes?.summary || waveRes;
@@ -157,6 +158,45 @@ export default function AdminRecordingBatchDetail() {
         const rawImportBatches = importBatchesRes?.items || importBatchesRes || [];
         const activeTopics = (Array.isArray(topicsRes) ? topicsRes : topicsRes?.items || []).filter((t) => t.isActive !== false);
         setTopics(activeTopics);
+
+        // Lấy các task thuộc đợt này để đồng bộ trạng thái & Người / nhiệm vụ
+        const rawTasks = tasksRes?.items || tasksRes || [];
+        const waveTasks = rawTasks.filter(
+          (t) => Number(t.waveId) === Number(w.waveId ?? batchId) && t.status !== "Cancelled" && t.taskType !== "Review"
+        );
+        const taskDetails = await Promise.all(
+          waveTasks.map((t) => taskService.getTaskById(t.taskId).catch(() => null))
+        );
+        if (cancelled) return;
+
+        const taskNameById = new Map();
+        const scriptTaskInfoMap = new Map();
+        for (let i = 0; i < waveTasks.length; i += 1) {
+          const wt = waveTasks[i];
+          const detail = taskDetails[i];
+          const resolvedTaskName =
+            wt.description ||
+            wt.title ||
+            wt.taskName ||
+            detail?.summary?.description ||
+            detail?.summary?.title ||
+            `Task T-${wt.taskId}`;
+          taskNameById.set(Number(wt.taskId), resolvedTaskName);
+
+          const taskItems = detail?.items || [];
+          const assignees = (wt.assignees || []).filter((a) => String(a.role || "").toLowerCase() !== "taskmanager");
+          const fallbackSpeaker = assignees.length === 1 ? assignees[0].fullName : null;
+
+          for (const it of taskItems) {
+            if (it.scriptId == null) continue;
+            scriptTaskInfoMap.set(Number(it.scriptId), {
+              taskId: wt.taskId,
+              taskName: resolvedTaskName,
+              speakerName: it.assigneeName || it.speakerName || fallbackSpeaker || null,
+              itemStatus: String(it.status || ""),
+            });
+          }
+        }
 
         const storedLinks = readWaveBatchLinks();
         const link = storedLinks[String(w.waveId)] || storedLinks[String(batchId)] || null;
@@ -202,16 +242,34 @@ export default function AdminRecordingBatchDetail() {
           }
         }
 
+        const primaryWaveTask = waveTasks[0] || null;
+        const primaryTaskAssignees = (primaryWaveTask?.assignees || []).filter(
+          (a) => String(a.role || "").toLowerCase() !== "taskmanager"
+        );
+        const primaryFallbackSpeaker = primaryTaskAssignees.length === 1 ? primaryTaskAssignees[0].fullName : null;
+
         const mapped = rawScripts.map((item) => {
-          const viewStatus = mapScriptStatusToView(item.status);
+          const taskInfo = scriptTaskInfoMap.get(Number(item.scriptId));
+          const effectiveTaskId = item.taskId || taskInfo?.taskId || primaryWaveTask?.taskId || null;
+          const effectiveTaskName =
+            taskInfo?.taskName ||
+            (effectiveTaskId != null ? taskNameById.get(Number(effectiveTaskId)) : null) ||
+            (effectiveTaskId != null ? `Task T-${effectiveTaskId}` : null);
+          let viewStatus = mapScriptStatusToView(item.status);
+          if (viewStatus === "available" && effectiveTaskId) {
+            const itSt = (taskInfo?.itemStatus || "").toLowerCase();
+            if (["completed", "approved", "recorded", "done"].includes(itSt)) viewStatus = "recorded";
+            else if (["submitted", "pendingreview", "inreview"].includes(itSt)) viewStatus = "pendingReview";
+            else viewStatus = "waiting";
+          }
           const createdDate = item.createdAt ? item.createdAt.slice(5, 10).split("-").reverse().join("/") : "";
           return {
             id: item.scriptId,
             tagged: item.csContent,
             vi: item.viPlain || item.viContent?.replace(/\[(vi|en)\]/g, "") || "",
             status: viewStatus,
-            task: item.taskId ? `T-${item.taskId}` : null,
-            speaker: item.speakerName || null,
+            task: effectiveTaskName,
+            speaker: item.speakerName || taskInfo?.speakerName || primaryFallbackSpeaker || null,
             reviewer: item.reviewerName || null,
             reason: item.errorReason || null,
             history: [{ at: createdDate, text: "Nhập vào kho" }],
@@ -222,9 +280,37 @@ export default function AdminRecordingBatchDetail() {
         const done = w.doneQty ?? w.completedQty ?? w.progress?.done ?? 0;
         const inTask = w.assignedQty ?? w.inTaskQty ?? (w.status === "InProgress" ? Math.max(0, target - done) : 0);
         const available = Math.max(0, target - done - inTask);
-        const computed = resolvedImportBatchId != null && rawScripts.length > 0
-          ? computeBatchCounts(rawScripts, target)
-          : { recorded: done, inTask, locked: 0, available };
+
+        let computed;
+        if (resolvedImportBatchId != null && rawScripts.length > 0) {
+          const batchCounts = computeBatchCounts(rawScripts, target);
+          const taskAssignedTotal = waveTasks.reduce(
+            (sum, t) => sum + Number(t.progress?.targetQty ?? t.targetQty ?? 0),
+            0
+          );
+          const effectiveInTask = Math.max(batchCounts.inTask, inTask, Math.max(0, taskAssignedTotal - done));
+          const effectiveRecorded = Math.max(batchCounts.recorded, done);
+          const remainingNeed = Math.max(0, target - effectiveRecorded - effectiveInTask - batchCounts.locked);
+
+          let effectiveAvailable = 0;
+          if (remainingNeed > 0) {
+            const poolRes = w.domain
+              ? await taskService.getAvailableScriptsCount(w.domain).catch(() => null)
+              : null;
+            if (cancelled) return;
+            const poolAvailable = Number(poolRes?.count ?? poolRes?.available ?? 0);
+            effectiveAvailable = Math.min(remainingNeed, Math.max(batchCounts.available, poolAvailable));
+          }
+
+          computed = {
+            recorded: effectiveRecorded,
+            inTask: effectiveInTask,
+            locked: batchCounts.locked,
+            available: effectiveAvailable,
+          };
+        } else {
+          computed = { recorded: done, inTask, locked: 0, available };
+        }
 
         setSentences(mapped);
         setBatch({
@@ -368,7 +454,7 @@ export default function AdminRecordingBatchDetail() {
                 setQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="Tìm câu, mã câu, speaker hoặc task"
+              placeholder="Tìm câu, mã câu, speaker hoặc nhiệm vụ"
               className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
             />
           </label>
