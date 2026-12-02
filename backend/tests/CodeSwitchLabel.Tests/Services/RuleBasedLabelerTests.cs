@@ -29,8 +29,8 @@ public sealed class RuleBasedLabelerTests
     public void GanNhan_MocCanChinhKhongDau_VanCanDuocNghia()
     {
         var result = RuleBasedLabeler.Label(
-            "Em upload file tai lieu.",
-            "Em tải tệp tài liệu.");
+            "Em upload file thanh cong.",
+            "Em tải tệp thành công.");
 
         Assert.Collection(
             result.Alignment,
