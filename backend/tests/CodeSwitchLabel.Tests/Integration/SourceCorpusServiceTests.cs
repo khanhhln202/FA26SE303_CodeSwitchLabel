@@ -293,6 +293,51 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task EditingTranscriptDuringLabelReviewReturnsVideoToTranscriptReview()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("editlabel01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Transcript);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Hello" }]
+            }, ct);
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+
+        var updated = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentLabelsRequest
+            {
+                Segments =
+                [
+                    new SourceSegmentLabelInput
+                    {
+                        Position = 1, Language = "en", Text = "Hello there", StartSec = 0, EndSec = 2
+                    },
+                    new SourceSegmentLabelInput
+                    {
+                        Position = 2, Language = "vi", Text = "Xin chào", StartSec = 2, EndSec = 4
+                    }
+                ]
+            }, ct);
+
+        Assert.Equal(SourceVideoStatus.ReadyForTranscriptReview, updated.Status);
+        Assert.Null(updated.TranscriptReviewedBy);
+        Assert.Null(updated.TranscriptReviewedAt);
+        Assert.Null(updated.Segments[0].TranscriptReviewedBy);
+        Assert.Equal(TaskVideoStatus.Queued,
+            await Db.TaskVideos.Where(item => item.SourceVideoId == video.SourceVideoId)
+                .Select(item => item.Status).SingleAsync(ct));
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Transcript);
+        var reapproved = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        Assert.Equal(ReviewerUserId, reapproved.TranscriptReviewedBy);
+    }
+
+    [Fact]
     public async Task VideoTask_CompletesOnlyAfterBothReviewStages()
     {
         var ct = TestContext.Current.CancellationToken;

@@ -1328,7 +1328,7 @@ Admin: GET /api/admin/source-corpus/export -> ZIP các video đã qua cả hai b
 | PUT | `/api/reviewer/source-videos/{id}/segments` | Reviewer transcript | Ghi đè toàn bộ danh sách. Body `{ segments: [{ startSec, endSec, text }] }`; timestamps phải hợp lệ, sắp thứ tự và không chồng lấn. |
 | POST | `/api/reviewer/source-videos/{id}/approve-transcript` | Reviewer transcript | Hoàn tất transcript, chuyển sang bước nhãn. |
 | POST | `/api/reviewer/source-videos/{id}/suggest-labels` | Reviewer nhãn | Gọi LLM hiện có cho các segment chưa gán nhãn; chỉ là gợi ý, Reviewer vẫn cần xác nhận/sửa. |
-| PUT | `/api/reviewer/source-videos/{id}/labels` | Reviewer nhãn | Ghi nhãn toàn bộ segment bằng `"vi"` hoặc `"en"`. |
+| PUT | `/api/reviewer/source-videos/{id}/labels` | Reviewer nhãn | Ghi nhãn toàn bộ segment bằng `"vi"` hoặc `"en"`; có thể gửi thêm `text`, `startSec`, `endSec` để sửa câu, và thêm câu mới ở position cuối (câu mới bắt buộc đủ cả ba trường). |
 | POST | `/api/reviewer/source-videos/{id}/approve` | Reviewer nhãn | Mọi câu phải có nhãn `vi`/`en`, nếu không `422 source_segment_language_required`. |
 | GET | `/api/tasks/assignable-videos` | TaskManager, Admin | Video đã phiên âm và chưa thuộc task Video đang chạy. |
 | GET | `/api/tasks/{id}/videos` | TaskManager, Admin | Video trong task, trạng thái và hai Reviewer được giao. |

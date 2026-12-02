@@ -47,6 +47,16 @@ public record SourceSegmentLabelInput
 
     [Required, StringLength(8)]
     public string Language { get; init; } = string.Empty;
+
+    /// <summary>Optional transcript edits; required when adding a new position.</summary>
+    [StringLength(2000)]
+    public string? Text { get; init; }
+
+    [Range(0, 1_000_000)]
+    public decimal? StartSec { get; init; }
+
+    [Range(0, 1_000_000)]
+    public decimal? EndSec { get; init; }
 }
 
 public record SaveSourceSegmentLabelsRequest
