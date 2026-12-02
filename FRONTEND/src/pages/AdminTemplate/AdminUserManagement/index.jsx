@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
-import { Users, UserPlus, Search, Filter, Ban, CheckCircle2, Lock, Unlock, X, Copy, Check, KeyRound } from "lucide-react";
+import { Users, UserPlus, Search, Filter, Ban, CheckCircle2, Lock, Unlock, X, Copy, Check, KeyRound, Download } from "lucide-react";
 import { toast } from "sonner";
 import Pagination from "../../../components/Pagination/Pagination";
 
@@ -30,6 +30,7 @@ export default function AdminUserManagement() {
   const [createdCredentials, setCreatedCredentials] = useState(null);
   const [copiedPassword, setCopiedPassword] = useState(false);
   const [userToToggleStatus, setUserToToggleStatus] = useState(null);
+  const [downloadingConsentId, setDownloadingConsentId] = useState(null);
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "Speaker" });
   
   const [pageSize, setPageSize] = useState(10);
@@ -147,6 +148,51 @@ export default function AdminUserManagement() {
     }
   };
 
+  const handleDownloadConsent = async (user) => {
+    if (!user?.rawId || downloadingConsentId === user.rawId) return;
+    setDownloadingConsentId(user.rawId);
+    try {
+      const res = await adminService.downloadUserConsentDocument(user.rawId);
+      const disposition = res.headers?.["content-disposition"] || "";
+      const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      const asciiMatch = disposition.match(/filename="?([^";]+)"?/i);
+      const fileName = utf8Match
+        ? decodeURIComponent(utf8Match[1])
+        : asciiMatch
+          ? asciiMatch[1]
+          : `ban-cam-ket-${user.rawId}.pdf`;
+
+      const blob = new Blob([res.data], {
+        type: res.headers?.["content-type"] || "application/pdf"
+      });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute("download", fileName);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success(`Đã tải bản cam kết của "${user.name}"!`);
+    } catch (err) {
+      let errorMsg = `Speaker "${user.name}" chưa nộp bản cam kết hoặc không tìm thấy file!`;
+      try {
+        if (err.response?.data instanceof Blob) {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          errorMsg = parsed.detail || parsed.title || errorMsg;
+        } else if (err.response?.data?.title || err.response?.data?.detail) {
+          errorMsg = err.response.data.detail || err.response.data.title;
+        }
+      } catch {
+        // giữ nguyên thông báo mặc định nếu không parse được JSON từ blob
+      }
+      toast.error(errorMsg);
+    } finally {
+      setDownloadingConsentId(null);
+    }
+  };
+
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
       // Loại bỏ tài khoản Admin/Administrator khỏi danh sách
@@ -255,13 +301,14 @@ export default function AdminUserManagement() {
       {/* Khung chứa bảng */}
       <div className="bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)] overflow-hidden transition-colors flex-1 flex flex-col justify-between my-1.5 min-h-0">
         <div className="flex-1 flex flex-col min-h-0 overflow-auto">
-          <div className="min-w-[750px] h-full flex flex-col">
+          <div className="min-w-[880px] h-full flex flex-col">
             {/* Table Header */}
             <div className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 flex items-center shrink-0 h-8">
               <div className="px-3 text-center whitespace-nowrap w-[65px]">STT</div>
               <div className="px-4 text-left flex-1">Họ và tên</div>
               <div className="px-3 text-left flex-1 whitespace-nowrap">Email</div>
               <div className="px-3 text-left w-[140px] whitespace-nowrap">Vai trò</div>
+              <div className="px-3 text-center w-[130px] whitespace-nowrap">Bản cam kết</div>
               <div className="px-3 text-left w-[130px] whitespace-nowrap">Trạng thái</div>
               <div className="px-4 text-center w-[100px] whitespace-nowrap">Thao tác</div>
             </div>
@@ -285,6 +332,22 @@ export default function AdminUserManagement() {
                         >
                           {u.role}
                         </span>
+                      </div>
+                      <div className="px-3 text-center w-[130px] whitespace-nowrap">
+                        {u.role === "Speaker" ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadConsent(u)}
+                            disabled={downloadingConsentId === u.rawId}
+                            title={`Tải bản cam kết PDF của ${u.name}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] text-[#16171C] dark:text-gray-200 hover:border-[#0052CC] hover:text-[#0052CC] dark:hover:text-[#9DBDF2] type-caption font-label transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            <Download className="w-3.5 h-3.5 shrink-0" />
+                            <span>{downloadingConsentId === u.rawId ? "Đang tải..." : "Tải PDF"}</span>
+                          </button>
+                        ) : (
+                          <span className="text-[#9A9CA3] dark:text-gray-500">-</span>
+                        )}
                       </div>
                       <div className="px-3 w-[130px] whitespace-nowrap">
                         {u.status === "Active" ? (
