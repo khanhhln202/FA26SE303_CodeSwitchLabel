@@ -97,6 +97,14 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         long taskId, [FromQuery] TaskReviewQuery query, CancellationToken ct)
         => Ok(await reviewService.GetTaskRecordingsAsync(taskId, User.GetUserId(), query, ct));
 
+    /// <summary>Lấy thông tin tổng quát và toàn bộ mục của task duyệt được giao cho mình.</summary>
+    [HttpGet("api/reviewer/tasks/{taskId:long}")]
+    [Authorize(Roles = "Reviewer")]
+    [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<TaskDetailDto>> TaskDetail(long taskId, CancellationToken ct)
+        => Ok(await reviewService.GetTaskAsync(taskId, User.GetUserId(), ct));
+
     /// <summary>Mở một bản ghi cụ thể để duyệt.</summary>
     /// <remarks>
     /// Trả đúng dữ liệu như `GET /api/reviewer/recordings/next`, nhưng cho bản **bạn tự chọn**
