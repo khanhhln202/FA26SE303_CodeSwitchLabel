@@ -105,6 +105,13 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     public async Task<ActionResult<TaskDetailDto>> TaskDetail(long taskId, CancellationToken ct)
         => Ok(await reviewService.GetTaskAsync(taskId, User.GetUserId(), ct));
 
+    /// <summary>Liệt kê các task đang được giao cho reviewer hiện tại, gồm Review, Contribution và Video.</summary>
+    [HttpGet("api/reviewer/tasks")]
+    [Authorize(Roles = "Reviewer")]
+    [ProducesResponseType(typeof(IReadOnlyList<ReviewTaskProgressDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<ReviewTaskProgressDto>>> MyTasks(CancellationToken ct)
+        => Ok((await reviewService.GetProgressAsync(User.GetUserId(), ct)).ActiveTasks);
+
     /// <summary>Mở một bản ghi cụ thể để duyệt.</summary>
     /// <remarks>
     /// Trả đúng dữ liệu như `GET /api/reviewer/recordings/next`, nhưng cho bản **bạn tự chọn**
