@@ -80,6 +80,40 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         return CreatedAtAction(nameof(Get), new { id = created.Summary.TaskId }, created);
     }
 
+    /// <summary>Tạo task Recording và Review cùng lúc trong một chiến dịch.</summary>
+    /// <remarks>
+    /// Gửi hai đối tượng <c>recording</c> và <c>review</c> (mỗi đối tượng dùng schema của POST /api/tasks).
+    /// Cả hai phải thuộc cùng một <c>waveId</c>, lần lượt có loại Recording và Review.
+    /// Khi Speaker nộp bản ghi đạt QC trong chiến dịch, backend tự đưa bản ghi vào hàng chờ task Review.
+    /// Hai task được tạo trong một transaction và trả về cùng response.
+    /// </remarks>
+    [HttpPost("recording-review")]
+    [Authorize(Roles = "TaskManager,Admin")]
+    [ProducesResponseType(typeof(RecordingReviewTasksDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<RecordingReviewTasksDto>> CreateRecordingReview(
+        [FromBody] CreateRecordingReviewTasksRequest request, CancellationToken ct)
+    {
+        var recordingRequest = request.Recording!;
+        var reviewRequest = request.Review!;
+        if (recordingRequest.TaskType != TaskType.Recording || reviewRequest.TaskType != TaskType.Review)
+            throw new CodeSwitchLabel.Services.Common.UnprocessableException(
+                "task_type_mismatch", "recording phải có taskType Recording và review phải có taskType Review.");
+        if (!recordingRequest.WaveId.HasValue || recordingRequest.WaveId != reviewRequest.WaveId)
+            throw new CodeSwitchLabel.Services.Common.UnprocessableException(
+                "task_wave_mismatch", "Hai task phải cùng thuộc một waveId để tự chuyển bản ghi sang hàng chờ duyệt.");
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var userId = User.GetUserId();
+        var isAdmin = User.IsInRole("Admin");
+        var recording = await taskService.CreateAsync(recordingRequest, userId, isAdmin, ct);
+        var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct);
+        await transaction.CommitAsync(ct);
+
+        var result = new RecordingReviewTasksDto(recording, review);
+        return CreatedAtAction(nameof(Get), new { id = recording.Summary.TaskId }, result);
+    }
+
     /// <summary>Danh sách task, có lọc và phân trang.</summary>
     /// <remarks>
     /// Sắp theo hạn gần nhất trước. <c>overdue=true</c> chỉ lấy task **còn đang làm** mà đã quá hạn —

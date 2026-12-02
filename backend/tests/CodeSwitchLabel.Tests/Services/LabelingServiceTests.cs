@@ -241,6 +241,31 @@ public sealed class LabelingServiceTests
         Assert.Equal(["vi", "en"], result);
     }
 
+    [Fact]
+    public async Task TagVideoSegments_PreservesWordsAndAddsInlineLanguageTags()
+    {
+        const string sentence = "Hãy record lại cho tôi bài thuyết trình này.";
+        var service = CreateService(new StubHandler(
+            () => Ok(ChatResponse("""{"tagged_segments":["[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này."]}"""))));
+
+        var result = await service.TagVideoSegmentsAsync(
+            [sentence], TestContext.Current.CancellationToken);
+
+        Assert.Equal("[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.", Assert.Single(result));
+    }
+
+    [Fact]
+    public async Task TagVideoSegments_RejectsChangedWords()
+    {
+        var service = CreateService(new StubHandler(
+            () => Ok(ChatResponse("""{"tagged_segments":["[vi]Hãy [en]record [vi]lại cho bạn"]}"""))));
+
+        var ex = await Assert.ThrowsAsync<UnprocessableException>(() => service.TagVideoSegmentsAsync(
+            ["Hãy record lại cho tôi bài thuyết trình này."], TestContext.Current.CancellationToken));
+
+        Assert.Equal("llm_parse_error", ex.Code);
+    }
+
     private static LabelingService CreateService(
         StubHandler handler, LlmOptions? options = null)
     {

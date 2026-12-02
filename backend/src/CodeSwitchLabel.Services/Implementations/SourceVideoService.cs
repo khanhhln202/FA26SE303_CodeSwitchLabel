@@ -387,6 +387,7 @@ public class SourceVideoService(
                             segment.Text == text && segment.Language == language;
             segment.StartSec = start;
             segment.EndSec = end;
+            if (segment.Text != text) segment.TaggedText = null;
             segment.Text = text;
             segment.Language = language;
             if (!unchanged)
@@ -462,8 +463,12 @@ public class SourceVideoService(
 
         var suggestions = await labeling.SuggestLanguagesAsync(
             segments.Select(segment => segment.Text).ToList(), ct);
+        var tagged = await labeling.TagVideoSegmentsAsync(
+            segments.Select(segment => segment.Text).ToList(), ct);
         if (suggestions.Count != segments.Count)
             throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
+        if (tagged.Count != segments.Count)
+            throw new UnprocessableException("llm_parse_error", "LLM không gắn nhãn đủ câu transcript.");
 
         var languages = new string[segments.Count];
         for (var i = 0; i < segments.Count; i++)
@@ -473,7 +478,10 @@ public class SourceVideoService(
                     $"AI không gợi ý được nhãn vi/en cho câu {segments[i].Position}.");
 
         for (var i = 0; i < segments.Count; i++)
+        {
             segments[i].Language = languages[i];
+            segments[i].TaggedText = tagged[i];
+        }
 
         var now = clock.GetUtcNow();
         video.Transcript = string.Join(" ", segments.Select(s => s.Text.Trim()));
@@ -716,6 +724,7 @@ public class SourceVideoService(
                     start = decimal.ToInt64(decimal.Round(s.StartSec * 1000, 0)),
                     end = decimal.ToInt64(decimal.Round(s.EndSec * 1000, 0)),
                     text = s.Text,
+                    tagged_text = s.TaggedText,
                     language = s.Language
                 }).ToList();
                 var json = JsonSerializer.Serialize(new
@@ -766,6 +775,7 @@ public class SourceVideoService(
                         end_sec = segment.EndSec,
                         language = segment.Language,
                         text = segment.Text,
+                        tagged_text = segment.TaggedText,
                         wav = $"{segmentId}.wav",
                         text_file = $"{segmentId}.txt"
                     });
@@ -1275,7 +1285,7 @@ public class SourceVideoService(
             .Where(s => s.SourceVideoId == video.SourceVideoId)
             .OrderBy(s => s.Position)
             .Select(s => new SourceSegmentDto(
-                s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language,
+                s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
                 s.TranscriptReviewedBy, s.LabelsReviewedBy))
             .ToListAsync(ct);
 

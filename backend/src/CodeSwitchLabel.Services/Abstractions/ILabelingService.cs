@@ -26,6 +26,10 @@ public interface ILabelingService
     /// <summary>Gợi ý vi/en cho từng segment video bằng LLM.</summary>
     Task<IReadOnlyList<string>> SuggestLanguagesAsync(
         IReadOnlyList<string> segments, CancellationToken ct = default);
+
+    /// <summary>Chèn nhãn [vi]/[en] theo từng đoạn ngôn ngữ trong mỗi segment video.</summary>
+    Task<IReadOnlyList<string>> TagVideoSegmentsAsync(
+        IReadOnlyList<string> segments, CancellationToken ct = default);
 }
 
 /// <summary>Câu đã gán nhãn và alignment tương ứng, sẵn sàng đưa vào luồng import hiện có.</summary>

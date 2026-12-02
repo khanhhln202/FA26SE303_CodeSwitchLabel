@@ -829,6 +829,7 @@ CREATE TABLE source_segment (
     start_sec         NUMERIC(10,3) NOT NULL CHECK (start_sec >= 0),
     end_sec           NUMERIC(10,3) NOT NULL CHECK (end_sec > start_sec),
     text              TEXT NOT NULL CHECK (btrim(text) <> ''),
+    tagged_text       TEXT,
     language          VARCHAR(8) CHECK (language IN ('vi','en')),  -- NULL = chưa gán nhãn
     clip_key          VARCHAR(1024),                               -- chỉ có sau khi duyệt
     UNIQUE (source_video_id, position)
