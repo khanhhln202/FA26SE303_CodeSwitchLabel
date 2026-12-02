@@ -72,6 +72,9 @@ public interface IReviewRepository
     /// <summary>Task duyệt từng giao cho người này (kể cả đã đóng) — dùng cho xem lại read-only.</summary>
     Task<bool> IsReviewTaskOfAsync(long taskId, long reviewerId, CancellationToken ct = default);
 
+    /// <summary>Task video còn được giao cho reviewer qua cả hai bước video.</summary>
+    Task<bool> IsVideoReviewTaskOfAsync(long taskId, long reviewerId, CancellationToken ct = default);
+
     Task<TaskRecording?> GetQueuedTaskRecordingAsync(
         long taskId, long reviewerId, string recordingId, CancellationToken ct = default);
 
@@ -224,6 +227,17 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
             t.TaskId == taskId &&
             t.TaskType == TaskType.Review &&
             t.Assignments.Any(a => a.UserId == reviewerId), ct);
+
+    public Task<bool> IsVideoReviewTaskOfAsync(
+        long taskId, long reviewerId, CancellationToken ct = default) =>
+        db.TaskVideos.AsNoTracking().AnyAsync(tv =>
+            tv.TaskId == taskId &&
+            tv.Task.TaskType == TaskType.Video &&
+            tv.Task.Status != WorkTaskStatus.Cancelled &&
+            tv.TranscriptReviewerUserId == reviewerId &&
+            tv.LabelsReviewerUserId == reviewerId &&
+            tv.Status != TaskVideoStatus.Reassigned &&
+            tv.Status != TaskVideoStatus.Cancelled, ct);
 
     public Task<TaskRecording?> GetQueuedTaskRecordingAsync(
         long taskId, long reviewerId, string recordingId, CancellationToken ct = default) =>
