@@ -200,6 +200,7 @@ function DomainChip({ domain, topics }) {
 function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
   const today = todayISO();
   const [batchName, setBatchName] = useState("");
+  const [fileMode, setFileMode] = useState("upload");
   const [file, setFile] = useState(null);
   const [assignedToUserId, setAssignedToUserId] = useState("");
   const [domain, setDomain] = useState("");
@@ -210,6 +211,7 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
   const [submitting, setSubmitting] = useState(false);
 
   const parsedTarget = Number(targetQty) || 0;
+  const needFile = fileMode === "upload";
   const periodError = !startDate
     ? "Chọn ngày bắt đầu."
     : startDate < today
@@ -222,7 +224,7 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
 
   const submit = async () => {
     setTouched(true);
-    if (!batchName.trim() || !file || !domain || parsedTarget < 1 || periodError || submitting) return;
+    if (!batchName.trim() || (needFile && !file) || !domain || parsedTarget < 1 || periodError || submitting) return;
     setSubmitting(true);
     try {
       const createdWave = await taskService.createWave({
@@ -235,21 +237,26 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
       });
 
       const newWaveId = createdWave?.waveId ?? createdWave?.id;
-      const importRes = await adminService.importScripts(file, domain, batchName.trim(), newWaveId);
-      const createdBatchId = importRes?.batchId ?? importRes?.importBatchId ?? importRes?.id ?? null;
 
-      saveWaveBatchLink(newWaveId, {
-        importBatchId: createdBatchId,
-        fileName: file.name,
-      });
+      if (needFile && file) {
+        const importRes = await adminService.importScripts(file, domain, batchName.trim(), newWaveId);
+        const createdBatchId = importRes?.batchId ?? importRes?.importBatchId ?? importRes?.id ?? null;
 
-      const importedCount = importRes?.imported ?? 0;
-      const skippedCount = Array.isArray(importRes?.skipped) ? importRes.skipped.length : (importRes?.skippedCount ?? 0);
+        saveWaveBatchLink(newWaveId, {
+          importBatchId: createdBatchId,
+          fileName: file.name,
+        });
 
-      if (skippedCount > 0) {
-        toast.success(`Đã tạo đợt "${batchName.trim()}": nhập ${fmt(importedCount)} câu (bỏ qua ${fmt(skippedCount)} câu trùng/lỗi).`);
+        const importedCount = importRes?.imported ?? 0;
+        const skippedCount = Array.isArray(importRes?.skipped) ? importRes.skipped.length : (importRes?.skippedCount ?? 0);
+
+        if (skippedCount > 0) {
+          toast.success(`Đã tạo đợt "${batchName.trim()}": nhập ${fmt(importedCount)} câu (bỏ qua ${fmt(skippedCount)} câu trùng/lỗi).`);
+        } else {
+          toast.success(`Đã tạo đợt "${batchName.trim()}" và nhập ${fmt(importedCount)} câu từ ${file.name}.`);
+        }
       } else {
-        toast.success(`Đã tạo đợt "${batchName.trim()}" và nhập ${fmt(importedCount)} câu từ ${file.name}.`);
+        toast.success(`Đã tạo đợt trống "${batchName.trim()}". Bạn có thể thêm câu từ kho trong chi tiết đợt.`);
       }
 
       await onImported?.();
@@ -278,13 +285,68 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
         <Field label="Tên đợt nhập" error={touched && !batchName.trim() ? "Nhập tên đợt, ví dụ: Đợt ghi âm tháng 12." : ""}>
           <input value={batchName} onChange={(e) => setBatchName(e.target.value)} placeholder="Đợt ghi âm tháng 12" className={INPUT} />
         </Field>
-        <Field label="File câu (.json hoặc .txt)" error={touched && !file ? "Chọn file JSON hoặc TXT." : ""}>
-          <label className="flex items-center gap-2.5 px-3.5 py-3 rounded-xl border border-dashed border-[#D8D5CB] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] cursor-pointer hover:border-[#0052CC]">
-            <FileUp className="w-4 h-4 shrink-0" style={{ color: ADMIN_ACCENT }} />
-            <span className={`type-ui truncate ${file ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3]"}`}>{file ? file.name : "Chọn file trên máy"}</span>
-            <input type="file" accept=".json,.txt" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-          </label>
-        </Field>
+        <div>
+          <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">File câu (.txt)</span>
+          <div className="mt-1 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setFileMode("upload")}
+              className={`h-9 px-3 rounded-xl border type-caption font-label transition-all cursor-pointer ${
+                fileMode === "upload"
+                  ? "border-[#0052CC] bg-[#0052CC]/[0.08] text-[#0B4FB3] dark:text-[#9DBDF2]"
+                  : "border-[#E5E2D8] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] text-[#6E7078] dark:text-gray-400"
+              }`}
+            >
+              Tải file (.txt)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFileMode("none");
+                setFile(null);
+              }}
+              className={`h-9 px-3 rounded-xl border type-caption font-label transition-all cursor-pointer ${
+                fileMode === "none"
+                  ? "border-[#0052CC] bg-[#0052CC]/[0.08] text-[#0B4FB3] dark:text-[#9DBDF2]"
+                  : "border-[#E5E2D8] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] text-[#6E7078] dark:text-gray-400"
+              }`}
+            >
+              Không thêm file câu
+            </button>
+          </div>
+          {fileMode === "upload" ? (
+            <div className="mt-2">
+              <div className="flex items-center gap-2">
+                <label className="flex-1 min-w-0 flex items-center gap-2.5 px-3.5 py-3 rounded-xl border border-dashed border-[#D8D5CB] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] cursor-pointer hover:border-[#0052CC]">
+                  <FileUp className="w-4 h-4 shrink-0" style={{ color: ADMIN_ACCENT }} />
+                  <span className={`type-ui truncate ${file ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3]"}`}>
+                    {file ? file.name : "Chọn file trên máy"}
+                  </span>
+                  <input type="file" accept=".txt" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+                </label>
+                {file && (
+                  <button
+                    type="button"
+                    onClick={() => setFile(null)}
+                    title="Bỏ chọn file"
+                    className="p-2.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 text-[#6E7078] hover:bg-[#F7F5EF] dark:hover:bg-gray-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              {touched && !file && (
+                <span className="mt-1 block type-caption" style={{ color: DANGER }}>
+                  Chọn file JSON hoặc TXT, hoặc chọn "Không thêm file câu".
+                </span>
+              )}
+            </div>
+          ) : (
+            <p className="mt-1.5 type-caption text-[#9A9CA3]">
+              Đợt sẽ được tạo trống. Sau khi tạo, bạn có thể thêm các cặp câu đã có sẵn từ kho dữ liệu văn bản vào đợt.
+            </p>
+          )}
+        </div>
         <Field
           label="Giao cho Task Manager"
           hint="Tùy chọn: có thể giao ngay cho 1 Task Manager quản lý hoặc để trống để giao sau."
@@ -324,7 +386,7 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
             />
           </Field>
         </div>
-        {!(touched && !domain) && <p className="-mt-2 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề; mọi câu trong file thuộc chủ đề này.</p>}
+        {!(touched && !domain) && <p className="-mt-2 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề; mọi câu trong đợt thuộc chủ đề này.</p>}
         <div>
           <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Thời gian của đợt</span>
           <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
