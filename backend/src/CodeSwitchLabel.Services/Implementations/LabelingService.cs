@@ -260,6 +260,22 @@ public class LabelingService(
         return start >= 0 && end > start ? content[start..(end + 1)] : content.Trim();
     }
 
+    private static string ReadMessageContent(JsonElement message)
+    {
+        var content = message.GetProperty("content");
+        if (content.ValueKind == JsonValueKind.String)
+            return content.GetString() ?? string.Empty;
+
+        if (content.ValueKind == JsonValueKind.Array)
+            return string.Concat(content.EnumerateArray()
+                .Where(part => part.TryGetProperty("type", out var type) && type.GetString() == "text")
+                .Select(part => part.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String
+                    ? text.GetString()
+                    : null));
+
+        throw new InvalidOperationException("LLM message.content is not text.");
+    }
+
     public async Task<LabeledPair> AutoLabelAsync(string csRaw, string viRaw, CancellationToken ct = default)
     {
         var rules = RuleBasedLabeler.Label(csRaw, viRaw);
@@ -312,8 +328,8 @@ public class LabelingService(
             try
             {
                 using var document = JsonDocument.Parse(answer);
-                var content = document.RootElement.GetProperty("choices")[0]
-                    .GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
+                var content = ReadMessageContent(document.RootElement.GetProperty("choices")[0]
+                    .GetProperty("message"));
                 var result = JsonSerializer.Deserialize<VideoLanguageResponse>(
                     ExtractJson(content), JsonOptions)?.Languages;
                 if (result is null || result.Count != batch.Length ||
@@ -355,7 +371,7 @@ public class LabelingService(
             try
             {
                 using var document = JsonDocument.Parse(answer);
-                var content = document.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
+                var content = ReadMessageContent(document.RootElement.GetProperty("choices")[0].GetProperty("message"));
                 var result = JsonSerializer.Deserialize<VideoTaggedResponse>(ExtractJson(content), JsonOptions)?.TaggedSegments;
                 if (result is null || result.Count != batch.Length || result.Where((text, i) => !HasValidTags(text, batch[i])).Any())
                     throw ParseError("LLM không trả transcript gắn nhãn hợp lệ cho từng câu.");
