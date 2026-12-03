@@ -2,10 +2,10 @@
  * Duyệt hội thoại (video YouTube) - giao diện theo trang "Hội thoại (mẫu)"
  * - Thẻ nhiệm vụ: nhiệm vụ video đang giao (GET /api/reviewer/progress, taskType "Video")
  * - Video của bạn: mọi video của nhiệm vụ (GET /api/tasks/{id}/videos), mỗi video API = 1 dòng
- * - Mở duyệt theo id: video có id trùng video API giao ở bước 1 (GET /api/reviewer/source-videos/next?taskId=&stage=Transcript,
- *   API trả lại đúng video đang giữ nên thoát ra vào lại vẫn làm tiếp)
+ * - Mở duyệt theo id: GET /api/reviewer/source-videos/next?taskId=&sourceVideoId= (không truyền stage),
+ *   theo trạng thái video trả về mở bước 1 (sửa câu) hoặc bước 2 (duyệt nhãn)
  * - Bước 1 Nghe và sửa câu: tự lưu (PUT segments), ✓ từng câu (PATCH progress), duyệt cả video (approve-transcript)
- * - Bước 2 Duyệt nhãn: video API giao ở stage=Labels; xem nhãn AI (taggedText), ✓ từng câu
+ * - Bước 2 Duyệt nhãn: sửa câu gán nhãn (taggedText) tự lưu bằng PUT labels, ✓ từng câu
  *   (PATCH progress stage=Labels), duyệt cả video (POST approve).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -20,7 +20,7 @@ import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT } from "../../../../constants/them
 import {
   getReviewerProgressApi, claimNextSourceVideoApi, saveSourceSegmentsApi,
   setSourceSegmentProgressApi, approveSourceTranscriptApi, getTaskVideosApi,
-  approveSourceVideoApi,
+  approveSourceVideoApi, saveSourceLabelsApi,
 } from "../../../../services/reviewerApi";
 import Loading from "../../../../components/Loading/Loading";
 import ErrorState from "../../../../components/ErrorState/ErrorState";
@@ -98,24 +98,25 @@ const toRow = (seg) => ({
   done: Boolean(seg.transcriptCompleted),
 });
 
-// Trạng thái video trong nhiệm vụ (TaskVideoStatus của GET /api/tasks/{id}/videos)
-const TASK_VIDEO_STATUS = {
-  Queued: { label: "Chưa làm", bg: "#F0EEE6", text: "#6E7078" },
-  InReview: { label: "Đang làm", bg: "#E8F0FB", text: "#1F4E8C" },
-  Reviewed: { label: "Đã xong", bg: "#EAF7EF", text: "#1F5C3F" },
-  Reassigned: { label: "Đã chuyển người khác", bg: "#FFF4D6", text: "#8A6100" },
-  Cancelled: { label: "Đã huỷ", bg: "#FDEAEA", text: "#C63B3B" },
-};
+// Chỉ hiện video đang chờ ở bước nào: bước 1 = Chờ duyệt câu, bước 2 = Chờ duyệt nhãn
+const SENTENCE_STEP_STATUS = { label: "Chờ duyệt câu", bg: "#E8F0FB", text: "#1F4E8C" };
 const LABEL_STEP_STATUS = { label: "Chờ duyệt nhãn", bg: "#FFF4D6", text: "#8A6100" };
-const STEP_OF = { ReadyForTranscriptReview: 0, TranscriptInReview: 0, Labeling: 1, ReadyForLabelReview: 2, LabelInReview: 2, Approved: 3 };
+// Video API trả về đang ở bước nào (theo SourceVideoStatus)
+const stageOf = (dto) => {
+  if (!dto) return null;
+  if (dto.status === "ReadyForTranscriptReview" || dto.status === "TranscriptInReview") return "Transcript";
+  if (dto.status === "ReadyForLabelReview" || dto.status === "LabelInReview") return "Labels";
+  return null;
+};
+const STEP_OF = { ReadyForTranscriptReview: 0, TranscriptInReview: 0, Labeling: 1, ReadyForLabelReview: 1, LabelInReview: 1, Approved: 2 };
 
 const card = "bg-white rounded-2xl border border-[#E5E2D8] shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 
 // ===== Thành phần nhỏ =====
-// 4 chặng: Sửa câu -> AI gắn nhãn -> Duyệt nhãn -> Xong
+// 2 chặng: Sửa câu -> Duyệt nhãn (video đã duyệt thì cả 2 chặng đều tick)
 function Stepper({ status, compact = false }) {
   const current = STEP_OF[status] ?? 0;
-  const steps = ["Sửa câu", "AI gắn nhãn", "Duyệt nhãn", "Xong"];
+  const steps = ["Sửa câu", "Duyệt nhãn"];
   return (
     <ol className="flex items-center gap-1.5" aria-label="Các bước">
       {steps.map((label, i) => {
@@ -174,7 +175,8 @@ function CheckDot({ done }) {
 export default function ReviewSourceVideo() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [open, setOpen] = useState(null); // null | "Transcript" | "Labels"
+  const [opened, setOpened] = useState(null); // null | { stage: "Transcript" | "Labels", video }
+  const [opening, setOpening] = useState(null); // id video đang mở
 
   // Call API lấy nhiệm vụ đang giao -> chỉ nhiệm vụ video. API tách mỗi nhiệm vụ video thành 2 dòng (bước Transcript / Labels)
   const progressQuery = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
@@ -198,7 +200,6 @@ export default function ReviewSourceVideo() {
     enabled: Boolean(taskId),
     refetchOnWindowFocus: false,
   });
-  const video = videoQuery.data ?? null;
 
   // Call API lấy video bước 2 (duyệt nhãn) của nhiệm vụ
   const labelQuery = useQuery({
@@ -207,7 +208,6 @@ export default function ReviewSourceVideo() {
     enabled: Boolean(taskId),
     refetchOnWindowFocus: false,
   });
-  const labelVideo = labelQuery.data ?? null;
 
   // Call API lấy toàn bộ video của nhiệm vụ để hiện danh sách
   const listQuery = useQuery({
@@ -216,36 +216,45 @@ export default function ReviewSourceVideo() {
     enabled: Boolean(taskId),
   });
 
-  // Mở duyệt theo id: chỉ mở được video mà API đang giao ở bước sửa câu hoặc bước duyệt nhãn
-  const openVideo = (id) => {
-    if (video && video.sourceVideoId === id) {
-      setOpen("Transcript");
-      return;
+  // Mở duyệt theo id: GET next?taskId=&sourceVideoId= (không truyền stage) -> theo trạng thái video trả về mở bước 1 hoặc bước 2
+  const openVideo = async (id) => {
+    setOpening(id);
+    try {
+      const dto = await claimNextSourceVideoApi({ taskId, sourceVideoId: id });
+      const stage = stageOf(dto);
+      if (!dto || dto.sourceVideoId !== id || !stage) {
+        toast.info("Video này chưa mở duyệt được.", { description: "Video có thể chưa có transcript hoặc đã duyệt xong." });
+        return;
+      }
+      setOpened({ stage, video: dto });
+    } catch (error) {
+      toast.error(error.message);
+    } finally {
+      setOpening(null);
     }
-    if (labelVideo && labelVideo.sourceVideoId === id) {
-      setOpen("Labels");
-      return;
-    }
-    toast.info("Video này chưa tới lượt của bạn.", { description: "Hệ thống giao lần lượt từng video; duyệt xong video đang làm sẽ nhận video tiếp theo." });
   };
 
-  // Duyệt xong bước 1 -> gọi lại next?stage=Labels; trả đúng video vừa duyệt thì mở luôn bước 2
+  // Duyệt xong bước 1 -> nhận đúng video đó ở bước duyệt nhãn (next?sourceVideoId=&stage=Labels) rồi mở luôn bước 2
   const goToLabels = async (id) => {
-    queryClient.invalidateQueries({ queryKey: [CLAIM_SOURCE_VIDEO_API, taskId, "Transcript"] });
+    queryClient.invalidateQueries({ queryKey: [CLAIM_SOURCE_VIDEO_API] });
     queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROGRESS_API] });
     queryClient.invalidateQueries({ queryKey: [GET_TASK_VIDEOS_API] });
-    const { data } = await labelQuery.refetch();
-    if (data?.sourceVideoId === id) {
-      toast.success("Đã duyệt câu. Chuyển sang bước 2 - duyệt nhãn.");
-      setOpen("Labels");
-    } else {
-      toast.success("Đã duyệt câu. Video sẽ vào bước duyệt nhãn khi tới lượt.");
-      setOpen(null);
+    try {
+      const dto = await claimNextSourceVideoApi({ taskId, sourceVideoId: id, stage: "Labels" });
+      if (dto?.sourceVideoId === id) {
+        toast.success("Đã duyệt câu. Chuyển sang bước 2 - duyệt nhãn.");
+        setOpened({ stage: "Labels", video: dto });
+        return;
+      }
+    } catch {
+      // không nhận được bước 2 -> quay lại danh sách
     }
+    toast.success("Đã duyệt câu. Video đang chờ duyệt nhãn.");
+    setOpened(null);
   };
 
   const backToList = () => {
-    setOpen(null);
+    setOpened(null);
     queryClient.invalidateQueries({ queryKey: [CLAIM_SOURCE_VIDEO_API] });
     queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROGRESS_API] });
     queryClient.invalidateQueries({ queryKey: [GET_TASK_VIDEOS_API] });
@@ -268,12 +277,12 @@ export default function ReviewSourceVideo() {
 
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-4 pb-4">
-      <TaskCard tasks={tasks} task={task} onSelect={(id) => { setOpen(null); setSearchParams({ taskId: String(id) }); }} />
+      <TaskCard tasks={tasks} task={task} onSelect={(id) => { setOpened(null); setSearchParams({ taskId: String(id) }); }} />
 
-      {open === "Labels" && labelVideo ? (
+      {opened?.stage === "Labels" ? (
         <LabelView
-          key={labelVideo.sourceVideoId}
-          video={labelVideo}
+          key={`l${opened.video.sourceVideoId}`}
+          video={opened.video}
           onBack={backToList}
           onLost={() => {
             toast.error("Video không còn ở bước duyệt nhãn của bạn.", { description: "Có thể quản lý đã đổi người làm." });
@@ -284,19 +293,19 @@ export default function ReviewSourceVideo() {
             backToList();
           }}
         />
-      ) : open === "Transcript" && video ? (
+      ) : opened?.stage === "Transcript" ? (
         <TranscriptView
-          key={video.sourceVideoId}
-          video={video}
+          key={`t${opened.video.sourceVideoId}`}
+          video={opened.video}
           onBack={backToList}
           onLost={() => {
             toast.error("Video không còn ở bước sửa câu của bạn.", { description: "Có thể quản lý đã đổi người làm." });
             backToList();
           }}
-          onApproved={() => goToLabels(video.sourceVideoId)}
+          onApproved={() => goToLabels(opened.video.sourceVideoId)}
         />
       ) : (
-        <VideoList listQuery={listQuery} claimQuery={videoQuery} labelQuery={labelQuery} onOpen={openVideo} />
+        <VideoList listQuery={listQuery} claimQuery={videoQuery} labelQuery={labelQuery} opening={opening} onOpen={openVideo} />
       )}
     </div>
   );
@@ -373,7 +382,7 @@ function TaskCard({ tasks, task, onSelect }) {
 }
 
 // ===== Màn 1: video của bạn (GET /api/tasks/{id}/videos, mỗi video = 1 dòng) =====
-function VideoList({ listQuery, claimQuery, labelQuery, onOpen }) {
+function VideoList({ listQuery, claimQuery, labelQuery, opening, onOpen }) {
   const videos = listQuery.data ?? [];
   const claimed = claimQuery.data ?? null; // video API đang giao ở bước sửa câu
   const labelClaimed = labelQuery.data ?? null; // video API đang giao ở bước duyệt nhãn
@@ -399,10 +408,11 @@ function VideoList({ listQuery, claimQuery, labelQuery, onOpen }) {
           {videos.map((v) => {
             const isLabel = labelClaimed?.sourceVideoId === v.sourceVideoId;
             const isClaimed = !isLabel && claimed?.sourceVideoId === v.sourceVideoId;
-            const s = isLabel ? LABEL_STEP_STATUS : TASK_VIDEO_STATUS[v.status] ?? TASK_VIDEO_STATUS.Queued;
-            const segs = isLabel ? sortedSegments(labelClaimed) : isClaimed ? sortedSegments(claimed) : [];
-            const started = segs.some((x) => (isLabel ? x.labelsCompleted : x.transcriptCompleted));
-            const openable = isLabel || isClaimed;
+            // Video còn của bạn mà chưa sang bước duyệt nhãn thì đang ở bước 1; đã xong / không còn của bạn thì không gắn nhãn
+            const s = isLabel ? LABEL_STEP_STATUS : isClaimed || v.status === "Queued" || v.status === "InReview" ? SENTENCE_STEP_STATUS : null;
+            // Mở theo id: mọi video còn của bạn và chưa duyệt xong đều mở được
+            const openable = isLabel || isClaimed || v.status === "Queued" || v.status === "InReview";
+            const busy = opening === v.sourceVideoId;
             return (
               <li key={v.sourceVideoId} className="px-4 py-3.5 flex flex-wrap items-center gap-x-5 gap-y-3">
                 <span className="w-10 h-10 rounded-xl bg-[#F7F5EF] flex items-center justify-center shrink-0">
@@ -411,7 +421,7 @@ function VideoList({ listQuery, claimQuery, labelQuery, onOpen }) {
                 <div className="min-w-[240px] flex-1">
                   <div className="flex items-center gap-2 mb-0.5 min-w-0">
                     <p className="type-label text-[#16171C] truncate">{v.title || `Video #${v.sourceVideoId}`}</p>
-                    <span className="h-6 px-2 rounded-md type-caption inline-flex items-center whitespace-nowrap" style={{ background: s.bg, color: s.text }}>{s.label}</span>
+                    {s && <span className="h-6 px-2 rounded-md type-caption inline-flex items-center whitespace-nowrap" style={{ background: s.bg, color: s.text }}>{s.label}</span>}
                   </div>
                   <p className="type-meta text-[#9A9CA3] flex flex-wrap items-center gap-x-1">
                     {formatDuration(v.durationSec)} · {v.sentenceCount ?? 0} câu
@@ -427,15 +437,14 @@ function VideoList({ listQuery, claimQuery, labelQuery, onOpen }) {
                 </div>
                 <div className="w-[150px] flex justify-end">
                   {openable ? (
-                    <button type="button" onClick={() => onOpen(v.sourceVideoId)}
-                      className="h-9 px-3.5 rounded-xl type-button whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer text-white" style={{ background: ACCENT }}>
-                      {started ? "Tiếp tục" : isLabel ? "Duyệt nhãn" : "Duyệt"} <ArrowRight className="w-4 h-4" />
+                    <button type="button" onClick={() => onOpen(v.sourceVideoId)} disabled={Boolean(opening)}
+                      className="h-9 px-3.5 rounded-xl type-button whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer text-white disabled:opacity-60 disabled:cursor-wait" style={{ background: ACCENT }}>
+                      Duyệt
+                      {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
                     </button>
                   ) : (
                     <span className="type-caption text-[#9A9CA3] whitespace-nowrap">
-                      {claimQuery.isLoading || labelQuery.isLoading ? "Đang kiểm tra..."
-                        : v.status === "Reviewed" ? "Đã duyệt xong"
-                          : v.status === "Reassigned" || v.status === "Cancelled" ? "Không còn của bạn" : "Chưa tới lượt"}
+                      {v.status === "Reviewed" ? "Đã duyệt xong" : "Không còn của bạn"}
                     </span>
                   )}
                 </div>
@@ -862,24 +871,36 @@ const toLabelRow = (seg) => ({
   done: Boolean(seg.labelsCompleted),
 });
 
+// Bỏ thẻ [vi]/[en] -> câu thường (field text của PUT labels)
+const stripTags = (tagged) => String(tagged ?? "").replace(/\[(?:vi|en)\]/g, " ").replace(/\s+/g, " ").trim();
+
 function LabelView({ video, onBack, onLost, onApproved }) {
   const [rows, setRows] = useState(() => sortedSegments(video).map(toLabelRow));
   const [saving, setSaving] = useState(0); // số lệnh đang gửi
   const [savedAt, setSavedAt] = useState(null);
+  const [version, setVersion] = useState(0); // tăng mỗi lần sửa câu -> kích hoạt tự lưu
+  const [savedVersion, setSavedVersion] = useState(0); // bản đã lưu lên server (hiện "chưa lưu")
   const [playing, setPlaying] = useState(null);
   const [approving, setApproving] = useState(false);
   const [active, setActive] = useState(null);
   const listRefs = useRef({});
   const activeRef = useRef(null);
   const rowsRef = useRef(rows);
+  const versionRef = useRef(0);
+  const savedVersionRef = useRef(0);
   const queueRef = useRef(Promise.resolve());
   const audioRef = useRef(null);
   const stopAtRef = useRef(null);
 
-  useEffect(() => { rowsRef.current = rows; }, [rows]);
+  useEffect(() => {
+    rowsRef.current = rows;
+    versionRef.current = version;
+  }, [rows, version]);
 
   const doneCount = rows.filter((r) => r.done).length;
   const missing = rows.filter((r) => !r.language);
+  const empty = rows.filter((r) => !stripTags(r.tagged ?? r.text));
+  const dirty = version !== savedVersion;
   const percent = rows.length ? Math.round((doneCount / rows.length) * 100) : 0;
 
   const fail = useCallback((error) => {
@@ -887,28 +908,85 @@ function LabelView({ video, onBack, onLost, onApproved }) {
     else toast.error(error.message);
   }, [onLost]);
 
-  // Lấy nhãn + dấu ✓ theo video API trả về
-  const applyDto = (dto) => {
-    if (dto?.segments) setRows(sortedSegments(dto).map(toLabelRow));
+  // Chỉ lấy dấu ✓ theo video API trả về (không đè nội dung đang sửa)
+  const applyDone = (dto) => {
+    const map = new Map((dto?.segments ?? []).map((s) => [s.sourceSegmentId, Boolean(s.labelsCompleted)]));
+    setRows((p) => p.map((r) => (map.has(r.id) ? { ...r, done: map.get(r.id) } : r)));
   };
 
   // Gửi lần lượt để các lệnh không đè nhau
   const enqueue = (job) => {
     setSaving((n) => n + 1);
-    queueRef.current = queueRef.current.then(job).finally(() => setSaving((n) => n - 1));
-    return queueRef.current;
+    const run = queueRef.current.then(job).finally(() => setSaving((n) => n - 1));
+    queueRef.current = run.catch(() => null);
+    return run;
   };
 
-  // Đánh dấu / bỏ dấu đã duyệt nhãn 1 câu
-  const setDone = (row, completed) => {
+  // Lưu nội dung câu gán nhãn (PUT labels, gửi đủ mọi câu theo position)
+  const flush = useCallback(() => enqueue(async () => {
+    const snapshot = rowsRef.current;
+    const snapVersion = versionRef.current;
+    if (snapVersion === savedVersionRef.current) return true;
+    if (snapshot.some((r) => !stripTags(r.tagged ?? r.text))) return false;
+    try {
+      const dto = await saveSourceLabelsApi({
+        sourceVideoId: video.sourceVideoId,
+        segments: snapshot.map((r) => ({
+          position: r.pos,
+          language: r.language,
+          taggedText: r.tagged,
+          text: r.tagged ? stripTags(r.tagged) : r.text,
+        })),
+      });
+      savedVersionRef.current = snapVersion;
+      setSavedVersion(snapVersion);
+      // Không sửa thêm trong lúc lưu -> lấy đúng bản server; có sửa thêm -> chỉ cập nhật dấu ✓
+      if (versionRef.current === snapVersion && dto?.segments) setRows(sortedSegments(dto).map(toLabelRow));
+      else applyDone(dto);
+      setSavedAt(Date.now());
+      return true;
+    } catch (error) {
+      fail(error);
+      return false;
+    }
+  }), [video.sourceVideoId, fail]);
+
+  // Tự lưu 1,5 giây sau lần sửa cuối
+  useEffect(() => {
+    if (version === savedVersionRef.current) return undefined;
+    const t = setTimeout(() => { flush(); }, 1500);
+    return () => clearTimeout(t);
+  }, [version, flush]);
+
+  // Cảnh báo đóng tab khi còn thay đổi chưa lưu
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const handler = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [dirty]);
+
+  // Sửa câu gán nhãn -> câu đó mất dấu đã duyệt (backend bỏ dấu khi lưu)
+  const editTagged = (id, value) => {
+    setRows((p) => p.map((r) => (r.id === id ? { ...r, tagged: value, done: false } : r)));
+    setVersion((v) => v + 1);
+  };
+
+  // Đánh dấu / bỏ dấu đã duyệt nhãn 1 câu: lưu nội dung trước (nếu có sửa) rồi mới PATCH progress
+  const setDone = async (row, completed) => {
     if (completed && !row.language) {
       toast.error(`Câu ${row.pos} chưa có nhãn vi/en.`);
       return;
     }
     setRows((p) => p.map((r) => (r.id === row.id ? { ...r, done: completed } : r)));
-    enqueue(async () => {
+    const ok = await flush();
+    if (!ok) {
+      setRows((p) => p.map((r) => (r.id === row.id ? { ...r, done: !completed } : r)));
+      return;
+    }
+    await enqueue(async () => {
       try {
-        applyDto(await setSourceSegmentProgressApi({ sourceVideoId: video.sourceVideoId, segmentId: row.id, stage: "Labels", completed }));
+        applyDone(await setSourceSegmentProgressApi({ sourceVideoId: video.sourceVideoId, segmentId: row.id, stage: "Labels", completed }));
         setSavedAt(Date.now());
       } catch (error) {
         setRows((p) => p.map((r) => (r.id === row.id ? { ...r, done: !completed } : r)));
@@ -944,6 +1022,10 @@ function LabelView({ video, onBack, onLost, onApproved }) {
   };
 
   const pauseAndBack = async () => {
+    if (!(await flush())) {
+      toast.error("Còn câu trống nội dung, sửa lại trước khi lưu.");
+      return;
+    }
     await queueRef.current;
     const firstTodo = rowsRef.current.find((r) => !r.done);
     toast.success(firstTodo ? `Đã lưu. Lần sau tiếp tục từ câu ${firstTodo.pos}.` : "Đã lưu.");
@@ -956,6 +1038,11 @@ function LabelView({ video, onBack, onLost, onApproved }) {
       return;
     }
     setApproving(true);
+    if (!(await flush())) {
+      setApproving(false);
+      toast.error("Còn câu trống nội dung, sửa lại trước khi duyệt.");
+      return;
+    }
     await queueRef.current;
     try {
       await approveSourceVideoApi(video.sourceVideoId);
@@ -967,12 +1054,12 @@ function LabelView({ video, onBack, onLost, onApproved }) {
   };
 
 
-  // Mở 1 câu (cuộn tới, focus để bấm Enter)
+  // Mở 1 câu (cuộn tới, focus ô sửa câu để gõ / bấm Enter)
   const openRow = (id) => {
     setActive(id);
     requestAnimationFrame(() => {
       listRefs.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
-      activeRef.current?.focus({ preventScroll: true });
+      activeRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
     });
   };
 
@@ -980,6 +1067,10 @@ function LabelView({ video, onBack, onLost, onApproved }) {
   const markDone = (r) => {
     if (!r.language) {
       toast.error(`Câu ${r.pos} chưa có nhãn vi/en.`);
+      return;
+    }
+    if (!stripTags(r.tagged ?? r.text)) {
+      toast.error(`Câu ${r.pos} chưa có nội dung.`);
       return;
     }
     setDone(r, true);
@@ -1000,20 +1091,17 @@ function LabelView({ video, onBack, onLost, onApproved }) {
           </button>
           <Stepper status="LabelInReview" />
         </div>
-        <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
-          <div className="min-w-0">
-            <p className="type-caption text-[#9A9CA3]">Bước 2 · Duyệt nhãn ngôn ngữ</p>
-            <p className="type-label text-[#16171C] break-words">{video.title || `Video #${video.sourceVideoId}`}</p>
-            <p className="type-meta text-[#9A9CA3]">{formatDuration(video.durationSec)} · {rows.length} câu</p>
-          </div>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <p className="min-w-0 type-label text-[#16171C] break-words">{video.title || `Video #${video.sourceVideoId}`}</p>
           <a href={video.youtubeUrl} target="_blank" rel="noopener noreferrer" className="type-meta inline-flex items-center gap-1 hover:underline shrink-0" style={{ color: ACCENT }}>
             Mở trên YouTube <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>
+        {/* Không hiện thanh phát: audio ẩn chỉ để nút ▶ từng câu phát đúng đoạn */}
         {video.audioUrl ? (
-          <audio ref={audioRef} src={video.audioUrl} controls preload="metadata" onTimeUpdate={onTimeUpdate} onPause={() => setPlaying(null)} className="w-full h-11" />
+          <audio ref={audioRef} src={video.audioUrl} preload="metadata" onTimeUpdate={onTimeUpdate} onPause={() => setPlaying(null)} className="hidden" />
         ) : (
-          <p className="type-meta text-[#9F2D2D]">Video chưa có file âm thanh.</p>
+          <p className="type-meta text-[#9F2D2D] mt-2">Video chưa có file âm thanh.</p>
         )}
       </section>
 
@@ -1049,13 +1137,14 @@ function LabelView({ video, onBack, onLost, onApproved }) {
                       </button>
                     </div>
                   </div>
-                  <div className="px-3 py-2 rounded-lg border border-[#E5E2D8] bg-white font-mono text-[13px] leading-relaxed text-[#16171C] break-words">
-                    {r.tagged || r.text}
-                  </div>
+                  <AutoTextarea value={r.tagged ?? r.text} onChange={(e) => editTagged(r.id, e.target.value)} aria-label={`Câu gán nhãn ${r.pos}`}
+                    className={`block w-full px-3 py-2 rounded-lg border bg-white font-mono text-[13px] leading-relaxed text-[#16171C] outline-none focus:border-[#9A9CA3] ${stripTags(r.tagged ?? r.text) ? "border-[#E5E2D8]" : "border-[#E8A5A5]"}`} />
                   <div className="flex flex-wrap items-center gap-3 mt-2">
-                    {r.language
-                      ? <p className="type-caption text-[#9A9CA3]"><kbd className="px-1 rounded border border-[#E5E2D8] bg-white">Enter</kbd> xong và sang câu sau</p>
-                      : <p className="type-meta text-[#C0392B] inline-flex items-center gap-1"><AlertCircle className="w-4 h-4" /> Chọn nhãn vi/en cho câu</p>}
+                    {!r.language
+                      ? <p className="type-meta text-[#C0392B] inline-flex items-center gap-1"><AlertCircle className="w-4 h-4" /> Câu chưa có nhãn vi/en</p>
+                      : !stripTags(r.tagged ?? r.text)
+                        ? <p className="type-meta text-[#C0392B] inline-flex items-center gap-1"><AlertCircle className="w-4 h-4" /> Chưa có nội dung</p>
+                        : <p className="type-caption text-[#9A9CA3]">Sửa nhãn bằng [vi] / [en] trước từng đoạn · <kbd className="px-1 rounded border border-[#E5E2D8] bg-white">Enter</kbd> xong và sang câu sau</p>}
                     <div className="ml-auto flex items-center gap-2">
                       {r.done ? (
                         <button type="button" onClick={() => setDone(r, false)}
@@ -1087,8 +1176,14 @@ function LabelView({ video, onBack, onLost, onApproved }) {
 
         <div className="sticky -bottom-4 sm:-bottom-6 lg:-bottom-8 z-10 flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[#E5E2D8] bg-[#FAF9F5] rounded-b-2xl">
           <p className="type-meta inline-flex items-center gap-1.5 text-[#6E7078]">
-            {saving > 0 ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" style={{ color: ACCENT }} />}
-            {saving > 0 ? "Đang lưu..." : missing.length ? `${missing.length} câu cần chọn nhãn` : savedAt ? `Tự lưu lúc ${whenText(savedAt)}` : "Chưa có thay đổi"}
+            {saving > 0 ? <Loader2 className="w-4 h-4 animate-spin" />
+              : dirty ? <span className="w-2 h-2 rounded-full bg-[#E0A100]" />
+                : <CheckCircle2 className="w-4 h-4" style={{ color: ACCENT }} />}
+            {saving > 0 ? "Đang lưu..."
+              : empty.length ? `${empty.length} câu trống nội dung`
+                : missing.length ? `${missing.length} câu chưa có nhãn`
+                  : dirty ? "Có thay đổi chưa lưu"
+                    : savedAt ? `Tự lưu lúc ${whenText(savedAt)}` : "Chưa có thay đổi"}
           </p>
           <div className="flex items-center gap-2">
             <button type="button" onClick={pauseAndBack} disabled={approving}

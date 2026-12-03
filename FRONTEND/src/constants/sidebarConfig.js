@@ -3,7 +3,7 @@ import {
   History, Home, PlusCircle, Mic, FileText, FileSearch, FolderKanban, Users, Sliders,
   UserCheck,
   User, 
-  ListTodo, Clapperboard, Boxes, ClipboardList, Inbox, FlaskConical
+  ListTodo, Clapperboard, Boxes, ClipboardList, Inbox
 } from 'lucide-react';
 import {
   SIDEBAR_BG_SPEAKER,
@@ -102,8 +102,6 @@ export const SIDEBAR_CONFIG = {
           { name: 'Duyệt đề xuất câu', to: '/reviewer/contribution', icon: FileText },
           // Corpus hội thoại từ YouTube: nhận video đã phiên âm, sửa câu, gắn nhãn vi/en rồi duyệt
           { name: 'Duyệt hội thoại', to: '/reviewer/source-video', icon: Clapperboard },
-          // TRANG MẪU tổng quan luồng duyệt hội thoại mới (dữ liệu giả)
-          { name: 'Hội thoại (mẫu)', to: '/reviewer/conversation-demo', icon: FlaskConical },
         ],
       },
       {

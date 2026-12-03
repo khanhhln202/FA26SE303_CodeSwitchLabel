@@ -258,11 +258,15 @@ export const getTaskVideosApi = async (taskId) => {
   }
 };
 
-// Nhận video kế tiếp của nhiệm vụ: GET /api/reviewer/source-videos/next?taskId=&stage=Transcript|Labels
+// Nhận video kế tiếp của nhiệm vụ: GET /api/reviewer/source-videos/next?taskId=&stage=Transcript|Labels&sourceVideoId=
 // Đang giữ video ở bước đó thì trả lại đúng video đang giữ (giữ không hết hạn); 204 (trả null) khi hết video
-export const claimNextSourceVideoApi = async ({ taskId, stage = "Transcript" }) => {
+// sourceVideoId: mở/nhận đúng 1 video đã được giao; bỏ trống stage thì hệ thống tự chọn bước (ưu tiên duyệt nhãn)
+export const claimNextSourceVideoApi = async ({ taskId, stage, sourceVideoId }) => {
   try {
-    const response = await httpClient.get("/api/reviewer/source-videos/next", { params: { taskId, stage } });
+    const params = { taskId };
+    if (stage) params.stage = stage;
+    if (sourceVideoId) params.sourceVideoId = sourceVideoId;
+    const response = await httpClient.get("/api/reviewer/source-videos/next", { params });
     return response.status === 204 ? null : response.data;
   } catch (error) {
     throw sourceCorpusError(error, "Không nhận được video, vui lòng thử lại!");
@@ -304,7 +308,8 @@ export const approveSourceTranscriptApi = async (sourceVideoId) => {
 };
 
 // Lưu nhãn câu ở bước 2: PUT /api/reviewer/source-videos/{id}/labels
-// segments: [{ position, language: "vi" | "en" }] - phải gửi đủ mọi câu; đổi nhãn câu nào thì câu đó mất dấu đã duyệt
+// segments: [{ position, language, taggedText, text, startSec, endSec }] - phải gửi đủ mọi câu theo position;
+// câu mới cần startSec, endSec, text. Sửa câu nào thì câu đó mất dấu đã duyệt
 export const saveSourceLabelsApi = async ({ sourceVideoId, segments }) => {
   try {
     const response = await httpClient.put(`/api/reviewer/source-videos/${sourceVideoId}/labels`, { segments });
