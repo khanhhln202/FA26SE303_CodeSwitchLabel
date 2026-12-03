@@ -219,7 +219,7 @@ public class SourceVideoService(
 
     public async Task<SourceVideoDto?> ClaimNextAsync(
         long reviewerId, long? taskId, CancellationToken ct = default,
-        SourceVideoReviewStage? stage = null)
+        SourceVideoReviewStage? stage = null, long? sourceVideoId = null)
     {
         var now = clock.GetUtcNow();
         var assignmentQuery = db.TaskVideos.AsNoTracking()
@@ -268,6 +268,7 @@ public class SourceVideoService(
                         WHERE (status = 'ready_for_transcript_review'
                                OR (status = 'transcript_in_review' AND claimed_by = {reviewerId}))
                           AND transcript_assigned_to = {reviewerId}
+                          AND (CAST({sourceVideoId} AS bigint) IS NULL OR source_video_id = {sourceVideoId})
                           AND EXISTS (
                               SELECT 1
                               FROM task_video tv JOIN task t ON t.task_id = tv.task_id
@@ -281,11 +282,6 @@ public class SourceVideoService(
                                 AND (t.deadline IS NULL OR t.deadline > {now}
                                      OR (source_video.status = 'transcript_in_review'
                                          AND source_video.claimed_by = {reviewerId})))
-                          AND NOT EXISTS (
-                              SELECT 1 FROM source_video held
-                              WHERE held.claimed_by = {reviewerId}
-                                AND held.status = 'transcript_in_review'
-                                AND held.source_video_id <> source_video.source_video_id)
                         ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1
@@ -295,6 +291,7 @@ public class SourceVideoService(
                         WHERE (status = 'ready_for_label_review'
                                OR (status = 'label_in_review' AND claimed_by = {reviewerId}))
                           AND labels_assigned_to = {reviewerId}
+                          AND (CAST({sourceVideoId} AS bigint) IS NULL OR source_video_id = {sourceVideoId})
                           AND EXISTS (
                               SELECT 1
                               FROM task_video tv JOIN task t ON t.task_id = tv.task_id
@@ -308,11 +305,6 @@ public class SourceVideoService(
                                 AND (t.deadline IS NULL OR t.deadline > {now}
                                      OR (source_video.status = 'label_in_review'
                                          AND source_video.claimed_by = {reviewerId})))
-                          AND NOT EXISTS (
-                              SELECT 1 FROM source_video held
-                              WHERE held.claimed_by = {reviewerId}
-                                AND held.status = 'label_in_review'
-                                AND held.source_video_id <> source_video.source_video_id)
                         ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1

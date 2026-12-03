@@ -9,7 +9,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// <summary>
 /// Hàng chờ Reviewer cho corpus hội thoại, tách theo bước transcript và nhãn.
 /// </summary>
-/// <remarks>Chỉ Reviewer được gọi. Mỗi Reviewer chỉ giữ một video trong mỗi bước cùng lúc.</remarks>
+/// <remarks>Chỉ Reviewer được gọi. Reviewer có thể giữ nhiều video trong mỗi bước cùng lúc.</remarks>
 [ApiController]
 [Route("api/reviewer/source-videos")]
 [Tags(ApiTags.SourceCorpus)]
@@ -20,7 +20,7 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
     /// <remarks>
     /// `taskId` là tuỳ chọn; bỏ trống để nhận video từ mọi task được giao. `stage` cũng tuỳ chọn:
     /// nếu bỏ trống, hệ thống ưu tiên video đang chờ duyệt nhãn rồi mới nhận transcript.
-    /// Một Reviewer chỉ giữ một video trong mỗi bước cùng lúc.
+    /// Có thể truyền `sourceVideoId` để mở/nhận một video cụ thể đã được giao.
     /// </remarks>
     [HttpGet("next")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
@@ -28,9 +28,10 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
     public async Task<ActionResult<SourceVideoDto>> Next(
         [FromQuery, System.ComponentModel.DataAnnotations.Range(1, long.MaxValue)] long? taskId = null,
         [FromQuery] SourceVideoReviewStage? stage = null,
+        [FromQuery, System.ComponentModel.DataAnnotations.Range(1, long.MaxValue)] long? sourceVideoId = null,
         CancellationToken ct = default)
     {
-        var video = await sourceVideos.ClaimNextAsync(User.GetUserId(), taskId, ct, stage);
+        var video = await sourceVideos.ClaimNextAsync(User.GetUserId(), taskId, ct, stage, sourceVideoId);
         return video is null ? NoContent() : Ok(video);
     }
 

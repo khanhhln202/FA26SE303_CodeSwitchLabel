@@ -27,7 +27,7 @@ public interface ISourceVideoService
     /// </summary>
     Task<SourceVideoDto?> ClaimNextAsync(
         long reviewerId, long? taskId, CancellationToken ct = default,
-        SourceVideoReviewStage? stage = null);
+        SourceVideoReviewStage? stage = null, long? sourceVideoId = null);
 
     Task<SourceVideoDto> SaveSegmentsAsync(
         long sourceVideoId, long reviewerId, SaveSourceSegmentsRequest request,
