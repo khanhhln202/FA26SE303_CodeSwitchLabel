@@ -946,6 +946,11 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    -- Recording and Contribution each consume the wave target independently.
+    IF NEW.task_type NOT IN ('recording', 'contribution') THEN
+        RETURN NEW;
+    END IF;
+
     SELECT start_date, end_date
       INTO v_start_date, v_end_date
       FROM wave
@@ -1010,7 +1015,8 @@ BEGIN
         SELECT COALESCE(SUM(t.target_qty), 0)
           INTO v_new_total
           FROM task t
-         WHERE t.wave_id = NEW.wave_id;
+         WHERE t.wave_id = NEW.wave_id
+           AND t.task_type = NEW.task_type;
 
         IF v_new_total + NEW.target_qty > v_new_target THEN
             RAISE EXCEPTION
@@ -1038,6 +1044,7 @@ BEGIN
           INTO v_new_total
           FROM task t
          WHERE t.wave_id = NEW.wave_id
+           AND t.task_type = NEW.task_type
            AND t.task_id <> OLD.task_id;
 
         IF v_new_total + NEW.target_qty > v_new_target THEN
@@ -1064,6 +1071,7 @@ BEGIN
           INTO v_new_total
           FROM task t
          WHERE t.wave_id = NEW.wave_id
+           AND t.task_type = NEW.task_type
            AND t.task_id <> OLD.task_id;
 
         IF v_new_total + NEW.target_qty > v_new_target THEN
@@ -1110,6 +1118,7 @@ BEGIN
       INTO v_new_total
       FROM task t
      WHERE t.wave_id = NEW.wave_id
+       AND t.task_type = NEW.task_type
        AND t.task_id <> OLD.task_id;
 
     IF v_new_total + NEW.target_qty > v_new_target THEN
@@ -2311,8 +2320,14 @@ SELECT
     c.end_date,
     c.status AS wave_status,
     c.assigned_to,
-    COALESCE(SUM(t.target_qty), 0) AS allocated_task_qty,
-    c.target_qty - COALESCE(SUM(t.target_qty), 0) AS remaining_task_qty,
+    GREATEST(
+        COALESCE(SUM(t.target_qty) FILTER (WHERE t.task_type = 'recording'), 0),
+        COALESCE(SUM(t.target_qty) FILTER (WHERE t.task_type = 'contribution'), 0)
+    ) AS allocated_task_qty,
+    c.target_qty - GREATEST(
+        COALESCE(SUM(t.target_qty) FILTER (WHERE t.task_type = 'recording'), 0),
+        COALESCE(SUM(t.target_qty) FILTER (WHERE t.task_type = 'contribution'), 0)
+    ) AS remaining_task_qty,
     COUNT(t.task_id) AS task_count,
     COUNT(t.task_id) FILTER (WHERE t.status = 'completed') AS completed_task_count
 FROM wave c

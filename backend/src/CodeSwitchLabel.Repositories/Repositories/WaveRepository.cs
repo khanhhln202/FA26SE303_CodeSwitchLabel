@@ -42,7 +42,7 @@ public interface IWaveRepository
         SortSpec<WaveSortField> sort, CancellationToken ct = default);
 
     /// <summary>Tổng chỉ tiêu đã chia cho các task của một chiến dịch.</summary>
-    Task<long> SumAllocatedAsync(long waveId, CancellationToken ct = default);
+    Task<long> SumAllocatedAsync(long waveId, TaskType taskType = TaskType.Recording, CancellationToken ct = default);
 
     /// <summary>Tiến độ từ view v_wave_progress; null = tất cả chiến dịch.</summary>
     Task<List<WaveProgress>> GetProgressAsync(
@@ -160,8 +160,8 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
         return (items, total);
     }
 
-    public Task<long> SumAllocatedAsync(long waveId, CancellationToken ct = default) =>
-        db.WorkTasks.Where(t => t.WaveId == waveId && t.TaskType != TaskType.Contribution)
+    public Task<long> SumAllocatedAsync(long waveId, TaskType taskType = TaskType.Recording, CancellationToken ct = default) =>
+        db.WorkTasks.Where(t => t.WaveId == waveId && t.TaskType == taskType)
             .SumAsync(t => (long)t.TargetQty, ct);
 
     public Task<List<WaveProgress>> GetProgressAsync(

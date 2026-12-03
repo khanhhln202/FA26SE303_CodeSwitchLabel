@@ -234,9 +234,11 @@ public class TaskService(
             }
 
             // Tổng chỉ tiêu các task không được vượt chỉ tiêu chiến dịch.
-            var allocated = await waves.SumAllocatedAsync(waveId, ct);
+            var taskType = request.TaskType!.Value;
+            var allocated = await waves.SumAllocatedAsync(waveId, taskType, ct);
 
-            if (request.TaskType != TaskType.Contribution && allocated + targetQty > wave.TargetQty)
+            if (taskType is TaskType.Recording or TaskType.Contribution &&
+                allocated + targetQty > wave.TargetQty)
             {
                 throw new UnprocessableException(
                     "task_target_exceeds_wave",
@@ -511,9 +513,12 @@ public class TaskService(
                 }
             }
 
-            var allocated = await waves.SumAllocatedAsync(waveId.Value, ct);
-            var withoutThis = task.WaveId == waveId.Value ? allocated - task.TargetQty : allocated;
-            if (withoutThis + task.TargetQty > wave.TargetQty)
+            var allocated = await waves.SumAllocatedAsync(waveId.Value, task.TaskType, ct);
+            var isQuotaWork = task.TaskType is TaskType.Recording or TaskType.Contribution;
+            var withoutThis = task.WaveId == waveId.Value && isQuotaWork
+                ? allocated - task.TargetQty
+                : allocated;
+            if (isQuotaWork && withoutThis + task.TargetQty > wave.TargetQty)
             {
                 throw new UnprocessableException(
                     "task_target_exceeds_wave",
@@ -745,9 +750,9 @@ public class TaskService(
             var wave = task.WaveId.HasValue
                 ? await waves.GetAsync(task.WaveId.Value, ct)
                 : null;
-            if (wave is not null && task.TaskType != TaskType.Contribution)
+            if (wave is not null && task.TaskType is TaskType.Recording or TaskType.Contribution)
             {
-                var allocated = await waves.SumAllocatedAsync(task.WaveId!.Value, ct);
+                var allocated = await waves.SumAllocatedAsync(task.WaveId!.Value, task.TaskType, ct);
                 var withoutThis = allocated - task.TargetQty;
                 if (withoutThis + request.TargetQty.Value > wave.TargetQty)
                 {
