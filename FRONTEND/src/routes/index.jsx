@@ -216,6 +216,18 @@ const routes = [
         path: "source-videos",
         element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideos/index")),
       },
+       {
+        path: "recording-batches-sample",
+        element: lazy(() => import("../pages/AdminTemplate/AdminRecordingBatchesSample/index")),
+      },
+      {
+        path: "recording-batches-sample/:batchId",
+        element: lazy(() => import("../pages/AdminTemplate/AdminBatchDetailSample/index")),
+      },
+      {
+        path: "assign-tasks-sample",
+        element: lazy(() => import("../pages/AdminTemplate/AdminAssignTasksSample/index")),
+      },
       {
         path: "recording-batches",
         element: lazy(() => import("../pages/AdminTemplate/AdminRecordingBatches/index")),
