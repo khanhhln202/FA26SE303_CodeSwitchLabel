@@ -338,6 +338,46 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task SaveLabels_UpdatesInlineTagsAndOnlyResetsProgressWhenTheyChange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("taggedlabel01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Transcript);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Hello" }]
+            }, ct);
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+
+        var labels = new SaveSourceSegmentLabelsRequest
+        {
+            Segments = [new SourceSegmentLabelInput { Position = 1, Language = "en", TaggedText = "[en] Hello" }]
+        };
+        var tagged = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId, labels, ct);
+        Assert.Equal("[en] Hello", tagged.Segments[0].TaggedText);
+
+        var completed = await _corpus.SetSegmentProgressAsync(
+            video.SourceVideoId, tagged.Segments[0].SourceSegmentId, ReviewerUserId,
+            new SetSourceSegmentProgressRequest { Stage = SourceVideoReviewStage.Labels, Completed = true }, ct);
+        Assert.True(completed.Segments[0].LabelsCompleted);
+
+        var unchanged = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId, labels, ct);
+        Assert.True(unchanged.Segments[0].LabelsCompleted);
+
+        var changed = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentLabelsRequest
+            {
+                Segments = [new SourceSegmentLabelInput { Position = 1, Language = "en", TaggedText = "[en] Hello!" }]
+            }, ct);
+        Assert.Equal("[en] Hello!", changed.Segments[0].TaggedText);
+        Assert.False(changed.Segments[0].LabelsCompleted);
+    }
+
+    [Fact]
     public async Task VideoTask_CompletesOnlyAfterBothReviewStages()
     {
         var ct = TestContext.Current.CancellationToken;

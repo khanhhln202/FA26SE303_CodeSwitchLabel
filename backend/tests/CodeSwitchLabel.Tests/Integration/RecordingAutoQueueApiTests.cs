@@ -83,6 +83,12 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
     public async Task TaoCapTaskContributionReview_TraVeTaskDongGopGhepCap()
     {
         var manager = await GetManagerTokenAsync();
+        var speakers = new[]
+        {
+            await GetSpeakerTokenAsync(),
+            await LoginAsync("speaker2@codeswitchlabel.local", "Codeswitch@2026")
+        };
+        var speakerIds = await Task.WhenAll(speakers.Select(GetUserIdAsync));
         var reviewer = await GetReviewerTokenAsync();
         var reviewerId = await GetUserIdAsync(reviewer);
         var deadline = DateTimeOffset.UtcNow.AddDays(7);
@@ -93,15 +99,16 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
             {
                 taskType = "Contribution",
                 domain = "ItTechnology",
-                targetQty = 1,
+                targetQty = 1000,
                 deadline,
-                description = "API pair contribution"
+                description = "API pair contribution",
+                assigneeUserIds = speakerIds
             },
             review = new
             {
                 taskType = "Review",
                 domain = "ItTechnology",
-                targetQty = 1,
+                targetQty = 1000,
                 deadline,
                 description = "API pair contribution review",
                 assigneeUserIds = new[] { reviewerId }
@@ -112,7 +119,12 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
         using var result = await ReadJsonAsync(response);
         var contributionTaskId = result.RootElement.GetProperty("contribution")
             .GetProperty("summary").GetProperty("taskId").GetInt64();
-        var reviewTaskId = result.RootElement.GetProperty("review").GetProperty("summary").GetProperty("taskId").GetInt64();
+        var contributionAssignments = result.RootElement.GetProperty("contribution").GetProperty("assignments");
+        Assert.All(contributionAssignments.EnumerateArray(), assignment =>
+            Assert.Equal(500, assignment.GetProperty("targetQty").GetInt32()));
+        var reviewElement = result.RootElement.GetProperty("review");
+        var reviewTaskId = reviewElement.GetProperty("summary").GetProperty("taskId").GetInt64();
+        Assert.Equal(1000, reviewElement.GetProperty("assignments")[0].GetProperty("targetQty").GetInt32());
         Assert.Equal(contributionTaskId, result.RootElement.GetProperty("review").GetProperty("contributionTaskId").GetInt64());
 
         using var reviewerTasks = await ReadJsonAsync(await GetAsync("/api/reviewer/tasks", reviewer));

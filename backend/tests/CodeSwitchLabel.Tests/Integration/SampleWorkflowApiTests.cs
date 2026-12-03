@@ -126,8 +126,8 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
 
         var split = await TaskService.SetAssignmentsAsync(created.Summary.TaskId, new SetTaskAssignmentsRequest
         {
-            Assignments = [new AssignmentQuotaRequest { UserId = SpeakerUserId, TargetQty = 1 }],
-            Reviewers = [new AssignmentQuotaRequest { UserId = ReviewerUserId, TargetQty = 1 }]
+            Assignments = [new AssignmentQuotaRequest { UserId = SpeakerUserId, TargetQty = 2 }],
+            Reviewers = [new AssignmentQuotaRequest { UserId = ReviewerUserId, TargetQty = 2 }]
         }, ct, ManagerUserId, false);
 
         Assert.Single(split.Summary.Assignees);

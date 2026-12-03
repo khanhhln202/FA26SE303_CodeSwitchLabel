@@ -1219,9 +1219,10 @@ public class TaskService(
                 "assignment_duplicate_user",
                 $"Người #{duplicateAcrossRoles.Key} không thể vừa là Speaker vừa là Reviewer.");
 
-        var allQuotas = ResolveAssignmentQuotas(task.TargetQty, allRequested);
-        var quotas = allQuotas[..requested.Count];
-        var revQuotas = allQuotas[requested.Count..];
+        var quotas = ResolveAssignmentQuotas(task.TargetQty, requested);
+        var revQuotas = reviewerAssignments.Count == 0
+            ? []
+            : ResolveAssignmentQuotas(task.TargetQty, reviewerAssignments);
 
         var active = (task.TaskType == TaskType.Recording || task.TaskType == TaskType.Contribution)
             ? activeAll.Where(a => a.User?.Role?.RoleName != RoleName.Reviewer).ToList()
