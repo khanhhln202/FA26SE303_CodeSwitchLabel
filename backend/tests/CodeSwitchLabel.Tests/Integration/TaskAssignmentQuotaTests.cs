@@ -357,15 +357,58 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task SetAssignments_WithSpeakerAndReviewer_SplitsOneSharedTarget()
+    public async Task SetAssignments_ForPairedContributionAndReview_GivesEachTaskFullTarget()
     {
         var ct = TestContext.Current.CancellationToken;
-        var speaker = await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Shared quota speaker");
-        var reviewer = await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Shared quota reviewer");
-        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        var speakers = new[]
+        {
+            await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Paired contribution speaker A"),
+            await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Paired contribution speaker B"),
+            await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Paired contribution speaker C"),
+            await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Paired contribution speaker D")
+        };
+        var reviewer = await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Paired review reviewer");
+        var contribution = await TaskService.CreateAsync(new CreateTaskRequest
         {
             TaskType = TaskType.Contribution,
             TargetQty = 1000,
+            Deadline = DateTimeOffset.UtcNow.AddDays(7)
+        }, ManagerUserId, false, ct);
+        var review = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Review,
+            TargetQty = 1000,
+            Deadline = DateTimeOffset.UtcNow.AddDays(7)
+        }, ManagerUserId, false, ct);
+
+        var contributionDetail = await TaskService.SetAssignmentsAsync(
+            contribution.Summary.TaskId,
+            new SetTaskAssignmentsRequest
+            {
+                Assignments = speakers.Select(s => new AssignmentQuotaRequest { UserId = s.UserId }).ToList()
+            },
+            ct, ManagerUserId, isAdmin: false);
+        var reviewDetail = await TaskService.SetAssignmentsAsync(
+            review.Summary.TaskId,
+            new SetTaskAssignmentsRequest
+            {
+                Assignments = [new AssignmentQuotaRequest { UserId = reviewer.UserId }]
+            },
+            ct, ManagerUserId, isAdmin: false);
+
+        Assert.All(speakers, speaker => Assert.Equal(250, QuotaOf(contributionDetail, speaker.UserId)));
+        Assert.Equal(1000, QuotaOf(reviewDetail, reviewer.UserId));
+    }
+
+    [Fact]
+    public async Task SetAssignments_WithoutReviewers_Succeeds()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var speaker = await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Contribution speaker");
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Contribution,
+            TargetQty = 10,
             Deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, ManagerUserId, false, ct);
 
@@ -373,16 +416,12 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
             task.Summary.TaskId,
             new SetTaskAssignmentsRequest
             {
-                Assignments = [new AssignmentQuotaRequest { UserId = speaker.UserId }],
-                Reviewers = [new AssignmentQuotaRequest { UserId = reviewer.UserId }]
+                Assignments = [new AssignmentQuotaRequest { UserId = speaker.UserId }]
             },
             ct, ManagerUserId, isAdmin: false);
 
-        Assert.Equal(500, QuotaOf(detail, speaker.UserId));
-        Assert.Equal(500, QuotaOf(detail, reviewer.UserId));
-        Assert.Equal(1000, detail.Assignments
-            .Where(a => a.Status == AssignmentStatus.Active)
-            .Sum(a => a.TargetQty));
+        Assert.Equal(10, QuotaOf(detail, speaker.UserId));
+        Assert.Single(detail.Assignments);
     }
 
     [Fact]

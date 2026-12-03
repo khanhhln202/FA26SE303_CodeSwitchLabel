@@ -122,7 +122,7 @@ public class TaskService(
     private static DateOnly ToVietnamDate(DateTimeOffset dt) => DateOnly.FromDateTime(dt.ToOffset(VietnamOffset).DateTime);
 
     public async Task<TaskDetailDto> CreateAsync(
-        CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default)
+        CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default, bool includeItems = true)
     {
         // Keep task, assignments, and selected recording pairs atomic. The repository
         // locks candidate script rows until commit so another create cannot pick them.
@@ -234,9 +234,11 @@ public class TaskService(
             }
 
             // Tổng chỉ tiêu các task không được vượt chỉ tiêu chiến dịch.
-            var allocated = await waves.SumAllocatedAsync(waveId, ct);
+            var taskType = request.TaskType!.Value;
+            var allocated = await waves.SumAllocatedAsync(waveId, taskType, ct);
 
-            if (request.TaskType != TaskType.Contribution && allocated + targetQty > wave.TargetQty)
+            if (taskType is TaskType.Recording or TaskType.Contribution &&
+                allocated + targetQty > wave.TargetQty)
             {
                 throw new UnprocessableException(
                     "task_target_exceeds_wave",
@@ -458,7 +460,7 @@ public class TaskService(
         // đợt vừa nhận nhiệm vụ đầu tiên thì phải rời Open.
         if (wave is not null) await waves.RefreshStatusAsync(wave.WaveId, ct);
 
-        var detail = await LoadDetailAsync(task.TaskId, ct);
+        var detail = await LoadDetailAsync(task.TaskId, ct, includeItems);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return detail;
     }
@@ -466,7 +468,7 @@ public class TaskService(
     /// <summary>Gắn task vào chiến dịch (attach/move), hoặc gỡ ra (detach) khi waveId = null.</summary>
     public async Task<TaskDetailDto> AttachAsync(
         long taskId, long? waveId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
@@ -511,9 +513,12 @@ public class TaskService(
                 }
             }
 
-            var allocated = await waves.SumAllocatedAsync(waveId.Value, ct);
-            var withoutThis = task.WaveId == waveId.Value ? allocated - task.TargetQty : allocated;
-            if (withoutThis + task.TargetQty > wave.TargetQty)
+            var allocated = await waves.SumAllocatedAsync(waveId.Value, task.TaskType, ct);
+            var isQuotaWork = task.TaskType is TaskType.Recording or TaskType.Contribution;
+            var withoutThis = task.WaveId == waveId.Value && isQuotaWork
+                ? allocated - task.TargetQty
+                : allocated;
+            if (isQuotaWork && withoutThis + task.TargetQty > wave.TargetQty)
             {
                 throw new UnprocessableException(
                     "task_target_exceeds_wave",
@@ -533,7 +538,7 @@ public class TaskService(
 
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>Xoá vĩnh viễn task khỏi chiến dịch. Không chặn task đã hoàn thành hoặc đã có việc.</summary>
@@ -688,7 +693,7 @@ public class TaskService(
 
     public async Task<TaskDetailDto> UpdateAsync(
         long taskId, UpdateTaskRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
@@ -745,9 +750,9 @@ public class TaskService(
             var wave = task.WaveId.HasValue
                 ? await waves.GetAsync(task.WaveId.Value, ct)
                 : null;
-            if (wave is not null && task.TaskType != TaskType.Contribution)
+            if (wave is not null && task.TaskType is TaskType.Recording or TaskType.Contribution)
             {
-                var allocated = await waves.SumAllocatedAsync(task.WaveId!.Value, ct);
+                var allocated = await waves.SumAllocatedAsync(task.WaveId!.Value, task.TaskType, ct);
                 var withoutThis = allocated - task.TargetQty;
                 if (withoutThis + request.TargetQty.Value > wave.TargetQty)
                 {
@@ -814,7 +819,7 @@ public class TaskService(
 
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -841,7 +846,7 @@ public class TaskService(
 
     public async Task<AddTaskItemsResult> AddItemsAsync(
         long taskId, AddTaskItemsRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
@@ -966,12 +971,12 @@ public class TaskService(
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return new AddTaskItemsResult(accepted.Count, skipped, await LoadDetailAsync(taskId, ct));
+        return new AddTaskItemsResult(accepted.Count, skipped, await LoadDetailAsync(taskId, ct, includeItems));
     }
 
     public async Task<TaskDetailDto> RemoveItemAsync(
         long taskId, string itemId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
@@ -1030,7 +1035,7 @@ public class TaskService(
 
         await SaveTasksAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -1040,7 +1045,7 @@ public class TaskService(
     /// </summary>
     public async Task<TaskDetailDto> AssignAsync(
         long taskId, long[] userIds, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         var wanted = userIds.Distinct().ToArray();
 
@@ -1062,7 +1067,7 @@ public class TaskService(
             // không có người mới để thêm → coi như thành công (no-op),
             // tránh ném ConflictException khi frontend gửi lại danh sách không đổi.
             await tracker.RefreshStatusAsync(taskId, ct);
-            return await LoadDetailAsync(taskId, ct);
+            return await LoadDetailAsync(taskId, ct, includeItems);
         }
 
         var fresh = new List<AppUser>(toAdd.Length);
@@ -1140,7 +1145,7 @@ public class TaskService(
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -1150,7 +1155,7 @@ public class TaskService(
     /// </summary>
     public async Task<TaskDetailDto> SetAssignmentsAsync(
         long taskId, SetTaskAssignmentsRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
@@ -1219,9 +1224,10 @@ public class TaskService(
                 "assignment_duplicate_user",
                 $"Người #{duplicateAcrossRoles.Key} không thể vừa là Speaker vừa là Reviewer.");
 
-        var allQuotas = ResolveAssignmentQuotas(task.TargetQty, allRequested);
-        var quotas = allQuotas[..requested.Count];
-        var revQuotas = allQuotas[requested.Count..];
+        var quotas = ResolveAssignmentQuotas(task.TargetQty, requested);
+        var revQuotas = reviewerAssignments.Count == 0
+            ? []
+            : ResolveAssignmentQuotas(task.TargetQty, reviewerAssignments);
 
         var active = (task.TaskType == TaskType.Recording || task.TaskType == TaskType.Contribution)
             ? activeAll.Where(a => a.User?.Role?.RoleName != RoleName.Reviewer).ToList()
@@ -1337,7 +1343,7 @@ public class TaskService(
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -1405,7 +1411,7 @@ public class TaskService(
     /// </summary>
     public async Task<TaskDetailDto> UnassignAsync(
         long taskId, long userId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
@@ -1465,7 +1471,7 @@ public class TaskService(
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -1656,7 +1662,7 @@ public class TaskService(
         (task.TaskType == TaskType.Review && task.WaveId is null);
     public async Task<TaskDetailDto> CancelAsync(
         long taskId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
@@ -1674,7 +1680,7 @@ public class TaskService(
         // truy vấn tự lấp chỉ tránh những mục đang nằm trong task còn chạy.
         if (task.WaveId.HasValue) await waves.RefreshStatusAsync(task.WaveId.Value, ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     // Xoá cứng task đã gỡ khỏi đợt và chưa có dữ liệu nộp thật
@@ -2122,13 +2128,16 @@ public class TaskService(
         return null;
     }
 
-    private async Task<TaskDetailDto> LoadDetailAsync(long taskId, CancellationToken ct)
+    private async Task<TaskDetailDto> LoadDetailAsync(long taskId, CancellationToken ct, bool includeItems = true)
     {
         var now = clock.GetUtcNow();
         var row = await tasks.GetRowAsync(taskId, ct) ?? throw NotFound(taskId);
         var history = await tasks.GetAssignmentHistoryAsync(taskId, ct);
+        List<TaskVideo> videos = row.TaskType == TaskType.Video
+            ? await tasks.GetTaskVideoItemsAsync(taskId, ct)
+            : [];
 
-        IReadOnlyList<TaskItemDto> items =
+        IReadOnlyList<TaskItemDto> items = !includeItems ? [] :
             row.TaskType == TaskType.Recording
                 ? [.. (await tasks.GetScriptItemsAsync(taskId, ct)).Select(i =>
                     new TaskItemDto(
@@ -2138,15 +2147,43 @@ public class TaskService(
                     ? [.. (await tasks.GetContributionItemsAsync(taskId, ct)).Select(s =>
                         new TaskItemDto(
                             s.ScriptId, s.Status.ToString(), Preview(s.CsContent), s.CreatedAt))]
-                    : [.. (await tasks.GetRecordingItemsAsync(taskId, ct)).Select(i =>
+                    : row.TaskType == TaskType.Video
+                        ? [.. videos.Select(v => new TaskItemDto(
+                            v.SourceVideoId.ToString(), v.Status.ToString(),
+                            v.Video.Title ?? v.Video.YoutubeUrl, v.IncludedAt,
+                            TranscriptReviewerUserId: v.TranscriptReviewerUserId,
+                            TranscriptReviewerName: v.TranscriptReviewer?.FullName,
+                            LabelsReviewerUserId: v.LabelsReviewerUserId,
+                            LabelsReviewerName: v.LabelsReviewer?.FullName))]
+                        : [.. (await tasks.GetRecordingItemsAsync(taskId, ct)).Select(i =>
                         new TaskItemDto(
                             i.RecordingId,
                             i.Status.ToString(),
                             $"{i.Recording.SentenceVariant} · {i.Recording.Status} · {i.Recording.DurationSec:0.##} giây",
                             i.IncludedAt))];
 
+        var summary = row.ToListItem(now);
+        if (row.TaskType == TaskType.Video)
+        {
+            var activeVideos = videos
+                .Where(v => v.Status != TaskVideoStatus.Reassigned && v.Status != TaskVideoStatus.Cancelled)
+                .ToList();
+            var reviewers = activeVideos
+                .SelectMany(v => new[] { v.TranscriptReviewer, v.LabelsReviewer })
+                .Where(u => u is not null)
+                .DistinctBy(u => u!.UserId)
+                .Select(u => new TaskAssigneeDto(
+                    u!.UserId,
+                    u.FullName,
+                    activeVideos.Count(v => v.TranscriptReviewerUserId == u.UserId || v.LabelsReviewerUserId == u.UserId),
+                    activeVideos.Count(v => v.Status == TaskVideoStatus.Reviewed &&
+                        (v.TranscriptReviewerUserId == u.UserId || v.LabelsReviewerUserId == u.UserId))))
+                .ToList();
+            summary = summary with { Assignees = reviewers, Reviewers = reviewers };
+        }
+
         return new TaskDetailDto(
-            row.ToListItem(now),
+            summary,
             [.. history.Select(a => new TaskAssignmentDto(
                 a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt))],
             items,

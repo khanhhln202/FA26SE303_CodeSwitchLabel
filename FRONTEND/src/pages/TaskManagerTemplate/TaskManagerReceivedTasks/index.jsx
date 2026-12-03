@@ -56,7 +56,7 @@ function isNeedsSplit(t) {
   if (base === "done" || base === "cancelled") return false;
   if (t.taskType === "Video") return !t.videos?.some((v) => v.reviewerId);
   const target = t.progress.targetQty;
-  return Boolean(t.draft || sumOf(t.assignees) + sumOf(t.reviewers) !== target);
+  return Boolean(t.draft || sumOf(t.assignees) !== target || sumOf(t.reviewers) !== target);
 }
 
 const STATUS_DISPLAY = {
@@ -141,6 +141,7 @@ async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
   const waveTasks = rawTasks
     .filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType !== "Review")
     .sort((a, b) => Number(a.taskId || a.id) - Number(b.taskId || b.id));
+  const reviewTasks = rawTasks.filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType === "Review");
 
   if (waveTasks.length === 0) return;
 
@@ -158,7 +159,7 @@ async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
         await taskService.updateTask(tId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
       }
 
-      const assignees = t.assignees || [];
+      const assignees = (t.assignees || []).filter((a) => String(a.role || "").toLowerCase() !== "taskmanager");
       if (assignees.length > 0 && typeof taskService.setAssignments === "function") {
         const baseUserTarget = Math.floor(newTaskTarget / assignees.length);
         const userRemainder = newTaskTarget % assignees.length;
@@ -166,7 +167,27 @@ async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
           userId: Number(a.userId),
           targetQty: idx === 0 ? baseUserTarget + userRemainder : baseUserTarget,
         }));
-        await taskService.setAssignments(tId, assignmentsPayload).catch((err) => console.warn(err));
+        await taskService.setAssignments(tId, { assignments: assignmentsPayload }).catch((err) => console.warn(err));
+      }
+
+      const pairedRev = reviewTasks.find(
+        (rt) => Number(rt.recordingTaskId) === tId || Number(rt.contributionTaskId) === tId
+      );
+      if (pairedRev) {
+        const revTaskId = Number(pairedRev.taskId || pairedRev.id);
+        await taskService.updateTask(revTaskId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
+        const revAssignees = (pairedRev.assignees || []).filter(
+          (a) => String(a.role || "").toLowerCase() !== "taskmanager"
+        );
+        if (revAssignees.length > 0) {
+          const baseRevTarget = Math.floor(newTaskTarget / revAssignees.length);
+          const revRemainder = newTaskTarget % revAssignees.length;
+          const revAssignmentsPayload = revAssignees.map((a, idx) => ({
+            userId: Number(a.userId),
+            targetQty: idx === 0 ? baseRevTarget + revRemainder : baseRevTarget,
+          }));
+          await taskService.setAssignments(revTaskId, { assignments: revAssignmentsPayload }).catch((err) => console.warn(err));
+        }
       }
     })
   );
@@ -366,6 +387,20 @@ export default function TaskManagerReceivedTasks() {
 
       const meId = getCurrentUserId();
 
+      // Gom các task Review ghép cặp theo recordingTaskId / contributionTaskId (kèm fallback theo waveId + tên)
+      const reviewTasksAll = rawTasks
+        .filter((t) => t.taskType === "Review" && t.status !== "Cancelled")
+        .sort((a, b) => Number(b.taskId) - Number(a.taskId));
+      const pairedReviewByParentId = new Map();
+      for (const rt of reviewTasksAll) {
+        if (rt.recordingTaskId != null && !pairedReviewByParentId.has(Number(rt.recordingTaskId))) {
+          pairedReviewByParentId.set(Number(rt.recordingTaskId), rt);
+        }
+        if (rt.contributionTaskId != null && !pairedReviewByParentId.has(Number(rt.contributionTaskId))) {
+          pairedReviewByParentId.set(Number(rt.contributionTaskId), rt);
+        }
+      }
+
       const visibleTasks = rawTasks.filter(
         (t) =>
           t.taskType !== "Review" &&
@@ -412,6 +447,17 @@ export default function TaskManagerReceivedTasks() {
           const wId = hasWave ? Number(t.waveId) : null;
           const wave = hasWave ? waveMap.get(wId) || null : null;
           const isVideoTask = t.taskType === "Video";
+          const taskTitle = t.description || t.waveName || `Task #${t.taskId}`;
+
+          const pairedReviewTask = !isVideoTask
+            ? (pairedReviewByParentId.get(Number(t.taskId)) ||
+               reviewTasksAll.find(
+                 (rt) =>
+                   Number(rt.waveId ?? 0) === Number(wId ?? 0) &&
+                   String(rt.description || "").trim() === `Duyệt · ${taskTitle}`.trim()
+               ) ||
+               null)
+            : null;
 
           const rawPeople = (t.assignees || [])
             .filter((a) => String(a.role || "").toLowerCase() !== "taskmanager")
@@ -419,6 +465,16 @@ export default function TaskManagerReceivedTasks() {
               userId: Number(a.userId),
               fullName: a.fullName,
               role: a.role,
+              targetQty: a.targetQty ?? 0,
+              done: a.done ?? 0,
+              failed: a.failed ?? 0,
+            }));
+
+          const pairedReviewPeople = (pairedReviewTask?.assignees || [])
+            .filter((a) => String(a.role || "").toLowerCase() !== "taskmanager")
+            .map((a) => ({
+              userId: Number(a.userId),
+              fullName: a.fullName,
               targetQty: a.targetQty ?? 0,
               done: a.done ?? 0,
               failed: a.failed ?? 0,
@@ -442,9 +498,11 @@ export default function TaskManagerReceivedTasks() {
 
           const reviewers = isVideoTask
             ? (videos.length > 0 ? buildVideoReviewersFromVideos(videos, activeReviewers) : (rawReviewers.length > 0 ? rawReviewers : rawPeople))
-            : (rawReviewers.length > 0
-                ? rawReviewers
-                : rawPeople.filter((p) => String(p.role || "").toLowerCase() === "reviewer"));
+            : (pairedReviewPeople.length > 0
+                ? pairedReviewPeople
+                : rawReviewers.length > 0
+                  ? rawReviewers
+                  : rawPeople.filter((p) => String(p.role || "").toLowerCase() === "reviewer"));
 
           const targetQty = isVideoTask
             ? (videos.length || t.progress?.targetQty || 0)
@@ -459,7 +517,8 @@ export default function TaskManagerReceivedTasks() {
 
           return {
             taskId: t.taskId,
-            taskName: t.description || t.waveName || `Task #${t.taskId}`,
+            reviewTaskId: pairedReviewTask ? Number(pairedReviewTask.taskId) : null,
+            taskName: taskTitle,
             taskType: t.taskType,
             batchId: wId,
             waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
@@ -648,7 +707,7 @@ export default function TaskManagerReceivedTasks() {
     return load;
   };
 
-  // Nối API PUT /api/tasks/{id}/videos (cho Video) & PUT /api/tasks/{id}/assignments (cho Recording/Contribution)
+  // Nối API PUT /api/tasks/{id}/videos (cho Video) & tách 2 task Speaker / Review (cho Recording/Contribution)
   const handleSave = async (taskId, changes) => {
     try {
       const targetTask = tasks.find((t) => t.taskId === taskId);
@@ -666,17 +725,44 @@ export default function TaskManagerReceivedTasks() {
         await taskService.setTaskVideos(taskId, videoPayload);
       } else {
         const { assignees = [], reviewers = [] } = changes;
-        const payload = {
-          assignments: assignees.map((p) => ({
-            userId: Number(p.userId),
-            targetQty: Number(p.targetQty) > 0 ? Number(p.targetQty) : null,
-          })),
-          reviewers: reviewers.map((p) => ({
-            userId: Number(p.userId),
-            targetQty: Number(p.targetQty) > 0 ? Number(p.targetQty) : null,
-          })),
-        };
-        await taskService.setAssignments(taskId, payload);
+        const speakerAssignments = assignees.map((p) => ({
+          userId: Number(p.userId),
+          targetQty: Number(p.targetQty) > 0 ? Number(p.targetQty) : null,
+        }));
+        const reviewerAssignments = reviewers.map((p) => ({
+          userId: Number(p.userId),
+          targetQty: Number(p.targetQty) > 0 ? Number(p.targetQty) : null,
+        }));
+
+        // 1. Lưu quota cho Speaker trên task Recording / Contribution gốc
+        await taskService.setAssignments(taskId, { assignments: speakerAssignments });
+
+        // 2. Lưu quota cho Reviewer trên task Review ghép cặp (hoặc tạo mới task Review liên kết với task này)
+        if (reviewerAssignments.length > 0) {
+          let reviewTaskId = targetTask?.reviewTaskId;
+          if (!reviewTaskId) {
+            const createdReview = await taskService.createTask({
+              taskType: "Review",
+              targetQty: targetTask.progress.targetQty,
+              domain: targetTask.domain,
+              waveId: targetTask.batchId ?? null,
+              deadline: `${targetTask.deadline}T23:59:59+07:00`,
+              description: `Duyệt · ${targetTask.taskName}`,
+              ...(targetTask.taskType === "Recording"
+                ? { recordingTaskId: Number(taskId) }
+                : { contributionTaskId: Number(taskId) }),
+            });
+            reviewTaskId = createdReview?.summary?.taskId ?? createdReview?.taskId;
+          }
+          if (reviewTaskId) {
+            // Xóa phân công cũ trước để BE cho phép cập nhật lại targetQty của task Review
+            await taskService.setAssignments(reviewTaskId, { assignments: [] }).catch(() => {});
+            await taskService.updateTask(reviewTaskId, {
+              targetQty: Number(targetTask.progress.targetQty),
+            });
+            await taskService.setAssignments(reviewTaskId, { assignments: reviewerAssignments });
+          }
+        }
       }
       setSplitting(null);
       await loadAll();
