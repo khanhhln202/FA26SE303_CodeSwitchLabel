@@ -1,6 +1,7 @@
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Repositories;
+using CodeSwitchLabel.Repositories.WorkTasks;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
@@ -57,10 +58,12 @@ public class WaveService(
         var mapped = items.Select(c =>
         {
             progress.TryGetValue(c.WaveId, out var p);
+            var status = WaveStateMachine.Evaluate(
+                (int)(p?.TaskCount ?? 0), (int)(p?.CompletedTaskCount ?? 0));
 
             // Truyền c.Domain sang WaveListItemDto
             return new WaveListItemDto(
-                c.WaveId, c.WaveName, c.Domain, c.TargetQty, c.StartDate, c.EndDate, c.Status, c.CreatedAt,
+                c.WaveId, c.WaveName, c.Domain, c.TargetQty, c.StartDate, c.EndDate, status, c.CreatedAt,
                 p?.AllocatedTaskQty ?? 0, (int)(p?.TaskCount ?? 0), (int)(p?.CompletedTaskCount ?? 0), c.AssignedTo);
         }).ToList();
 
@@ -72,7 +75,11 @@ public class WaveService(
     {
         var wave = await waves.GetAsync(waveId, ct) ?? throw NotFound(waveId);
         EnsureWaveOwner(wave, callerId, isAdmin);
-        return ToDto(wave);
+
+        var progress = (await waves.GetProgressAsync([waveId], ct)).FirstOrDefault();
+        var status = WaveStateMachine.Evaluate(
+            (int)(progress?.TaskCount ?? 0), (int)(progress?.CompletedTaskCount ?? 0));
+        return ToDto(wave) with { Status = status };
     }
 
     public async Task<WaveDashboardDto> GetDashboardAsync(

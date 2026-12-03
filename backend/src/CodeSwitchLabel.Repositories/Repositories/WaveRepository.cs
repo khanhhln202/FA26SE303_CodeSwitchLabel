@@ -125,7 +125,18 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
     {
         var query = db.Waves.AsNoTracking();
 
-        if (status.HasValue) query = query.Where(c => c.Status == status.Value);
+        if (status.HasValue)
+        {
+            query = status.Value switch
+            {
+                WaveStatus.Open => query.Where(c => !db.WorkTasks.Any(t => t.WaveId == c.WaveId)),
+                WaveStatus.Completed => query.Where(c =>
+                    db.WorkTasks.Any(t => t.WaveId == c.WaveId) &&
+                    !db.WorkTasks.Any(t => t.WaveId == c.WaveId && t.Status != WorkTaskStatus.Completed)),
+                _ => query.Where(c => db.WorkTasks.Any(t =>
+                    t.WaveId == c.WaveId && t.Status != WorkTaskStatus.Completed))
+            };
+        }
         if (assignedTo.HasValue) query = query.Where(c => c.AssignedTo == assignedTo.Value);
 
         var total = await query.CountAsync(ct);
