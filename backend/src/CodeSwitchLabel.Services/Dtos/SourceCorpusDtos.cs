@@ -45,8 +45,12 @@ public record SourceSegmentLabelInput
     [Range(1, int.MaxValue)]
     public int Position { get; init; }
 
-    [Required, StringLength(8)]
-    public string Language { get; init; } = string.Empty;
+    [StringLength(8)]
+    public string? Language { get; init; }
+
+    /// <summary>Optional inline language tags such as [vi] and [en] edited by the labels reviewer.</summary>
+    [StringLength(2000)]
+    public string? TaggedText { get; init; }
 
     /// <summary>Optional transcript edits; required when adding a new position.</summary>
     [StringLength(2000)]

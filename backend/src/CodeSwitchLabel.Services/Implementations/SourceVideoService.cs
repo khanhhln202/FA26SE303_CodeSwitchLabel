@@ -574,13 +574,21 @@ public class SourceVideoService(
                 segment.TranscriptReviewedBy = null;
                 segment.LabelsReviewedBy = null;
             }
-
-            var normalized = SourceCorpusRules.NormalizeLanguage(input.Language, segment.Position)
-                ?? throw new UnprocessableException(
-                    "source_segment_language_required", $"Câu {segment.Position} chưa có nhãn vi/en.");
-            if (segment.Language != normalized)
+            if (input.TaggedText is not null && segment.TaggedText != input.TaggedText.Trim())
+            {
+                segment.TaggedText = input.TaggedText.Trim();
                 segment.LabelsReviewedBy = null;
-            segment.Language = normalized;
+            }
+
+            if (!string.IsNullOrWhiteSpace(input.Language))
+            {
+                var normalized = SourceCorpusRules.NormalizeLanguage(input.Language, segment.Position)
+                    ?? throw new UnprocessableException(
+                        "source_segment_language_required", $"Câu {segment.Position} chưa có nhãn vi/en.");
+                if (segment.Language != normalized)
+                    segment.LabelsReviewedBy = null;
+                segment.Language = normalized;
+            }
         }
 
         for (var position = segments.Count + 1; position <= request.Segments.Count; position++)
@@ -590,8 +598,7 @@ public class SourceVideoService(
             if (string.IsNullOrWhiteSpace(input.Text) || input.StartSec is null || input.EndSec is null)
                 throw new UnprocessableException(
                     "source_segment_fields_required", $"Câu mới {position} cần nội dung và hai mốc thời gian.");
-            var language = SourceCorpusRules.NormalizeLanguage(input.Language, position)
-                ?? throw new UnprocessableException("source_segment_language_required", $"Câu {position} chưa có nhãn vi/en.");
+            var language = SourceCorpusRules.NormalizeLanguage(input.Language, position);
             db.SourceSegments.Add(new SourceSegment
             {
                 SourceVideoId = sourceVideoId,
