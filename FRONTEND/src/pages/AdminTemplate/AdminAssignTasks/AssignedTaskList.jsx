@@ -198,7 +198,7 @@ function VideoSection({ videos }) {
         <p className="type-meta font-label text-[#16171C] dark:text-gray-100 inline-flex items-center gap-1.5">
           <Clapperboard className="w-3.5 h-3.5 text-[#3C3489]" /> Video hội thoại
         </p>
-        <p className="type-caption text-[#9A9CA3]">{videos.length} video</p>
+        <p className="type-caption text-[#9A9CA3]">{videos.length} {videos.length >= 2 ? "videos" : "video"}</p>
       </div>
       {videos.length ? (
         <div className="mt-2.5 space-y-2">

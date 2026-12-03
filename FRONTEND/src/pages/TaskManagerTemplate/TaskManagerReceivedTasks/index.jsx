@@ -387,14 +387,16 @@ export default function TaskManagerReceivedTasks() {
 
       const meId = getCurrentUserId();
 
-      // Gom các task Review ghép cặp theo recordingTaskId / contributionTaskId
-      const reviewTasksAll = rawTasks.filter((t) => t.taskType === "Review" && t.status !== "Cancelled");
+      // Gom các task Review ghép cặp theo recordingTaskId / contributionTaskId (kèm fallback theo waveId + tên)
+      const reviewTasksAll = rawTasks
+        .filter((t) => t.taskType === "Review" && t.status !== "Cancelled")
+        .sort((a, b) => Number(b.taskId) - Number(a.taskId));
       const pairedReviewByParentId = new Map();
       for (const rt of reviewTasksAll) {
-        if (rt.recordingTaskId != null) {
+        if (rt.recordingTaskId != null && !pairedReviewByParentId.has(Number(rt.recordingTaskId))) {
           pairedReviewByParentId.set(Number(rt.recordingTaskId), rt);
         }
-        if (rt.contributionTaskId != null) {
+        if (rt.contributionTaskId != null && !pairedReviewByParentId.has(Number(rt.contributionTaskId))) {
           pairedReviewByParentId.set(Number(rt.contributionTaskId), rt);
         }
       }
@@ -445,9 +447,16 @@ export default function TaskManagerReceivedTasks() {
           const wId = hasWave ? Number(t.waveId) : null;
           const wave = hasWave ? waveMap.get(wId) || null : null;
           const isVideoTask = t.taskType === "Video";
+          const taskTitle = t.description || t.waveName || `Task #${t.taskId}`;
 
           const pairedReviewTask = !isVideoTask
-            ? pairedReviewByParentId.get(Number(t.taskId)) || null
+            ? (pairedReviewByParentId.get(Number(t.taskId)) ||
+               reviewTasksAll.find(
+                 (rt) =>
+                   Number(rt.waveId ?? 0) === Number(wId ?? 0) &&
+                   String(rt.description || "").trim() === `Duyệt · ${taskTitle}`.trim()
+               ) ||
+               null)
             : null;
 
           const rawPeople = (t.assignees || [])
@@ -509,7 +518,7 @@ export default function TaskManagerReceivedTasks() {
           return {
             taskId: t.taskId,
             reviewTaskId: pairedReviewTask ? Number(pairedReviewTask.taskId) : null,
-            taskName: t.description || t.waveName || `Task #${t.taskId}`,
+            taskName: taskTitle,
             taskType: t.taskType,
             batchId: wId,
             waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
@@ -746,6 +755,8 @@ export default function TaskManagerReceivedTasks() {
             reviewTaskId = createdReview?.summary?.taskId ?? createdReview?.taskId;
           }
           if (reviewTaskId) {
+            // Xóa phân công cũ trước để BE cho phép cập nhật lại targetQty của task Review
+            await taskService.setAssignments(reviewTaskId, { assignments: [] }).catch(() => {});
             await taskService.updateTask(reviewTaskId, {
               targetQty: Number(targetTask.progress.targetQty),
             });
