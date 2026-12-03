@@ -5,7 +5,7 @@ namespace CodeSwitchLabel.Services.Abstractions;
 
 public interface ITaskService
 {
-    Task<TaskDetailDto> CreateAsync(CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default);
+    Task<TaskDetailDto> CreateAsync(CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default, bool includeItems = true);
 
     Task<PagedResult<TaskListItemDto>> SearchAsync(
         TaskSearchRequest request, long? callerId = null, bool isAdmin = false, CancellationToken ct = default);
@@ -22,15 +22,15 @@ public interface ITaskService
 
     Task<TaskDetailDto> UpdateAsync(
         long taskId, UpdateTaskRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false);
+        long? callerId = null, bool isAdmin = false, bool includeItems = true);
 
     Task<AddTaskItemsResult> AddItemsAsync(
         long taskId, AddTaskItemsRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false);
+        long? callerId = null, bool isAdmin = false, bool includeItems = true);
 
     Task<TaskDetailDto> RemoveItemAsync(
         long taskId, string itemId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false);
+        long? callerId = null, bool isAdmin = false, bool includeItems = true);
 
     /// <summary>
     /// giao cho NHIỀU người cùng lúc — giao thêm, không đuổi người đang nhận.
@@ -38,7 +38,7 @@ public interface ITaskService
     /// </summary>
     Task<TaskDetailDto> AssignAsync(
         long taskId, long[] userIds, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false);
+        long? callerId = null, bool isAdmin = false, bool includeItems = true);
 
     /// <summary>
     /// Thay toàn bộ người nhận đang hoạt động bằng danh sách mới, kèm quota từng người.
@@ -46,21 +46,21 @@ public interface ITaskService
     /// </summary>
     Task<TaskDetailDto> SetAssignmentsAsync(
         long taskId, SetTaskAssignmentsRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false);
+        long? callerId = null, bool isAdmin = false, bool includeItems = true);
 
     /// <summary>gỡ một người khỏi task, giữ lịch sử lượt giao.</summary>
     Task<TaskDetailDto> UnassignAsync(
         long taskId, long userId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false);
+        long? callerId = null, bool isAdmin = false, bool includeItems = true);
 
     Task<TaskDetailDto> CancelAsync(
         long taskId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false);
+        long? callerId = null, bool isAdmin = false, bool includeItems = true);
 
     /// <summary>Gắn task vào chiến dịch (attach/move), hoặc gỡ ra (detach) khi waveId = null.</summary>
     Task<TaskDetailDto> AttachAsync(
         long taskId, long? waveId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false);
+        long? callerId = null, bool isAdmin = false, bool includeItems = true);
 
     /// <summary>Xoá vĩnh viễn task khỏi chiến dịch; bản ghi thu âm và lượt duyệt được giữ lại.</summary>
     Task DeleteFromWaveAsync(

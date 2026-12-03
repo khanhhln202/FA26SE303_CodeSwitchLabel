@@ -68,15 +68,16 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Không gửi `assigneeUserIds` thì task được tạo rỗng và có thể giao người sau.
     /// Lỗi race do vượt quota hoặc khung hạn trả 422 với mã
     /// `task_target_exceeds_wave` hoặc `task_deadline_outside_wave`.
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để giảm tải khi task có nhiều câu.
     /// </remarks>
     [HttpPost]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<TaskDetailDto>> Create(
-        [FromBody] CreateTaskRequest request, CancellationToken ct)
+        [FromBody] CreateTaskRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
     {
-        var created = await taskService.CreateAsync(request, User.GetUserId(), User.IsInRole("Admin"), ct);
+        var created = await taskService.CreateAsync(request, User.GetUserId(), User.IsInRole("Admin"), ct, includeItems);
         return CreatedAtAction(nameof(Get), new { id = created.Summary.TaskId }, created);
     }
 
@@ -87,13 +88,14 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Task Review được liên kết riêng với task Recording; khi Speaker nộp bản ghi đạt QC,
     /// backend chỉ đưa bản ghi vào hàng chờ Review ghép với task Recording đó.
     /// Hai task được tạo trong một transaction và trả về cùng response.
+    /// Mặc định phản hồi có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPost("recording-review")]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(RecordingReviewTasksDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<RecordingReviewTasksDto>> CreateRecordingReview(
-        [FromBody] CreateRecordingReviewTasksRequest request, CancellationToken ct)
+        [FromBody] CreateRecordingReviewTasksRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
     {
         var recordingRequest = request.Recording!;
         var reviewRequest = request.Review!;
@@ -107,8 +109,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var userId = User.GetUserId();
         var isAdmin = User.IsInRole("Admin");
-        var recording = await taskService.CreateAsync(recordingRequest, userId, isAdmin, ct);
-        var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct);
+        var recording = await taskService.CreateAsync(recordingRequest, userId, isAdmin, ct, includeItems);
+        var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct, includeItems);
         var reviewTask = await db.WorkTasks.SingleAsync(task => task.TaskId == review.Summary.TaskId, ct);
         reviewTask.RecordingTaskId = recording.Summary.TaskId;
         await db.SaveChangesAsync(ct);
@@ -124,13 +126,14 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Task Review được liên kết riêng với task Contribution để Reviewer có thể xác định
     /// task đóng góp tương ứng. Hai task phải cùng thuộc một wave; cả hai có thể độc lập
     /// nếu cùng gửi waveId null.
+    /// Mặc định phản hồi có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPost("contribution-review")]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(ContributionReviewTasksDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<ContributionReviewTasksDto>> CreateContributionReview(
-        [FromBody] CreateContributionReviewTasksRequest request, CancellationToken ct)
+        [FromBody] CreateContributionReviewTasksRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
     {
         var contributionRequest = request.Contribution!;
         var reviewRequest = request.Review!;
@@ -144,8 +147,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var userId = User.GetUserId();
         var isAdmin = User.IsInRole("Admin");
-        var contribution = await taskService.CreateAsync(contributionRequest, userId, isAdmin, ct);
-        var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct);
+        var contribution = await taskService.CreateAsync(contributionRequest, userId, isAdmin, ct, includeItems);
+        var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct, includeItems);
         if (!string.Equals(contribution.Summary.Domain, review.Summary.Domain, StringComparison.OrdinalIgnoreCase))
             throw new CodeSwitchLabel.Services.Common.UnprocessableException(
                 "task_domain_mismatch", "Hai task ghép cặp phải cùng chủ đề.");
@@ -198,6 +201,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Chọn `Cancelled` thì mọi lượt giao đang hoạt động cũng chuyển sang `cancelled`, y hệt nút Huỷ.
     /// Giá trị bấm tay được giữ tới khi có việc thật đổi chỉ tiêu hoặc nộp bản ghi/duyệt —
     /// lúc đó hệ thống tính lại và có thể ghi đè. Sửa mô tả, hạn hay chủ đề không đụng tới nó.
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPatch("{id:long}")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -205,8 +209,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<TaskDetailDto>> Update(
-        long id, [FromBody] UpdateTaskRequest request, CancellationToken ct)
-        => Ok(await taskService.UpdateAsync(id, request, ct, User.GetUserId(), User.IsInRole("Admin")));
+        long id, [FromBody] UpdateTaskRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
+        => Ok(await taskService.UpdateAsync(id, request, ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
 
     /// <summary>Thêm mục vào task — chọn tay, hoặc để hệ thống tự lấp.</summary>
     /// <remarks>
@@ -222,6 +226,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Tự lấp cho task thu âm lấy theo `script_id` (cũ nhất trước), lọc theo chủ đề nếu có.
     /// Task đã có người nhận thì tự lấp tránh script người đó đã thu, đã bỏ qua, hoặc đang có trong task khác.
     /// Tự lấp cho task duyệt lấy bản **cũ nhất trước**, không lấy bản do chính người nhận thu.
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPost("{id:long}/items")]
     [ProducesResponseType(typeof(AddTaskItemsResult), StatusCodes.Status200OK)]
@@ -229,19 +234,21 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<AddTaskItemsResult>> AddItems(
-        long id, [FromBody] AddTaskItemsRequest request, CancellationToken ct)
-        => Ok(await taskService.AddItemsAsync(id, request, ct, User.GetUserId(), User.IsInRole("Admin")));
+        long id, [FromBody] AddTaskItemsRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
+        => Ok(await taskService.AddItemsAsync(id, request, ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
 
     /// <summary>Gỡ một mục chưa làm khỏi task.</summary>
     /// <remarks>
     /// Chỉ gỡ được mục còn chờ trong task chưa hoàn thành. Mục đã xong hay đã bị bỏ qua thì giữ lại để còn dấu vết công việc.
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpDelete("{id:long}/items/{itemId}")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<TaskDetailDto>> RemoveItem(long id, string itemId, CancellationToken ct)
-        => Ok(await taskService.RemoveItemAsync(id, itemId, ct, User.GetUserId(), User.IsInRole("Admin")));
+    public async Task<ActionResult<TaskDetailDto>> RemoveItem(
+        long id, string itemId, [FromQuery] bool includeItems = true, CancellationToken ct = default)
+        => Ok(await taskService.RemoveItemAsync(id, itemId, ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
 
     /// <summary>Giao task cho một hoặc nhiều người.</summary>
     /// <remarks>
@@ -255,6 +262,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     ///
     /// giao task không còn làm đổi trạng thái nữa — task đã là `InProgress` ngay từ
     /// lúc tạo. Trạng thái chỉ đổi khi đạt chỉ tiêu, khi bị huỷ, hoặc khi Task Manager bấm tay.
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPost("{id:long}/assign")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -262,8 +270,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<TaskDetailDto>> Assign(
-        long id, [FromBody] AssignTaskRequest request, CancellationToken ct)
-        => Ok(await taskService.AssignAsync(id, [.. request.UserIds], ct, User.GetUserId(), User.IsInRole("Admin")));
+        long id, [FromBody] AssignTaskRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
+        => Ok(await taskService.AssignAsync(id, [.. request.UserIds], ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
 
     /// <summary>Thay toàn bộ người nhận đang hoạt động và đặt quota từng người.</summary>
     /// <remarks>
@@ -274,6 +282,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// đã gửi; điền đủ tất cả thì tổng phải bằng đúng chỉ tiêu task. Mỗi người ít nhất 1.
     /// Với task thu âm và task duyệt ngoài đợt, tổng quota cũng không được vượt số mục người
     /// nhận làm được.
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPut("{id:long}/assignments")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -281,36 +290,39 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<TaskDetailDto>> SetAssignments(
-        long id, [FromBody] SetTaskAssignmentsRequest request, CancellationToken ct)
+        long id, [FromBody] SetTaskAssignmentsRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
         => Ok(await taskService.SetAssignmentsAsync(
-            id, request, ct, User.GetUserId(), User.IsInRole("Admin")));
+            id, request, ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
 
     /// <summary>gỡ một người khỏi task.</summary>
     /// <remarks>
     /// Lượt giao chuyển sang `reassigned` chứ không bị xoá, nên vẫn xem được ai từng nhận.
     /// Không gỡ được người nhận cuối cùng khi task đã có việc — làm vậy thì không ai làm
     /// tiếp được, dữ liệu đã làm thì còn nguyên nhưng không ai dùng. Muốn dừng hẳn thì dùng Huỷ.
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpDelete("{id:long}/assign/{userId:long}")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<TaskDetailDto>> Unassign(long id, long userId, CancellationToken ct)
-        => Ok(await taskService.UnassignAsync(id, userId, ct, User.GetUserId(), User.IsInRole("Admin")));
+    public async Task<ActionResult<TaskDetailDto>> Unassign(
+        long id, long userId, [FromQuery] bool includeItems = true, CancellationToken ct = default)
+        => Ok(await taskService.UnassignAsync(id, userId, ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
 
     /// <summary>Gắn task vào đợt (attach), chuyển giữa các đợt (move), hoặc gỡ ra (detach khi waveId null).</summary>
     /// <remarks>
     /// Task độc lập chỉ người tạo hoặc Admin được gắn; task đang gắn thì phải là Task Manager
     /// sở hữu đợt cũ (hoặc Admin). Gắn vào đợt kiểm tra quota + khung hạn như lúc tạo.
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPatch("{id:long}/wave")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<TaskDetailDto>> Attach(
-        long id, [FromBody] AttachTaskRequest request, CancellationToken ct)
-        => Ok(await taskService.AttachAsync(id, request.WaveId, ct, User.GetUserId(), User.IsInRole("Admin")));
+        long id, [FromBody] AttachTaskRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
+        => Ok(await taskService.AttachAsync(id, request.WaveId, ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
 
     /// <summary>Huỷ task.</summary>
     /// <remarks>
@@ -321,13 +333,15 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Task đã huỷ không mở lại được và không sửa được nữa. Các mục giữ nguyên để còn dấu vết,
     /// nhưng không còn giữ chỗ — bản ghi trong đó lại được thêm vào task khác.
     /// Task đã Completed thì không huỷ được (dùng `status = "InProgress"` để mở lại rồi huỷ).
+    /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPost("{id:long}/cancel")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<TaskDetailDto>> Cancel(long id, CancellationToken ct)
-        => Ok(await taskService.CancelAsync(id, ct, User.GetUserId(), User.IsInRole("Admin")));
+    public async Task<ActionResult<TaskDetailDto>> Cancel(
+        long id, [FromQuery] bool includeItems = true, CancellationToken ct = default)
+        => Ok(await taskService.CancelAsync(id, ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
 
     // Xoá cứng nhiệm vụ đã gỡ khỏi đợt (chưa có dữ liệu nộp thật)
     /// <summary>Xoá nhiệm vụ. Chỉ xoá được task đã gỡ khỏi đợt và chưa có dữ liệu nộp/duyệt thật.</summary>

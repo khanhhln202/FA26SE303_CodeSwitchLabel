@@ -122,7 +122,7 @@ public class TaskService(
     private static DateOnly ToVietnamDate(DateTimeOffset dt) => DateOnly.FromDateTime(dt.ToOffset(VietnamOffset).DateTime);
 
     public async Task<TaskDetailDto> CreateAsync(
-        CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default)
+        CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default, bool includeItems = true)
     {
         // Keep task, assignments, and selected recording pairs atomic. The repository
         // locks candidate script rows until commit so another create cannot pick them.
@@ -460,7 +460,7 @@ public class TaskService(
         // đợt vừa nhận nhiệm vụ đầu tiên thì phải rời Open.
         if (wave is not null) await waves.RefreshStatusAsync(wave.WaveId, ct);
 
-        var detail = await LoadDetailAsync(task.TaskId, ct);
+        var detail = await LoadDetailAsync(task.TaskId, ct, includeItems);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return detail;
     }
@@ -468,7 +468,7 @@ public class TaskService(
     /// <summary>Gắn task vào chiến dịch (attach/move), hoặc gỡ ra (detach) khi waveId = null.</summary>
     public async Task<TaskDetailDto> AttachAsync(
         long taskId, long? waveId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
@@ -538,7 +538,7 @@ public class TaskService(
 
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>Xoá vĩnh viễn task khỏi chiến dịch. Không chặn task đã hoàn thành hoặc đã có việc.</summary>
@@ -693,7 +693,7 @@ public class TaskService(
 
     public async Task<TaskDetailDto> UpdateAsync(
         long taskId, UpdateTaskRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
@@ -819,7 +819,7 @@ public class TaskService(
 
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -846,7 +846,7 @@ public class TaskService(
 
     public async Task<AddTaskItemsResult> AddItemsAsync(
         long taskId, AddTaskItemsRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
@@ -971,12 +971,12 @@ public class TaskService(
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return new AddTaskItemsResult(accepted.Count, skipped, await LoadDetailAsync(taskId, ct));
+        return new AddTaskItemsResult(accepted.Count, skipped, await LoadDetailAsync(taskId, ct, includeItems));
     }
 
     public async Task<TaskDetailDto> RemoveItemAsync(
         long taskId, string itemId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
@@ -1035,7 +1035,7 @@ public class TaskService(
 
         await SaveTasksAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -1045,7 +1045,7 @@ public class TaskService(
     /// </summary>
     public async Task<TaskDetailDto> AssignAsync(
         long taskId, long[] userIds, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         var wanted = userIds.Distinct().ToArray();
 
@@ -1067,7 +1067,7 @@ public class TaskService(
             // không có người mới để thêm → coi như thành công (no-op),
             // tránh ném ConflictException khi frontend gửi lại danh sách không đổi.
             await tracker.RefreshStatusAsync(taskId, ct);
-            return await LoadDetailAsync(taskId, ct);
+            return await LoadDetailAsync(taskId, ct, includeItems);
         }
 
         var fresh = new List<AppUser>(toAdd.Length);
@@ -1145,7 +1145,7 @@ public class TaskService(
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -1155,7 +1155,7 @@ public class TaskService(
     /// </summary>
     public async Task<TaskDetailDto> SetAssignmentsAsync(
         long taskId, SetTaskAssignmentsRequest request, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
@@ -1343,7 +1343,7 @@ public class TaskService(
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -1411,7 +1411,7 @@ public class TaskService(
     /// </summary>
     public async Task<TaskDetailDto> UnassignAsync(
         long taskId, long userId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
@@ -1471,7 +1471,7 @@ public class TaskService(
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     /// <summary>
@@ -1662,7 +1662,7 @@ public class TaskService(
         (task.TaskType == TaskType.Review && task.WaveId is null);
     public async Task<TaskDetailDto> CancelAsync(
         long taskId, CancellationToken ct = default,
-        long? callerId = null, bool isAdmin = false)
+        long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
@@ -1680,7 +1680,7 @@ public class TaskService(
         // truy vấn tự lấp chỉ tránh những mục đang nằm trong task còn chạy.
         if (task.WaveId.HasValue) await waves.RefreshStatusAsync(task.WaveId.Value, ct);
 
-        return await LoadDetailAsync(taskId, ct);
+        return await LoadDetailAsync(taskId, ct, includeItems);
     }
 
     // Xoá cứng task đã gỡ khỏi đợt và chưa có dữ liệu nộp thật
@@ -2128,7 +2128,7 @@ public class TaskService(
         return null;
     }
 
-    private async Task<TaskDetailDto> LoadDetailAsync(long taskId, CancellationToken ct)
+    private async Task<TaskDetailDto> LoadDetailAsync(long taskId, CancellationToken ct, bool includeItems = true)
     {
         var now = clock.GetUtcNow();
         var row = await tasks.GetRowAsync(taskId, ct) ?? throw NotFound(taskId);
@@ -2137,7 +2137,7 @@ public class TaskService(
             ? await tasks.GetTaskVideoItemsAsync(taskId, ct)
             : [];
 
-        IReadOnlyList<TaskItemDto> items =
+        IReadOnlyList<TaskItemDto> items = !includeItems ? [] :
             row.TaskType == TaskType.Recording
                 ? [.. (await tasks.GetScriptItemsAsync(taskId, ct)).Select(i =>
                     new TaskItemDto(
