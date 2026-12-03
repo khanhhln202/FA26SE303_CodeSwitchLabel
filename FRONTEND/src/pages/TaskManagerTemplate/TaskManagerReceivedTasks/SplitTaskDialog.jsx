@@ -7,8 +7,8 @@ import { topicName } from "../../AdminTemplate/AdminRecordingBatches/batchHelper
 
 /**
  * Chia chỉ tiêu admin giao cho đội: speaker (ghi âm / viết câu) và reviewer (duyệt).
- * Tổng chỉ tiêu của cả hai bên cộng lại phải bằng đúng chỉ tiêu của task; chia lại thì không được thấp hơn số người đó đã làm.
- * Nối API: PUT /api/tasks/{id}/assignments với { assignments, reviewers }.
+ * Mỗi bên (Speaker và Reviewer) đều chia đủ đúng chỉ tiêu của task; chia lại thì không được thấp hơn số người đó đã làm.
+ * Nối API: PUT /api/tasks/{id}/assignments với { assignments } cho Speaker và task Review ghép cặp cho Reviewer.
  */
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
@@ -37,22 +37,25 @@ function evenSplit(rows, target) {
 }
 
 // Lỗi của 1 bên (speaker hoặc reviewer); rỗng = hợp lệ
-function sideError(rows, who) {
+function sideError(rows, who, target) {
   if (!rows.length) return `Chưa chọn ${who} nào.`;
   const bad = rows.find((r) => (Number(r.targetQty) || 0) < 1);
   if (bad) return `Nhập số câu cho ${bad.fullName}.`;
   const low = rows.find((r) => (Number(r.targetQty) || 0) < (r.done || 0));
   if (low) return `${low.fullName} đã làm ${fmt(low.done)} câu, không giao thấp hơn được.`;
+  const total = sumOf(rows);
+  if (total < target) return `Bên ${who} còn thiếu ${fmt(target - total)} câu.`;
+  if (total > target) return `Bên ${who} đang chia dư ${fmt(total - target)} câu.`;
   return "";
 }
 
 function SplitPanel({ title, icon: Icon, color, who, rows, onAdd, onRemove, onChangeQty, pool, target, showError }) {
   const total = sumOf(rows);
   const free = pool.filter((u) => !rows.some((r) => r.userId === u.userId));
-  const error = sideError(rows, who);
+  const error = sideError(rows, who, target);
 
-  const statusText = `Đã chia ${fmt(total)} / ${fmt(total)} câu`;
-  const statusColor = total > target ? "#B42318" : total > 0 ? "#1E7A4F" : "#8B5E0F";
+  const statusText = `Đã chia ${fmt(total)} / ${fmt(target)} câu`;
+  const statusColor = total === target ? "#1E7A4F" : total > target ? "#B42318" : "#8B5E0F";
 
   return (
     <div className="min-w-0 rounded-xl border border-[#E5E2D8] dark:border-gray-700 px-5 py-4 flex flex-col h-[340px]">
@@ -62,7 +65,7 @@ function SplitPanel({ title, icon: Icon, color, who, rows, onAdd, onRemove, onCh
         </p>
       </div>
       <div className="mt-2 flex items-center gap-2">
-        <ProgressBar done={total} target={total} color={color} />
+        <ProgressBar done={Math.min(total, target)} target={target} color={color} />
       </div>
       <p className="mt-1.5 type-meta tabular-nums" style={{ color: statusColor }}>
         {statusText}
@@ -137,23 +140,13 @@ export default function SplitTaskDialog({
     return () => document.removeEventListener("keydown", esc);
   }, [onClose]);
 
-  const applyEvenSplitAll = (nextSpeakers, nextReviewers) => {
-    const combined = [
-      ...nextSpeakers.map((r) => ({ ...r, _side: "sp" })),
-      ...nextReviewers.map((r) => ({ ...r, _side: "rv" })),
-    ];
-    const split = evenSplit(combined, target);
-    setSpeakers(split.filter((r) => r._side === "sp").map(({ _side, ...rest }) => rest));
-    setReviewers(split.filter((r) => r._side === "rv").map(({ _side, ...rest }) => rest));
-  };
-
   const addSpeaker = (userId) => {
     const u = speakersPool.find((p) => String(p.userId) === userId);
     if (!u) return;
-    applyEvenSplitAll([...speakers, { ...u, done: 0, failed: 0 }], reviewers);
+    setSpeakers((prev) => evenSplit([...prev, { ...u, done: 0, failed: 0 }], target));
   };
   const removeSpeaker = (userId) => {
-    applyEvenSplitAll(speakers.filter((r) => r.userId !== userId), reviewers);
+    setSpeakers((prev) => evenSplit(prev.filter((r) => r.userId !== userId), target));
   };
   const setSpeakerQty = (userId, value) => {
     setSpeakers((prev) => prev.map((r) => (r.userId === userId ? { ...r, targetQty: value.replace(/\D/g, "") } : r)));
@@ -162,25 +155,22 @@ export default function SplitTaskDialog({
   const addReviewer = (userId) => {
     const u = reviewersPool.find((p) => String(p.userId) === userId);
     if (!u) return;
-    applyEvenSplitAll(speakers, [...reviewers, { ...u, done: 0, failed: 0 }]);
+    setReviewers((prev) => evenSplit([...prev, { ...u, done: 0, failed: 0 }], target));
   };
   const removeReviewer = (userId) => {
-    applyEvenSplitAll(speakers, reviewers.filter((r) => r.userId !== userId));
+    setReviewers((prev) => evenSplit(prev.filter((r) => r.userId !== userId), target));
   };
   const setReviewerQty = (userId, value) => {
     setReviewers((prev) => prev.map((r) => (r.userId === userId ? { ...r, targetQty: value.replace(/\D/g, "") } : r)));
   };
 
   const speakerWho = task.taskType === "Recording" ? "speaker" : "người viết";
-  const totalAllocated = sumOf(speakers) + sumOf(reviewers);
-  const diff = target - totalAllocated;
-  const totalError =
-    diff > 0
-      ? `Còn ${fmt(diff)} câu chưa chia cho đội.`
-      : diff < 0
-        ? `Chia dư ${fmt(-diff)} câu so với chỉ tiêu.`
-        : "";
-  const errors = [sideError(speakers, speakerWho), sideError(reviewers, "reviewer"), totalError].filter(Boolean);
+  const spTotal = sumOf(speakers);
+  const rvTotal = sumOf(reviewers);
+  const spErr = sideError(speakers, speakerWho, target);
+  const rvErr = sideError(reviewers, "reviewer", target);
+  const errors = [spErr, rvErr].filter(Boolean);
+  const summaryError = errors[0] || "";
   const pack = (rows) => rows.map((r) => ({ ...r, targetQty: Number(r.targetQty) || 0, done: r.done || 0, failed: r.failed || 0 }));
 
   const submit = () => {
@@ -239,10 +229,10 @@ export default function SplitTaskDialog({
         </div>
 
         <div className="px-6 py-4 flex flex-wrap items-center justify-end gap-2 border-t border-[#E5E2D8] dark:border-gray-800">
-          <p className={`mr-auto type-meta ${touched && totalError ? "text-[#B42318]" : "text-[#9A9CA3]"}`}>
-            {touched && totalError
-              ? totalError
-              : `Tổng hai bên phải chia đủ đúng ${fmt(target)} câu (đã chia ${fmt(totalAllocated)} / ${fmt(target)}).`}
+          <p className={`mr-auto type-meta ${touched && summaryError ? "text-[#B42318]" : "text-[#9A9CA3]"}`}>
+            {touched && summaryError
+              ? summaryError
+              : `Mỗi bên chia đủ ${fmt(target)} câu (Speaker: ${fmt(spTotal)}/${fmt(target)} · Reviewer: ${fmt(rvTotal)}/${fmt(target)}).`}
           </p>
           <button
             type="button"

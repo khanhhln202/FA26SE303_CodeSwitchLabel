@@ -209,16 +209,16 @@ export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
   const handleNavigate = (e) => {
     if (e) e.preventDefault();
     if (typeof onNavigateToManagement === "function") {
-      onNavigateToManagement("management");
+      onNavigateToManagement("received-tasks");
     }
     if (typeof navigate === "function") {
-      navigate("/task-manager/management");
+      navigate("/task-manager/received-tasks");
       return;
     }
-    window.dispatchEvent(new CustomEvent("navigate_task_tab", { detail: "management" }));
-    window.dispatchEvent(new CustomEvent("change_tab", { detail: "management" }));
-    if (window.location.pathname !== "/task-manager/management") {
-      window.history.pushState({}, "", "/task-manager/management");
+    window.dispatchEvent(new CustomEvent("navigate_task_tab", { detail: "received-tasks" }));
+    window.dispatchEvent(new CustomEvent("change_tab", { detail: "received-tasks" }));
+    if (window.location.pathname !== "/task-manager/received-tasks") {
+      window.history.pushState({}, "", "/task-manager/received-tasks");
       window.dispatchEvent(new PopStateEvent("popstate"));
     }
   };
@@ -388,7 +388,7 @@ export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
           </h3>
 
           <a
-            href="/task-manager/management"
+            href="/task-manager/received-tasks"
             onClick={handleNavigate}
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
@@ -398,7 +398,7 @@ export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
               className={isHovered ? "" : "text-[#6E7078] dark:text-gray-300"}
               style={{ color: isHovered ? TASK_MANAGER_ACCENT : undefined }}
             >
-              Đi đến trang quản lý nhiệm vụ
+              Đi đến trang nhiệm vụ được giao
             </span>
             <ArrowRight 
               className={`w-3.5 h-3.5 ${isHovered ? "" : "text-[#6E7078] dark:text-gray-300"}`}
