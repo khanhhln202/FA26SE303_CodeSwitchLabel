@@ -1,5 +1,5 @@
 /**
- * Duyệt hội thoại (video YouTube) - giao diện theo trang "Hội thoại (mẫu)"
+ * Duyệt hội thoại (video YouTube): 2 bước Sửa câu -> Duyệt nhãn
  * - Thẻ nhiệm vụ: nhiệm vụ video đang giao (GET /api/reviewer/progress, taskType "Video")
  * - Video của bạn: mọi video của nhiệm vụ (GET /api/tasks/{id}/videos), mỗi video API = 1 dòng
  * - Mở duyệt theo id: GET /api/reviewer/source-videos/next?taskId=&sourceVideoId= (không truyền stage),
