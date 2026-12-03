@@ -51,7 +51,7 @@ public class WaveRepositoryTests : IntegrationTestBase
     public async Task SumAllocatedAsync_ReturnsZero_WhenNoTasks()
     {
         // Act
-        var allocated = await Waves.SumAllocatedAsync(WaveId, TestContext.Current.CancellationToken);
+        var allocated = await Waves.SumAllocatedAsync(WaveId, ct: TestContext.Current.CancellationToken);
 
         // Assert
         Assert.Equal(0, allocated);

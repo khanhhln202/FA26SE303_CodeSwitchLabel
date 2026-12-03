@@ -43,6 +43,61 @@ public sealed class TaskWaveIndependentTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task StandaloneContribution_AllowsTargetAboveWaveQuota()
+    {
+        var detail = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            WaveId = null,
+            TaskType = TaskType.Contribution,
+            Description = "Đóng góp câu độc lập",
+            TargetQty = 2501,
+            Deadline = DateTimeOffset.UtcNow.AddDays(7)
+        }, ManagerUserId, false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2501, detail.Summary.Progress.TargetQty);
+        Assert.Null(detail.Summary.WaveId);
+    }
+
+    [Fact]
+    public async Task ContributionAndRecording_UseIndependentWaveQuotas()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var deadline = DateTimeOffset.UtcNow.AddDays(7);
+
+        await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            WaveId = WaveId,
+            TaskType = TaskType.Recording,
+            Description = "Ghi âm đủ quota",
+            TargetQty = 2000,
+            Deadline = deadline
+        }, ManagerUserId, false, ct);
+
+        await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            WaveId = WaveId,
+            TaskType = TaskType.Contribution,
+            Description = "Đóng góp đủ quota riêng",
+            TargetQty = 2000,
+            Deadline = deadline
+        }, ManagerUserId, false, ct);
+
+        foreach (var taskType in new[] { TaskType.Recording, TaskType.Contribution })
+        {
+            var ex = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(new CreateTaskRequest
+            {
+                WaveId = WaveId,
+                TaskType = taskType,
+                Description = "Vượt quota riêng",
+                TargetQty = 1,
+                Deadline = deadline
+            }, ManagerUserId, false, ct));
+
+            Assert.Equal("task_target_exceeds_wave", ex.Code);
+        }
+    }
+
+    [Fact]
     public async Task Attach_WithinQuotaAndWindow_Succeeds()
     {
         var standalone = await TaskService.CreateAsync(new CreateTaskRequest

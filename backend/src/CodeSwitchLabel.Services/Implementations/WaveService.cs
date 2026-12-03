@@ -209,7 +209,9 @@ public class WaveService(
         {
             // Không hạ chỉ tiêu xuống dưới phần đã chia cho các task — trigger của database cũng chặn,
             // nhưng kiểm ở đây để trả lỗi rõ ràng.
-            var allocated = await waves.SumAllocatedAsync(waveId, ct);
+            var recordingAllocated = await waves.SumAllocatedAsync(waveId, TaskType.Recording, ct);
+            var contributionAllocated = await waves.SumAllocatedAsync(waveId, TaskType.Contribution, ct);
+            var allocated = Math.Max(recordingAllocated, contributionAllocated);
 
             if (request.TargetQty.Value < allocated)
             {
