@@ -199,6 +199,7 @@ public interface ITaskRepository
         long taskId, DateTimeOffset now, CancellationToken ct = default);
 
     Task<List<TaskRecording>> GetRecordingItemsAsync(long taskId, CancellationToken ct = default);
+    Task<List<TaskVideo>> GetTaskVideoItemsAsync(long taskId, CancellationToken ct = default);
     Task<TaskScript?> GetScriptItemAsync(long taskId, string scriptId, CancellationToken ct = default);
 
     /// <summary>Mục câu theo khoá thay thế — dùng khi một cặp câu có nhiều dòng cho nhiều Speaker.</summary>
@@ -765,6 +766,16 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .Include(tr => tr.Recording)
             .Where(tr => tr.TaskId == taskId)
             .OrderBy(tr => tr.IncludedAt).ThenBy(tr => tr.RecordingId)
+            .ToListAsync(ct);
+
+    public Task<List<TaskVideo>> GetTaskVideoItemsAsync(long taskId, CancellationToken ct = default) =>
+        db.TaskVideos
+            .AsNoTracking()
+            .Include(tv => tv.Video)
+            .Include(tv => tv.TranscriptReviewer)
+            .Include(tv => tv.LabelsReviewer)
+            .Where(tv => tv.TaskId == taskId)
+            .OrderBy(tv => tv.IncludedAt).ThenBy(tv => tv.SourceVideoId)
             .ToListAsync(ct);
 
     public Task<TaskScript?> GetScriptItemAsync(long taskId, string scriptId, CancellationToken ct = default) =>

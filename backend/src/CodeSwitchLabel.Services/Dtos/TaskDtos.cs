@@ -261,7 +261,11 @@ public record TaskItemDto(
     string? Preview,
     DateTimeOffset IncludedAt,
     long? AssigneeUserId = null,
-    long? TaskScriptId = null);
+    long? TaskScriptId = null,
+    long? TranscriptReviewerUserId = null,
+    string? TranscriptReviewerName = null,
+    long? LabelsReviewerUserId = null,
+    string? LabelsReviewerName = null);
 
 /// <param name="Assignments">Toàn bộ lịch sử giao việc, kể cả các lượt đã chuyển cho người khác.</param>
 public record TaskDetailDto(

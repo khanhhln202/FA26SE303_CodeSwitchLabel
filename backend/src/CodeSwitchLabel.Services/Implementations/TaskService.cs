@@ -2128,6 +2128,9 @@ public class TaskService(
         var now = clock.GetUtcNow();
         var row = await tasks.GetRowAsync(taskId, ct) ?? throw NotFound(taskId);
         var history = await tasks.GetAssignmentHistoryAsync(taskId, ct);
+        List<TaskVideo> videos = row.TaskType == TaskType.Video
+            ? await tasks.GetTaskVideoItemsAsync(taskId, ct)
+            : [];
 
         IReadOnlyList<TaskItemDto> items =
             row.TaskType == TaskType.Recording
@@ -2139,15 +2142,43 @@ public class TaskService(
                     ? [.. (await tasks.GetContributionItemsAsync(taskId, ct)).Select(s =>
                         new TaskItemDto(
                             s.ScriptId, s.Status.ToString(), Preview(s.CsContent), s.CreatedAt))]
-                    : [.. (await tasks.GetRecordingItemsAsync(taskId, ct)).Select(i =>
+                    : row.TaskType == TaskType.Video
+                        ? [.. videos.Select(v => new TaskItemDto(
+                            v.SourceVideoId.ToString(), v.Status.ToString(),
+                            v.Video.Title ?? v.Video.YoutubeUrl, v.IncludedAt,
+                            TranscriptReviewerUserId: v.TranscriptReviewerUserId,
+                            TranscriptReviewerName: v.TranscriptReviewer?.FullName,
+                            LabelsReviewerUserId: v.LabelsReviewerUserId,
+                            LabelsReviewerName: v.LabelsReviewer?.FullName))]
+                        : [.. (await tasks.GetRecordingItemsAsync(taskId, ct)).Select(i =>
                         new TaskItemDto(
                             i.RecordingId,
                             i.Status.ToString(),
                             $"{i.Recording.SentenceVariant} · {i.Recording.Status} · {i.Recording.DurationSec:0.##} giây",
                             i.IncludedAt))];
 
+        var summary = row.ToListItem(now);
+        if (row.TaskType == TaskType.Video)
+        {
+            var activeVideos = videos
+                .Where(v => v.Status != TaskVideoStatus.Reassigned && v.Status != TaskVideoStatus.Cancelled)
+                .ToList();
+            var reviewers = activeVideos
+                .SelectMany(v => new[] { v.TranscriptReviewer, v.LabelsReviewer })
+                .Where(u => u is not null)
+                .DistinctBy(u => u!.UserId)
+                .Select(u => new TaskAssigneeDto(
+                    u!.UserId,
+                    u.FullName,
+                    activeVideos.Count(v => v.TranscriptReviewerUserId == u.UserId || v.LabelsReviewerUserId == u.UserId),
+                    activeVideos.Count(v => v.Status == TaskVideoStatus.Reviewed &&
+                        (v.TranscriptReviewerUserId == u.UserId || v.LabelsReviewerUserId == u.UserId))))
+                .ToList();
+            summary = summary with { Assignees = reviewers, Reviewers = reviewers };
+        }
+
         return new TaskDetailDto(
-            row.ToListItem(now),
+            summary,
             [.. history.Select(a => new TaskAssignmentDto(
                 a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt))],
             items,
