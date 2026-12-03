@@ -116,13 +116,6 @@ const routes = [
           () => import("../pages/ReviewerTemplate/Review/ReviewSourceVideo/index"),
         ),
       },
-      // TRANG MẪU tổng quan luồng duyệt hội thoại mới (dữ liệu giả)
-      {
-        path: "conversation-demo",
-        element: lazy(
-          () => import("../pages/ReviewerTemplate/Review/ConversationReviewDemo/index"),
-        ),
-      },
       // Lịch sử kiểm duyệt
       {
         path: "history-recording",

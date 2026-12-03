@@ -29,7 +29,6 @@ export const PAGE_TITLES = {
   '/reviewer/recording': 'Kiểm duyệt ghi âm',
   '/reviewer/contribution': 'Đề xuất câu',
   '/reviewer/source-video': 'Duyệt hội thoại',
-  '/reviewer/conversation-demo': 'Hội thoại (mẫu)',
   '/reviewer/history-recording': 'Lịch sử kiểm duyệt ghi âm',
   '/reviewer/history-contribution': 'Lịch sử duyệt đề xuất câu',
   '/reviewer/profile': 'Hồ sơ cá nhân',
