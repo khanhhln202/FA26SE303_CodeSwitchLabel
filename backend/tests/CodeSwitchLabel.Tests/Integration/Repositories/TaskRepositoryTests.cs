@@ -262,6 +262,8 @@ public class TaskRepositoryTests : IntegrationTestBase
         var script = await CreateValidatedScriptAsync(
             "[vi]Câu [en]candidate [vi]này", "[vi]Câu candidate này",
             "ItTechnology", owner.UserId);
+        script.WaveId = WaveId;
+        await Db.SaveChangesAsync(ct);
 
         var rejected = await CreateRecordingAsync(script.ScriptId, owner.UserId, SentenceVariant.CodeSwitching);
         rejected.Status = RecordingStatus.Rejected;
