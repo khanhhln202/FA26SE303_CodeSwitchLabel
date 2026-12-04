@@ -144,11 +144,11 @@ public class TaskService(
         var targetQty = request.TaskType == TaskType.Video && videoIds.Count > 0
             ? request.TargetQty ?? videoIds.Count
             : request.TargetQty!.Value;
-        if (request.TaskType == TaskType.Video && (targetQty < 2 || targetQty > 3))
+        if (request.TaskType == TaskType.Video && targetQty is < 1 or > 3)
         {
             throw new UnprocessableException(
                 "video_task_size_invalid",
-                "Nhiệm vụ duyệt video phải gồm từ 2 đến 3 video.");
+                "Nhiệm vụ duyệt video phải gồm từ 1 đến 3 video.");
         }
         var deadline = ToUtcFuture(request.Deadline!.Value, now);
 
