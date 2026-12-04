@@ -204,6 +204,8 @@ public sealed class EndToEndFlowTests : ApiTestBase
         var admin = await GetAdminTokenAsync();
         var manager = await GetManagerTokenAsync();
 
+        await ImportOneScriptAsync(admin);
+
         var managerId = await GetUserIdAsync(manager);
         var waveId = await CreateWaveAssignedToAsync(admin, managerId);
         var taskId = await CreateRecordingTaskAsync(manager, waveId);
