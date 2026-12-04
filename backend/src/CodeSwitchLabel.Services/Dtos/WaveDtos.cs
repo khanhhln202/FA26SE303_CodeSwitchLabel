@@ -35,7 +35,20 @@ public record WaveListItemDto(
     long AllocatedTaskQty,
     int TaskCount,
     int CompletedTaskCount,
-    long? AssignedTo);
+    long? AssignedTo,
+    int BufferQty = 0,
+    int ImportedQty = 0,
+    WaveScriptCountsDto? Counts = null);
+
+public record WaveScriptCountsDto(int Available, int InTask, int Recorded, int Locked);
+
+public record WaveScriptFillResultDto(long WaveId, int Added, int ScriptCount, int Capacity);
+
+public record FillWaveScriptsRequest
+{
+    [Required, MinLength(1), MaxLength(100)]
+    public List<long> FreeBatchIds { get; init; } = [];
+}
 
 public record CreateWaveRequest
 {
@@ -76,6 +89,18 @@ public record CreateWaveRequest
     /// </summary>
     [Range(1, long.MaxValue, ErrorMessage = "Người nhận không hợp lệ.")]
     public long? AssignedToUserId { get; init; }
+}
+
+public record MergeWavesRequest : CreateWaveRequest
+{
+    [Required, MaxLength(100)]
+    public List<long> WaveIds { get; init; } = [];
+
+    [Required, MaxLength(100)]
+    public List<long> BatchIds { get; init; } = [];
+
+    [MaxLength(100)]
+    public List<long> FreeBatchIds { get; init; } = [];
 }
 
 /// <summary>Trường nào để trống thì giữ nguyên.</summary>

@@ -15,6 +15,154 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : IntegrationTestBase(fixture)
 {
     [Fact]
+    public async Task CreateWave_AssignsAvailableScriptsAndFillDoesNotExceedCapacity()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var first = await CreateValidatedScriptAsync(
+            $"[vi]Câu {Guid.NewGuid():N} [en]wavefirst.", "[vi]Câu đầu.", "ItTechnology", AdminUserId);
+        var second = await CreateValidatedScriptAsync(
+            $"[vi]Câu {Guid.NewGuid():N} [en]wavesecond.", "[vi]Câu sau.", "ItTechnology", AdminUserId);
+        AddEnglishWord(first, "wavefirst");
+        AddEnglishWord(second, "wavesecond");
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+        await ProposalService.CreateAsync(first.ScriptId, SpeakerUserId, new CreateProposalRequest
+        {
+            Kind = ProposalKind.Report,
+            ErrorReasonCode = "spelling"
+        }, ct);
+        long? waveId = null;
+        string? spareScriptId = null;
+        try
+        {
+            var wave = await WaveService.CreateAsync(new CreateWaveRequest
+            {
+                WaveName = $"Wave fill {Guid.NewGuid():N}",
+                Domain = "ItTechnology",
+                TargetQty = 2000,
+                StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5))
+            }, AdminUserId, ct);
+            waveId = wave.WaveId;
+
+            Assert.Null(await Db.Scripts.Where(s => s.ScriptId == first.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            Assert.Equal(wave.WaveId, await Db.Scripts.Where(s => s.ScriptId == second.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+
+            Script spare;
+            await using (var setup = await Db.Database.BeginTransactionAsync(ct))
+            {
+                spare = await CreateValidatedScriptAsync(
+                    $"[vi]Câu {Guid.NewGuid():N} [en]wavespare.", "[vi]Câu dự phòng.", "ItTechnology", AdminUserId);
+                spareScriptId = spare.ScriptId;
+                AddEnglishWord(spare, "wavespare");
+                await Db.SaveChangesAsync(ct);
+                await setup.CommitAsync(ct);
+            }
+
+            var scopeFactory = Services.GetRequiredService<IServiceScopeFactory>();
+            using var scope1 = scopeFactory.CreateScope();
+            using var scope2 = scopeFactory.CreateScope();
+            var fill1 = scope1.ServiceProvider.GetRequiredService<IWaveService>()
+                .FillAvailableScriptsAsync(wave.WaveId, ct);
+            var fill2 = scope2.ServiceProvider.GetRequiredService<IWaveService>()
+                .FillAvailableScriptsAsync(wave.WaveId, ct);
+            var results = await Task.WhenAll(fill1, fill2);
+
+            Assert.Equal(1, results.Sum(r => r.Added));
+            Assert.Equal(wave.WaveId, await Db.Scripts.Where(s => s.ScriptId == spare.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            Assert.Equal(await Db.Scripts.CountAsync(s => s.WaveId == wave.WaveId, ct), results[0].ScriptCount);
+            Assert.All(results, result => Assert.True(result.ScriptCount <= result.Capacity));
+        }
+        finally
+        {
+            Db.ChangeTracker.Clear();
+            await using var cleanup = await Db.Database.BeginTransactionAsync(ct);
+            var scriptIds = new List<string> { first.ScriptId, second.ScriptId };
+            if (spareScriptId is not null) scriptIds.Add(spareScriptId);
+            await Db.ScriptProposals.Where(p => scriptIds.Contains(p.ScriptId)).ExecuteDeleteAsync(ct);
+            await Db.ScriptReviews.Where(r => scriptIds.Contains(r.ScriptId)).ExecuteDeleteAsync(ct);
+            await Db.ScriptWords.Where(w => scriptIds.Contains(w.ScriptId)).ExecuteDeleteAsync(ct);
+            await Db.Scripts.Where(s => scriptIds.Contains(s.ScriptId)).ExecuteDeleteAsync(ct);
+            if (waveId.HasValue)
+                await Db.Waves.Where(w => w.WaveId == waveId.Value).ExecuteDeleteAsync(ct);
+            await cleanup.CommitAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task MergeWaves_MovesOnlyReadyScriptsFromSelectedSources()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sourceWave = await CreateWaveAsync(
+            $"Completed source {Guid.NewGuid():N}", 2000,
+            DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), AdminUserId);
+        await Db.Waves.Where(w => w.WaveId == sourceWave.WaveId)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, WaveStatus.Completed), ct);
+
+        var waveScript = await CreateValidatedScriptAsync(
+            $"[vi]Câu {Guid.NewGuid():N} [en]sourcewave.", "[vi]Câu wave.", "ItTechnology", AdminUserId);
+        waveScript.WaveId = sourceWave.WaveId;
+        AddEnglishWord(waveScript, "sourcewave");
+        var recordedScript = await CreateValidatedScriptAsync(
+            $"[vi]Câu {Guid.NewGuid():N} [en]alreadyrecorded.", "[vi]Câu đã ghi âm.", "ItTechnology", AdminUserId);
+        recordedScript.WaveId = sourceWave.WaveId;
+        AddEnglishWord(recordedScript, "alreadyrecorded");
+        await CreateRecordingAsync(recordedScript.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+
+        var batch = new ImportBatch
+        {
+            ImportedBy = AdminUserId,
+            FileName = "merge-source.json",
+            BatchName = "Merge source",
+            ScriptCount = 1,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        Db.ImportBatches.Add(batch);
+        await Db.SaveChangesAsync(ct);
+        var batchScript = await CreateValidatedScriptAsync(
+            $"[vi]Câu {Guid.NewGuid():N} [en]sourcebatch.", "[vi]Câu batch.", "ItTechnology", AdminUserId);
+        batchScript.ImportBatchId = batch.BatchId;
+        AddEnglishWord(batchScript, "sourcebatch");
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+        long? mergedWaveId = null;
+        try
+        {
+            var merged = await WaveService.MergeAsync(new MergeWavesRequest
+            {
+                WaveName = $"Merged {Guid.NewGuid():N}",
+                Domain = "ItTechnology",
+                TargetQty = 2000,
+                StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)),
+                WaveIds = [sourceWave.WaveId],
+                BatchIds = [batch.BatchId]
+            }, AdminUserId, ct);
+            mergedWaveId = merged.WaveId;
+
+            Assert.Equal(merged.WaveId, await Db.Scripts.Where(s => s.ScriptId == waveScript.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            Assert.Equal(sourceWave.WaveId, await Db.Scripts.Where(s => s.ScriptId == recordedScript.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            Assert.Equal(merged.WaveId, await Db.Scripts.Where(s => s.ScriptId == batchScript.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            Assert.Equal(1, merged.ImportedQty);
+        }
+        finally
+        {
+            Db.ChangeTracker.Clear();
+            var scriptIds = new[] { waveScript.ScriptId, recordedScript.ScriptId, batchScript.ScriptId };
+            await using var cleanup = await Db.Database.BeginTransactionAsync(ct);
+            await Db.Recordings.Where(r => scriptIds.Contains(r.ScriptId)).ExecuteDeleteAsync(ct);
+            await Db.ScriptReviews.Where(r => scriptIds.Contains(r.ScriptId)).ExecuteDeleteAsync(ct);
+            await Db.ScriptWords.Where(w => scriptIds.Contains(w.ScriptId)).ExecuteDeleteAsync(ct);
+            await Db.Scripts.Where(s => scriptIds.Contains(s.ScriptId)).ExecuteDeleteAsync(ct);
+            await Db.ImportBatches.Where(b => b.BatchId == batch.BatchId).ExecuteDeleteAsync(ct);
+            if (mergedWaveId.HasValue)
+                await Db.Waves.Where(w => w.WaveId == mergedWaveId.Value).ExecuteDeleteAsync(ct);
+            await Db.Waves.Where(w => w.WaveId == sourceWave.WaveId).ExecuteDeleteAsync(ct);
+            await cleanup.CommitAsync(ct);
+        }
+    }
+
+    [Fact]
     public async Task MergeImportBatches_MovesAvailableScriptsAndSetsMergedInto()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -45,6 +193,15 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
         Assert.Equal("Đợt gộp", old1.MergedInto);
         Assert.Equal(0, old1.Counts?.Available);
     }
+
+    private void AddEnglishWord(Script script, string word) => Db.ScriptWords.Add(new ScriptWord
+    {
+        ScriptId = script.ScriptId,
+        WordPosition = 1,
+        EnWord = word,
+        ViWord = word,
+        Relation = ScriptWordRelation.SemanticEquivalent
+    });
 
     [Fact]
     public async Task GetBatchScripts_ReturnsPagedProcessingHistory()

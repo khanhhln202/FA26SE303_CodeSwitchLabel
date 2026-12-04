@@ -1,10 +1,12 @@
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Repositories.WorkTasks;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
+using Microsoft.EntityFrameworkCore;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
@@ -14,7 +16,9 @@ namespace CodeSwitchLabel.Services.Implementations;
 /// ở đây kiểm trước những trường hợp dễ gặp để trả thông báo rõ ràng thay vì lỗi thô từ database.
 /// </summary>
 public class WaveService(
+    CodeSwitchLabelDbContext db,
     IWaveRepository waves,
+    IScriptRepository scripts,
     ITaskService tasks,
     IDomainService domains,
     TimeProvider clock) : IWaveService
@@ -54,17 +58,21 @@ public class WaveService(
         var ids = items.Select(c => c.WaveId).ToList();
         var progress = (await waves.GetProgressAsync(ids, ct))
             .ToDictionary(p => p.WaveId);
+        var inventory = await scripts.GetWaveInventoryAsync(ids, ct);
 
         var mapped = items.Select(c =>
         {
             progress.TryGetValue(c.WaveId, out var p);
             var status = WaveStateMachine.Evaluate(
                 (int)(p?.TaskCount ?? 0), (int)(p?.CompletedTaskCount ?? 0));
+            inventory.TryGetValue(c.WaveId, out var counts);
 
             // Truyền c.Domain sang WaveListItemDto
             return new WaveListItemDto(
                 c.WaveId, c.WaveName, c.Domain, c.TargetQty, c.StartDate, c.EndDate, status, c.CreatedAt,
-                p?.AllocatedTaskQty ?? 0, (int)(p?.TaskCount ?? 0), (int)(p?.CompletedTaskCount ?? 0), c.AssignedTo);
+                p?.AllocatedTaskQty ?? 0, (int)(p?.TaskCount ?? 0), (int)(p?.CompletedTaskCount ?? 0), c.AssignedTo,
+                c.BufferQty, c.ImportedQty,
+                new WaveScriptCountsDto(counts.Available, counts.InTask, counts.Recorded, counts.Locked));
         }).ToList();
 
         return new PagedResult<WaveListItemDto>(mapped, request.Page, request.PageSize, total);
@@ -159,8 +167,206 @@ public class WaveService(
 
         waves.Add(wave);
         await waves.SaveChangesAsync(ct);
+        await waves.AssignAvailableScriptsAsync(wave.WaveId, wave.Domain,
+            wave.TargetQty + wave.BufferQty, ct);
 
         return ToDto(wave);
+    }
+
+    public async Task<WaveDto> MergeAsync(
+        MergeWavesRequest request, long createdById, CancellationToken ct = default)
+    {
+        var waveIds = request.WaveIds.Distinct().Order().ToArray();
+        var batchIds = request.BatchIds.Distinct().Order().ToArray();
+        var freeBatchIds = request.FreeBatchIds.Distinct().Order().ToArray();
+        if (waveIds.Length + batchIds.Length + freeBatchIds.Length < 2 ||
+            waveIds.Length > 100 || batchIds.Length > 100 || freeBatchIds.Length > 100)
+            throw new UnprocessableException("wave_merge_sources_invalid", "Chọn ít nhất hai nguồn Wave, batch nhập hoặc Free Batch để gộp.");
+
+        var start = request.StartDate!.Value;
+        var end = request.EndDate!.Value;
+        if (start > end)
+            throw new UnprocessableException("wave_dates_invalid", "Ngày bắt đầu chiến dịch phải trước hoặc bằng ngày kết thúc.");
+        await RequireTaskManagerAsync(request.AssignedToUserId, ct);
+        var domain = await domains.ResolveActiveAsync(request.Domain!, ct);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        foreach (var id in waveIds)
+        {
+            if (await db.Waves.FromSqlInterpolated($"SELECT * FROM wave WHERE wave_id = {id} FOR UPDATE")
+                    .SingleOrDefaultAsync(ct) is null)
+                throw new NotFoundException("wave_not_found", $"Không tìm thấy Wave #{id}.");
+        }
+        foreach (var id in batchIds)
+        {
+            if (await db.ImportBatches.FromSqlInterpolated($"SELECT * FROM import_batch WHERE batch_id = {id} FOR UPDATE")
+                    .SingleOrDefaultAsync(ct) is null)
+                throw new NotFoundException("batch_not_found", $"Không tìm thấy batch nhập #{id}.");
+        }
+        foreach (var id in freeBatchIds)
+        {
+            if (await db.FreeBatches.FromSqlInterpolated($"SELECT * FROM free_batch WHERE free_batch_id = {id} FOR UPDATE")
+                    .SingleOrDefaultAsync(ct) is null)
+                throw new NotFoundException("free_batch_not_found", $"Không tìm thấy Free Batch #{id}.");
+        }
+
+        var sourceWaves = await db.Waves.AsNoTracking().Where(w => waveIds.Contains(w.WaveId)).ToListAsync(ct);
+        if (sourceWaves.Any(w => w.Status != WaveStatus.Completed))
+            throw new UnprocessableException("wave_merge_source_not_completed", "Chỉ gộp được Wave đã hoàn thành.");
+        if (sourceWaves.Any(w => !w.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
+            throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
+
+        var freeBatchScripts = await db.FreeBatchScripts.AsNoTracking()
+            .Where(x => freeBatchIds.Contains(x.FreeBatchId))
+            .Select(x => new { x.FreeBatchId, x.ScriptId, x.Script.Domain })
+            .ToListAsync(ct);
+        if (freeBatchScripts.Any(s => !s.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
+            throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
+
+        var candidateIds = await db.Database.SqlQuery<string>($"""
+            SELECT s.script_id AS "Value" FROM script s
+            WHERE s.import_batch_id = ANY({batchIds})
+               OR s.wave_id = ANY({waveIds})
+               OR EXISTS (
+                   SELECT 1 FROM free_batch_script fbs
+                   WHERE fbs.script_id = s.script_id AND fbs.free_batch_id = ANY({freeBatchIds})
+               )
+            FOR UPDATE
+            """).ToListAsync(ct);
+        var candidates = await db.Scripts
+            .Where(s => candidateIds.Contains(s.ScriptId))
+            .Include(s => s.Recordings)
+            .Include(s => s.Proposals)
+            .Include(s => s.TaskScripts).ThenInclude(ts => ts.Task)
+            .Include(s => s.FreeBatchMemberships)
+            .ToListAsync(ct);
+        var selectedFreeBatchScripts = freeBatchScripts.Select(s => s.ScriptId).ToHashSet(StringComparer.Ordinal);
+        var available = candidates.Where(s =>
+            s.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase) &&
+            s.Status == ScriptStatus.Validated &&
+            s.Recordings.Count == 0 &&
+            !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
+            s.FreeBatchMemberships.All(m => freeBatchIds.Contains(m.FreeBatchId)) &&
+            (s.FreeBatchMemberships.Count == 0 || selectedFreeBatchScripts.Contains(s.ScriptId)) &&
+            !s.TaskScripts.Any(ts =>
+                ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Reported &&
+                ts.Task.Status != WorkTaskStatus.Cancelled))
+            .ToList();
+
+        var capacity = request.TargetQty!.Value + (request.BufferQty ?? 0);
+        if (available.Count == 0 || available.Count > capacity)
+            throw new UnprocessableException("wave_merge_capacity_invalid",
+                $"Có {available.Count} câu sẵn sàng từ các nguồn; sức chứa Wave mới là {capacity}.");
+
+        var wave = new Wave
+        {
+            WaveName = request.WaveName.Trim(),
+            Domain = domain,
+            TargetQty = request.TargetQty.Value,
+            BufferQty = request.BufferQty ?? 0,
+            StartDate = start,
+            EndDate = end,
+            Status = WaveStatus.Open,
+            CreatedBy = createdById,
+            AssignedTo = request.AssignedToUserId,
+            CreatedAt = clock.GetUtcNow(),
+            ImportedQty = available.Count(s => s.ImportBatchId.HasValue && batchIds.Contains(s.ImportBatchId.Value))
+        };
+        waves.Add(wave);
+        await waves.SaveChangesAsync(ct);
+
+        var movedScriptIds = available.Select(s => s.ScriptId).ToArray();
+        var consumedFreeBatchMemberships = await db.FreeBatchScripts
+            .Where(m => movedScriptIds.Contains(m.ScriptId))
+            .ToListAsync(ct);
+        db.FreeBatchScripts.RemoveRange(consumedFreeBatchMemberships);
+        foreach (var script in available)
+        {
+            script.WaveId = wave.WaveId;
+            script.UpdatedAt = wave.CreatedAt;
+        }
+        await waves.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return ToDto(wave);
+    }
+
+    public Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default) =>
+        FillAvailableScriptsCoreAsync(waveId, [], true, ct);
+
+    public Task<WaveScriptFillResultDto> FillAvailableScriptsFromFreeBatchesAsync(
+        long waveId, FillWaveScriptsRequest request, CancellationToken ct = default) =>
+        FillAvailableScriptsCoreAsync(waveId, request.FreeBatchIds, false, ct);
+
+    private async Task<WaveScriptFillResultDto> FillAvailableScriptsCoreAsync(
+        long waveId, IReadOnlyList<long> selectedFreeBatchIds, bool fillFromGeneralPool, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var wave = await waves.GetForUpdateAsync(waveId, ct) ?? throw NotFound(waveId);
+        if (wave.Status == WaveStatus.Completed)
+            throw new UnprocessableException("wave_completed", "Không thể thêm câu vào Wave đã hoàn thành.");
+
+        var capacity = wave.TargetQty + wave.BufferQty;
+        var current = await db.Scripts.CountAsync(s => s.WaveId == waveId, ct);
+        var remaining = Math.Max(0, capacity - current);
+        var added = 0;
+        var freeBatchIds = selectedFreeBatchIds.Distinct().Order().ToArray();
+        if (freeBatchIds.Length > 100)
+            throw new UnprocessableException("free_batch_selection_invalid", "Chọn tối đa 100 Free Batch.");
+
+        foreach (var id in freeBatchIds)
+        {
+            if (await db.FreeBatches.FromSqlInterpolated($"SELECT * FROM free_batch WHERE free_batch_id = {id} FOR UPDATE")
+                    .SingleOrDefaultAsync(ct) is null)
+                throw new NotFoundException("free_batch_not_found", $"Không tìm thấy Free Batch #{id}.");
+        }
+
+        if (remaining > 0 && freeBatchIds.Length > 0)
+        {
+            var freeScripts = await db.FreeBatchScripts
+                .Where(m => freeBatchIds.Contains(m.FreeBatchId) && m.Script.Domain == wave.Domain)
+                .Select(m => m.ScriptId)
+                .Distinct()
+                .ToListAsync(ct);
+            if (freeScripts.Count > 0)
+            {
+                await db.Database.SqlQuery<string>($"""
+                    SELECT script_id AS "Value" FROM script
+                    WHERE script_id = ANY({freeScripts.ToArray()})
+                    FOR UPDATE
+                    """).ToListAsync(ct);
+                var scriptsFromFreeBatches = await db.Scripts
+                    .Where(s => freeScripts.Contains(s.ScriptId))
+                    .Include(s => s.Recordings)
+                    .Include(s => s.Proposals)
+                    .Include(s => s.TaskScripts).ThenInclude(ts => ts.Task)
+                    .ToListAsync(ct);
+                var selected = scriptsFromFreeBatches
+                    .Where(s => s.Status == ScriptStatus.Validated && s.Recordings.Count == 0 &&
+                        !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
+                        !s.TaskScripts.Any(ts =>
+                            ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Reported &&
+                            ts.Task.Status != WorkTaskStatus.Cancelled))
+                    .OrderBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
+                    .Take(remaining)
+                    .ToList();
+                var selectedIds = selected.Select(s => s.ScriptId).ToArray();
+                var memberships = await db.FreeBatchScripts.Where(m => selectedIds.Contains(m.ScriptId)).ToListAsync(ct);
+                db.FreeBatchScripts.RemoveRange(memberships);
+                foreach (var script in selected)
+                {
+                    script.WaveId = waveId;
+                    script.UpdatedAt = clock.GetUtcNow();
+                }
+                await waves.SaveChangesAsync(ct);
+                added += selected.Count;
+                remaining -= selected.Count;
+            }
+        }
+
+        if (remaining > 0 && fillFromGeneralPool)
+            added += await waves.AssignAvailableScriptsAsync(waveId, wave.Domain, remaining, ct);
+        await transaction.CommitAsync(ct);
+        return new WaveScriptFillResultDto(waveId, added, current + added, capacity);
     }
 
     /// <summary>

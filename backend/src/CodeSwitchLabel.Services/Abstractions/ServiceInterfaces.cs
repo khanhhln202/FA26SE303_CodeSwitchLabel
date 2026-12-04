@@ -76,6 +76,9 @@ public interface IScriptService
     Task<PagedResult<ImportBatchScriptDto>> GetBatchScriptsAsync(
         long batchId, PageRequest request, CancellationToken ct = default);
 
+    Task<PagedResult<ImportBatchScriptDto>> GetWaveScriptsAsync(
+        long waveId, PageRequest request, CancellationToken ct = default);
+
     Task<ImportBatchDto> MergeBatchesAsync(MergeImportBatchesRequest request, long mergedById, CancellationToken ct = default);
 
     /// <summary>Duyệt nội dung: chấp nhận, sửa cả cặp, hoặc từ chối kèm lý do.</summary>
@@ -174,6 +177,13 @@ public interface IWaveService
     /// </summary>
     Task<WaveDto> CreateAsync(
         CreateWaveRequest request, long createdById, CancellationToken ct = default);
+
+    Task<WaveDto> MergeAsync(MergeWavesRequest request, long createdById, CancellationToken ct = default);
+
+    Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default);
+
+    Task<WaveScriptFillResultDto> FillAvailableScriptsFromFreeBatchesAsync(
+        long waveId, FillWaveScriptsRequest request, CancellationToken ct = default);
 
     Task<WaveDto> UpdateAsync(
         long waveId, UpdateWaveRequest request, long? callerId, bool isAdmin, CancellationToken ct = default);

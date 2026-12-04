@@ -234,6 +234,9 @@ if (builder.Configuration.GetValue("Swagger:Enabled", app.Environment.IsDevelopm
         options.SwaggerEndpoint("/swagger/v1/swagger.json", "CodeSwitchLabel API v1");
         options.DocumentTitle = "CodeSwitchLabel API";
 
+        // Giữ các endpoint cùng nhóm gần nhau theo thao tác HTTP để dễ quét danh sách.
+        options.ConfigObject.AdditionalItems["operationsSorter"] = "method";
+
         // Mở localhost là vào thẳng Swagger, khỏi phải gõ thêm /swagger.
         options.RoutePrefix = string.Empty;
 

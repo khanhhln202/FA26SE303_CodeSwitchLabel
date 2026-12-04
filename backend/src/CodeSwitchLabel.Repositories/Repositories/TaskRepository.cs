@@ -988,10 +988,15 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         long taskId, long[] assigneeIds, string? domain, int count, string[] excludedIds,
         CancellationToken ct = default)
     {
+        var waveId = await db.WorkTasks.AsNoTracking()
+            .Where(t => t.TaskId == taskId)
+            .Select(t => t.WaveId)
+            .SingleAsync(ct);
         var query = db.Scripts
             .AsNoTracking()
             .Where(s => s.Status == ScriptStatus.Validated);
 
+        if (waveId.HasValue) query = query.Where(s => s.WaveId == waveId);
         if (domain is not null) query = query.Where(s => s.Domain == domain);
         if (excludedIds.Length > 0) query = query.Where(s => !excludedIds.Contains(s.ScriptId));
 
