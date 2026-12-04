@@ -1,7 +1,7 @@
 -- ============================================================
 -- CodeSwitchLabel — Speech Data Collection & QC System
 -- PostgreSQL schema (v11+, 13+ recommended)
--- Run: psql -d codeswitchlabel -f codeswitchlabel_schema.sql
+-- Run: psql -d codeswitchlabel -f FA26SE303_CodeSwitchLabel.sql
 -- ============================================================
 
 BEGIN;

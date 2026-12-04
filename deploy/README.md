@@ -401,7 +401,7 @@ vì mất file audio là mất dữ liệu nghiên cứu, không tạo lại đ�
 
 ### Cập nhật lược đồ khi có migration mới (ví dụ V15 hàm hàng đợi ghi âm)
 
-`docs/codeswitchlabel.sql` chỉ chạy **một lần** qua `/docker-entrypoint-initdb.d/` lúc volume
+`docs/FA26SE303_CodeSwitchLabel.sql` chỉ chạy **một lần** qua `/docker-entrypoint-initdb.d/` lúc volume
 `pg-data` còn trống. DB đã có dữ liệu **không** tự nhận lược đồ mới khi `up -d --build`,
 và `DatabaseSeeder.EnsureSchemaAsync` chỉ tự vá bảng `wave_registration` — nên mỗi file
 trong `migrations/` phải chạy đúng một lần. **Không bao giờ `down -v` trên máy deploy**

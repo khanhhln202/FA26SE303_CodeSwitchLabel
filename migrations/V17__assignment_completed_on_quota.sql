@@ -45,7 +45,7 @@ CREATE UNIQUE INDEX uq_task_assignment_active_user
 
 -- ------------------------------------------------------------
 -- 2. View: đếm cả người đã đạt quota riêng.
--- NGUYÊN VĂN từ docs/codeswitchlabel.sql (mục v_task_progress).
+-- NGUYÊN VĂN từ docs/FA26SE303_CodeSwitchLabel.sql (mục v_task_progress).
 -- ------------------------------------------------------------
 
 CREATE OR REPLACE VIEW v_task_progress AS
@@ -71,7 +71,7 @@ LEFT JOIN campaign c ON c.campaign_id = t.campaign_id;
 
 -- ------------------------------------------------------------
 -- 3. fn_queue_claim_next: người đã đạt quota vẫn nhận được câu mới trong task.
--- NGUYÊN VĂN từ docs/codeswitchlabel.sql, chỉ đổi điều kiện assignment_status.
+-- NGUYÊN VĂN từ docs/FA26SE303_CodeSwitchLabel.sql, chỉ đổi điều kiện assignment_status.
 -- ------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION fn_queue_claim_next(

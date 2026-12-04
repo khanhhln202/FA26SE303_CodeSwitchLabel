@@ -1,6 +1,6 @@
 namespace CodeSwitchLabel.Repositories.Enums;
 
-// Mỗi enum dưới đây ứng với một kiểu ENUM thật trong docs/codeswitchlabel.sql.
+// Mỗi enum dưới đây ứng với một kiểu ENUM thật trong docs/FA26SE303_CodeSwitchLabel.sql.
 // Tên kiểu và tên giá trị dịch sang snake_case: ItTechnology -> it_technology.
 // Vì database lưu bằng TÊN chứ không phải số, thứ tự khai báo ở đây không quan trọng —
 // nhưng đổi tên một giá trị là hỏng dữ liệu cũ.

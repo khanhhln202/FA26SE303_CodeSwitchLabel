@@ -2,7 +2,7 @@
 -- V3 — Mô tả danh mục lý do bằng tiếng Việt.
 -- PostgreSQL 13+. Idempotent, single transaction.
 -- Run: psql -d codeswitchlabel -f migrations/V3__reason_descriptions_vi.sql
--- Fresh installs get the same result via docs/codeswitchlabel.sql.
+-- Fresh installs get the same result via docs/FA26SE303_CodeSwitchLabel.sql.
 --
 -- Lý do: GET /api/script-error-reasons và GET /api/rejection-reasons trả thẳng
 -- cột description cho UI hiển thị. Seed ban đầu để tiếng Anh, UI lại tiếng Việt

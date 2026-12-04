@@ -41,9 +41,9 @@
 
   <ItemGroup>
     <!-- docs/ nằm ở gốc repo, tức lên ba cấp từ thư mục project này. -->
-    <None Include="..\..\..\docs\codeswitchlabel.sql">
+    <None Include="..\..\..\docs\FA26SE303_CodeSwitchLabel.sql">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>codeswitchlabel.sql</Link>
+      <Link>FA26SE303_CodeSwitchLabel.sql</Link>
     </None>
   </ItemGroup>
 </Project>

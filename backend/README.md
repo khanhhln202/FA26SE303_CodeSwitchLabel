@@ -3,7 +3,7 @@
 API thu thập và kiểm soát chất lượng dữ liệu tiếng nói Việt–Anh (code-switching).
 Đồ án tốt nghiệp FA26SE303.
 
-**Lược đồ database là `docs/codeswitchlabel.sql` — file nhóm đã chốt.** Dự án **không dùng EF migration**:
+**Lược đồ database là `docs/FA26SE303_CodeSwitchLabel.sql` — file nhóm đã chốt.** Dự án **không dùng EF migration**:
 PostgreSQL chạy file đó một lần lúc tạo database, còn EF Core chỉ ánh xạ vào lược đồ có sẵn.
 Sửa lược đồ thì sửa file `.sql` trước, sau đó sửa `CodeSwitchLabelDbContext` cho khớp.
 
@@ -37,19 +37,19 @@ winget install --id Gyan.FFmpeg -e
 docker compose up -d postgres minio
 ```
 
-Lần đầu, PostgreSQL tự chạy `docs/codeswitchlabel.sql`: 27 bảng thật (+ partition `audit_log_default` = 28 `CREATE TABLE`),
+Lần đầu, PostgreSQL tự chạy `docs/FA26SE303_CodeSwitchLabel.sql`: 27 bảng thật (+ partition `audit_log_default` = 28 `CREATE TABLE`),
 25 kiểu ENUM, 33 trigger, 7 view, 29 hàm (trong đó có 2 hàm sinh mã) và dữ liệu danh mục. Con số này sinh ra từ chính file lược đồ —
 đếm lại sau mỗi lần sửa:
 
 ```powershell
-Select-String -Path docs/codeswitchlabel.sql -Pattern '^CREATE (TABLE|TYPE|TRIGGER|VIEW|OR REPLACE FUNCTION)' -AllMatches |
+Select-String -Path docs/FA26SE303_CodeSwitchLabel.sql -Pattern '^CREATE (TABLE|TYPE|TRIGGER|VIEW|OR REPLACE FUNCTION)' -AllMatches |
   ForEach-Object { $_.Matches.Value } | Group-Object | Select-Object Count, Name
 ```
 
 Trên bash/Git Bash:
 
 ```bash
-grep -oE '^CREATE (TABLE|TYPE|TRIGGER|VIEW|OR REPLACE FUNCTION)' docs/codeswitchlabel.sql | sort | uniq -c
+grep -oE '^CREATE (TABLE|TYPE|TRIGGER|VIEW|OR REPLACE FUNCTION)' docs/FA26SE303_CodeSwitchLabel.sql | sort | uniq -c
 ```
 
 ```bash
@@ -419,7 +419,7 @@ docker exec csl-postgres psql -U csl -d codeswitchlabel -c "select changed_at, u
 
 ```
 docs/
-└── codeswitchlabel.sql                LƯỢC ĐỒ — nguồn sự thật của database
+└── FA26SE303_CodeSwitchLabel.sql                LƯỢC ĐỒ — nguồn sự thật của database
 backend/
 ├── src/
 │   ├── CodeSwitchLabel.Api/           controller · Swagger · JWT · xử lý lỗi · nhật ký
@@ -436,7 +436,7 @@ Phụ thuộc đi một chiều: **Api → Services → Repositories**.
 
 ## Quy ước
 
-- **Không tạo migration.** Lược đồ chỉ sửa trong `docs/codeswitchlabel.sql`.
+- **Không tạo migration.** Lược đồ chỉ sửa trong `docs/FA26SE303_CodeSwitchLabel.sql`.
 - **Không tự đặt `recording.status`.** Trigger chốt theo đa số; code chỉ ghi lượt duyệt rồi đọc lại.
 - **Không gán trạng thái task ở ngoài `TaskStateMachine`**, trừ Huỷ.
 - **Không sửa nội dung cặp câu khi đã có bản ghi âm**, và không đổi số từ tiếng Anh vì nó nằm trong mã câu.

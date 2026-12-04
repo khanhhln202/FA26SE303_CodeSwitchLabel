@@ -1,7 +1,7 @@
 -- ============================================================
 -- V14 — Assignee per script in recording tasks
 --
--- The current baseline schema (docs/codeswitchlabel.sql) has this column,
+-- The current baseline schema (docs/FA26SE303_CodeSwitchLabel.sql) has this column,
 -- but databases created from earlier versions may not. Task creation now
 -- writes it for recording tasks, so bring those databases forward safely.
 -- ============================================================

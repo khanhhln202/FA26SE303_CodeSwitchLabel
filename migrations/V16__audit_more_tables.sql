@@ -3,7 +3,7 @@
 --
 -- Registration NFR: "retain complete histories of recordings, reviews and
 -- data changes". Before V16 only script, campaign and task were audited.
--- The baseline schema (docs/codeswitchlabel.sql) already has these triggers;
+-- The baseline schema (docs/FA26SE303_CodeSwitchLabel.sql) already has these triggers;
 -- this migration brings databases created earlier forward.
 --
 -- fn_audit now strips 'password_hash' from the old/new JSON so that

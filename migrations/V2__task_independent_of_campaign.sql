@@ -2,7 +2,7 @@
 -- V2 — Task independent of Campaign (C1 + C2)
 -- PostgreSQL 13+. Idempotent where possible, single transaction.
 -- Run: psql -d codeswitchlabel -f migrations/V2__task_independent_of_campaign.sql
--- Fresh installs get the same result via docs/codeswitchlabel.sql.
+-- Fresh installs get the same result via docs/FA26SE303_CodeSwitchLabel.sql.
 -- ============================================================
 
 BEGIN;
@@ -326,5 +326,5 @@ COMMIT;
 -- --      FOREIGN KEY (campaign_id) REFERENCES campaign(campaign_id);
 -- --      -- (original: no ON DELETE action)
 -- -- 4. Restore the three functions and v_task_progress (INNER JOIN)
--- --    from git history of docs/codeswitchlabel.sql (pre-V2).
+-- --    from git history of docs/FA26SE303_CodeSwitchLabel.sql (pre-V2).
 -- ============================================================

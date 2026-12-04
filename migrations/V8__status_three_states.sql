@@ -64,7 +64,7 @@ UPDATE campaign SET status = 'open'
 --
 -- Các view đọc cột status phải gỡ trước khi đổi kiểu — nếu không ALTER ... TYPE
 -- thất bại vì "column used by a view or rule". Định nghĩa dựng lại ở bước 2b
--- là NGUYÊN VĂN từ docs/codeswitchlabel.sql (dòng 1550, 1602, 1624),
+-- là NGUYÊN VĂN từ docs/FA26SE303_CodeSwitchLabel.sql (dòng 1550, 1602, 1624),
 -- KHÔNG tự viết lại — lệch một chữ là production và database mới khác nhau.
 -- ------------------------------------------------------------
 
@@ -114,7 +114,7 @@ END $$;
 
 -- ------------------------------------------------------------
 -- 2b. Dựng lại các view đã gỡ ở đầu bước 2 — NGUYÊN VĂN từ
--- docs/codeswitchlabel.sql (dòng 1550, 1602, 1624). Không tự diễn đạt lại.
+-- docs/FA26SE303_CodeSwitchLabel.sql (dòng 1550, 1602, 1624). Không tự diễn đạt lại.
 -- CREATE OR REPLACE để chạy lại an toàn.
 -- ------------------------------------------------------------
 
@@ -213,7 +213,7 @@ UPDATE campaign c
 
 -- ------------------------------------------------------------
 -- 4. Mặc định của cột.
--- docs/codeswitchlabel.sql đã có sẵn giá trị mới; câu lệnh này sửa cho
+-- docs/FA26SE303_CodeSwitchLabel.sql đã có sẵn giá trị mới; câu lệnh này sửa cho
 -- database đang chạy nhiều hơn một lần release.
 -- ------------------------------------------------------------
 

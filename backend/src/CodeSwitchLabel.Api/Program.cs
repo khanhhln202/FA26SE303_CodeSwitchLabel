@@ -213,7 +213,7 @@ var app = builder.Build();
 app.UseForwardedHeaders();
 app.UseRateLimiter();
 
-// Lược đồ database rỗng nhận docs/codeswitchlabel.sql; database đang chạy nhận
+// Lược đồ database rỗng nhận docs/FA26SE303_CodeSwitchLabel.sql; database đang chạy nhận
 // migrations/V*.sql qua deploy/deploy.sh. API chỉ kiểm tra lược đồ, không tự sửa.
 using (var scope = app.Services.CreateScope())
 {
