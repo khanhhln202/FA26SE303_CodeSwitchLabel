@@ -54,7 +54,39 @@ public sealed class SourceVideoSegmentTests
             ]),
             duration: 4);
 
-        Assert.Equal(["hello", "world"], segments.Select(s => s.Text));
-        Assert.Equal([1, 2], segments.Select(s => s.Position));
+        Assert.Equal(["hello world"], segments.Select(s => s.Text));
+        Assert.Equal([1], segments.Select(s => s.Position));
     }
+
+    [Fact]
+    public void BuildSegments_ClosesAtSentenceEndAfterFifteenSeconds()
+    {
+        var segments = SourceVideoService.BuildSegments(
+            new AsrTranscript("first. second.", "whisper",
+            [
+                new AsrSegment(0, 8, "first."),
+                new AsrSegment(8, 17, "second.")
+            ]),
+            duration: 20);
+
+        Assert.Equal(["first. second."], segments.Select(s => s.Text));
+        Assert.Equal(17m, segments[0].EndSec);
+    }
+
+    [Fact]
+    public void BuildSegments_AllowsOverTwentySecondsToFinishSentence()
+    {
+        var segments = SourceVideoService.BuildSegments(
+            new AsrTranscript("first. second still going.", "whisper",
+            [
+                new AsrSegment(0, 16, "first."),
+                new AsrSegment(16, 27, "second still"),
+                new AsrSegment(27, 42, "going.")
+            ]),
+            duration: 45);
+
+        Assert.Equal(["first.", "second still going."], segments.Select(s => s.Text));
+        Assert.Equal(42m, segments[1].EndSec);
+    }
+
 }

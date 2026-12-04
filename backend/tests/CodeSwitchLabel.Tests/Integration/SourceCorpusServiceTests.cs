@@ -33,6 +33,7 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class SourceCorpusServiceTests : IntegrationTestBase
 {
     private readonly ISourceVideoService _corpus;
+    private readonly StubLabelingService _labeling = new();
 
     public SourceCorpusServiceTests(DatabaseFixture fixture) : base(fixture)
     {
@@ -41,7 +42,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             Services.GetRequiredService<IObjectStorage>(),
             Services.GetRequiredService<IAudioProcessor>(),
             Services.GetRequiredService<ITimedAsrClient>(),
-            new StubLabelingService(),
+            _labeling,
             Services.GetRequiredService<ITaskProgressTracker>(),
             Services.GetRequiredService<IOptions<SourceCorpusOptions>>(),
             Services.GetRequiredService<TimeProvider>(),
@@ -64,6 +65,39 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
                 VideoIds = [.. videos.Select(video => video.SourceVideoId)],
                 AssigneeUserIds = [ReviewerUserId]
             }, ManagerUserId, false, ct));
+    }
+
+    [Fact]
+    public async Task VideoTask_AllowsOneVideo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("onevideo001", ct);
+
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video,
+            Deadline = DateTimeOffset.UtcNow.AddDays(1),
+            VideoIds = [video.SourceVideoId]
+        }, ManagerUserId, false, ct);
+
+        Assert.Equal(1, task.Summary.Progress.TargetQty);
+        Assert.Single(task.Items!);
+    }
+
+    [Fact]
+    public async Task VideoTask_RejectsZeroTarget()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(
+            new CreateTaskRequest
+            {
+                TaskType = TaskType.Video,
+                TargetQty = 0,
+                Deadline = DateTimeOffset.UtcNow.AddDays(1)
+            }, ManagerUserId, false, ct));
+
+        Assert.Equal("video_task_size_invalid", error.Code);
     }
 
     [Fact]
@@ -290,6 +324,34 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var approved = await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
         Assert.Equal(SourceVideoStatus.Approved, approved.Status);
         Assert.Equal(ReviewerUserId, approved.LabelsReviewedBy);
+    }
+
+    [Fact]
+    public async Task ApproveTranscript_SendsOnlyUncertainSegmentsToLlm()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("selective001", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments =
+                [
+                    new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Tiếng Việt" },
+                    new SourceSegmentInput { StartSec = 2, EndSec = 4, Text = "ban" },
+                    new SourceSegmentInput { StartSec = 4, EndSec = 6, Text = "Hello" }
+                ]
+            }, ct);
+
+        var transcript = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+
+        Assert.Equal(["ban"], _labeling.SuggestedSegments);
+        Assert.Equal(["ban"], _labeling.TaggedSegments);
+        Assert.Equal(["vi", "vi", "en"], transcript.Segments.Select(segment => segment.Language));
+        Assert.Equal(["[vi]Tiếng Việt", "[vi]ban", "[en]Hello"],
+            transcript.Segments.Select(segment => segment.TaggedText));
     }
 
     [Fact]
@@ -600,6 +662,8 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     private sealed class StubLabelingService : ILabelingService
     {
         public bool IsConfigured => true;
+        public IReadOnlyList<string>? SuggestedSegments { get; private set; }
+        public IReadOnlyList<string>? TaggedSegments { get; private set; }
 
         public Task<LabeledPair> LabelAsync(string csRaw, string viRaw, CancellationToken ct = default) =>
             throw new NotSupportedException();
@@ -608,13 +672,20 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             throw new NotSupportedException();
 
         public Task<IReadOnlyList<string>> SuggestLanguagesAsync(
-            IReadOnlyList<string> segments, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<string>>(
+            IReadOnlyList<string> segments, CancellationToken ct = default)
+        {
+            SuggestedSegments = segments.ToArray();
+            return Task.FromResult<IReadOnlyList<string>>(
                 segments.Select(text => text.Contains("hello", StringComparison.OrdinalIgnoreCase) ? "en" : "vi")
                     .ToArray());
+        }
 
         public Task<IReadOnlyList<string>> TagVideoSegmentsAsync(
-            IReadOnlyList<string> segments, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<string>>(segments.Select(text => $"[vi]{text}").ToArray());
+            IReadOnlyList<string> segments, CancellationToken ct = default)
+        {
+            TaggedSegments = segments.ToArray();
+            return Task.FromResult<IReadOnlyList<string>>(segments.Select(text =>
+                $"[{(text.Contains("hello", StringComparison.OrdinalIgnoreCase) ? "en" : "vi")}]" + text).ToArray());
+        }
     }
 }

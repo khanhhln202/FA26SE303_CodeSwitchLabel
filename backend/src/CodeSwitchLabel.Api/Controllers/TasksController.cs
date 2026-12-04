@@ -55,8 +55,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     ///   Assignee phải là Reviewer. Không gửi assignee thì task được tạo trống, có thể giao sau.
     /// - **Video:** gửi `targetQty` để tự chọn video đang sẵn sàng, hoặc dùng `videoIds` để ưu tiên
     ///   các video cụ thể và `excludedVideoIds` để loại video khỏi phần tự chọn. Backend tự lấp
-    ///   các vị trí còn thiếu bằng video sẵn sàng mới nhất. Task Video bắt buộc có đúng 2–3 video: ngoài khoảng
-    ///   này backend trả `422 video_task_size_invalid`; thiếu video sẵn sàng trả
+    ///   các vị trí còn thiếu bằng video sẵn sàng mới nhất. Task Video cần ít nhất 1 và tối đa 3 video;
+    ///   vượt quá giới hạn backend trả `422 video_task_size_invalid`; thiếu video sẵn sàng trả
     ///   `422 video_task_insufficient_videos`. Nếu bỏ `targetQty`, chỉ các `videoIds` được chọn
     ///   mới được thêm và chỉ tiêu bằng số đó. Video được chọn phải chưa thuộc task khác.
     ///

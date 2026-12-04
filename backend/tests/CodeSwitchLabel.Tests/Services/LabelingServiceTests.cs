@@ -138,6 +138,22 @@ public sealed class LabelingServiceTests
     }
 
     [Fact]
+    public async Task AutoLabel_TuVietKhongDauGiongTiengAnh_GoiLlmSauKhiChayLuat()
+    {
+        const string content =
+            """{"cs_tagged":"[vi]Em ban cần [en]update.","alignment":[{"source":"update","target":"cập nhật","relation":"semantic_equivalent"}]}""";
+        var handler = new StubHandler(() => Ok(ChatResponse(content)));
+        var service = CreateService(handler);
+
+        var result = await service.AutoLabelAsync(
+            "Em ban cần update.", "Em đang cần cập nhật.",
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("[vi]Em ban cần [en]update.", result.CsTagged);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
     public async Task AutoLabel_CoCauHinh_LuatThieuNghia_GoiLlm()
     {
         const string content =
