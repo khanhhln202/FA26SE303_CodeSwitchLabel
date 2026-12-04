@@ -168,7 +168,7 @@ public static class ServiceRegistration
     /// <summary>
     /// 20 kiểu ENUM của lược đồ: enum trong code ứng với kiểu nào dưới PostgreSQL.
     /// Thiếu một dòng ở đây là mọi truy vấn chạm tới cột đó đều lỗi lúc chạy,
-    /// nên danh sách phải khớp đúng docs/codeswitchlabel.sql.
+    /// nên danh sách phải khớp đúng docs/FA26SE303_CodeSwitchLabel.sql.
     /// </summary>
     private static readonly (Type Clr, string PgName)[] PostgresEnums =
     [

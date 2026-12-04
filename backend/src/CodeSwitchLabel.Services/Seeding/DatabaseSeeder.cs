@@ -12,7 +12,7 @@ namespace CodeSwitchLabel.Services.Seeding;
 /// <summary>
 /// Dữ liệu mồi cho môi trường phát triển.
 ///
-/// Lược đồ, vai trò, danh mục lý do và tham số hệ thống đã do docs/codeswitchlabel.sql tạo sẵn.
+/// Lược đồ, vai trò, danh mục lý do và tham số hệ thống đã do docs/FA26SE303_CodeSwitchLabel.sql tạo sẵn.
 /// Lớp này chỉ thêm phần KHÔNG nằm trong file đó: tài khoản demo, các tham số bổ sung,
 /// và vài cặp câu mẫu. Mọi bước đều kiểm tra trước khi ghi nên chạy lại không nhân đôi dữ liệu.
 /// </summary>
@@ -83,7 +83,7 @@ public static partial class DatabaseSeeder
     }
 
     /// <summary>
-    /// Database rỗng nhận lược đồ từ docs/codeswitchlabel.sql; database đang chạy nhận
+    /// Database rỗng nhận lược đồ từ docs/FA26SE303_CodeSwitchLabel.sql; database đang chạy nhận
     /// migrations/V*.sql qua deploy/deploy.sh. API chỉ kiểm lược đồ, không tự sửa.
     /// </summary>
     public static async Task EnsureSchemaAsync(CodeSwitchLabelDbContext db, CancellationToken ct = default)
@@ -103,7 +103,7 @@ public static partial class DatabaseSeeder
                 if (attempt == 30)
                 {
                     throw new InvalidOperationException(
-                        "Database chưa có lược đồ của docs/codeswitchlabel.sql. " +
+                        "Database chưa có lược đồ của docs/FA26SE303_CodeSwitchLabel.sql. " +
                         "PostgreSQL chỉ chạy file này khi database còn rỗng — hãy chạy: " +
                         "docker compose down -v && docker compose up -d postgres minio");
                 }
@@ -272,7 +272,7 @@ public static partial class DatabaseSeeder
 
     /// <summary>
     /// Ngưỡng bổ sung cho database tạo từ trước: hai khoá thời lượng KHÔNG có trong
-    /// docs/codeswitchlabel.sql, và hai khoá phân tích khoảng lặng (có trong file .sql mới —
+    /// docs/FA26SE303_CodeSwitchLabel.sql, và hai khoá phân tích khoảng lặng (có trong file .sql mới —
     /// thêm ở đây để máy chưa dựng lại database vẫn nhận được). Mọi giá trị là đề xuất của
     /// nhóm backend, chưa được giảng viên duyệt; thiếu hàng thì code chạy bằng mặc định.
     /// </summary>

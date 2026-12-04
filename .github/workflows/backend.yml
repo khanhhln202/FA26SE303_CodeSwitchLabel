@@ -9,7 +9,7 @@ on:
     branches: [dev, main]
     paths:
       - 'backend/**'
-      - 'docs/codeswitchlabel.sql'
+      - 'docs/FA26SE303_CodeSwitchLabel.sql'
       - 'migrations/**'
       - 'global.json'
       - 'deploy/**'
@@ -18,7 +18,7 @@ on:
     branches: [dev, main]
     paths:
       - 'backend/**'
-      - 'docs/codeswitchlabel.sql'
+      - 'docs/FA26SE303_CodeSwitchLabel.sql'
       - 'migrations/**'
       - 'global.json'
       - 'deploy/**'

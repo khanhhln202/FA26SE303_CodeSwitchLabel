@@ -17,7 +17,7 @@ public class SystemConfig
 }
 
 /// <summary>
-/// Khoá cấu hình. Khoá nào có sẵn trong docs/codeswitchlabel.sql giữ nguyên tên theo lược đồ;
+/// Khoá cấu hình. Khoá nào có sẵn trong docs/FA26SE303_CodeSwitchLabel.sql giữ nguyên tên theo lược đồ;
 /// khoá nào là đề xuất của nhóm backend thì nằm ở DatabaseSeeder — thiếu hàng trong database
 /// thì code chạy bằng giá trị mặc định ghi kèm tại chỗ đọc.
 /// </summary>

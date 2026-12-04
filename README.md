@@ -43,7 +43,7 @@ FRONTEND (React SPA, Vercel)
    │ HTTPS /api
    ▼
 Caddy (TLS Let's Encrypt, prod) → API (ASP.NET Core, :5053 dev / :8080 container)
-   │                                ├─→ PostgreSQL 16 (lược đồ docs/codeswitchlabel.sql)
+   │                                ├─→ PostgreSQL 16 (lược đồ docs/FA26SE303_CodeSwitchLabel.sql)
    │                                ├─→ MinIO/S3 (file WAV) + ffmpeg (chuẩn hoá & QC)
    │                                ├─→ ASR self-host (tuỳ chọn: máy duyệt bản ghi khi hai phiếu đầu lệch nhau)
    │                                └─→ LLM OpenAI-compatible (tuỳ chọn: sinh nghĩa từ khi nhập .txt; không có thì gán nhãn bằng luật)
@@ -71,7 +71,7 @@ FA26SE303_CodeSwitchLabel/
 │   ├── src/ App.jsx, main.jsx, routes/, pages/*, components/*, services/*, hooks/*, lib/*, utils/*
 │   └── README.md
 ├── docs/
-│   ├── codeswitchlabel.sql       # LƯỢC ĐỒ — nguồn sự thật duy nhất, không dùng EF migration
+│   ├── FA26SE303_CodeSwitchLabel.sql       # LƯỢC ĐỒ — nguồn sự thật duy nhất, không dùng EF migration
 │   ├── FE-INTEGRATION.md         # hợp đồng API cho frontend
 │   ├── Requirement.txt           # yêu cầu 4 actor + mẫu input_text.json
 │   ├── diagrams/                 # sơ đồ kiến trúc, ERD, trạng thái, luồng nghiệp vụ (Mermaid)
@@ -138,7 +138,7 @@ docker compose --profile api down
 
 API vẫn ở **http://localhost:5053** nên frontend không phải đổi cấu hình.
 
-Xoá sạch và dựng lại lược đồ từ `docs/codeswitchlabel.sql`:
+Xoá sạch và dựng lại lược đồ từ `docs/FA26SE303_CodeSwitchLabel.sql`:
 
 ```bash
 docker compose down -v; docker compose up -d postgres minio
@@ -203,7 +203,7 @@ Luồng chính (7 bước):
 - **Có thể giao người nhận ngay khi tạo task** bằng `assigneeUserIds` trong `POST /api/tasks`. Với task thu âm, backend lấy các cặp câu `Validated` theo chủ đề mà từng Speaker chưa có bản chờ duyệt/đạt, tối đa quota; kho ít hơn chỉ tiêu thì vẫn tạo task, mỗi người nhận tối đa số câu còn thu được. Nhiều Speaker có thể nhận cùng một cặp (mỗi người một dòng `task_script` và một bản ghi riêng); một Speaker không nhận trùng cặp trong cùng task. Task duyệt chỉ tạo phân công Reviewer.
 - **Chỉ tiêu trên trang chủ Speaker là của riêng người đọc.** `target` của `GET /api/speaker/rounds/current` và `targetQty` trong bảng xếp hạng là tổng quota các lượt giao trong đợt, **không phải** `wave.target_qty`; số đã nộp vẫn là số thật và có thể vượt mốc.
 - **Chỉ tiêu tụt thì task tự mở lại.** Bản ghi bị từ chối → mục câu lùi `Completed → Pending`, mục duyệt `Reviewed → Skipped`; `TaskStateMachine` tính lại và kéo task rời `Completed`. Trước đây chỉ tiêu không bao giờ tụt nên task treo ở "Hoàn thành" dù người nhận chưa làm đủ.
-- **Không dùng EF migration** - sửa lược đồ thì sửa `docs/codeswitchlabel.sql` trước, rồi sửa `DbContext` cho khớp. Migration triển khai mới nhất là V53 (liên kết task Review với task Contribution); V52 liên kết task Review với task Recording; V51 thêm `source_segment.tagged_text` cho nhãn ngôn ngữ nội câu; V50 cho phép admin tạo task trong wave đã giao; V29 chuyển `script_domain` sang bảng `domain`, V28 thêm `script.semantic_warning`, V27 thêm `speaker_profile.region`, V24–V26 thêm bảng `ai_review`. V22 đổi tên campaign thành wave trong bảng, cột, enum, view, hàm, trigger, constraint, index và sequence. V21 cho phép nhiều Speaker dùng chung cặp câu: khoá `task_script_id`, recording ID 64 ký tự có `_u<speakerId>`, bỏ trigger một người đọc, hàng đợi phát theo từng Speaker. Database cũ vẫn cần chạy các migration theo thứ tự.
+- **Không dùng EF migration** - sửa lược đồ thì sửa `docs/FA26SE303_CodeSwitchLabel.sql` trước, rồi sửa `DbContext` cho khớp. Migration triển khai mới nhất là V53 (liên kết task Review với task Contribution); V52 liên kết task Review với task Recording; V51 thêm `source_segment.tagged_text` cho nhãn ngôn ngữ nội câu; V50 cho phép admin tạo task trong wave đã giao; V29 chuyển `script_domain` sang bảng `domain`, V28 thêm `script.semantic_warning`, V27 thêm `speaker_profile.region`, V24–V26 thêm bảng `ai_review`. V22 đổi tên campaign thành wave trong bảng, cột, enum, view, hàm, trigger, constraint, index và sequence. V21 cho phép nhiều Speaker dùng chung cặp câu: khoá `task_script_id`, recording ID 64 ký tự có `_u<speakerId>`, bỏ trigger một người đọc, hàng đợi phát theo từng Speaker. Database cũ vẫn cần chạy các migration theo thứ tự.
 
 ## Cấu hình (Configuration)
 

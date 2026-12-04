@@ -2,7 +2,7 @@
 -- V5 — Campaign & Task Domain + Permissions + Delete (TEAM_003)
 -- PostgreSQL 13+. Idempotent where possible, single transaction.
 -- Run: psql -d codeswitchlabel -f migrations/V5__campaign_task_domain.sql
--- Fresh installs get the same result via docs/codeswitchlabel.sql.
+-- Fresh installs get the same result via docs/FA26SE303_CodeSwitchLabel.sql.
 -- ============================================================
 
 BEGIN;

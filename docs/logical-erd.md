@@ -1,6 +1,6 @@
 # CodeSwitchLabel Logical ERD
 
-Single consolidated logical ERD based on docs/codeswitchlabel.sql. Enum values remain field types; partition child tables and trigger-only rules are omitted. audit_log.entity_id is polymorphic, not a foreign key. In Mermaid, columns that are both primary and foreign keys display PK only; connectors still show the foreign-key relationships.
+Single consolidated logical ERD based on docs/FA26SE303_CodeSwitchLabel.sql. Enum values remain field types; partition child tables and trigger-only rules are omitted. audit_log.entity_id is polymorphic, not a foreign key. In Mermaid, columns that are both primary and foreign keys display PK only; connectors still show the foreign-key relationships.
 
 ## Complete logical ERD
 

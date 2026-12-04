@@ -37,7 +37,7 @@ DO $$ BEGIN
 END $$;
 
 -- ------------------------------------------------------------
--- 2. Bảng đề xuất — NGUYÊN VĂN theo docs/codeswitchlabel.sql.
+-- 2. Bảng đề xuất — NGUYÊN VĂN theo docs/FA26SE303_CodeSwitchLabel.sql.
 --    Chỉ câu đã duyệt nội dung và chưa có bản ghi âm mới nhận đề xuất.
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS script_proposal (
@@ -72,7 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_script_proposal_queue
     ON script_proposal (created_at) WHERE status = 'pending';
 
 -- ------------------------------------------------------------
--- 3. Trigger — NGUYÊN VĂN theo docs/codeswitchlabel.sql.
+-- 3. Trigger — NGUYÊN VĂN theo docs/FA26SE303_CodeSwitchLabel.sql.
 -- ------------------------------------------------------------
 
 -- 3a. Câu nhận đề xuất phải đang chờ thu: validated, chưa có bản ghi âm nào.

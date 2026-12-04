@@ -90,7 +90,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
         _logger.LogInformation("Starting PostgreSQL Testcontainer...");
         await _container.StartAsync(TestContext.Current.CancellationToken);
 
-        _logger.LogInformation("Running database schema initialization (docs/codeswitchlabel.sql)...");
+        _logger.LogInformation("Running database schema initialization (docs/FA26SE303_CodeSwitchLabel.sql)...");
         await InitializeDatabaseAsync();
 
         _logger.LogInformation("Seeding common test data...");
@@ -714,16 +714,16 @@ private async Task SeedTestDataAsync()
     private static string FindSchemaFile()
     {
         // Bản chép sang thư mục build (xem .csproj) là đường đi thường gặp; nếu không có thì đi ngược
-        // lên cây thư mục tìm docs/codeswitchlabel.sql. Cách này không phụ thuộc repo nằm ở đâu trên
+        // lên cây thư mục tìm docs/FA26SE303_CodeSwitchLabel.sql. Cách này không phụ thuộc repo nằm ở đâu trên
         // máy nào, nên chạy được cả trên máy dev lẫn CI — đường dẫn cứng thì không.
         var tried = new List<string>
         {
-            Path.Combine(AppContext.BaseDirectory, "codeswitchlabel.sql")
+            Path.Combine(AppContext.BaseDirectory, "FA26SE303_CodeSwitchLabel.sql")
         };
 
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            tried.Add(Path.Combine(dir.FullName, "docs", "codeswitchlabel.sql"));
+            tried.Add(Path.Combine(dir.FullName, "docs", "FA26SE303_CodeSwitchLabel.sql"));
         }
 
         foreach (var path in tried)
@@ -736,7 +736,7 @@ private async Task SeedTestDataAsync()
 
         throw new FileNotFoundException(
             $"Schema file not found. Tried: {string.Join(", ", tried)}. " +
-            "Ensure docs/codeswitchlabel.sql exists in the repository.");
+            "Ensure docs/FA26SE303_CodeSwitchLabel.sql exists in the repository.");
     }
 }
 

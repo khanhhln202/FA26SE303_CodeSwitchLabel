@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 namespace CodeSwitchLabel.Repositories.Persistence;
 
 /// <summary>
-/// Ánh xạ vào lược đồ có sẵn ở docs/codeswitchlabel.sql.
+/// Ánh xạ vào lược đồ có sẵn ở docs/FA26SE303_CodeSwitchLabel.sql.
 ///
 /// DỰ ÁN KHÔNG DÙNG MIGRATION. File .sql của nhóm là nguồn sự thật duy nhất; PostgreSQL chạy nó
 /// một lần lúc tạo database. Lớp này chỉ mô tả lại lược đồ đó cho EF, không tạo ra nó.
