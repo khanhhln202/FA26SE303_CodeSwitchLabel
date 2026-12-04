@@ -33,6 +33,7 @@ public interface IWaveRepository
     Task<Wave?> GetForUpdateAsync(long waveId, CancellationToken ct = default);
     Task<Wave?> GetAsync(long waveId, CancellationToken ct = default);
     Task UpdateImportCountsAsync(long waveId, int? bufferQty, int importedDelta, CancellationToken ct = default);
+    Task<int> AssignAvailableScriptsAsync(long waveId, string domain, int count, CancellationToken ct = default);
     Task<(int ValidatedTotal, int RecordedPairs)> GetAvailableScriptsAsync(string domain, CancellationToken ct = default);
     Task<int> CountAvailableScriptsAsync(string domain, CancellationToken ct = default);
 
@@ -97,6 +98,49 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
             await query.ExecuteUpdateAsync(s => s.SetProperty(w => w.ImportedQty, w => w.ImportedQty + importedDelta), ct);
     }
 
+    public Task<int> AssignAvailableScriptsAsync(
+        long waveId, string domain, int count, CancellationToken ct = default)
+    {
+        if (count <= 0) return Task.FromResult(0);
+        return db.Database.ExecuteSqlInterpolatedAsync($"""
+            WITH candidates AS (
+                SELECT s.script_id
+                FROM script s
+                WHERE s.status = 'validated'
+                  AND s.domain = {domain}
+                  AND s.wave_id IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM task_script ts
+                      JOIN task t ON t.task_id = ts.task_id
+                      WHERE ts.script_id = s.script_id
+                        AND ts.status IN ('pending', 'buffer', 'reported')
+                        AND t.status <> 'cancelled'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM recording r
+                      WHERE r.script_id = s.script_id
+                        AND r.status IN ('pending_review', 'approved')
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM script_proposal p
+                      WHERE p.script_id = s.script_id
+                        AND p.status = 'pending'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM free_batch_script fbs
+                      WHERE fbs.script_id = s.script_id
+                  )
+                ORDER BY s.created_at, s.script_id
+                LIMIT {count}
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE script s
+            SET wave_id = {waveId}, updated_at = now()
+            FROM candidates c
+            WHERE s.script_id = c.script_id
+            """, ct);
+    }
+
     public async Task<(int ValidatedTotal, int RecordedPairs)> GetAvailableScriptsAsync(
         string domain, CancellationToken ct = default)
     {
@@ -114,10 +158,12 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
             s.Status == ScriptStatus.Validated &&
             s.WaveId == null &&
             !s.TaskScripts.Any(ts =>
-                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer ||
+                 ts.Status == TaskScriptStatus.Reported) &&
                 ts.Task.Status != WorkTaskStatus.Cancelled) &&
             !s.Recordings.Any(r =>
-                r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved), ct);
+                r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved) &&
+            !s.FreeBatchMemberships.Any(), ct);
 
     public async Task<(IReadOnlyList<Wave> Items, int Total)> SearchAsync(
         WaveStatus? status, long? assignedTo, int page, int pageSize,

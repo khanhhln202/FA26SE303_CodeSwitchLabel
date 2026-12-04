@@ -24,8 +24,71 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Route("api/waves")]
 [Tags(ApiTags.Waves)]
 [Authorize(Roles = "TaskManager,Admin")]
-public class WavesController(IWaveService waveService) : ControllerBase
+public class WavesController(IWaveService waveService, IScriptService scriptService) : ControllerBase
 {
+    /// <summary>Danh sách Wave cho trang Kho câu theo đợt.</summary>
+    [HttpGet("/api/admin/recording-batches")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResult<WaveListItemDto>>> RecordingBatches(
+        [FromQuery] WaveSearchRequest request, CancellationToken ct)
+        => Ok(await waveService.SearchAsync(request, User.GetUserId(), RoleName.Admin, ct));
+
+    /// <summary>Chi tiết Wave trong kho câu theo đợt.</summary>
+    [HttpGet("/api/admin/recording-batches/{id:long}")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<WaveDto>> RecordingBatch(long id, CancellationToken ct)
+        => Ok(await waveService.GetAsync(id, User.GetUserId(), true, ct));
+
+    /// <summary>Tạo Wave mới từ các script còn sẵn sàng ở Wave đã xong và batch nhập đã duyệt.</summary>
+    /// <remarks>
+    /// Chọn ít nhất hai nguồn tổng cộng trong `waveIds`, `batchIds` và `freeBatchIds`. Chỉ câu đã duyệt,
+    /// chưa ghi âm, chưa bị giữ trong task và chưa thuộc Free Batch khác được chuyển sang Wave mới.
+    /// Chủ đề phải khớp; số câu được chuyển không vượt `targetQty + bufferQty`.
+    /// </remarks>
+    [HttpPost("/api/admin/recording-batches/merge")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<WaveDto>> MergeRecordingBatches(
+        [FromBody] MergeWavesRequest request, CancellationToken ct)
+    {
+        var wave = await waveService.MergeAsync(request, User.GetUserId(), ct);
+        return CreatedAtAction(nameof(Get), new { id = wave.WaveId }, wave);
+    }
+
+    /// <summary>Bổ sung script đang rảnh cùng chủ đề cho tới chỉ tiêu cộng buffer của Wave.</summary>
+    [HttpPost("/api/admin/recording-batches/{id:long}/fill")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<WaveScriptFillResultDto>> FillRecordingBatch(
+        long id, CancellationToken ct)
+        => Ok(await waveService.FillAvailableScriptsAsync(id, ct));
+
+    /// <summary>Bổ sung script từ các Free Batch đã chọn vào Wave còn thiếu câu.</summary>
+    [HttpPost("/api/admin/recording-batches/{id:long}/fill-from-free-batches")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<WaveScriptFillResultDto>> FillRecordingBatchFromFreeBatches(
+        long id, [FromBody] FillWaveScriptsRequest request, CancellationToken ct)
+        => Ok(await waveService.FillAvailableScriptsFromFreeBatchesAsync(id, request, ct));
+
+    /// <summary>Danh sách script thuộc Wave, có trạng thái và lịch sử.</summary>
+    [HttpGet("/api/admin/recording-batches/{id:long}/scripts")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> RecordingBatchScripts(
+        long id, [FromQuery] PageRequest request, CancellationToken ct)
+        => Ok(await scriptService.GetWaveScriptsAsync(id, request, ct));
+
     /// <summary>Tạo đợt mới — CHỈ Admin. Ở trạng thái Open (chưa có nhiệm vụ nào).
     /// Chỉ tiêu từ 2000 đến 5000 cặp câu.</summary>
     /// <remarks>

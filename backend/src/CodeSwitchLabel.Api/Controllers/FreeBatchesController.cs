@@ -65,4 +65,5 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         var batch = await freeBatches.MergeAsync(request, User.GetUserId(), ct);
         return CreatedAtAction(nameof(Get), new { id = batch.FreeBatchId }, batch);
     }
+
 }

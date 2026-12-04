@@ -52,6 +52,9 @@ public interface IScriptRepository
     Task<Dictionary<long, (string? Domain, int Available, int InTask, int Recorded, int Locked)>> GetBatchInventoryAsync(
         IReadOnlyList<long> batchIds, CancellationToken ct = default);
 
+    Task<Dictionary<long, (int Available, int InTask, int Recorded, int Locked)>> GetWaveInventoryAsync(
+        IReadOnlyList<long> waveIds, CancellationToken ct = default);
+
     Task<List<ImportBatch>> GetBatchesForMergeAsync(IReadOnlyList<long> batchIds, CancellationToken ct = default);
 
     Task<List<Script>> GetAvailableScriptsByBatchIdsAsync(IReadOnlyList<long> batchIds, int? limit = null, CancellationToken ct = default);
@@ -302,6 +305,35 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
                 var available = g.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && !x.HasActiveTask);
                 return (domain, available, inTask, recorded, locked);
             });
+    }
+
+    public async Task<Dictionary<long, (int Available, int InTask, int Recorded, int Locked)>> GetWaveInventoryAsync(
+        IReadOnlyList<long> waveIds, CancellationToken ct = default)
+    {
+        if (waveIds.Count == 0) return [];
+
+        var rows = await db.Scripts.AsNoTracking()
+            .Where(s => s.WaveId != null && waveIds.Contains(s.WaveId.Value))
+            .Select(s => new
+            {
+                WaveId = s.WaveId!.Value,
+                s.Status,
+                HasRecorded = s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview),
+                HasReported = s.TaskScripts.Any(ts => ts.Status == TaskScriptStatus.Reported && ts.Task.Status == WorkTaskStatus.InProgress),
+                HasActiveTask = s.TaskScripts.Any(ts =>
+                    ts.Task.Status == WorkTaskStatus.InProgress && ts.Task.TaskType == TaskType.Recording &&
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))
+            })
+            .ToListAsync(ct);
+
+        return rows.GroupBy(r => r.WaveId).ToDictionary(g => g.Key, g =>
+        {
+            var recorded = g.Count(x => x.HasRecorded);
+            var locked = g.Count(x => !x.HasRecorded && (x.Status != ScriptStatus.Validated || x.HasReported));
+            var inTask = g.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && x.HasActiveTask);
+            var available = g.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && !x.HasActiveTask);
+            return (available, inTask, recorded, locked);
+        });
     }
 
     public Task<List<ImportBatch>> GetBatchesForMergeAsync(IReadOnlyList<long> batchIds, CancellationToken ct = default) =>

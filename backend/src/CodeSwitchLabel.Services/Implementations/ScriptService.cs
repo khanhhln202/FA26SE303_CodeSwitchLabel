@@ -593,13 +593,44 @@ public class ScriptService(
             .ToListAsync(ct);
 
         return new PagedResult<ImportBatchScriptDto>(
-            [.. scripts.Select(script => MapBatchScript(script, batch.BatchName))],
+            [.. scripts.Select(script => MapBatchScript(script, "batch", batch.BatchName))],
             request.Page,
             request.PageSize,
             total);
     }
 
-    private static ImportBatchScriptDto MapBatchScript(Script script, string batchName)
+    public async Task<PagedResult<ImportBatchScriptDto>> GetWaveScriptsAsync(
+        long waveId, PageRequest request, CancellationToken ct = default)
+    {
+        var wave = await _db.Waves.AsNoTracking().FirstOrDefaultAsync(w => w.WaveId == waveId, ct)
+            ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");
+        var query = _db.Scripts.AsNoTracking().Where(s => s.WaveId == waveId);
+        var total = await query.CountAsync(ct);
+        var scripts = await query
+            .OrderBy(s => s.ScriptId)
+            .Skip((request.Page - 1) * request.PageSize)
+            .Take(request.PageSize)
+            .AsSplitQuery()
+            .Include(s => s.Creator)
+            .Include(s => s.Reviews).ThenInclude(r => r.User)
+            .Include(s => s.Reviews).ThenInclude(r => r.ErrorReason)
+            .Include(s => s.TaskScripts).ThenInclude(ts => ts.Task)
+            .Include(s => s.TaskScripts).ThenInclude(ts => ts.AssigneeUser)
+            .Include(s => s.Recordings).ThenInclude(r => r.Speaker)
+            .Include(s => s.Recordings).ThenInclude(r => r.Reviews).ThenInclude(r => r.Reviewer)
+            .Include(s => s.Recordings).ThenInclude(r => r.Reviews)
+                .ThenInclude(r => r.RejectionReasons).ThenInclude(r => r.Reason)
+            .Include(s => s.Proposals).ThenInclude(p => p.Proposer)
+            .Include(s => s.Proposals).ThenInclude(p => p.DecidedByUser)
+            .Include(s => s.Proposals).ThenInclude(p => p.ErrorReason)
+            .ToListAsync(ct);
+
+        return new PagedResult<ImportBatchScriptDto>(
+            [.. scripts.Select(script => MapBatchScript(script, "Wave", wave.WaveName))],
+            request.Page, request.PageSize, total);
+    }
+
+    private static ImportBatchScriptDto MapBatchScript(Script script, string sourceType, string sourceName)
     {
         var activeTaskScripts = script.TaskScripts
             .Where(ts => ts.Task.TaskType == TaskType.Recording && ts.Task.Status != WorkTaskStatus.Cancelled)
@@ -629,7 +660,7 @@ public class ScriptService(
 
         var history = new List<ImportBatchScriptEventDto>
         {
-            new(script.CreatedAt, "Imported", script.Creator.FullName, $"Nhập vào batch {batchName}.")
+            new(script.CreatedAt, "Imported", script.Creator.FullName, $"Nhập vào {sourceType} {sourceName}.")
         };
 
         history.AddRange(script.Reviews.Select(r => new ImportBatchScriptEventDto(

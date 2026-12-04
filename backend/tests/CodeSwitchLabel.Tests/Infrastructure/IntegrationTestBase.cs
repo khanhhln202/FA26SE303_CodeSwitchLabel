@@ -130,6 +130,15 @@ public abstract class IntegrationTestBase : IAsyncLifetime
         await _rootProvider.DisposeAsync();
     }
 
+    /// <summary>Commit setup rows before exercising a service that opens its own transaction.</summary>
+    protected async Task CommitTestTransactionAsync()
+    {
+        if (_transaction is null) return;
+        await _transaction.CommitAsync(TestContext.Current.CancellationToken);
+        await _transaction.DisposeAsync();
+        _transaction = null;
+    }
+
     private async Task SeedTestDataAsync()
     {
         var hasher = Services.GetRequiredService<IPasswordHasher>();
