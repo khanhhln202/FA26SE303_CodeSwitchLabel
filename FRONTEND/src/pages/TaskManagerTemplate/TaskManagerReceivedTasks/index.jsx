@@ -14,7 +14,6 @@ import VideoSplitDialog from "./VideoSplitDialog";
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const dmy = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().slice(0, 2).join("/") : "");
-const dmyFull = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().join("/") : "");
 const sumOf = (people) => people.reduce((s, p) => s + (p.targetQty || 0), 0);
 
 function getCurrentUserId() {
@@ -524,8 +523,6 @@ export default function TaskManagerReceivedTasks() {
             waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
             batchName: hasWave ? (t.waveName || wave?.waveName || null) : null,
             batchTargetQty: hasWave ? Number(wave?.targetQty ?? 2000) : 0,
-            batchStartDate: hasWave ? (wave?.startDate || wave?.createdAt || "").slice(0, 10) : "",
-            batchEndDate: hasWave ? (wave?.endDate || wave?.deadline || "").slice(0, 10) : "",
             domain: t.domain,
             status: t.status,
             isNew: isVideoTask
@@ -913,14 +910,6 @@ export default function TaskManagerReceivedTasks() {
                 const st = STATUS_DISPLAY[t.view] || STATUS.inProgress;
                 const faded = (t.view === "done" || t.view === "cancelled") && !open;
                 const accent = open ? { boxShadow: `inset 3px 0 0 ${TASK_MANAGER_ACCENT}` } : undefined;
-                const batchPeriod =
-                  t.batchStartDate && t.batchEndDate
-                    ? `${dmyFull(t.batchStartDate)} → ${dmyFull(t.batchEndDate)}`
-                    : t.batchStartDate
-                      ? dmyFull(t.batchStartDate)
-                      : t.batchEndDate
-                        ? dmyFull(t.batchEndDate)
-                        : "";
                 const batchQtyText = t.batchTargetQty > 0 ? ` · ${fmt(t.batchTargetQty)} câu` : "";
                 const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}${batchQtyText}`;
                 const onRow = () => {
@@ -969,11 +958,6 @@ export default function TaskManagerReceivedTasks() {
                                 </span>
                               )}
                             </p>
-                            {batchPeriod && (
-                              <p className="mt-0.5 type-caption text-[#9A9CA3] tabular-nums">
-                                {batchPeriod}
-                              </p>
-                            )}
                           </div>
                         ) : (
                           <span className="text-[#9A9CA3]">—</span>

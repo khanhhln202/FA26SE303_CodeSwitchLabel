@@ -2,14 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import AssignedTaskList from "./AssignedTaskList";
 import { toast } from "sonner";
 import { ArrowRight, Calendar, Check, ChevronDown, Clapperboard, MessageSquarePlus, Mic, Search, X } from "lucide-react";
-import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
+import { ADMIN_ACCENT, CHIP_SUCCESS_TEXT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
 import { topicName } from "../AdminRecordingBatches/batchHelpers";
 
 const TYPES = [
   { key: "Recording", label: "Ghi âm", icon: Mic, hint: "Lấy câu sẵn sàng từ một đợt trong kho để speaker ghi âm." },
-  { key: "Contribution", label: "Câu đóng góp", icon: MessageSquarePlus, hint: "Speaker viết câu mới theo chủ đề, có thể gắn đợt hoặc độc lập." },
+  { key: "Contribution", label: "Câu đóng góp", icon: MessageSquarePlus, hint: "Speaker viết câu mới theo chủ đề." },
   { key: "Video", label: "Video hội thoại", icon: Clapperboard, hint: "Duyệt câu cắt từ video đang có." },
 ];
 
@@ -96,75 +96,6 @@ function VideoPicker({ videos, loading, value, onChange, error }) {
         </span>
       )}
     </div>
-  );
-}
-
-// Đồng bộ chia đều tổng mục tiêu của đợt cho tất cả nhiệm vụ (cả Speaker lẫn Reviewer) thuộc đợt đó
-async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
-  const wId = Number(waveId);
-  if (!wId) return;
-
-  const tasksRes = await taskService.getTasks({ page: 1, pageSize: 500 }).catch(() => ({ items: [] }));
-  const rawTasks = tasksRes?.items || tasksRes || [];
-  const waveTasks = rawTasks
-    .filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType !== "Review")
-    .sort((a, b) => Number(a.taskId || a.id) - Number(b.taskId || b.id));
-  const reviewTasks = rawTasks.filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType === "Review");
-
-  if (waveTasks.length === 0) return;
-
-  const totalBatchTarget = Number(waveTargetQty || 2000);
-  const baseTaskTarget = Math.floor(totalBatchTarget / waveTasks.length);
-  const remainder = totalBatchTarget % waveTasks.length;
-
-  await Promise.all(
-    waveTasks.map(async (t, taskIndex) => {
-      const tId = Number(t.taskId || t.id);
-      const newTaskTarget = taskIndex === 0 ? baseTaskTarget + remainder : baseTaskTarget;
-      const currentTarget = Number(t.progress?.targetQty ?? t.targetQty ?? 0);
-
-      if (currentTarget !== newTaskTarget) {
-        await taskService.updateTask(tId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
-      }
-
-      const assignees = (t.assignees || []).filter((a) => String(a.role || "").toLowerCase() !== "taskmanager");
-      if (assignees.length > 0 && typeof taskService.setAssignments === "function") {
-        const baseUserTarget = Math.floor(newTaskTarget / assignees.length);
-        const userRemainder = newTaskTarget % assignees.length;
-        const assignmentsPayload = assignees.map((a, idx) => ({
-          userId: Number(a.userId),
-          targetQty: idx === 0 ? baseUserTarget + userRemainder : baseUserTarget,
-        }));
-        await taskService.setAssignments(tId, { assignments: assignmentsPayload }).catch((err) => console.warn(err));
-      }
-
-      const taskTitle = String(t.description || t.waveName || "").trim();
-      const pairedRev = reviewTasks.find(
-        (rt) =>
-          Number(rt.recordingTaskId) === tId ||
-          Number(rt.contributionTaskId) === tId ||
-          (taskTitle && String(rt.description || "").trim() === `Duyệt · ${taskTitle}`)
-      );
-      if (pairedRev) {
-        const revTaskId = Number(pairedRev.taskId || pairedRev.id);
-        const revAssignees = (pairedRev.assignees || []).filter(
-          (a) => String(a.role || "").toLowerCase() !== "taskmanager"
-        );
-        if (revAssignees.length > 0 && typeof taskService.setAssignments === "function") {
-          await taskService.setAssignments(revTaskId, { assignments: [] }).catch(() => {});
-          await taskService.updateTask(revTaskId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
-          const baseRevTarget = Math.floor(newTaskTarget / revAssignees.length);
-          const revRemainder = newTaskTarget % revAssignees.length;
-          const revAssignmentsPayload = revAssignees.map((a, idx) => ({
-            userId: Number(a.userId),
-            targetQty: idx === 0 ? baseRevTarget + revRemainder : baseRevTarget,
-          }));
-          await taskService.setAssignments(revTaskId, { assignments: revAssignmentsPayload }).catch((err) => console.warn(err));
-        } else {
-          await taskService.updateTask(revTaskId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
-        }
-      }
-    })
   );
 }
 
@@ -350,26 +281,19 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
     };
   }, [type]);
 
-  const recordingWaveIds = new Set(
-    existingTasks
-      .filter((t) => t.batchId != null && t.status !== "Cancelled" && (t.taskType === "Recording" || t.status === "InProgress"))
-      .map((t) => Number(t.batchId))
-  );
-  const batchOptions = batches.filter((b) => !recordingWaveIds.has(Number(b.batchId)) && b.counts.inTask === 0);
-  const activeBatchOptions = type === "Contribution" ? batches : batchOptions;
+  const batchOptions = batches.filter((b) => b.counts.available > 0);
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const changeType = (key) => {
     setType(key);
-    setForm((f) => ({ ...f, batchId: "", videoIds: [] }));
+    setForm((f) => ({ ...f, batchId: "", targetQty: key === "Recording" ? "" : "100", videoIds: [] }));
     setTouched(false);
   };
 
-  const batch = activeBatchOptions.find((b) => String(b.batchId) === form.batchId);
+  const batch = type === "Recording" ? batchOptions.find((b) => String(b.batchId) === form.batchId) : null;
   const today = todayISO();
-  const isStandaloneContribution = type === "Contribution" && !batch;
   const parsedQty = Number(form.targetQty);
-  const effectiveTopic = batch?.domain || form.topic;
+  const availableInBatch = batch?.counts?.available ?? 0;
 
   const errors = {
     taskName: !form.taskName.trim() ? "Nhập tên nhiệm vụ." : "",
@@ -379,9 +303,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
       ? "Chọn ngày kết thúc."
       : form.startDate && form.endDate <= form.startDate
         ? "Ngày kết thúc phải sau ngày bắt đầu."
-        : batch?.endDate && form.endDate > batch.endDate
-          ? `Hạn kết thúc không được vượt quá ngày kết thúc của đợt (${formatDMY(batch.endDate)}).`
-          : "",
+        : "",
     ...(type === "Video"
       ? {
           videoIds: form.videoIds.length === 0 ? "Chọn ít nhất 1 video." : "",
@@ -389,10 +311,16 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
       : type === "Recording"
         ? {
             batchId: !form.batchId ? "Chọn đợt câu." : "",
+            targetQty:
+              !Number.isInteger(parsedQty) || parsedQty < 1
+                ? "Nhập chỉ tiêu."
+                : batch && parsedQty > availableInBatch
+                  ? `Đợt này chỉ còn ${fmt(availableInBatch)} câu sẵn sàng.`
+                  : "",
           }
         : {
-            topic: !effectiveTopic ? "Chọn chủ đề." : "",
-            targetQty: isStandaloneContribution && (!Number.isInteger(parsedQty) || parsedQty < 1) ? "Nhập số câu hợp lệ (≥ 1)." : "",
+            topic: !form.topic ? "Chọn chủ đề." : "",
+            targetQty: !Number.isInteger(parsedQty) || parsedQty < 1 ? "Nhập số câu cần đóng góp." : "",
           }),
   };
   const show = (key) => (touched ? errors[key] : "");
@@ -436,25 +364,11 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
         return;
       }
 
-      const domain = type === "Recording" ? batch.domain : effectiveTopic;
+      const domain = type === "Recording" ? batch.domain : form.topic;
+      const waveId = type === "Recording" ? Number(batch.batchId) : null;
+      const taskTargetQty = Math.max(1, Math.floor(Number(form.targetQty) || 100));
 
-      let waveId = null;
-      let waveTotalTarget = 2000;
-      let initialTaskTarget = Math.max(1, Math.floor(Number(form.targetQty) || 100));
-
-      if (type === "Recording") {
-        waveId = Number(batch.batchId);
-        waveTotalTarget = Number(batch.targetQty || 2000);
-        const existingInWave = existingTasks.filter((t) => Number(t.batchId) === waveId && t.status !== "Cancelled");
-        const newCount = existingInWave.length + 1;
-        initialTaskTarget = Math.max(1, Math.floor(waveTotalTarget / newCount));
-        await taskService.assignWave(waveId, managerIdNum);
-      } else if (batch) {
-        waveId = Number(batch.batchId);
-        waveTotalTarget = Number(batch.targetQty || 2000);
-        const existingInWave = existingTasks.filter((t) => Number(t.batchId) === waveId && t.status !== "Cancelled");
-        const newCount = existingInWave.length + 1;
-        initialTaskTarget = Math.max(1, Math.floor(waveTotalTarget / newCount));
+      if (type === "Recording" && waveId) {
         await taskService.assignWave(waveId, managerIdNum);
       }
 
@@ -463,7 +377,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
         taskType: type,
         domain,
         description: taskName,
-        targetQty: initialTaskTarget,
+        targetQty: taskTargetQty,
         deadline: deadlineIso,
         managerId: managerIdNum,
         assignedToUserId: managerIdNum,
@@ -512,54 +426,111 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
       }
 
       if (type === "Recording" && createdTaskId) {
-        let remaining = initialTaskTarget;
+        let remaining = taskTargetQty;
 
-        // 1. Ưu tiên nạp các câu nhập riêng của đợt trước (nếu có)
-        let storedLinks = {};
-        try {
-          storedLinks = JSON.parse(localStorage.getItem("csl_wave_import_links") || "{}");
-        } catch {
-          storedLinks = {};
+        // 0. Thu thập toàn bộ scriptId đã nằm trong các task đang hoạt động thuộc đợt này để tránh bốc trùng
+        const usedScriptIds = new Set();
+        const priorWaveTasks = (existingTasks || []).filter(
+          (t) =>
+            Number(t.batchId ?? t.waveId) === Number(waveId) &&
+            Number(t.taskId) !== Number(createdTaskId) &&
+            t.taskType !== "Review" &&
+            t.status !== "Cancelled"
+        );
+        if (priorWaveTasks.length > 0) {
+          const priorDetails = await Promise.all(
+            priorWaveTasks.map((pt) => taskService.getTaskById(pt.taskId).catch(() => null))
+          );
+          for (const pd of priorDetails) {
+            for (const it of pd?.items || []) {
+              const sid = Number(it.scriptId ?? it.id);
+              if (Number.isFinite(sid) && sid > 0) usedScriptIds.add(sid);
+            }
+          }
         }
-        const linkedBatchId = storedLinks[String(waveId)]?.importBatchId ?? batch?.importBatchId ?? null;
-        if (linkedBatchId != null) {
-          const batchDetail = await adminService.getImportBatchDetail(linkedBatchId).catch(() => null);
-          const batchScriptIds = Array.isArray(batchDetail?.scriptIds)
-            ? batchDetail.scriptIds.map(Number).filter((id) => Number.isFinite(id) && id > 0)
-            : Array.isArray(batchDetail?.scripts || batchDetail?.items)
-              ? (batchDetail.scripts || batchDetail.items)
-                  .map((s) => Number(s.scriptId ?? s.id))
-                  .filter((id) => Number.isFinite(id) && id > 0)
-              : [];
 
-          if (batchScriptIds.length > 0) {
-            const firstIds = batchScriptIds.slice(0, remaining);
+        // 1. Lấy toàn bộ danh sách câu thuộc đợt (đủ số trang) và lọc bỏ các câu đã thuộc task khác
+        const firstWaveScriptsRes = await taskService
+          .getAdminRecordingBatchScripts(waveId, { page: 1, pageSize: 500 })
+          .catch(() => null);
+        let rawWaveScripts = Array.isArray(firstWaveScriptsRes)
+          ? firstWaveScriptsRes
+          : firstWaveScriptsRes?.items || [];
+        const totalWaveScripts = Number(
+          firstWaveScriptsRes?.totalCount ?? firstWaveScriptsRes?.total ?? rawWaveScripts.length
+        );
+        const waveScriptsPageSize = Number(firstWaveScriptsRes?.pageSize || rawWaveScripts.length || 500);
+        const totalWaveScriptPages =
+          Number(firstWaveScriptsRes?.totalPages) || Math.ceil(totalWaveScripts / Math.max(1, waveScriptsPageSize));
+        if (rawWaveScripts.length < totalWaveScripts && totalWaveScriptPages > 1) {
+          const extraReqs = [];
+          for (let p = 2; p <= totalWaveScriptPages; p += 1) {
+            extraReqs.push(
+              taskService.getAdminRecordingBatchScripts(waveId, { page: p, pageSize: 500 }).catch(() => null)
+            );
+          }
+          const extraRes = await Promise.all(extraReqs);
+          for (const res of extraRes) {
+            const items = Array.isArray(res) ? res : res?.items || [];
+            rawWaveScripts = rawWaveScripts.concat(items);
+          }
+        }
+
+        const availableWaveScriptIds = rawWaveScripts
+          .filter((s) => {
+            const sid = Number(s.scriptId ?? s.id);
+            if (!Number.isFinite(sid) || sid <= 0 || usedScriptIds.has(sid)) return false;
+            if (s.taskId != null && Number(s.taskId) !== Number(createdTaskId)) return false;
+            return String(s.inventoryStatus || s.status || "Available").toLowerCase() === "available";
+          })
+          .map((s) => Number(s.scriptId ?? s.id));
+
+        if (availableWaveScriptIds.length > 0) {
+          const pickedIds = availableWaveScriptIds.slice(0, remaining);
+          for (let i = 0; i < pickedIds.length && remaining > 0; i += 1000) {
+            const chunk = pickedIds.slice(i, i + 1000);
             const directRes = await taskService
-              .addTaskItems(createdTaskId, { scriptIds: firstIds })
+              .addTaskItems(createdTaskId, { scriptIds: chunk })
               .catch(() => null);
             const directAdded = Number(directRes?.added ?? 0);
             if (directAdded > 0) {
+              chunk.forEach((id) => usedScriptIds.add(id));
               remaining = Math.max(0, remaining - directAdded);
             }
           }
         }
 
-        // 2. Tự động bốc phần còn thiếu từ kho chung AdminTextData
-        while (remaining > 0) {
-          const batchCount = Math.min(1000, remaining);
-          const fillRes = await taskService.addTaskItems(createdTaskId, {
-            autoFill: true,
-            count: batchCount,
-            domain,
-          });
-          const addedCount = Number(fillRes?.added ?? 0);
-          if (addedCount <= 0) break;
-          remaining -= addedCount;
-        }
-      }
+        // 2. Nếu chưa đủ, kiểm tra các câu nhập riêng liên kết với đợt (nếu có)
+        if (remaining > 0) {
+          let storedLinks = {};
+          try {
+            storedLinks = JSON.parse(localStorage.getItem("csl_wave_import_links") || "{}");
+          } catch {
+            storedLinks = {};
+          }
+          const linkedBatchId = storedLinks[String(waveId)]?.importBatchId ?? batch?.importBatchId ?? null;
+          if (linkedBatchId != null) {
+            const batchDetail = await adminService.getImportBatchDetail(linkedBatchId).catch(() => null);
+            const batchScriptIds = (
+              Array.isArray(batchDetail?.scriptIds)
+                ? batchDetail.scriptIds.map(Number)
+                : Array.isArray(batchDetail?.scripts || batchDetail?.items)
+                  ? (batchDetail.scripts || batchDetail.items).map((s) => Number(s.scriptId ?? s.id))
+                  : []
+            ).filter((id) => Number.isFinite(id) && id > 0 && !usedScriptIds.has(id));
 
-      if (waveId) {
-        await rebalanceWaveTaskTargets(waveId, waveTotalTarget);
+            if (batchScriptIds.length > 0) {
+              const firstIds = batchScriptIds.slice(0, remaining);
+              const directRes = await taskService
+                .addTaskItems(createdTaskId, { scriptIds: firstIds })
+                .catch(() => null);
+              const directAdded = Number(directRes?.added ?? 0);
+              if (directAdded > 0) {
+                remaining = Math.max(0, remaining - directAdded);
+              }
+            }
+          }
+        }
       }
 
       await onCreate();
@@ -594,6 +565,11 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
       )}
     </div>
   );
+
+  const spare =
+    batch && Number.isInteger(parsedQty) && parsedQty > 0 && parsedQty <= availableInBatch
+      ? availableInBatch - parsedQty
+      : null;
 
   return (
     <form onSubmit={submit} noValidate className={`${CARD} w-full max-w-2xl max-h-[90vh] overflow-y-auto px-5 py-4`} onClick={(e) => e.stopPropagation()}>
@@ -660,84 +636,41 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
             <Field
               label="Lấy câu từ đợt"
               error={show("batchId")}
-              hint="Chọn đợt trong kho để lấy câu cho nhiệm vụ ghi âm."
+              hint="Chọn đợt trong kho còn câu sẵn sàng để giao nhiệm vụ ghi âm."
             >
               <BatchDropdown
                 value={form.batchId}
                 options={batchOptions}
                 topics={topics}
-                onChange={(val) => setForm((f) => ({ ...f, batchId: val }))}
+                onChange={(val) => {
+                  const picked = batchOptions.find((b) => String(b.batchId) === String(val));
+                  setForm((f) => ({
+                    ...f,
+                    batchId: val,
+                    targetQty: picked ? String(picked.counts.available) : "",
+                  }));
+                }}
               />
             </Field>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Chủ đề"
-                error={show("topic")}
-                hint={batch ? "Tự động lấy theo chủ đề của đợt đã chọn." : undefined}
+            <Field label="Chủ đề" error={show("topic")}>
+              <select
+                value={form.topic}
+                onChange={set("topic")}
+                className={`${INPUT} cursor-pointer`}
               >
-                <select
-                  disabled={Boolean(batch)}
-                  value={batch ? (batch.domain || "") : form.topic}
-                  onChange={set("topic")}
-                  className={`${INPUT} ${batch ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
-                >
-                  <option value="">Chọn chủ đề</option>
-                  {topics.map((t) => (
-                    <option key={t.code} value={t.code}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field
-                label="Số câu cần đóng góp"
-                error={show("targetQty")}
-                hint={
-                  batch
-                    ? `Tự động chia theo chỉ tiêu của đợt (${fmt(batch.targetQty)} câu).`
-                    : "Nhập tổng số câu cần speaker đóng góp."
-                }
-              >
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  disabled={Boolean(batch)}
-                  value={batch ? String(batch.targetQty ?? 2000) : form.targetQty}
-                  onChange={set("targetQty")}
-                  placeholder="100"
-                  className={`${INPUT} tabular-nums ${batch ? "opacity-60 cursor-not-allowed" : ""}`}
-                />
-              </Field>
-              <div className="sm:col-span-2">
-                <Field
-                  label="Gắn vào đợt (tùy chọn)"
-                  hint="Để trống nếu đóng góp câu độc lập không gắn vào đợt nào."
-                >
-                  <BatchDropdown
-                    value={form.batchId}
-                    options={batches}
-                    topics={topics}
-                    showCount={false}
-                    allowEmpty
-                    emptyLabel="Không gắn vào đợt nào"
-                    onChange={(val) => {
-                      const picked = batches.find((b) => String(b.batchId) === String(val));
-                      setForm((f) => ({
-                        ...f,
-                        batchId: val,
-                        topic: picked?.domain ? picked.domain : f.topic,
-                      }));
-                    }}
-                  />
-                </Field>
-              </div>
-            </div>
+                <option value="">Chọn chủ đề</option>
+                {topics.map((t) => (
+                  <option key={t.code} value={t.code}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
           )}
         </div>
 
-        <div className="sm:col-span-2">
+        <div className={type === "Video" ? "sm:col-span-2" : ""}>
           <Field label="Giao cho" error={show("managerId")}>
             <select value={form.managerId} onChange={set("managerId")} className={`${INPUT} cursor-pointer`}>
               <option value="">Chọn quản lý</option>
@@ -750,8 +683,49 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
           </Field>
         </div>
 
+        {type === "Video" ? null : type === "Recording" ? (
+          <Field
+            label="Chỉ tiêu (câu)"
+            error={show("targetQty")}
+            hint={spare !== null ? `Còn dư ${fmt(spare)} câu trong đợt làm dự phòng.` : undefined}
+          >
+            <input
+              type="number"
+              min={1}
+              max={batch?.counts.available}
+              step={1}
+              disabled={!batch}
+              value={form.targetQty}
+              onChange={set("targetQty")}
+              placeholder={batch ? String(availableInBatch) : "Chọn đợt trước"}
+              className={`${INPUT} tabular-nums ${!batch ? "opacity-60 cursor-not-allowed" : ""}`}
+            />
+          </Field>
+        ) : (
+          <Field label="Số câu cần đóng góp" error={show("targetQty")}>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={form.targetQty}
+              onChange={set("targetQty")}
+              placeholder="100"
+              className={`${INPUT} tabular-nums`}
+            />
+          </Field>
+        )}
+
         {period}
       </div>
+
+      {type === "Recording" && batch && spare !== null && (
+        <p className="mt-4 px-3.5 py-2.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] type-ui text-[#16171C] dark:text-gray-100">
+          Ghi âm <b className="font-label tabular-nums">{fmt(parsedQty)}</b> câu từ <b className="font-label">{batch.batchName}</b>
+          <span className="type-meta font-label ml-1.5" style={{ color: CHIP_SUCCESS_TEXT }}>
+            · dư {fmt(spare)} dự phòng
+          </span>
+        </p>
+      )}
 
       <div className="mt-4 flex justify-end gap-2">
         <button
@@ -911,7 +885,7 @@ export default function AdminAssignTasks() {
   const [topics, setTopics] = useState([]);
   const loadedDetailsRef = useRef(new Set());
 
-  const loadAll = useCallback(async (allowAutoSync = true) => {
+  const loadAll = useCallback(async () => {
     try {
       const [tasksRes, wavesRes, managersRes, topicsRes] = await Promise.all([
         taskService.getTasks({ page: 1, pageSize: 200 }),
@@ -939,8 +913,11 @@ export default function AdminAssignTasks() {
         const wId = Number(w.waveId || w.id);
         const target = w.targetQty ?? 0;
         const done = w.doneQty ?? w.completedQty ?? w.progress?.done ?? 0;
-        const inTask = w.assignedQty ?? w.inTaskQty ?? (w.status === "InProgress" ? Math.max(0, target - done) : 0);
-        const available = Math.max(0, target - done - inTask);
+        const activeAllocatedInWave = rawTasks
+          .filter((t) => Number(t.waveId) === wId && t.taskType !== "Review" && t.status !== "Cancelled")
+          .reduce((sum, t) => sum + Number(t.progress?.targetQty ?? t.targetQty ?? 0), 0);
+        const inTask = Math.max(w.assignedQty ?? w.inTaskQty ?? 0, activeAllocatedInWave);
+        const available = Math.max(0, target - inTask);
         return {
           batchId: wId,
           waveNumber: idx + 1,
@@ -1080,8 +1057,6 @@ export default function AdminAssignTasks() {
             waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
             batchName: hasWave ? (t.waveName || wave?.waveName || null) : null,
             batchTargetQty: hasWave ? Number(wave?.targetQty ?? 2000) : 0,
-            batchStartDate: hasWave ? (wave?.startDate || wave?.createdAt || "").slice(0, 10) : "",
-            batchEndDate: hasWave ? (wave?.endDate || wave?.deadline || "").slice(0, 10) : "",
             domain: t.domain,
             taskName: taskTitle,
             managerName,
@@ -1105,36 +1080,6 @@ export default function AdminAssignTasks() {
           if (wa !== wb) return wa - wb;
           return Number(a.taskId) - Number(b.taskId);
         });
-
-      // Tự động đồng bộ lại nếu chỉ tiêu đợt đã được chỉnh sửa hoặc task Review chưa chia đều khớp với task cha
-      if (allowAutoSync) {
-        const wavesToRebalance = [];
-        for (const w of sortedWaves) {
-          const wId = Number(w.waveId || w.id);
-          const waveTarget = Number(w.targetQty || 0);
-          const activeWaveTasks = mappedTasks.filter((t) => Number(t.batchId) === wId && t.status !== "Cancelled");
-          if (activeWaveTasks.length > 0 && waveTarget > 0) {
-            const sumTaskTargets = activeWaveTasks.reduce((acc, t) => acc + Number(t.progress?.targetQty || 0), 0);
-            const hasOutOfSyncReview = activeWaveTasks.some(
-              (t) =>
-                (t.reviewers?.length > 0 &&
-                  t.reviewers.reduce((s, r) => s + Number(r.targetQty || 0), 0) !== Number(t.progress?.targetQty || 0)) ||
-                (t.reviewTargetQty != null && t.reviewTargetQty !== Number(t.progress?.targetQty || 0))
-            );
-            if (sumTaskTargets !== waveTarget || hasOutOfSyncReview) {
-              wavesToRebalance.push({ waveId: wId, waveTarget });
-            }
-          }
-        }
-
-        if (wavesToRebalance.length > 0) {
-          await Promise.all(
-            wavesToRebalance.map(({ waveId, waveTarget }) => rebalanceWaveTaskTargets(waveId, waveTarget))
-          );
-          await loadAll(false);
-          return;
-        }
-      }
 
       setTasks(mappedTasks);
     } catch (err) {
@@ -1286,7 +1231,6 @@ export default function AdminAssignTasks() {
     try {
       if (task.batchId) {
         await taskService.deleteTaskFromWave(task.batchId, task.taskId);
-        await rebalanceWaveTaskTargets(task.batchId, task.batchTargetQty || 2000);
       } else {
         await taskService.deleteTask(task.taskId);
       }
