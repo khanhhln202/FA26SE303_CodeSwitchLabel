@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
@@ -55,13 +56,22 @@ public class AiReviewService(
         var tiedIds = await repo.GetTiedRecordingIdsForPairAsync(
             candidate.ScriptId, candidate.SpeakerId, aiReviewerId, ct);
 
-        // Một lần gọi từ queue xử lý cả hai biến thể của cùng câu/người đọc. Giữ nguyên
-        // response cũ: trả kết quả của recording_id được yêu cầu; nếu bản còn lại lỗi thì
-        // ghi log và để lần chạy sau thử lại bản đó.
-        if (!tiedIds.Contains(recordingId, StringComparer.Ordinal))
-            return await AnalyzeOneAsync(recordingId, aiReviewerId, settings, ct);
-
+        // Một lần gọi từ queue phải NGHE ĐỦ CẢ HAI biến thể của cùng câu/người đọc (bản
+        // code-switching và bản tiếng Việt). Hai bản độc lập nhau, nên một bản lỗi — ASR
+        // hỏng giữa đường, ghi database thất bại, hay có người vừa bỏ phiếu làm bản đó không
+        // còn ở thế 1–1 — KHÔNG được phép chặn bản còn lại.
+        //
+        // Trước đây mệnh đề lọc là `catch (AppException ex) when (id != recordingId)`, mà bản
+        // được yêu cầu lại luôn chạy đầu tiên. Exception của chính nó không khớp mệnh đề đó
+        // nên thoát thẳng ra khỏi vòng lặp, và bản thứ hai không bao giờ được nghe: mệnh đề
+        // chỉ che đúng cái lượt mà nó không cần tới.
+        //
+        // Hợp đồng của endpoint giữ nguyên: vẫn trả kết quả của recording_id được yêu cầu, và
+        // vẫn ném đúng exception của bản đó — chỉ ném SAU khi đã nghe hết cặp. Nhờ vậy
+        // AiReviewWorker vẫn ghi nhận được thất bại vào ngân sách thử lại; xem sự cố ngày
+        // 24/11/2026 ở AiReviewWorker, nuốt lỗi tại đây là lặp vô hạn.
         AiReviewResultDto? requestedResult = null;
+        ExceptionDispatchInfo? requestedError = null;
         var orderedIds = new[] { recordingId }.Concat(tiedIds.Where(id => id != recordingId));
         foreach (var id in orderedIds)
         {
@@ -70,12 +80,27 @@ public class AiReviewService(
                 var result = await AnalyzeOneAsync(id, aiReviewerId, settings, ct);
                 if (id == recordingId) requestedResult = result;
             }
-            catch (AppException ex) when (id != recordingId)
+            // Bắt mọi exception, không chỉ AppException: HttpRequestException từ ASR và
+            // DbUpdateException cũng phải chặn tại đây, nếu không bản thứ hai vẫn bị bỏ qua
+            // như cũ. Ngoại lệ duy nhất là lúc token thật sự bị huỷ — đó là tín hiệu tắt
+            // service, dừng ngay. Cùng mệnh đề với AiReviewWorker.TickAsync.
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                logger.LogWarning(ex, "Không duyệt được bản ghép {RecordingId} cùng cặp với {RequestedId}: {Code}",
-                    id, recordingId, ex.Code);
+                if (id == recordingId)
+                {
+                    // Giữ cả stack trace gốc, để lớp trên ghi log và dựng response y như cũ.
+                    requestedError = ExceptionDispatchInfo.Capture(ex);
+                }
+                else
+                {
+                    logger.LogWarning(ex,
+                        "Không duyệt được bản ghép {RecordingId} cùng cặp với {RequestedId}; để lần chạy sau thử lại bản đó",
+                        id, recordingId);
+                }
             }
         }
+
+        requestedError?.Throw();
 
         return requestedResult!;
     }
