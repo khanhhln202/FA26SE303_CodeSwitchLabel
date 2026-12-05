@@ -292,6 +292,7 @@ public sealed class ScriptRawImportTests
             config.Object,
             Mock.Of<ITaskProgressTracker>(),
             Mock.Of<ITaskRepository>(),
+            Mock.Of<IWaveRepository>(),
             labeling.Object,
             TimeProvider.System,
             Mock.Of<ILogger<ScriptService>>());

@@ -31,6 +31,16 @@ CREATE TRIGGER trg_wave_target_update
 DROP VIEW v_wave_progress;
 DROP INDEX IF EXISTS idx_wave_dates;
 ALTER TABLE wave DROP CONSTRAINT IF EXISTS ck_wave_dates;
+
+UPDATE task t
+   SET start_date = COALESCE(t.start_date, w.start_date),
+       deadline = COALESCE(
+           t.deadline,
+           ((w.end_date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '1 microsecond'
+       )
+  FROM wave w
+ WHERE t.wave_id = w.wave_id;
+
 ALTER TABLE wave DROP COLUMN start_date, DROP COLUMN end_date;
 
 CREATE VIEW v_wave_progress AS

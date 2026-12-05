@@ -44,7 +44,7 @@ public interface IScriptService
     Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, long? waveId = null, CancellationToken ct = default,
         string? batchName = null, string? domain = null,
-        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null);
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null);
     Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, CancellationToken ct);
 
@@ -57,7 +57,7 @@ public interface IScriptService
     Task<ImportResultDto> ImportRawAsync(
         Stream textFile, string fileName, long importedById, string domain, long? waveId = null,
         CancellationToken ct = default, string? batchName = null,
-        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null);
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null);
     Task<ImportResultDto> ImportRawAsync(
         Stream textFile, string fileName, long importedById, string domain, CancellationToken ct);
 

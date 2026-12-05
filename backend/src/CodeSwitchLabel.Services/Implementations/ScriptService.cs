@@ -52,6 +52,7 @@ public class ScriptService(
     ISystemConfigService config,
     ITaskProgressTracker taskTracker,
     ITaskRepository tasks,
+    IWaveRepository waves,
     ILabelingService labeling,
     TimeProvider clock,
     ILogger<ScriptService> logger) : IScriptService
@@ -199,7 +200,7 @@ public class ScriptService(
     public async Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, long? waveId = null, CancellationToken ct = default,
         string? batchName = null, string? domain = null,
-        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null)
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null)
     {
         var cap = await config.GetIntAsync(ConfigKeys.ImportMaxScriptsPerBatch, 100_000, ct);
         var items = await ReadItemsAsync(jsonFile, cap, ct);
@@ -217,7 +218,7 @@ public class ScriptService(
             items = [.. items.Select(item => item with { Domain = domainCode })];
         }
 
-        return await ImportCoreAsync(items, [], fileName, batchName, importedById, false, waveId, ct, progress, importJobId);
+        return await ImportCoreAsync(items, [], fileName, batchName, importedById, false, waveId, ct, progress, importJobId, bufferQty);
     }
 
     public Task<ImportResultDto> ImportAsync(
@@ -227,7 +228,7 @@ public class ScriptService(
     public async Task<ImportResultDto> ImportRawAsync(
         Stream textFile, string fileName, long importedById, string domain, long? waveId = null,
         CancellationToken ct = default, string? batchName = null,
-        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null)
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null)
     {
         if (string.IsNullOrWhiteSpace(domain))
         {
@@ -281,7 +282,7 @@ public class ScriptService(
         }
 
         return await ImportCoreAsync(items, skipped, fileName, batchName, importedById, allowEmptyTargets, waveId, ct,
-            importJobId: importJobId);
+            importJobId: importJobId, bufferQty: bufferQty);
     }
 
     public Task<ImportResultDto> ImportRawAsync(
@@ -291,7 +292,7 @@ public class ScriptService(
     private async Task<ImportResultDto> ImportCoreAsync(
         List<ImportScriptItem> items, List<ImportSkippedDto> skipped,
         string fileName, string? batchName, long importedById, bool allowEmptyTargets, long? waveId, CancellationToken ct,
-        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null)
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null)
     {
         var maxEnglishWords = await config.GetIntAsync(ConfigKeys.ScriptMaxEnglishWords, 5, ct);
         var safeName = SanitizeFileName(fileName);
@@ -444,6 +445,8 @@ public class ScriptService(
             repository.RemoveBatch(new ImportBatch { BatchId = batch.BatchId });
             await repository.SaveChangesAsync(ct);
             var result = new ImportResultDto(batch.BatchId, safeBatchName, safeName, 0, imported, skipped);
+            if (importJobId.HasValue && waveId.HasValue)
+                await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, 0, ct);
             if (importJobId.HasValue) await CompleteImportJobAsync(importJobId.Value, result, items.Count + skipped.Count, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
 
@@ -461,6 +464,8 @@ public class ScriptService(
         // nằm sẵn trong database khi status chuyển sang validated.
         await repository.AutoValidateAsync(imported, importedById, clock.GetUtcNow(), ct);
         var importResult = new ImportResultDto(batch.BatchId, safeBatchName, safeName, imported.Count, imported, skipped);
+        if (importJobId.HasValue && waveId.HasValue)
+            await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, imported.Count, ct);
         if (importJobId.HasValue)
             await CompleteImportJobAsync(importJobId.Value, importResult, items.Count + skipped.Count, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);

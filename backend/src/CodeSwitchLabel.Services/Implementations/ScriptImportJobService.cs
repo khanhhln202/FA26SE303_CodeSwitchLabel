@@ -2,7 +2,6 @@ using System.Text.Json;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Repositories.Storage;
-using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
@@ -16,7 +15,6 @@ public sealed class ScriptImportJobService(
     CodeSwitchLabelDbContext db,
     IObjectStorage storage,
     IServiceScopeFactory scopes,
-    IWaveRepository waves,
     TimeProvider clock,
     ILogger<ScriptImportJobService> logger) : IScriptImportJobService
 {
@@ -117,21 +115,16 @@ public sealed class ScriptImportJobService(
             await using var scope = scopes.CreateAsyncScope();
             var scripts = scope.ServiceProvider.GetRequiredService<IScriptService>();
             var ext = Path.GetExtension(job.FileName).ToLowerInvariant();
-            var result = ext == ".txt"
-                ? await scripts.ImportRawAsync(source, job.FileName, job.SubmittedBy, job.Domain!, job.WaveId, ct,
-                    job.BatchName, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId)
-                : await scripts.ImportAsync(source, job.FileName, job.SubmittedBy, job.WaveId, ct,
-                    job.BatchName, job.Domain, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId);
+            if (ext == ".txt")
+                await scripts.ImportRawAsync(source, job.FileName, job.SubmittedBy, job.Domain!, job.WaveId, ct,
+                    job.BatchName, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId, job.BufferQty);
+            else
+                await scripts.ImportAsync(source, job.FileName, job.SubmittedBy, job.WaveId, ct,
+                    job.BatchName, job.Domain, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId, job.BufferQty);
 
             await db.Entry(job).ReloadAsync(ct);
             if (job.Status != "Completed")
                 throw new InvalidOperationException($"Import job {job.JobId} did not complete with its import transaction.");
-
-            if (job.WaveId.HasValue)
-            {
-                try { await waves.UpdateImportCountsAsync(job.WaveId.Value, job.BufferQty, result.Imported, ct); }
-                catch (Exception ex) { logger.LogError(ex, "Could not update wave counts after import job {JobId}.", job.JobId); }
-            }
 
             await CleanupPayloadAsync(job, ct);
         }
