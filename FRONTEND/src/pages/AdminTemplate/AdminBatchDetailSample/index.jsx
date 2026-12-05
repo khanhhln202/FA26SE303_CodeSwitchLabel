@@ -93,7 +93,7 @@ function Expanded({ s }) {
           <button
             type="button"
             onClick={fakePlay}
-            className="w-full max-w-[360px] flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] cursor-pointer hover:border-[#0052CC]"
+            className="w-full max-w-[360px] flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] cursor-pointer hover:border-[#15803D]"
           >
             <span className="w-7 h-7 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: ADMIN_ACCENT }}>
               <Play className="w-3.5 h-3.5 ml-0.5" />
@@ -162,7 +162,7 @@ export default function AdminRecordingBatchDetail() {
 
   const tabCls = (active) =>
     `h-8 px-3 rounded-lg inline-flex items-center gap-1.5 type-meta whitespace-nowrap cursor-pointer transition-colors ${
-      active ? "bg-[#0052CC]/[0.08] text-[#0B4FB3] dark:text-[#9DBDF2] font-label" : "text-[#6E7078] dark:text-gray-400 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
+      active ? "bg-[#15803D]/[0.08] text-[#15803D] dark:text-[#86EFAC] font-label" : "text-[#6E7078] dark:text-gray-400 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
     }`;
 
   return (
@@ -232,7 +232,7 @@ export default function AdminRecordingBatchDetail() {
                 setPage(1);
               }}
               placeholder="Tìm câu, mã câu, speaker hoặc task"
-              className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]"
             />
           </label>
         </div>
@@ -280,7 +280,7 @@ export default function AdminRecordingBatchDetail() {
                             type="button"
                             onClick={fakePlay}
                             aria-label="Nghe bản ghi"
-                            className="w-7 h-7 rounded-full border border-[#E5E2D8] dark:border-gray-700 inline-flex items-center justify-center text-[#6E7078] hover:border-[#0052CC] hover:text-[#0052CC] cursor-pointer"
+                            className="w-7 h-7 rounded-full border border-[#E5E2D8] dark:border-gray-700 inline-flex items-center justify-center text-[#6E7078] hover:border-[#15803D] hover:text-[#15803D] cursor-pointer"
                           >
                             <Play className="w-3 h-3 ml-0.5" />
                           </button>

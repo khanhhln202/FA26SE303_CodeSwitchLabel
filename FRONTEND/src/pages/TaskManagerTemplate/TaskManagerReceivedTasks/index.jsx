@@ -479,11 +479,10 @@ export default function TaskManagerReceivedTasks() {
             reviewers,
           };
         })
+        // Nhiệm vụ mới nhất lên đầu (theo ngày giao, cùng ngày thì id lớn hơn = mới hơn)
         .sort((a, b) => {
-          const wa = a.waveNumber ?? a.batchId ?? Number.MAX_SAFE_INTEGER;
-          const wb = b.waveNumber ?? b.batchId ?? Number.MAX_SAFE_INTEGER;
-          if (wa !== wb) return wa - wb;
-          return Number(a.taskId) - Number(b.taskId);
+          if (a.assignedAt !== b.assignedAt) return (b.assignedAt || "").localeCompare(a.assignedAt || "");
+          return Number(b.taskId) - Number(a.taskId);
         });
 
       setTasks(mapped);

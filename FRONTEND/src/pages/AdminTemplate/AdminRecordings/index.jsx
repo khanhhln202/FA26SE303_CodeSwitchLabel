@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from "react";
 import { toast } from "sonner";
-import { Search, Download, CheckCircle2, XCircle, Filter, Clock, X, Loader2, Calendar } from "lucide-react";
+import { Search, Download, CheckCircle2, XCircle, Filter, Clock, X, Loader2, Calendar, ChevronDown } from "lucide-react";
 import Pagination from "../../../components/Pagination/Pagination";
 import WaveformInline from "../../../components/AudioPlayer/WaveformInline";
 import {
@@ -173,6 +173,31 @@ export default function AdminRecordings() {
 
   const dateFromPickerRef = useRef(null);
   const dateToPickerRef = useRef(null);
+
+  // Gom các bộ lọc vào một popover cho gọn
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef(null);
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onDown = (e) => {
+      if (filterRef.current && !filterRef.current.contains(e.target)) setFilterOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [filterOpen]);
+  const activeFilterCount =
+    (speakerFilter !== "all" ? 1 : 0) +
+    (topicFilter !== "all" ? 1 : 0) +
+    (dateFrom || dateTo ? 1 : 0) +
+    (statusFilter !== "all" ? 1 : 0);
+  const clearAllFilters = () => {
+    setSpeakerFilter("all");
+    setTopicFilter("all");
+    setDateFrom("");
+    setDateTo("");
+    setStatusFilter("all");
+    setCurrentPage(1);
+  };
 
   const [selectedReviewersList, setSelectedReviewersList] = useState(null);
 
@@ -413,16 +438,38 @@ export default function AdminRecordings() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 w-full xl:w-auto shrink-0 flex-wrap justify-end">
-            <div className="flex items-center gap-2 flex-wrap">
-              <Filter className="w-4 h-4 text-[#6E7078] dark:text-gray-400 shrink-0" />
+          <div className="flex items-center gap-2 w-full xl:w-auto shrink-0 justify-end">
+            <div ref={filterRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setFilterOpen((v) => !v)}
+                style={activeFilterCount > 0 || filterOpen ? { borderColor: ADMIN_ACCENT, color: ADMIN_ACCENT } : undefined}
+                className="px-3.5 py-2 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-button text-[#16171C] dark:text-white flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap"
+              >
+                <Filter className="w-4 h-4" />
+                <span>Bộ lọc</span>
+                {activeFilterCount > 0 && (
+                  <span
+                    style={{ backgroundColor: ADMIN_ACCENT }}
+                    className="min-w-[18px] h-[18px] px-1 rounded-full text-white text-[11px] font-bold flex items-center justify-center"
+                  >
+                    {activeFilterCount}
+                  </span>
+                )}
+                <ChevronDown className={`w-4 h-4 transition-transform ${filterOpen ? "rotate-180" : ""}`} />
+              </button>
+
+              {filterOpen && (
+              <div className="absolute right-0 top-full mt-2 z-30 w-[330px] bg-white dark:bg-[#1C1D22] border border-[#E5E2D8] dark:border-gray-800 rounded-2xl shadow-[0_12px_32px_rgba(16,17,20,0.12)] p-4 space-y-3">
+              <div className="space-y-1">
+              <p className="type-caption text-[#6E7078] dark:text-gray-400">Speaker</p>
               <select
                 value={speakerFilter}
                 onChange={(e) => {
                   setSpeakerFilter(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="w-[145px] px-3 py-2 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui font-label text-[#16171C] dark:text-white outline-none cursor-pointer transition-all"
+                className="w-full px-3 py-2 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui font-label text-[#16171C] dark:text-white outline-none cursor-pointer transition-all"
                 onFocus={(e) => {
                   e.target.style.borderColor = ADMIN_ACCENT;
                   e.target.style.boxShadow = `0 0 0 4px ${ADMIN_ACCENT}1A`;
@@ -439,15 +486,17 @@ export default function AdminRecordings() {
                   </option>
                 ))}
               </select>
+              </div>
 
-              {/* Filter theo chủ đề nằm cạnh bên phải filter speaker */}
+              <div className="space-y-1">
+              <p className="type-caption text-[#6E7078] dark:text-gray-400">Chủ đề</p>
               <select
                 value={topicFilter}
                 onChange={(e) => {
                   setTopicFilter(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="w-[165px] px-3 py-2 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui font-label text-[#16171C] dark:text-white outline-none cursor-pointer transition-all"
+                className="w-full px-3 py-2 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui font-label text-[#16171C] dark:text-white outline-none cursor-pointer transition-all"
                 onFocus={(e) => {
                   e.target.style.borderColor = ADMIN_ACCENT;
                   e.target.style.boxShadow = `0 0 0 4px ${ADMIN_ACCENT}1A`;
@@ -464,9 +513,12 @@ export default function AdminRecordings() {
                   </option>
                 ))}
               </select>
+              </div>
 
               {/* Bộ lọc khoảng thời gian cụ thể định dạng dd/mm/yyyy */}
-              <div className="flex items-center gap-1.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl px-2.5 py-1.5 transition-all">
+              <div className="space-y-1">
+              <p className="type-caption text-[#6E7078] dark:text-gray-400">Thời gian</p>
+              <div className="flex items-center justify-between gap-1.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl px-2.5 py-1.5 transition-all">
                 <span className="type-caption text-[#6E7078] dark:text-gray-400 whitespace-nowrap">Từ</span>
                 <div className="relative flex items-center">
                   <input
@@ -558,14 +610,17 @@ export default function AdminRecordings() {
                   </button>
                 )}
               </div>
+              </div>
 
+              <div className="space-y-1">
+              <p className="type-caption text-[#6E7078] dark:text-gray-400">Trạng thái</p>
               <select
                 value={statusFilter}
                 onChange={(e) => {
                   setStatusFilter(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="w-[165px] px-3 py-2 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui font-label text-[#16171C] dark:text-white outline-none cursor-pointer transition-all"
+                className="w-full px-3 py-2 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui font-label text-[#16171C] dark:text-white outline-none cursor-pointer transition-all"
                 onFocus={(e) => {
                   e.target.style.borderColor = ADMIN_ACCENT;
                   e.target.style.boxShadow = `0 0 0 4px ${ADMIN_ACCENT}1A`;
@@ -580,6 +635,28 @@ export default function AdminRecordings() {
                 <option value="Pending" className="bg-white dark:bg-[#25272E]">Chờ duyệt</option>
                 <option value="Rejected" className="bg-white dark:bg-[#25272E]">Từ chối</option>
               </select>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-[#E5E2D8] dark:border-gray-800">
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  disabled={activeFilterCount === 0}
+                  className="type-ui text-[#6E7078] hover:text-[#16171C] dark:hover:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Xóa bộ lọc
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterOpen(false)}
+                  style={{ backgroundColor: ADMIN_ACCENT }}
+                  className="px-4 py-1.5 text-white rounded-lg type-button hover:opacity-90 cursor-pointer"
+                >
+                  Xong
+                </button>
+              </div>
+              </div>
+              )}
             </div>
 
             {/* CỤM NÚT TẢI DATASET VỚI HIỆU ỨNG CHUYỂN ĐỔI MƯỢT MÀ */}

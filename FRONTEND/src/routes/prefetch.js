@@ -47,7 +47,7 @@ const prefetchReviewerProgress = () =>
   prefetchData({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
 
 const ROUTE_PREFETCH = {
-  '/speaker': () => import('../pages/HomeTemplate/Home/index'),
+  '/speaker/leaderboard': () => import('../pages/HomeTemplate/Home/index'),
   '/speaker/review-text': () => {
     import('../pages/HomeTemplate/ReviewText/index');
     prefetchData({ queryKey: [GET_SPEAKER_PROGRESS_API], queryFn: getSpeakerProgressApi });

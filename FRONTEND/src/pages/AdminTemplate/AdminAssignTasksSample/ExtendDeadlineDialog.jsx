@@ -102,7 +102,7 @@ export default function ExtendDeadlineDialog({ task, onClose, onConfirm }) {
               min={minDate}
               value={date}
               onChange={(e) => setDate(e.target.value)}
-              className="mt-1 w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              className="mt-1 w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]"
             />
             {date && !valid && (
               <span className="mt-1 block type-caption text-[#B42318]">

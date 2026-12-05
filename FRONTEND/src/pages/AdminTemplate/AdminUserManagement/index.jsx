@@ -340,7 +340,7 @@ export default function AdminUserManagement() {
                             onClick={() => handleDownloadConsent(u)}
                             disabled={downloadingConsentId === u.rawId}
                             title={`Tải bản cam kết PDF của ${u.name}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] text-[#16171C] dark:text-gray-200 hover:border-[#0052CC] hover:text-[#0052CC] dark:hover:text-[#9DBDF2] type-caption font-label transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] text-[#16171C] dark:text-gray-200 hover:border-[#15803D] hover:text-[#15803D] dark:hover:text-[#9DBDF2] type-caption font-label transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             <Download className="w-3.5 h-3.5 shrink-0" />
                             <span>{downloadingConsentId === u.rawId ? "Đang tải..." : "Tải PDF"}</span>

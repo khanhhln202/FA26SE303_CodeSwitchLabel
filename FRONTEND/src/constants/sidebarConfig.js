@@ -3,7 +3,7 @@ import {
   History, Home, PlusCircle, Mic, FileText, FileSearch, FolderKanban, Users, Sliders,
   UserCheck,
   User, 
-  ListTodo, Clapperboard, Boxes, ClipboardList, Inbox
+  ListTodo, Clapperboard, Boxes, ClipboardList, Inbox, Trophy
 } from 'lucide-react';
 import {
   SIDEBAR_BG_SPEAKER,
@@ -47,13 +47,14 @@ export const SIDEBAR_CONFIG = {
       {
         title: 'Đóng góp',
         items: [
-          { name: 'Trang chủ', to: '/speaker', icon: Home, end: true },
           // activeOn: vẫn sáng mục này khi đang ở các bước sau của luồng Duyệt -> Ghi âm -> Gửi
           {
             name: 'Câu chờ ghi âm', to: '/speaker/review-text', icon: CheckSquare,
             activeOn: ['/speaker/record-speech', '/speaker/submit-task'],
           },
           { name: 'Đóng góp văn bản', to: '/speaker/contribute', icon: PlusCircle },
+          { name: 'Nhiệm vụ', to: '/speaker/task', icon: ListTodo },
+          { name: 'Bảng xếp hạng', to: '/speaker/leaderboard', icon: Trophy },
         ],
       },
       {
@@ -131,8 +132,8 @@ export const SIDEBAR_CONFIG = {
     logoVariant: 'dark',
     isThemeable: true,
     items: [
-      { name: "Trang chủ", to: "/task-manager", icon: Home, end: true },
       { name: "Nhiệm vụ được giao", to: "/task-manager/received-tasks", icon: Inbox },
+      { name: "Trang chủ", to: "/task-manager", icon: Home, end: true },
     ],
     promo: null,
   },

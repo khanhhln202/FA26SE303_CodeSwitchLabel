@@ -112,7 +112,7 @@ export default function AdminTextConfig() {
                 [&::-webkit-slider-thumb]:rounded-full 
                 [&::-webkit-slider-thumb]:bg-white 
                 [&::-webkit-slider-thumb]:border-4 
-                [&::-webkit-slider-thumb]:border-[#0052CC] 
+                [&::-webkit-slider-thumb]:border-[#15803D] 
                 [&::-webkit-slider-thumb]:shadow-md 
                 [&::-webkit-slider-thumb]:hover:scale-110 
                 [&::-webkit-slider-thumb]:transition-transform"
