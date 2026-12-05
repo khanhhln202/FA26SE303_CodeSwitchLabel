@@ -151,7 +151,7 @@ function CreateTaskForm({ onCreate, onCancel }) {
       : type === "Recording"
       ? {
           batchId: !form.batchId ? "Chọn đợt câu." : "",
-          target: target < 1 ? "Nhập chỉ tiêu." : batch && target > batch.counts.available ? `Đợt này chỉ còn ${fmt(batch.counts.available)} câu sẵn sàng.` : "",
+          target: target < 1 ? "Nhập chỉ tiêu." : "",
         }
       : {
           topic: !form.topic ? "Chọn chủ đề." : "",
@@ -229,7 +229,6 @@ function CreateTaskForm({ onCreate, onCancel }) {
     </div>
   );
 
-  const spare = batch && target > 0 && target <= batch.counts.available ? batch.counts.available - target : null;
 
   return (
       <form onSubmit={submit} noValidate className={`${CARD} w-full max-w-2xl max-h-[90vh] overflow-y-auto px-5 py-4`} onClick={(e) => e.stopPropagation()}>
@@ -328,9 +327,9 @@ function CreateTaskForm({ onCreate, onCancel }) {
             <Field
               label="Chỉ tiêu (câu)"
               error={show("target")}
-              hint={spare !== null ? `Còn dư ${fmt(spare)} câu trong đợt làm dự phòng.` : undefined}
+              hint="Chỉ tiêu thuộc task; có thể lớn hơn số câu đang sẵn sàng trong đợt."
             >
-              <input type="number" min={1} max={batch?.counts.available} value={form.target} onChange={set("target")} placeholder="4000" className={INPUT} />
+              <input type="number" min={1} value={form.target} onChange={set("target")} placeholder="100" className={INPUT} />
             </Field>
           ) : (
             <Field label="Số câu cần đóng góp" error={show("target")}>
@@ -342,12 +341,9 @@ function CreateTaskForm({ onCreate, onCancel }) {
         </div>
 
         {/* Tóm tắt trước khi giao: đọc lại 1 câu là biết task gì */}
-        {type === "Recording" && batch && target > 0 && target <= batch.counts.available && (
+        {type === "Recording" && batch && target > 0 && (
           <p className="mt-4 px-3.5 py-2.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] type-ui text-[#16171C] dark:text-gray-100">
             Ghi âm <b className="font-label tabular-nums">{fmt(target)}</b> câu từ <b className="font-label">{batch.batchName}</b>
-            <span className="type-meta font-label ml-1.5" style={{ color: CHIP_SUCCESS_TEXT }}>
-              · dư {fmt(spare)} dự phòng
-            </span>
           </p>
         )}
 

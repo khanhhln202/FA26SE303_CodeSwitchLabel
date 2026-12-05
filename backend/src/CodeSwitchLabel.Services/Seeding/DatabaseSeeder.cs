@@ -237,7 +237,7 @@ public static partial class DatabaseSeeder
     /// <summary>
     /// Một chiến dịch mẫu cho Task Manager, vì mọi task giờ phải thuộc một chiến dịch.
     /// Admin đứng tên người tạo rồi GIAO cho manager — trigger của lược đồ chặn mọi cách khác.
-    /// Chỉ tiêu nằm trong khoảng lược đồ cho phép (2000..5000).
+    /// TargetQty mẫu bằng 0 vì Wave không còn dùng chỉ tiêu.
     /// </summary>
     private static async Task SeedWaveAsync(CodeSwitchLabelDbContext db, long adminId, CancellationToken ct)
     {
@@ -256,7 +256,7 @@ public static partial class DatabaseSeeder
         {
             WaveName = "Đợt thu thập mẫu",
             Domain = "ItTechnology", // TEAM_003
-            TargetQty = 2000,
+            TargetQty = 0,
             Status = WaveStatus.Open,
             CreatedBy = adminId,
             AssignedTo = managerId,

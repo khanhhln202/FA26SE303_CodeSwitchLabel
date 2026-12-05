@@ -81,8 +81,7 @@ public class SpeakerRoundsService(
             .FirstOrDefaultAsync(ct)
             ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");
 
-        // Tổng chỉ tiêu các nhiệm vụ thu âm đã chia trong đợt — mốc sát thực tế hơn chỉ tiêu
-        // cả đợt khi đợt mới mở và mới giao được một phần việc.
+        // Giữ hai số tổng hợp legacy trong response; tiến độ Speaker bên dưới dùng quota cá nhân.
         var daChia = await db.WorkTasks.AsNoTracking()
             .Where(t => t.WaveId == waveId && t.TaskType == TaskType.Recording)
             .SumAsync(t => (int?)t.TargetQty, ct) ?? 0;

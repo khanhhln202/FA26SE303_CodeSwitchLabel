@@ -159,8 +159,6 @@ export const SIDEBAR_CONFIG = {
       { name: "Quản lý dữ liệu văn bản", to: "/admin/text-data", icon: FileText },
       { name: "Quản lý bản thu và bộ dữ liệu", to: "/admin/recordings", icon: Headphones },
       { name: "Quản lý video hội thoại", to: "/admin/source-videos", icon: Clapperboard },
-      { name: "Kho script mẫu", to: "/admin/recording-batches-sample", icon: Boxes },
-      { name: "Giao task mẫu", to: "/admin/assign-tasks-sample", icon: ClipboardList },
       { name: "Kho câu theo đợt nhập", to: "/admin/recording-batches", icon: Boxes },
       { name: "Giao nhiệm vụ", to: "/admin/assign-tasks", icon: ClipboardList },
       {

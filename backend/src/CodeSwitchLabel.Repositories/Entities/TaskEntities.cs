@@ -5,8 +5,8 @@ namespace CodeSwitchLabel.Repositories.Entities;
 /// <summary>
 /// Chiến dịch thu thập — đơn vị kế hoạch của Task Manager cho một đợt (thường 1-2 tuần).
 /// Task có thể độc lập (wave_id NULL) rồi gắn vào chiến dịch sau, hoặc gỡ ra mà không bị xoá.
-/// Chỉ tiêu chỉ ràng buộc khi task đang gắn với chiến dịch: tổng chỉ tiêu task
-/// không được vượt chỉ tiêu chiến dịch. Ngày bắt đầu và hạn thuộc về từng task.
+/// Wave groups related work under one topic. Targets belong to individual tasks,
+/// not to the Wave. Start dates and deadlines belong to each task.
 /// </summary>
 public class Wave
 {
@@ -19,7 +19,7 @@ public class Wave
     /// </summary>
     public string Domain { get; set; } = string.Empty;
 
-    /// <summary>Chỉ tiêu cặp câu cho cả chiến dịch; lược đồ giới hạn 2000..5000.</summary>
+    /// <summary>Legacy API compatibility field. New Waves store 0; task allocation ignores it.</summary>
     public int TargetQty { get; set; }
 
     public WaveStatus Status { get; set; }
@@ -39,7 +39,7 @@ public class Wave
     public AppUser? AssignedToUser { get; set; }
     public ICollection<WorkTask> Tasks { get; set; } = [];
 
-    /// <summary>Câu dự phòng cho đợt khi bài bị từ chối, nhập thêm đè trên chỉ tiêu task.</summary>
+    /// <summary>Legacy Wave-level buffer field; import-job buffers are tracked separately.</summary>
     public int BufferQty { get; set; }
 
     /// <summary>Số câu đã nhập vào đợt này (dùng khi nhập script gắn wave_id).</summary>

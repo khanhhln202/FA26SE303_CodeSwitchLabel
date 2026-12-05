@@ -50,8 +50,6 @@ export const PAGE_TITLES = {
   '/admin/source-videos': 'Quản lý video hội thoại',
   '/admin/recording-batches': 'Kho câu theo đợt nhập',
   '/admin/assign-tasks': 'Giao nhiệm vụ',
-  '/admin/recording-batches-sample': 'Kho script mẫu',
-  '/admin/assign-tasks-sample': 'Giao task mẫu',
   '/admin/configuration/topic': 'Chủ đề',
   '/admin/configuration/text': 'Câu đóng góp',
   '/admin/profile': 'Hồ sơ cá nhân',

@@ -996,7 +996,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .AsNoTracking()
             .Where(s => s.Status == ScriptStatus.Validated);
 
-        if (waveId.HasValue) query = query.Where(s => s.WaveId == waveId);
+        if (waveId.HasValue)
+            query = query.Where(s => s.WaveId == waveId || s.WaveId == null);
+        else
+            query = query.Where(s => s.WaveId == null);
+        query = query.Where(s => !s.FreeBatchMemberships.Any());
+        query = query.Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending));
         if (domain is not null) query = query.Where(s => s.Domain == domain);
         if (excludedIds.Length > 0) query = query.Where(s => !excludedIds.Contains(s.ScriptId));
 
@@ -1037,8 +1042,9 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         }
 
         return await query
+            .OrderBy(s => waveId.HasValue && s.WaveId == waveId ? 0 : 1)
             // FIFO theo hàng đợi chung (yêu cầu 3.1), không phải theo mã câu.
-            .OrderBy(s => s.QueueRows
+            .ThenBy(s => s.QueueRows
                 .Where(q => q.Stage == QueueStage.Recording)
                 .OrderBy(q => q.EnqueuedAt)
                 .Select(q => (DateTimeOffset?)q.EnqueuedAt)

@@ -15,7 +15,7 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : IntegrationTestBase(fixture)
 {
     [Fact]
-    public async Task CreateWave_AssignsAvailableScriptsAndFillDoesNotExceedCapacity()
+    public async Task CreateWaveLeavesScriptsInPoolAndFillClaimsAvailableInventory()
     {
         var ct = TestContext.Current.CancellationToken;
         var first = await CreateValidatedScriptAsync(
@@ -44,7 +44,7 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
             waveId = wave.WaveId;
 
             Assert.Null(await Db.Scripts.Where(s => s.ScriptId == first.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
-            Assert.Equal(wave.WaveId, await Db.Scripts.Where(s => s.ScriptId == second.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            Assert.Null(await Db.Scripts.Where(s => s.ScriptId == second.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
 
             Script spare;
             await using (var setup = await Db.Database.BeginTransactionAsync(ct))
@@ -58,6 +58,7 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
             }
 
             var scopeFactory = Services.GetRequiredService<IServiceScopeFactory>();
+            var expected = await Waves.CountAvailableScriptsAsync("ItTechnology", ct);
             using var scope1 = scopeFactory.CreateScope();
             using var scope2 = scopeFactory.CreateScope();
             var fill1 = scope1.ServiceProvider.GetRequiredService<IWaveService>()
@@ -66,10 +67,11 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
                 .FillAvailableScriptsAsync(wave.WaveId, ct);
             var results = await Task.WhenAll(fill1, fill2);
 
-            Assert.Equal(1, results.Sum(r => r.Added));
+            Assert.Equal(expected, results.Sum(r => r.Added));
+            Assert.Equal(wave.WaveId, await Db.Scripts.Where(s => s.ScriptId == second.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
             Assert.Equal(wave.WaveId, await Db.Scripts.Where(s => s.ScriptId == spare.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
             Assert.Equal(await Db.Scripts.CountAsync(s => s.WaveId == wave.WaveId, ct), results[0].ScriptCount);
-            Assert.All(results, result => Assert.True(result.ScriptCount <= result.Capacity));
+            Assert.All(results, result => Assert.Equal(result.ScriptCount, result.Capacity));
         }
         finally
         {

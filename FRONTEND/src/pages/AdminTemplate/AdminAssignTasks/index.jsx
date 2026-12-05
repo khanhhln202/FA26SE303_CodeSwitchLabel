@@ -281,19 +281,18 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
     };
   }, [type]);
 
-  const batchOptions = batches.filter((b) => b.counts.available > 0);
+  const batchOptions = batches;
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const changeType = (key) => {
     setType(key);
-    setForm((f) => ({ ...f, batchId: "", targetQty: key === "Recording" ? "" : "100", videoIds: [] }));
+    setForm((f) => ({ ...f, batchId: "", targetQty: "100", videoIds: [] }));
     setTouched(false);
   };
 
   const batch = type === "Recording" ? batchOptions.find((b) => String(b.batchId) === form.batchId) : null;
   const today = todayISO();
   const parsedQty = Number(form.targetQty);
-  const availableInBatch = batch?.counts?.available ?? 0;
 
   const errors = {
     taskName: !form.taskName.trim() ? "Nhập tên nhiệm vụ." : "",
@@ -311,12 +310,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
       : type === "Recording"
         ? {
             batchId: !form.batchId ? "Chọn đợt câu." : "",
-            targetQty:
-              !Number.isInteger(parsedQty) || parsedQty < 1
-                ? "Nhập chỉ tiêu."
-                : batch && parsedQty > availableInBatch
-                  ? `Đợt này chỉ còn ${fmt(availableInBatch)} câu sẵn sàng.`
-                  : "",
+            targetQty: !Number.isInteger(parsedQty) || parsedQty < 1 ? "Nhập chỉ tiêu." : "",
           }
         : {
             topic: !form.topic ? "Chọn chủ đề." : "",
@@ -533,12 +527,33 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
             }
           }
         }
+
+        if (remaining > 0) {
+          try {
+            while (remaining > 0) {
+              const fillRes = await taskService.addTaskItems(createdTaskId, {
+                autoFill: { count: Math.min(1000, remaining), domain },
+              });
+              const added = Number(fillRes?.added ?? 0);
+              remaining = Math.max(0, remaining - added);
+              if (added === 0) break;
+            }
+          } catch (err) {
+            console.warn("Không thể tự lấy đủ câu từ kho:", err);
+          }
+        }
+
+        if (remaining > 0) {
+          toast.warning(`Đã tạo task, nhưng còn thiếu ${fmt(remaining)} câu chưa giao.`);
+        } else {
+          toast.success("Đã tạo và giao nhiệm vụ thành công.");
+        }
       }
 
       await onCreate();
       setForm(emptyForm());
       setTouched(false);
-      toast.success("Đã tạo và giao nhiệm vụ thành công.");
+      if (type !== "Recording" || !createdTaskId) toast.success("Đã tạo và giao nhiệm vụ thành công.");
     } catch (err) {
       toast.error(err?.response?.data?.title || err?.message || "Tạo nhiệm vụ thất bại.");
     } finally {
@@ -567,11 +582,6 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
       )}
     </div>
   );
-
-  const spare =
-    batch && Number.isInteger(parsedQty) && parsedQty > 0 && parsedQty <= availableInBatch
-      ? availableInBatch - parsedQty
-      : null;
 
   return (
     <form onSubmit={submit} noValidate className={`${CARD} w-full max-w-2xl max-h-[90vh] overflow-y-auto px-5 py-4`} onClick={(e) => e.stopPropagation()}>
@@ -638,19 +648,14 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
             <Field
               label="Lấy câu từ đợt"
               error={show("batchId")}
-              hint="Chọn đợt trong kho còn câu sẵn sàng để giao nhiệm vụ ghi âm."
+              hint="Ưu tiên câu trong kho của đợt; nếu thiếu, task tự lấy thêm câu dùng được ngoài kho."
             >
               <BatchDropdown
                 value={form.batchId}
                 options={batchOptions}
                 topics={topics}
                 onChange={(val) => {
-                  const picked = batchOptions.find((b) => String(b.batchId) === String(val));
-                  setForm((f) => ({
-                    ...f,
-                    batchId: val,
-                    targetQty: picked ? String(picked.counts.available) : "",
-                  }));
+                  setForm((f) => ({ ...f, batchId: val }));
                 }}
               />
             </Field>
@@ -693,12 +698,11 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
             <input
               type="number"
               min={1}
-              max={batch?.counts.available}
               step={1}
               disabled={!batch}
               value={form.targetQty}
               onChange={set("targetQty")}
-              placeholder={batch ? String(availableInBatch) : "Chọn đợt trước"}
+              placeholder={batch ? "100" : "Chọn đợt trước"}
               className={`${INPUT} tabular-nums ${!batch ? "opacity-60 cursor-not-allowed" : ""}`}
             />
           </Field>
@@ -719,12 +723,9 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
         {period}
       </div>
 
-      {type === "Recording" && batch && spare !== null && (
+      {type === "Recording" && batch && Number.isInteger(parsedQty) && parsedQty > 0 && (
         <p className="mt-4 px-3.5 py-2.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] type-ui text-[#16171C] dark:text-gray-100">
           Ghi âm <b className="font-label tabular-nums">{fmt(parsedQty)}</b> câu từ <b className="font-label">{batch.batchName}</b>
-          <span className="type-meta font-label ml-1.5" style={{ color: CHIP_SUCCESS_TEXT }}>
-            · dư {fmt(spare)} dự phòng
-          </span>
         </p>
       )}
 
@@ -912,19 +913,18 @@ export default function AdminAssignTasks() {
 
       const waveBatches = sortedWaves.map((w, idx) => {
         const wId = Number(w.waveId || w.id);
-        const target = w.targetQty ?? 0;
         const done = w.doneQty ?? w.completedQty ?? w.progress?.done ?? 0;
         const activeAllocatedInWave = rawTasks
           .filter((t) => Number(t.waveId) === wId && t.taskType !== "Review" && t.status !== "Cancelled")
           .reduce((sum, t) => sum + Number(t.progress?.targetQty ?? t.targetQty ?? 0), 0);
         const inTask = Math.max(w.assignedQty ?? w.inTaskQty ?? 0, activeAllocatedInWave);
-        const available = Math.max(0, target - inTask);
+        const available = Number(w.counts?.available ?? 0);
         return {
           batchId: wId,
           waveNumber: idx + 1,
           batchName: w.waveName,
           domain: w.domain,
-          targetQty: target,
+          targetQty: 0,
           startDate: (w.startDate || "").slice(0, 10),
           endDate: (w.endDate || "").slice(0, 10),
           counts: { recorded: done, inTask, locked: 0, available },
@@ -1057,7 +1057,6 @@ export default function AdminAssignTasks() {
             batchId: wId,
             waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
             batchName: hasWave ? (t.waveName || wave?.waveName || null) : null,
-            batchTargetQty: hasWave ? Number(wave?.targetQty ?? 2000) : 0,
             domain: t.domain,
             taskName: taskTitle,
             managerName,

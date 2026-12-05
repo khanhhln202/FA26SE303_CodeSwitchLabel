@@ -92,7 +92,7 @@ public static class TestDataBuilders
     {
         private string _name = $"Wave {Guid.NewGuid():N}";
         private string _domain = "ItTechnology"; // TEAM_003
-        private int _targetQty = 2000;
+        private int _targetQty;
         private WaveStatus _status = WaveStatus.Open;
         private long _createdBy = 1;
 
