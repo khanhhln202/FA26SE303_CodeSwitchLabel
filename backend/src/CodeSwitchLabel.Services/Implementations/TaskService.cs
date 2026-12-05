@@ -1410,9 +1410,10 @@ public class TaskService(
     private static int[] ResolvePerReviewerQuotas(
         int targetQty, IReadOnlyList<AssignmentQuotaRequest> assignments)
     {
-        if (assignments.Any(a => a.TargetQty is < 1))
+        if (assignments.Any(a => a.TargetQty.HasValue && a.TargetQty.Value != targetQty))
             throw new UnprocessableException(
-                "assignee_quota_invalid", "Chỉ tiêu của mỗi Reviewer phải từ 1 trở lên.");
+                "recording_review_quota_must_match_target",
+                "Chỉ tiêu của mỗi Reviewer phải bằng chỉ tiêu task ghi âm.");
 
         return [.. assignments.Select(a => a.TargetQty ?? targetQty)];
     }

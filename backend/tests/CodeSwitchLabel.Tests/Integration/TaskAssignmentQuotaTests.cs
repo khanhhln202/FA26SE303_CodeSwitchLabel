@@ -407,6 +407,58 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task SetAssignments_ForRecordingReview_UsesFullPoolForEveryReviewer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const int targetQty = 10;
+        var recording = await CreateTaskAsync(WaveId, TaskType.Recording, targetQty, ManagerUserId);
+        var minimumReviewers = await TaskService.GetMinimumRecordingReviewersAsync(ct);
+        var reviewers = new List<AppUser>();
+        for (var i = 0; i < minimumReviewers; i++)
+            reviewers.Add(await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: $"Recording reviewer {i}"));
+        var review = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            WaveId = WaveId,
+            RecordingTaskId = recording.TaskId,
+            TaskType = TaskType.Review,
+            TargetQty = targetQty,
+            Deadline = DateTimeOffset.UtcNow.AddDays(7)
+        }, ManagerUserId, false, ct);
+
+        var tooFew = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.SetAssignmentsAsync(
+            review.Summary.TaskId,
+            new SetTaskAssignmentsRequest
+            {
+                Assignments = reviewers.Take(minimumReviewers - 1)
+                    .Select(r => new AssignmentQuotaRequest { UserId = r.UserId }).ToList()
+            },
+            ct, ManagerUserId, isAdmin: false));
+        Assert.Equal("recording_review_requires_reviewers_for_each_round", tooFew.Code);
+
+        var detail = await TaskService.SetAssignmentsAsync(
+            review.Summary.TaskId,
+            new SetTaskAssignmentsRequest
+            {
+                Assignments = reviewers.Select(r => new AssignmentQuotaRequest { UserId = r.UserId }).ToList()
+            },
+            ct, ManagerUserId, isAdmin: false);
+
+        Assert.All(reviewers, reviewer => Assert.Equal(targetQty, QuotaOf(detail, reviewer.UserId)));
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.SetAssignmentsAsync(
+            review.Summary.TaskId,
+            new SetTaskAssignmentsRequest
+            {
+                Assignments = reviewers.Select((r, i) => new AssignmentQuotaRequest
+                {
+                    UserId = r.UserId,
+                    TargetQty = i == 0 ? targetQty - 1 : targetQty
+                }).ToList()
+            },
+            ct, ManagerUserId, isAdmin: false));
+        Assert.Equal("recording_review_quota_must_match_target", error.Code);
+    }
+
+    [Fact]
     public async Task SetAssignments_WithoutReviewers_Succeeds()
     {
         var ct = TestContext.Current.CancellationToken;

@@ -86,6 +86,7 @@ function SplitPanel({ title, icon: Icon, color, who, rows, onAdd, onRemove, onCh
               inputMode="numeric"
               value={r.targetQty}
               onChange={(e) => onChangeQty(r.userId, e.target.value)}
+              readOnly={perPerson}
               aria-label={`Số câu giao cho ${r.fullName}`}
               placeholder="0"
               className="h-10 w-full px-3 text-right tabular-nums type-ui bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-lg outline-none focus:border-[#15803D]"
