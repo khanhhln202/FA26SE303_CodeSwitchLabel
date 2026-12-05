@@ -26,6 +26,9 @@ public sealed class AiReviewServiceTests
     private const string Expected = "[vi]Em nên [en]scan [vi]tài liệu này.";
     private const string CloudLink = "http://minio:9000/recordings/r_cs_211000000.wav";
 
+    /// <summary>Nửa còn lại của cùng câu/người đọc: bản tiếng Việt đi kèm bản code-switching.</summary>
+    private const string SiblingId = "r_vi_211000000";
+
     // ---------------------------------------------------------------- cửa chặn trước ASR
 
     [Fact]
@@ -199,6 +202,61 @@ public sealed class AiReviewServiceTests
             $"Bình luận dài {submitted.Comment.Length} ký tự, vượt trần 1000");
     }
 
+    // ------------------------------------------------- nghe đủ cả hai câu của một cặp
+
+    [Fact]
+    public async Task MotCap_ThiNgheDuCaHaiCau()
+    {
+        var harness = new Harness();
+        harness.Repo.TiedIds = [RecordingId, SiblingId];
+
+        var result = await harness.Service.AnalyzeAsync(RecordingId, TestContext.Current.CancellationToken);
+
+        Assert.Equal(RecordingId, result.RecordingId);
+        Assert.Equal([RecordingId, SiblingId], harness.Asr.Heard);
+        Assert.Equal([RecordingId, SiblingId], harness.Reviews.SubmittedFor);
+    }
+
+    /// <summary>
+    /// Chính cái lỗi người dùng báo: bản được yêu cầu luôn chạy đầu tiên, nên khi nó lỗi thì
+    /// exception từng thoát khỏi vòng lặp và câu thứ hai không bao giờ được nghe.
+    /// </summary>
+    [Fact]
+    public async Task CauDauLoiNghiepVu_ThiVanNgheCauThuHai()
+    {
+        var harness = new Harness();
+        harness.Repo.TiedIds = [RecordingId, SiblingId];
+        harness.Repo.StatusOf[RecordingId] = RecordingStatus.Approved;
+
+        var ex = await Assert.ThrowsAsync<ConflictException>(
+            () => harness.Service.AnalyzeAsync(RecordingId, TestContext.Current.CancellationToken));
+
+        // Hợp đồng cũ giữ nguyên: vẫn ném đúng lỗi của bản được yêu cầu.
+        Assert.Equal("recording_not_reviewable", ex.Code);
+
+        // Nhưng câu thứ hai vẫn phải được nghe và được bỏ phiếu.
+        Assert.Equal([SiblingId], harness.Asr.Heard);
+        Assert.Equal(SiblingId, Assert.Single(harness.Reviews.SubmittedFor));
+    }
+
+    /// <summary>
+    /// Lỗi hạ tầng không phải AppException cũng không được chặn câu còn lại — đúng bài học
+    /// đã ghi ở AiReviewWorker sau sự cố 24/11/2026.
+    /// </summary>
+    [Fact]
+    public async Task CauDauLoiHaTang_ThiVanNgheCauThuHai()
+    {
+        var harness = new Harness();
+        harness.Repo.TiedIds = [RecordingId, SiblingId];
+        harness.Asr.FailFor.Add(RecordingId);
+
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => harness.Service.AnalyzeAsync(RecordingId, TestContext.Current.CancellationToken));
+
+        Assert.Equal([SiblingId], harness.Asr.Heard);
+        Assert.Equal(SiblingId, Assert.Single(harness.Reviews.SubmittedFor));
+    }
+
     // ---------------------------------------------------------------- chạy lô
 
     [Fact]
@@ -261,11 +319,23 @@ public sealed class AiReviewServiceTests
         public string Text { get; set; } = "Em nên scan tài liệu này.";
         public int Calls { get; private set; }
 
+        /// <summary>Bản nào đã thật sự được nghe, theo đúng thứ tự.</summary>
+        public List<string> Heard { get; } = [];
+
+        /// <summary>Gài lỗi hạ tầng (không phải AppException) cho đúng một bản ghi.</summary>
+        public HashSet<string> FailFor { get; } = [];
+
         public bool IsConfigured => Configured;
 
         public Task<AsrResult> TranscribeAsync(byte[] audio, string fileName, CancellationToken ct = default)
         {
             Calls++;
+            var recordingId = Path.GetFileNameWithoutExtension(fileName);
+
+            if (FailFor.Contains(recordingId))
+                throw new HttpRequestException($"ASR sập khi nghe {recordingId}.");
+
+            Heard.Add(recordingId);
             return Task.FromResult(new AsrResult(Text, "whisper-test"));
         }
     }
@@ -285,6 +355,9 @@ public sealed class AiReviewServiceTests
 
         public bool AlreadyVoted { get; set; }
         public List<string> TiedIds { get; set; } = [];
+
+        /// <summary>Trạng thái riêng của từng bản ghi, để một nửa cặp chốt rồi mà nửa kia chưa.</summary>
+        public Dictionary<string, RecordingStatus> StatusOf { get; } = [];
         public List<AiReviewPendingItem> PendingRows { get; set; } = [];
         public HashSet<string> MissingIds { get; } = [];
         public List<AiReview> Added { get; } = [];
@@ -301,7 +374,11 @@ public sealed class AiReviewServiceTests
         public Task<AiReviewCandidate?> GetCandidateAsync(string recordingId, CancellationToken ct = default) =>
             Task.FromResult(MissingIds.Contains(recordingId) || Candidate is null
                 ? null
-                : Candidate with { RecordingId = recordingId });
+                : Candidate with
+                {
+                    RecordingId = recordingId,
+                    Status = StatusOf.TryGetValue(recordingId, out var status) ? status : Candidate.Status,
+                });
 
         public Task<List<string>> GetTiedRecordingIdsAsync(
             int limit, long aiReviewerId, CancellationToken ct = default) =>
@@ -341,10 +418,14 @@ public sealed class AiReviewServiceTests
     {
         public List<SubmitReviewRequest> Submitted { get; } = [];
 
+        /// <summary>Bản ghi nào đã được bỏ phiếu, theo đúng thứ tự.</summary>
+        public List<string> SubmittedFor { get; } = [];
+
         public Task<SubmitReviewResult> SubmitAsync(
             string recordingId, long reviewerId, SubmitReviewRequest request, CancellationToken ct = default)
         {
             Submitted.Add(request);
+            SubmittedFor.Add(recordingId);
 
             // Phiếu thứ ba làm một bên quá bán, nên bản ghi chốt luôn.
             var final = request.Decision == ReviewDecision.Approved
