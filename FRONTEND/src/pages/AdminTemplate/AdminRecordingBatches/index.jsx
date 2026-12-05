@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowRight, Calendar, Check, ChevronRight, Combine, Edit3, FileUp, Info, Lock, Trash2, Upload, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Calendar, Check, ChevronRight, Combine, Edit3, Info, Lock, Trash2, Upload, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
@@ -18,35 +18,6 @@ const STOCK_PARTS = [
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 const INPUT =
   "w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]";
-
-const WAVE_BATCH_LINK_KEY = "csl_wave_import_links";
-const readWaveBatchLinks = () => {
-  try {
-    return JSON.parse(localStorage.getItem(WAVE_BATCH_LINK_KEY) || "{}");
-  } catch {
-    return {};
-  }
-};
-const saveWaveBatchLink = (waveId, data) => {
-  if (waveId == null) return;
-  try {
-    const map = readWaveBatchLinks();
-    map[String(waveId)] = data;
-    localStorage.setItem(WAVE_BATCH_LINK_KEY, JSON.stringify(map));
-  } catch {
-    // ignore storage quota error
-  }
-};
-const removeWaveBatchLink = (waveId) => {
-  if (waveId == null) return;
-  try {
-    const map = readWaveBatchLinks();
-    delete map[String(waveId)];
-    localStorage.setItem(WAVE_BATCH_LINK_KEY, JSON.stringify(map));
-  } catch {
-    // ignore
-  }
-};
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const totalOf = (counts) => STOCK_PARTS.reduce((sum, p) => sum + (counts[p.key] || 0), 0);
@@ -197,21 +168,44 @@ function DomainChip({ domain, topics }) {
   );
 }
 
-function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
+function ImportBatchModal({ topics, onClose, onImported }) {
   const today = todayISO();
   const [batchName, setBatchName] = useState("");
-  const [fileMode, setFileMode] = useState("upload");
-  const [file, setFile] = useState(null);
-  const [assignedToUserId, setAssignedToUserId] = useState("");
   const [domain, setDomain] = useState("");
   const [targetQty, setTargetQty] = useState("");
   const [startDate, setStartDate] = useState(today);
   const [endDate, setEndDate] = useState("");
+  const [availableInPool, setAvailableInPool] = useState(null);
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (!domain) {
+      setAvailableInPool(null);
+      return;
+    }
+    let cancelled = false;
+    taskService
+      .getAvailableScriptsCount(domain)
+      .then((res) => {
+        if (!cancelled) {
+          setAvailableInPool(res?.availableCount ?? res?.count ?? res?.available ?? null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableInPool(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [domain]);
+
   const parsedTarget = Number(targetQty) || 0;
-  const needFile = fileMode === "upload";
+  const targetError =
+    parsedTarget < 2000 || parsedTarget > 5000
+      ? "Chỉ tiêu đợt phải từ 2.000 đến 5.000 cặp câu."
+      : "";
+
   const periodError = !startDate
     ? "Chọn ngày bắt đầu."
     : startDate < today
@@ -224,45 +218,24 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
 
   const submit = async () => {
     setTouched(true);
-    if (!batchName.trim() || (needFile && !file) || !domain || parsedTarget < 1 || periodError || submitting) return;
+    if (!batchName.trim() || !domain || targetError || periodError || submitting) return;
     setSubmitting(true);
     try {
-      const createdWave = await taskService.createWave({
+      await taskService.createWave({
         waveName: batchName.trim(),
         domain,
         targetQty: parsedTarget,
+        bufferQty: 0,
         startDate,
         endDate,
-        assignedToUserId: assignedToUserId ? Number(assignedToUserId) : null,
+        assignedToUserId: null,
       });
 
-      const newWaveId = createdWave?.waveId ?? createdWave?.id;
-
-      if (needFile && file) {
-        const importRes = await adminService.importScripts(file, domain, batchName.trim(), newWaveId);
-        const createdBatchId = importRes?.batchId ?? importRes?.importBatchId ?? importRes?.id ?? null;
-
-        saveWaveBatchLink(newWaveId, {
-          importBatchId: createdBatchId,
-          fileName: file.name,
-        });
-
-        const importedCount = importRes?.imported ?? 0;
-        const skippedCount = Array.isArray(importRes?.skipped) ? importRes.skipped.length : (importRes?.skippedCount ?? 0);
-
-        if (skippedCount > 0) {
-          toast.success(`Đã tạo đợt "${batchName.trim()}": nhập ${fmt(importedCount)} câu (bỏ qua ${fmt(skippedCount)} câu trùng/lỗi).`);
-        } else {
-          toast.success(`Đã tạo đợt "${batchName.trim()}" và nhập ${fmt(importedCount)} câu từ ${file.name}.`);
-        }
-      } else {
-        toast.success(`Đã tạo đợt trống "${batchName.trim()}". Bạn có thể thêm câu từ kho trong chi tiết đợt.`);
-      }
-
+      toast.success(`Đã tạo đợt "${batchName.trim()}" (${fmt(parsedTarget)} câu).`);
       await onImported?.();
       onClose();
     } catch (err) {
-      toast.error(err?.response?.data?.title || err?.message || "Tạo đợt mới thất bại.");
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || err?.message || "Tạo đợt mới thất bại.");
     } finally {
       setSubmitting(false);
     }
@@ -285,85 +258,6 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
         <Field label="Tên đợt nhập" error={touched && !batchName.trim() ? "Nhập tên đợt, ví dụ: Đợt ghi âm tháng 12." : ""}>
           <input value={batchName} onChange={(e) => setBatchName(e.target.value)} placeholder="Đợt ghi âm tháng 12" className={INPUT} />
         </Field>
-        <div>
-          <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">File câu (.txt)</span>
-          <div className="mt-1 grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setFileMode("upload")}
-              className={`h-9 px-3 rounded-xl border type-caption font-label transition-all cursor-pointer ${
-                fileMode === "upload"
-                  ? "border-[#0052CC] bg-[#0052CC]/[0.08] text-[#0B4FB3] dark:text-[#9DBDF2]"
-                  : "border-[#E5E2D8] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] text-[#6E7078] dark:text-gray-400"
-              }`}
-            >
-              Tải file (.txt)
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFileMode("none");
-                setFile(null);
-              }}
-              className={`h-9 px-3 rounded-xl border type-caption font-label transition-all cursor-pointer ${
-                fileMode === "none"
-                  ? "border-[#0052CC] bg-[#0052CC]/[0.08] text-[#0B4FB3] dark:text-[#9DBDF2]"
-                  : "border-[#E5E2D8] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] text-[#6E7078] dark:text-gray-400"
-              }`}
-            >
-              Không thêm file câu
-            </button>
-          </div>
-          {fileMode === "upload" ? (
-            <div className="mt-2">
-              <div className="flex items-center gap-2">
-                <label className="flex-1 min-w-0 flex items-center gap-2.5 px-3.5 py-3 rounded-xl border border-dashed border-[#D8D5CB] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] cursor-pointer hover:border-[#0052CC]">
-                  <FileUp className="w-4 h-4 shrink-0" style={{ color: ADMIN_ACCENT }} />
-                  <span className={`type-ui truncate ${file ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3]"}`}>
-                    {file ? file.name : "Chọn file trên máy"}
-                  </span>
-                  <input type="file" accept=".txt" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-                </label>
-                {file && (
-                  <button
-                    type="button"
-                    onClick={() => setFile(null)}
-                    title="Bỏ chọn file"
-                    className="p-2.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 text-[#6E7078] hover:bg-[#F7F5EF] dark:hover:bg-gray-800 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-              {touched && !file && (
-                <span className="mt-1 block type-caption" style={{ color: DANGER }}>
-                  Chọn file JSON hoặc TXT, hoặc chọn "Không thêm file câu".
-                </span>
-              )}
-            </div>
-          ) : (
-            <p className="mt-1.5 type-caption text-[#9A9CA3]">
-              Đợt sẽ được tạo trống. Sau khi tạo, bạn có thể thêm các cặp câu đã có sẵn từ kho dữ liệu văn bản vào đợt.
-            </p>
-          )}
-        </div>
-        <Field
-          label="Giao cho Task Manager"
-          hint="Tùy chọn: có thể giao ngay cho 1 Task Manager quản lý hoặc để trống để giao sau."
-        >
-          <select
-            value={assignedToUserId}
-            onChange={(e) => setAssignedToUserId(e.target.value)}
-            className={`${INPUT} cursor-pointer`}
-          >
-            <option value="">Không giao cho Task Manager nào</option>
-            {taskManagers.map((tm) => (
-              <option key={tm.userId} value={tm.userId}>
-                {tm.fullName}{tm.email ? ` (${tm.email})` : ""}
-              </option>
-            ))}
-          </select>
-        </Field>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Chủ đề của đợt" error={touched && !domain ? "Chọn chủ đề cho đợt nhập." : ""}>
             <select value={domain} onChange={(e) => setDomain(e.target.value)} className={`${INPUT} cursor-pointer`}>
@@ -375,10 +269,11 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
               ))}
             </select>
           </Field>
-          <Field label="Số câu của đợt" error={touched && parsedTarget < 1 ? "Nhập số câu hợp lệ (>= 1)." : ""}>
+          <Field label="Số câu của đợt" error={touched && targetError ? targetError : ""}>
             <input
               type="number"
-              min={1}
+              min={2000}
+              max={5000}
               value={targetQty}
               onChange={(e) => setTargetQty(e.target.value)}
               placeholder="2000"
@@ -386,7 +281,12 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
             />
           </Field>
         </div>
-        {!(touched && !domain) && <p className="-mt-2 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề; mọi câu trong đợt thuộc chủ đề này.</p>}
+        {!(touched && !domain) && (
+          <p className="-mt-2 type-caption text-[#9A9CA3]">
+            Mỗi đợt chỉ một chủ đề; hệ thống tự động lấy các câu sẵn sàng từ kho vào đợt
+            {availableInPool != null ? ` (kho hiện có ${fmt(availableInPool)} câu sẵn sàng).` : "."}
+          </p>
+        )}
         <div>
           <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Thời gian của đợt</span>
           <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
@@ -400,14 +300,13 @@ function ImportBatchModal({ topics, taskManagers, onClose, onImported }) {
             </span>
           )}
         </div>
-        <p className="type-caption text-[#9A9CA3]">Đợt mới nằm trong kho ở trạng thái sẵn sàng, chưa thuộc task nào.</p>
       </div>
     </Modal>
   );
 }
 
 function EditBatchModal({ batch, onClose, onSaved }) {
-  const initialTotal = totalOf(batch.counts);
+  const initialTotal = batch.targetQty || totalOf(batch.counts);
   const minAllowed = (batch.counts?.recorded || 0) + (batch.counts?.inTask || 0) + (batch.counts?.locked || 0);
   const [waveName, setWaveName] = useState(batch.batchName || "");
   const [targetQty, setTargetQty] = useState(String(initialTotal || ""));
@@ -452,7 +351,7 @@ function EditBatchModal({ batch, onClose, onSaved }) {
       await onSaved?.();
       onClose();
     } catch (err) {
-      toast.error(err?.response?.data?.title || err?.message || "Cập nhật đợt thất bại.");
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || err?.message || "Cập nhật đợt thất bại.");
     } finally {
       setSubmitting(false);
     }
@@ -498,7 +397,7 @@ function EditBatchModal({ batch, onClose, onSaved }) {
         </Field>
 
         <div>
-          <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Thời gian thực hiện</span>
+          <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Thời gian của đợt</span>
           <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
             <DateInputVN ariaLabel="Ngày bắt đầu" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
             <ArrowRight className="w-4 h-4 text-[#9A9CA3]" aria-hidden="true" />
@@ -520,18 +419,33 @@ function EditBatchModal({ batch, onClose, onSaved }) {
 }
 
 function MergeModal({ batches, onClose, onMerge }) {
+  const today = todayISO();
   const [name, setName] = useState("");
+  const [startDate, setStartDate] = useState(today);
+  const [endDate, setEndDate] = useState("");
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const total = batches.reduce((sum, b) => sum + b.counts.available, 0);
-  const error = touched && !name.trim() ? "Đặt tên cho đợt mới." : "";
+
+  const periodError = !startDate
+    ? "Chọn ngày bắt đầu."
+    : !endDate
+      ? "Chọn ngày kết thúc."
+      : endDate <= startDate
+        ? "Ngày kết thúc phải sau ngày bắt đầu."
+        : "";
+  const nameError = !name.trim() ? "Đặt tên cho đợt mới." : "";
 
   const submit = async () => {
     setTouched(true);
-    if (!name.trim() || submitting) return;
+    if (nameError || periodError || submitting) return;
     setSubmitting(true);
     try {
-      await onMerge(name.trim());
+      await onMerge({
+        waveName: name.trim(),
+        startDate,
+        endDate,
+      });
     } finally {
       setSubmitting(false);
     }
@@ -564,10 +478,23 @@ function MergeModal({ batches, onClose, onMerge }) {
       <p className="mt-3 type-ui text-[#16171C] dark:text-gray-100">
         Đợt mới có <b className="font-label tabular-nums">{fmt(total)}</b> câu sẵn sàng.
       </p>
-      <div className="mt-3">
-        <Field label="Tên đợt mới" error={error}>
+      <div className="mt-3 space-y-3">
+        <Field label="Tên đợt mới" error={touched ? nameError : ""}>
           <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Đợt ghi âm tháng 1/2027" className={INPUT} />
         </Field>
+        <div>
+          <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Thời gian của đợt mới</span>
+          <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+            <DateInputVN ariaLabel="Ngày bắt đầu đợt mới" min={today} value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            <ArrowRight className="w-4 h-4 text-[#9A9CA3]" aria-hidden="true" />
+            <DateInputVN ariaLabel="Ngày kết thúc đợt mới" min={startDate || today} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+          </div>
+          {touched && periodError && (
+            <span className="mt-1 block type-caption" style={{ color: DANGER }}>
+              {periodError}
+            </span>
+          )}
+        </div>
       </div>
       <p className="mt-3 type-caption text-[#9A9CA3]">Chỉ câu sẵn sàng được chuyển sang đợt mới. Câu đã ghi âm vẫn ở đợt cũ để giữ lịch sử.</p>
     </Modal>
@@ -577,8 +504,6 @@ function MergeModal({ batches, onClose, onMerge }) {
 export default function AdminRecordingBatches() {
   const [batches, setBatches] = useState([]);
   const [topics, setTopics] = useState([]);
-  const [taskManagers, setTaskManagers] = useState([]);
-  const [assigningWaveId, setAssigningWaveId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(() => new Set());
   const [modal, setModal] = useState(null);
@@ -592,94 +517,50 @@ export default function AdminRecordingBatches() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [wavesRes, importBatchesRes, topicRes, usersRes] = await Promise.all([
-        taskService.getWaves({ page: 1, pageSize: 200 }),
-        adminService.getImportBatches({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
+      const [wavesRes, topicRes] = await Promise.all([
+        taskService.getAdminRecordingBatches({ page: 1, pageSize: 200 }),
         adminService.getTopics(),
-        adminService.getUsers({ role: "TaskManager", status: "Active", page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
       ]);
       const rawWaves = wavesRes?.items || wavesRes || [];
-      const rawImportBatches = importBatchesRes?.items || importBatchesRes || [];
       const activeTopics = (Array.isArray(topicRes) ? topicRes : topicRes?.items || []).filter((t) => t.isActive !== false);
       setTopics(activeTopics);
-
-      const rawUsers = usersRes?.items || usersRes || [];
-      const activeManagers = rawUsers
-        .filter((u) => {
-          const role = String(u.role || u.roleName || "").replace("_", "").toLowerCase();
-          const status = String(u.status || "Active").toLowerCase();
-          return role === "taskmanager" && status === "active";
-        })
-        .map((u) => ({
-          userId: Number(u.userId ?? u.id),
-          fullName: u.fullName || u.name || u.email || `User #${u.userId ?? u.id}`,
-          email: u.email || "",
-        }));
-      setTaskManagers(activeManagers);
-
-      const storedLinks = readWaveBatchLinks();
-      const batchById = new Map();
-      const batchByWaveId = new Map();
-      const batchByName = new Map();
-      for (const ib of rawImportBatches) {
-        const ibId = ib.batchId ?? ib.id;
-        if (ibId != null) batchById.set(Number(ibId), ib);
-        if (ib.waveId != null) batchByWaveId.set(Number(ib.waveId), ib);
-        if (ib.batchName) batchByName.set(ib.batchName.trim().toLowerCase(), ib);
-      }
 
       const sortedWaves = [...rawWaves].sort((a, b) => Number(a.waveId || a.id) - Number(b.waveId || b.id));
 
       const mapped = sortedWaves.map((w, idx) => {
         const wId = w.waveId ?? w.id;
-        const link = storedLinks[String(wId)] || null;
-        const matchedImport =
-          (link?.importBatchId != null ? batchById.get(Number(link.importBatchId)) : null) ||
-          batchByWaveId.get(Number(wId)) ||
-          (w.waveName ? batchByName.get(w.waveName.trim().toLowerCase()) : null);
-        const resolvedImportBatchId = link?.importBatchId ?? matchedImport?.batchId ?? matchedImport?.id ?? null;
-        const target = w.targetQty ?? matchedImport?.scriptCount ?? 0;
-        const done = w.doneQty ?? w.completedQty ?? w.progress?.done ?? 0;
-        const inTask = w.assignedQty ?? w.inTaskQty ?? (w.status === "InProgress" ? Math.max(0, target - done) : 0);
-        const available = Math.max(0, target - done - inTask);
-        const rawFileName =
-          link?.fileName ||
-          matchedImport?.fileName ||
-          w.fileName ||
-          w.sourceFileName ||
-          w.scriptFileName ||
-          w.originalFileName ||
-          w.importFileName ||
-          "";
-        const resolvedManagerId =
-          w.assignedToUserId ?? w.managerId ?? w.assignedTo?.userId ?? w.assignedTo ?? null;
-        const resolvedManagerName =
-          w.assignedToName ?? w.assignedToFullName ?? w.managerName ?? w.assignedTo?.fullName ?? "";
+        const apiCounts = w.counts || w.scriptCounts || null;
+        const target = Number(w.targetQty ?? 0);
+        const recorded = Number(apiCounts?.recorded ?? w.doneQty ?? w.completedQty ?? 0);
+        const inTask = Number(apiCounts?.inTask ?? w.assignedQty ?? w.inTaskQty ?? 0);
+        const locked = Number(apiCounts?.locked ?? 0);
+        const available =
+          apiCounts?.available !== undefined
+            ? Number(apiCounts.available)
+            : Math.max(0, target - recorded - inTask - locked);
 
         return {
           batchId: wId,
-          importBatchId: resolvedImportBatchId,
           waveNumber: idx + 1,
           batchName: w.waveName,
-          fileName: rawFileName,
           domain: w.domain,
-          assignedToUserId: resolvedManagerId != null ? Number(resolvedManagerId) : null,
-          assignedToName: resolvedManagerName,
+          targetQty: target,
+          bufferQty: Number(w.bufferQty ?? 0),
           rawStatus: w.status,
           startDate: (w.startDate || "").slice(0, 10),
           endDate: (w.endDate || w.deadline || "").slice(0, 10),
           createdAt: w.createdAt || w.startDate,
           counts: {
-            recorded: done,
+            recorded,
             inTask,
-            locked: 0,
+            locked,
             available,
           },
         };
       });
       setBatches(mapped);
     } catch (err) {
-      toast.error(err?.response?.data?.title || "Không tải được danh sách đợt.");
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không tải được danh sách đợt.");
     } finally {
       setLoading(false);
     }
@@ -710,57 +591,35 @@ export default function AdminRecordingBatches() {
     toast.info(selected.size === 0 ? "Tick chọn ít nhất 2 đợt trong bảng để gộp." : "Chọn thêm ít nhất 1 đợt nữa để gộp.");
   };
 
-  const handleMerge = async (name) => {
-    const importBatchIds = selectedBatches
-      .map((b) => b.importBatchId)
-      .filter((id) => id !== null && id !== undefined);
-    if (importBatchIds.length < 2) {
-      toast.info("Các đợt đã chọn chưa có lô file nhập tương ứng để gộp.");
+  const handleMerge = async ({ waveName, startDate, endDate }) => {
+    const waveIds = selectedBatches.map((b) => Number(b.batchId));
+    const domain = selectedBatches[0]?.domain;
+    const totalAvailable = selectedBatches.reduce((sum, b) => sum + (b.counts?.available || 0), 0);
+    if (waveIds.length < 2) {
+      toast.info("Chọn ít nhất 2 đợt để gộp.");
       setModal(null);
       return;
     }
     try {
-      await adminService.mergeImportBatches({
-        batchIds: importBatchIds,
-        batchName: name,
+      await taskService.mergeAdminRecordingBatches({
+        waveIds,
+        batchIds: [],
+        freeBatchIds: [],
+        waveName,
+        domain,
+        targetQty: totalAvailable,
+        bufferQty: 0,
+        startDate,
+        endDate,
+        assignedToUserId: null,
       });
       setSelected(new Set());
       setModal(null);
       setPage(1);
       await loadData();
-      toast.success(`Đã gộp thành "${name}".`);
+      toast.success(`Đã gộp thành "${waveName}".`);
     } catch (err) {
-      toast.error(err?.response?.data?.title || err?.message || "Gộp đợt thất bại.");
-    }
-  };
-
-  const handleAssignManager = async (waveId, rawValue) => {
-    if (assigningWaveId === waveId) return;
-    const nextManagerId = rawValue ? Number(rawValue) : null;
-    setAssigningWaveId(waveId);
-    try {
-      await taskService.assignWave(waveId, nextManagerId);
-      const targetManager = taskManagers.find((tm) => tm.userId === nextManagerId);
-      setBatches((prev) =>
-        prev.map((item) =>
-          item.batchId === waveId
-            ? {
-                ...item,
-                assignedToUserId: nextManagerId,
-                assignedToName: targetManager?.fullName || "",
-              }
-            : item
-        )
-      );
-      toast.success(
-        nextManagerId
-          ? `Đã giao đợt cho ${targetManager?.fullName || "Task Manager"}.`
-          : "Đã hủy giao Task Manager cho đợt."
-      );
-    } catch (err) {
-      toast.error(err?.response?.data?.title || err?.message || "Cập nhật người quản lý thất bại.");
-    } finally {
-      setAssigningWaveId(null);
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || err?.message || "Gộp đợt thất bại.");
     }
   };
 
@@ -769,7 +628,6 @@ export default function AdminRecordingBatches() {
     setDeletingLoading(true);
     try {
       await taskService.deleteWave(deletingBatch.batchId);
-      removeWaveBatchLink(deletingBatch.batchId);
       setSelected((prev) => {
         const next = new Set(prev);
         next.delete(deletingBatch.batchId);
@@ -779,7 +637,7 @@ export default function AdminRecordingBatches() {
       setDeletingBatch(null);
       await loadData();
     } catch (err) {
-      toast.error(err?.response?.data?.title || err?.message || "Xóa đợt thất bại.");
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || err?.message || "Xóa đợt thất bại.");
     } finally {
       setDeletingLoading(false);
     }
@@ -813,7 +671,7 @@ export default function AdminRecordingBatches() {
             <div className="flex items-center gap-2">
               <span
                 className="p-1.5 text-[#9A9CA3] cursor-help"
-                title="Chỉ gộp được các đợt cùng chủ đề và không đang ghi âm. Câu bị speaker báo lỗi được khoá lại; reviewer duyệt xong thì câu trở về kho."
+                title="Chỉ gộp được các đợt đã hoàn thành, cùng chủ đề và còn câu sẵn sàng. Câu bị speaker báo lỗi được khoá lại; reviewer duyệt xong thì câu trở về kho."
                 aria-label="Quy tắc gộp đợt"
               >
                 <Info className="w-4 h-4" />
@@ -829,7 +687,7 @@ export default function AdminRecordingBatches() {
         )}
 
         <div className="flex-1 min-h-0 overflow-auto">
-          <table className={`w-full min-w-[1220px] text-left border-collapse type-ui ${pageBatches.length === pageSize ? "h-full" : ""}`}>
+          <table className={`w-full min-w-[1040px] text-left border-collapse type-ui ${pageBatches.length === pageSize ? "h-full" : ""}`}>
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
                 <th className="pl-4 pr-1 py-2 w-[36px]" aria-label="Chọn" />
@@ -837,8 +695,7 @@ export default function AdminRecordingBatches() {
                 <th className="px-3 py-2 font-label">Đợt nhập</th>
                 <th className="px-3 py-2 font-label w-[130px]">Chủ đề</th>
                 <th className="px-3 py-2 font-label w-[140px]">Trạng thái</th>
-                <th className="px-3 py-2 font-label w-[180px] min-w-[180px]">Quản lý</th>
-                <th className="px-3 py-2 font-label w-[22%]">Tồn kho</th>
+                <th className="px-3 py-2 font-label w-[24%]">Tồn kho</th>
                 <th className="px-3 py-2 font-label text-right w-[90px] whitespace-nowrap">Sẵn sàng</th>
                 <th className="px-3 py-2 font-label w-[185px] whitespace-nowrap">Thời gian đợt</th>
                 <th className="px-3 py-2 font-label w-[110px] whitespace-nowrap">Ngày nhập</th>
@@ -848,14 +705,17 @@ export default function AdminRecordingBatches() {
             <tbody className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
               {pageBatches.map((b, index) => {
                 const recording = isRecording(b);
+                const notCompleted = b.rawStatus && b.rawStatus !== "Completed";
                 const otherDomain = selectedDomain && b.domain !== selectedDomain && !selected.has(b.batchId);
                 const lockReason = recording
                   ? "Đang ghi âm, không gộp được"
-                  : b.counts.available === 0
-                    ? "Hết câu sẵn sàng"
-                    : otherDomain
-                      ? `Khác chủ đề (${topicName(selectedDomain, topics)}), không gộp chung được`
-                      : "";
+                  : notCompleted
+                    ? "Chỉ đợt đã hoàn thành mới có thể gộp"
+                    : b.counts.available === 0
+                      ? "Hết câu sẵn sàng"
+                      : otherDomain
+                        ? `Khác chủ đề (${topicName(selectedDomain, topics)}), không gộp chung được`
+                        : "";
                 const status = batchStatus(b);
                 const periodText =
                   b.startDate && b.endDate
@@ -897,7 +757,7 @@ export default function AdminRecordingBatches() {
                       <p className="type-caption text-[#9A9CA3] truncate">
                         {b.mergedInto
                           ? `Câu sẵn sàng đã gộp vào "${b.mergedInto}"`
-                          : `${fmt(totalOf(b.counts))} câu`}
+                          : `${fmt(b.targetQty || totalOf(b.counts))} câu`}
                       </p>
                     </td>
                     <td className="px-3 py-1.5">
@@ -907,28 +767,6 @@ export default function AdminRecordingBatches() {
                       <span className="inline-flex px-2 py-0.5 rounded-full type-caption font-label whitespace-nowrap" style={{ background: status.bg, color: status.color }}>
                         {status.label}
                       </span>
-                    </td>
-                    <td className="px-3 py-1.5 w-[180px] min-w-[180px]" onClick={(e) => e.stopPropagation()}>
-                      <select
-                        value={b.assignedToUserId ?? ""}
-                        disabled={assigningWaveId === b.batchId}
-                        onChange={(e) => handleAssignManager(b.batchId, e.target.value)}
-                        aria-label={`Quản lý ${b.batchName}`}
-                        className="w-[156px] min-w-[156px] h-8 px-2.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-lg type-caption text-[#16171C] dark:text-gray-100 outline-none transition-all focus:border-[#0052CC] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        <option value="">Chưa giao</option>
-                        {b.assignedToUserId != null &&
-                          !taskManagers.some((tm) => tm.userId === b.assignedToUserId) && (
-                            <option value={b.assignedToUserId}>
-                              {b.assignedToName || `Task Manager #${b.assignedToUserId}`}
-                            </option>
-                          )}
-                        {taskManagers.map((tm) => (
-                          <option key={tm.userId} value={tm.userId}>
-                            {tm.fullName}
-                          </option>
-                        ))}
-                      </select>
                     </td>
                     <td className="px-3 py-1.5">
                       <StockBar counts={b.counts} />
@@ -971,7 +809,7 @@ export default function AdminRecordingBatches() {
               })}
               {!loading && batches.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
+                  <td colSpan={10} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
                     Chưa có đợt nào.
                   </td>
                 </tr>
@@ -997,7 +835,7 @@ export default function AdminRecordingBatches() {
         </div>
       </div>
 
-      {modal === "import" && <ImportBatchModal topics={topics} taskManagers={taskManagers} onClose={() => setModal(null)} onImported={loadData} />}
+      {modal === "import" && <ImportBatchModal topics={topics} onClose={() => setModal(null)} onImported={loadData} />}
       {modal === "merge" && <MergeModal batches={selectedBatches} onClose={() => setModal(null)} onMerge={handleMerge} />}
       {editingBatch && <EditBatchModal batch={editingBatch} onClose={() => setEditingBatch(null)} onSaved={loadData} />}
 
