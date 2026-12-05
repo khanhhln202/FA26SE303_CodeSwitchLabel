@@ -707,9 +707,9 @@ export default function TaskManagerReceivedTasks() {
               ...(targetTask.taskType === "Recording" ? { recordingTaskId: Number(taskId) } : {}),
             };
             if (targetTask.taskType === "Recording") {
-              // Gắn nguồn trước để backend biết quota Reviewer là theo từng người.
-              await taskService.setAssignments(reviewTaskId, assignments);
+              // Cập nhật target trước khi gắn nguồn: quota cá nhân phải khớp target hiện có.
               await taskService.updateTask(reviewTaskId, { targetQty });
+              await taskService.setAssignments(reviewTaskId, assignments);
             } else {
               await taskService.updateTask(reviewTaskId, { targetQty });
               await taskService.setAssignments(reviewTaskId, assignments);

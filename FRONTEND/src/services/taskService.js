@@ -115,8 +115,8 @@ export const taskService = {
     return res.data;
   },
 
-  getFreeBatchById: async (id) => {
-    const res = await apiClient.get(`/api/free-batches/${Number(id)}`);
+  getFreeBatchScripts: async (id, params) => {
+    const res = await apiClient.get(`/api/free-batches/${Number(id)}/scripts`, { params });
     return res.data;
   },
 

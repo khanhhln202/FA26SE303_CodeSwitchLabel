@@ -319,15 +319,17 @@ function MergeModal({ items, topics, onClose, onMerge }) {
 }
 
 function FreeBatchDetailModal({ item, onClose }) {
-  const [detail, setDetail] = useState(null);
+  const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
 
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
     taskService
-      .getFreeBatchById(item.id)
+      .getFreeBatchScripts(item.id, { page, pageSize: 10 })
       .then((res) => {
-        if (!cancelled) setDetail(res);
+        if (!cancelled) setResult(res);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -340,9 +342,9 @@ function FreeBatchDetailModal({ item, onClose }) {
     return () => {
       cancelled = true;
     };
-  }, [item.id]);
+  }, [item.id, page]);
 
-  const scripts = detail?.scripts || [];
+  const scripts = result?.items || [];
 
   return (
     <Modal
@@ -357,7 +359,7 @@ function FreeBatchDetailModal({ item, onClose }) {
       ) : (
         <>
           <p className="mb-2 type-caption text-[#9A9CA3]">
-            {fmt(detail?.scriptCount ?? scripts.length)} câu · {fmt(detail?.availableCount)} sẵn sàng
+            {fmt(totalOf(item.counts))} câu · {fmt(item.counts.available)} sẵn sàng
           </p>
           <div className="space-y-1.5">
             {scripts.map((s) => (
@@ -370,6 +372,18 @@ function FreeBatchDetailModal({ item, onClose }) {
               </div>
             ))}
           </div>
+          {result?.totalPages > 1 && (
+            <Pagination
+              currentPage={page}
+              totalPages={result.totalPages}
+              onPageChange={setPage}
+              pageSize={10}
+              showPageSize={false}
+              accent={ADMIN_ACCENT}
+              variant="soft"
+              compact
+            />
+          )}
         </>
       )}
     </Modal>
