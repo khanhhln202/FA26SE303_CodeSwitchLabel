@@ -16,14 +16,14 @@ export const SENTENCE_STATUS = {
   available: { label: "Sẵn sàng", group: "available" },
 };
 
-// Map ScriptStatus từ BE sang key hiển thị trên UI
+// Map ScriptStatus / inventoryStatus từ BE sang key hiển thị trên UI
 export function mapScriptStatusToView(status) {
   const s = String(status || "");
-  if (s === "Validated") return "available";
-  if (s === "InTask" || s === "Assigned" || s === "PendingRecording") return "waiting";
+  if (s === "Validated" || s === "Available" || s === "InWave") return "available";
+  if (s === "Waiting" || s === "InTask" || s === "Assigned" || s === "PendingRecording") return "waiting";
   if (s === "PendingValidation" || s === "PendingReview") return "pendingReview";
   if (s === "Recorded" || s === "Completed" || s === "Approved") return "recorded";
-  if (s === "Deactivated" || s === "Rejected" || s === "Locked") return "locked";
+  if (s === "Deactivated" || s === "Rejected" || s === "Locked" || s === "Flagged" || s === "Reported") return "locked";
   return "available";
 }
 
@@ -35,7 +35,7 @@ export function computeBatchCounts(scripts = [], fallbackTotal = 0) {
     return counts;
   }
   for (const item of scripts) {
-    const view = mapScriptStatusToView(item.status);
+    const view = mapScriptStatusToView(item.inventoryStatus || item.status);
     const group = SENTENCE_STATUS[view]?.group || "available";
     counts[group] += 1;
   }

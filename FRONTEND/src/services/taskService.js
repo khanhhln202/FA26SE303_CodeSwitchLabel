@@ -24,6 +24,27 @@ export const taskService = {
     return res.data;
   },
 
+  // Admin Recording Batches (WavesController)
+  getAdminRecordingBatches: async (params) => {
+    const res = await apiClient.get('/api/admin/recording-batches', { params });
+    return res.data;
+  },
+
+  getAdminRecordingBatchById: async (id) => {
+    const res = await apiClient.get(`/api/admin/recording-batches/${id}`);
+    return res.data;
+  },
+
+  getAdminRecordingBatchScripts: async (id, params) => {
+    const res = await apiClient.get(`/api/admin/recording-batches/${id}/scripts`, { params });
+    return res.data;
+  },
+
+  mergeAdminRecordingBatches: async (data) => {
+    const res = await apiClient.post('/api/admin/recording-batches/merge', data);
+    return res.data;
+  },
+
   // Waves
   getWaves: async (params) => {
     const res = await apiClient.get('/api/waves', { params });

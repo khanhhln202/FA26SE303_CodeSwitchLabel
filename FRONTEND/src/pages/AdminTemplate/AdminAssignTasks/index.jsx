@@ -5,7 +5,7 @@ import { ArrowRight, Calendar, Check, ChevronDown, Clapperboard, MessageSquarePl
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
-import { isRecording, topicName } from "../AdminRecordingBatches/batchHelpers";
+import { topicName } from "../AdminRecordingBatches/batchHelpers";
 
 const TYPES = [
   { key: "Recording", label: "Ghi âm", icon: Mic, hint: "Lấy câu sẵn sàng từ một đợt trong kho để speaker ghi âm." },
@@ -99,7 +99,7 @@ function VideoPicker({ videos, loading, value, onChange, error }) {
   );
 }
 
-// Đồng bộ chia đều tổng mục tiêu của đợt cho tất cả nhiệm vụ thuộc đợt đó (cộng dư cho task đầu tiên)
+// Đồng bộ chia đều tổng mục tiêu của đợt cho tất cả nhiệm vụ (cả Speaker lẫn Reviewer) thuộc đợt đó
 async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
   const wId = Number(waveId);
   if (!wId) return;
@@ -109,6 +109,7 @@ async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
   const waveTasks = rawTasks
     .filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType !== "Review")
     .sort((a, b) => Number(a.taskId || a.id) - Number(b.taskId || b.id));
+  const reviewTasks = rawTasks.filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType === "Review");
 
   if (waveTasks.length === 0) return;
 
@@ -126,7 +127,7 @@ async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
         await taskService.updateTask(tId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
       }
 
-      const assignees = t.assignees || [];
+      const assignees = (t.assignees || []).filter((a) => String(a.role || "").toLowerCase() !== "taskmanager");
       if (assignees.length > 0 && typeof taskService.setAssignments === "function") {
         const baseUserTarget = Math.floor(newTaskTarget / assignees.length);
         const userRemainder = newTaskTarget % assignees.length;
@@ -134,7 +135,34 @@ async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
           userId: Number(a.userId),
           targetQty: idx === 0 ? baseUserTarget + userRemainder : baseUserTarget,
         }));
-        await taskService.setAssignments(tId, assignmentsPayload).catch((err) => console.warn(err));
+        await taskService.setAssignments(tId, { assignments: assignmentsPayload }).catch((err) => console.warn(err));
+      }
+
+      const taskTitle = String(t.description || t.waveName || "").trim();
+      const pairedRev = reviewTasks.find(
+        (rt) =>
+          Number(rt.recordingTaskId) === tId ||
+          Number(rt.contributionTaskId) === tId ||
+          (taskTitle && String(rt.description || "").trim() === `Duyệt · ${taskTitle}`)
+      );
+      if (pairedRev) {
+        const revTaskId = Number(pairedRev.taskId || pairedRev.id);
+        const revAssignees = (pairedRev.assignees || []).filter(
+          (a) => String(a.role || "").toLowerCase() !== "taskmanager"
+        );
+        if (revAssignees.length > 0 && typeof taskService.setAssignments === "function") {
+          await taskService.setAssignments(revTaskId, { assignments: [] }).catch(() => {});
+          await taskService.updateTask(revTaskId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
+          const baseRevTarget = Math.floor(newTaskTarget / revAssignees.length);
+          const revRemainder = newTaskTarget % revAssignees.length;
+          const revAssignmentsPayload = revAssignees.map((a, idx) => ({
+            userId: Number(a.userId),
+            targetQty: idx === 0 ? baseRevTarget + revRemainder : baseRevTarget,
+          }));
+          await taskService.setAssignments(revTaskId, { assignments: revAssignmentsPayload }).catch((err) => console.warn(err));
+        } else {
+          await taskService.updateTask(revTaskId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
+        }
       }
     })
   );
@@ -322,8 +350,13 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
     };
   }, [type]);
 
-  const assignable = batches.filter((b) => !isRecording(b) && b.counts.available > 0);
-  const batchOptions = type === "Contribution" ? batches : assignable;
+  const recordingWaveIds = new Set(
+    existingTasks
+      .filter((t) => t.batchId != null && t.status !== "Cancelled" && (t.taskType === "Recording" || t.status === "InProgress"))
+      .map((t) => Number(t.batchId))
+  );
+  const batchOptions = batches.filter((b) => !recordingWaveIds.has(Number(b.batchId)) && b.counts.inTask === 0);
+  const activeBatchOptions = type === "Contribution" ? batches : batchOptions;
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const changeType = (key) => {
@@ -332,7 +365,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
     setTouched(false);
   };
 
-  const batch = batchOptions.find((b) => String(b.batchId) === form.batchId);
+  const batch = activeBatchOptions.find((b) => String(b.batchId) === form.batchId);
   const today = todayISO();
   const isStandaloneContribution = type === "Contribution" && !batch;
   const parsedQty = Number(form.targetQty);
@@ -437,6 +470,47 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
       });
 
       const createdTaskId = createdTask?.summary?.taskId ?? createdTask?.taskId;
+
+      // Xóa phân công Reviewer tự động sinh từ BE trên task mới (cả trong chính task vừa tạo lẫn task Review ghép cặp)
+      if (createdTaskId && typeof taskService.setAssignments === "function") {
+        // 1. Giữ lại mỗi TaskManager nếu BE tự nhét Reviewer vào assignees của task chính
+        const createdDetail = await taskService.getTaskById(createdTaskId).catch(() => null);
+        const rawCreatedAssignees = createdDetail?.summary?.assignees || createdDetail?.assignees || createdTask?.summary?.assignees || createdTask?.assignees || [];
+        const hasAutoReviewerOnMain = rawCreatedAssignees.some(
+          (a) => String(a.role || "").toLowerCase() === "reviewer"
+        );
+        if (hasAutoReviewerOnMain) {
+          const nonReviewerAssignees = rawCreatedAssignees
+            .filter((a) => String(a.role || "").toLowerCase() !== "reviewer")
+            .map((a) => ({
+              userId: Number(a.userId),
+              targetQty: a.targetQty ?? null,
+            }));
+          await taskService.setAssignments(Number(createdTaskId), { assignments: nonReviewerAssignees }).catch(() => {});
+        }
+
+        // 2. Xóa phân công trên task Review ghép cặp tự động sinh ra cho task mới này
+        const afterCreateRes = await taskService.getTasks({ page: 1, pageSize: 500 }).catch(() => ({ items: [] }));
+        const allTasksAfterCreate = afterCreateRes?.items || afterCreateRes || [];
+        const autoReviewTasks = allTasksAfterCreate.filter((rt) => {
+          if (rt.taskType !== "Review" || rt.status === "Cancelled") return false;
+          const matchParentId =
+            Number(rt.recordingTaskId) === Number(createdTaskId) ||
+            Number(rt.contributionTaskId) === Number(createdTaskId);
+          const matchWaveAndDesc =
+            waveId != null &&
+            Number(rt.waveId) === Number(waveId) &&
+            (String(rt.description || "").includes(taskName) || Number(rt.taskId) > Number(createdTaskId));
+          return matchParentId || matchWaveAndDesc;
+        });
+
+        await Promise.all(
+          autoReviewTasks.map((rt) =>
+            taskService.setAssignments(Number(rt.taskId || rt.id), { assignments: [] }).catch(() => {})
+          )
+        );
+      }
+
       if (type === "Recording" && createdTaskId) {
         let remaining = initialTaskTarget;
 
@@ -586,11 +660,11 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
             <Field
               label="Lấy câu từ đợt"
               error={show("batchId")}
-              hint="Chỉ hiện đợt không đang ghi âm. Cần nhiều câu hơn thì gộp đợt ở trang Kho câu trước."
+              hint="Chọn đợt trong kho để lấy câu cho nhiệm vụ ghi âm."
             >
               <BatchDropdown
                 value={form.batchId}
-                options={assignable}
+                options={batchOptions}
                 topics={topics}
                 onChange={(val) => setForm((f) => ({ ...f, batchId: val }))}
               />
@@ -643,13 +717,13 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
                 >
                   <BatchDropdown
                     value={form.batchId}
-                    options={batchOptions}
+                    options={batches}
                     topics={topics}
                     showCount={false}
                     allowEmpty
                     emptyLabel="Không gắn vào đợt nào"
                     onChange={(val) => {
-                      const picked = batchOptions.find((b) => String(b.batchId) === String(val));
+                      const picked = batches.find((b) => String(b.batchId) === String(val));
                       setForm((f) => ({
                         ...f,
                         batchId: val,
@@ -880,6 +954,20 @@ export default function AdminAssignTasks() {
       });
       setBatches(waveBatches);
 
+      // Gom các task Review ghép cặp theo recordingTaskId / contributionTaskId (kèm fallback theo waveId + tên)
+      const reviewTasksAll = rawTasks
+        .filter((t) => t.taskType === "Review" && t.status !== "Cancelled")
+        .sort((a, b) => Number(b.taskId) - Number(a.taskId));
+      const pairedReviewByParentId = new Map();
+      for (const rt of reviewTasksAll) {
+        if (rt.recordingTaskId != null && !pairedReviewByParentId.has(Number(rt.recordingTaskId))) {
+          pairedReviewByParentId.set(Number(rt.recordingTaskId), rt);
+        }
+        if (rt.contributionTaskId != null && !pairedReviewByParentId.has(Number(rt.contributionTaskId))) {
+          pairedReviewByParentId.set(Number(rt.contributionTaskId), rt);
+        }
+      }
+
       const visibleTasks = rawTasks.filter(
         (t) =>
           t.taskType !== "Review" &&
@@ -927,18 +1015,66 @@ export default function AdminAssignTasks() {
             activeManagers[0]?.fullName ||
             "Chưa gán";
 
-          const people = (t.assignees || []).map((a) => ({
-            userId: a.userId,
-            fullName: a.fullName,
-            targetQty: a.targetQty ?? 0,
-            done: a.done ?? 0,
+          const isVideoTask = t.taskType === "Video";
+          const taskTitle = t.description || t.waveName || null;
+
+          const pairedReviewTask = !isVideoTask
+            ? (pairedReviewByParentId.get(Number(t.taskId)) ||
+               reviewTasksAll.find(
+                 (rt) =>
+                   Number(rt.waveId ?? 0) === Number(wId ?? 0) &&
+                   String(rt.description || "").trim() === `Duyệt · ${taskTitle || ""}`.trim()
+               ) ||
+               null)
+            : null;
+
+          const people = (t.assignees || [])
+            .filter((a) => String(a.role || "").toLowerCase() !== "taskmanager")
+            .map((a) => ({
+              userId: Number(a.userId),
+              fullName: a.fullName,
+              role: a.role,
+              targetQty: a.targetQty ?? 0,
+              done: a.done ?? 0,
+              failed: a.failed ?? 0,
+            }));
+
+          const pairedReviewPeople = (pairedReviewTask?.assignees || [])
+            .filter((a) => String(a.role || "").toLowerCase() !== "taskmanager")
+            .map((a) => ({
+              userId: Number(a.userId),
+              fullName: a.fullName,
+              targetQty: a.targetQty ?? 0,
+              done: a.done ?? 0,
+              failed: a.failed ?? 0,
+            }));
+
+          const rawReviewers = (t.reviewers || []).map((r) => ({
+            userId: Number(r.userId),
+            fullName: r.fullName,
+            targetQty: r.targetQty ?? 0,
+            done: r.done ?? 0,
+            failed: r.failed ?? 0,
           }));
 
-          const isVideoTask = t.taskType === "Video";
           const taskVideos = isVideoTask ? (videosByTaskId.get(Number(t.taskId)) || t.videos || []) : [];
+
+          const assignees = isVideoTask
+            ? []
+            : people.filter((p) => String(p.role || "").toLowerCase() !== "reviewer");
+
+          const reviewers = isVideoTask
+            ? buildVideoReviewersFromTaskVideos(taskVideos, people)
+            : (pairedReviewPeople.length > 0
+                ? pairedReviewPeople
+                : rawReviewers.length > 0
+                  ? rawReviewers
+                  : people.filter((p) => String(p.role || "").toLowerCase() === "reviewer"));
 
           return {
             taskId: t.taskId,
+            reviewTaskId: pairedReviewTask ? Number(pairedReviewTask.taskId) : null,
+            reviewTargetQty: pairedReviewTask ? Number(pairedReviewTask.progress?.targetQty ?? pairedReviewTask.targetQty ?? 0) : null,
             taskType: t.taskType,
             batchId: wId,
             waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
@@ -947,7 +1083,7 @@ export default function AdminAssignTasks() {
             batchStartDate: hasWave ? (wave?.startDate || wave?.createdAt || "").slice(0, 10) : "",
             batchEndDate: hasWave ? (wave?.endDate || wave?.deadline || "").slice(0, 10) : "",
             domain: t.domain,
-            taskName: t.description || t.waveName || null,
+            taskName: taskTitle,
             managerName,
             status: t.status,
             startDate: (wave?.startDate || t.createdAt || "").slice(0, 10),
@@ -958,8 +1094,8 @@ export default function AdminAssignTasks() {
               done: t.progress?.done ?? 0,
               submitted: t.progress?.submitted ?? t.progress?.done ?? 0,
             },
-            assignees: isVideoTask ? [] : people,
-            reviewers: isVideoTask ? buildVideoReviewersFromTaskVideos(taskVideos, people) : (t.reviewers || []),
+            assignees,
+            reviewers,
             videos: taskVideos,
           };
         })
@@ -970,7 +1106,7 @@ export default function AdminAssignTasks() {
           return Number(a.taskId) - Number(b.taskId);
         });
 
-      // Tự động đồng bộ lại nếu chỉ tiêu đợt đã được chỉnh sửa mà các task con chưa chia lại đều
+      // Tự động đồng bộ lại nếu chỉ tiêu đợt đã được chỉnh sửa hoặc task Review chưa chia đều khớp với task cha
       if (allowAutoSync) {
         const wavesToRebalance = [];
         for (const w of sortedWaves) {
@@ -979,7 +1115,13 @@ export default function AdminAssignTasks() {
           const activeWaveTasks = mappedTasks.filter((t) => Number(t.batchId) === wId && t.status !== "Cancelled");
           if (activeWaveTasks.length > 0 && waveTarget > 0) {
             const sumTaskTargets = activeWaveTasks.reduce((acc, t) => acc + Number(t.progress?.targetQty || 0), 0);
-            if (sumTaskTargets !== waveTarget) {
+            const hasOutOfSyncReview = activeWaveTasks.some(
+              (t) =>
+                (t.reviewers?.length > 0 &&
+                  t.reviewers.reduce((s, r) => s + Number(r.targetQty || 0), 0) !== Number(t.progress?.targetQty || 0)) ||
+                (t.reviewTargetQty != null && t.reviewTargetQty !== Number(t.progress?.targetQty || 0))
+            );
+            if (sumTaskTargets !== waveTarget || hasOutOfSyncReview) {
               wavesToRebalance.push({ waveId: wId, waveTarget });
             }
           }
