@@ -15,6 +15,10 @@ import VideoSplitDialog from "./VideoSplitDialog";
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const dmy = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().slice(0, 2).join("/") : "");
 const sumOf = (people) => people.reduce((s, p) => s + (p.targetQty || 0), 0);
+const todayISO = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+};
 
 function getCurrentUserId() {
   try {
@@ -740,6 +744,7 @@ export default function TaskManagerReceivedTasks() {
           if (!reviewTaskId) {
             const createdReview = await taskService.createTask({
               taskType: "Review",
+              startDate: targetTask.startDate || todayISO(),
               targetQty: targetTask.progress.targetQty,
               domain: targetTask.domain,
               waveId: targetTask.batchId ?? null,

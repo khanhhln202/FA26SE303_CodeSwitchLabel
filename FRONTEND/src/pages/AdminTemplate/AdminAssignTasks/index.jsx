@@ -341,6 +341,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
         const selectedVideoIds = form.videoIds.map((id) => Number(id));
         const created = await taskService.createTask({
           waveId: null,
+          startDate: form.startDate || todayISO(),
           taskType: "Video",
           domain: defaultDomain,
           description: taskName,
@@ -374,6 +375,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
 
       const createdTask = await taskService.createTask({
         waveId,
+        startDate: form.startDate || todayISO(),
         taskType: type,
         domain,
         description: taskName,
