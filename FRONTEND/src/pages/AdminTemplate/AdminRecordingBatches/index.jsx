@@ -274,33 +274,12 @@ function ImportBatchModal({ topics, onClose, onImported }) {
 }
 
 function EditBatchModal({ batch, onClose, onSaved }) {
-  const initialTotal = batch.targetQty || totalOf(batch.counts);
-  const minAllowed = (batch.counts?.recorded || 0) + (batch.counts?.inTask || 0) + (batch.counts?.locked || 0);
   const [waveName, setWaveName] = useState(batch.batchName || "");
-  const [targetQty, setTargetQty] = useState(String(initialTotal || ""));
-  const [startDate, setStartDate] = useState(batch.startDate || todayISO());
-  const [endDate, setEndDate] = useState(batch.endDate || "");
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const parsedTarget = Number(targetQty) || 0;
-  const span = startDate && endDate && endDate > startDate ? daysBetweenISO(startDate, endDate) : null;
-
   const errors = {
     waveName: !waveName.trim() ? "Nhập tên đợt." : "",
-    targetQty:
-      parsedTarget < 1
-        ? "Nhập số câu."
-        : parsedTarget < minAllowed
-          ? `Không thể nhỏ hơn số câu đã dùng (${fmt(minAllowed)} câu).`
-          : "",
-    period: !startDate
-      ? "Chọn ngày bắt đầu."
-      : !endDate
-        ? "Chọn ngày kết thúc."
-        : endDate <= startDate
-          ? "Ngày kết thúc phải sau ngày bắt đầu."
-          : "",
   };
 
   const submit = async (e) => {
@@ -311,9 +290,6 @@ function EditBatchModal({ batch, onClose, onSaved }) {
     try {
       await taskService.updateWave(batch.batchId, {
         waveName: waveName.trim(),
-        targetQty: parsedTarget,
-        startDate,
-        endDate,
       });
       toast.success("Đã cập nhật đợt thành công.");
       await onSaved?.();
@@ -327,7 +303,7 @@ function EditBatchModal({ batch, onClose, onSaved }) {
 
   return (
     <Modal
-      title="Chỉnh sửa đợt"
+      title="Đổi tên đợt"
       onClose={onClose}
       footer={
         <>
@@ -348,39 +324,6 @@ function EditBatchModal({ batch, onClose, onSaved }) {
             className={INPUT}
           />
         </Field>
-
-        <Field
-          label="Số câu của đợt"
-          error={touched ? errors.targetQty : ""}
-          hint={minAllowed > 0 ? `Tối thiểu ${fmt(minAllowed)} câu (đã giao hoặc đã ghi).` : undefined}
-        >
-          <input
-            type="number"
-            min={Math.max(1, minAllowed)}
-            value={targetQty}
-            onChange={(e) => setTargetQty(e.target.value)}
-            placeholder="2000"
-            className={INPUT}
-          />
-        </Field>
-
-        <div>
-          <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Thời gian của đợt</span>
-          <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
-            <DateInputVN ariaLabel="Ngày bắt đầu" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-            <ArrowRight className="w-4 h-4 text-[#9A9CA3]" aria-hidden="true" />
-            <DateInputVN ariaLabel="Ngày kết thúc" min={startDate || undefined} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
-          </div>
-          {touched && errors.period ? (
-            <span className="mt-1 block type-caption" style={{ color: DANGER }}>
-              {errors.period}
-            </span>
-          ) : (
-            <span className="mt-1 block type-caption text-[#9A9CA3]">
-              {span ? `Kéo dài ${span} ngày.` : "Chọn ngày bắt đầu và ngày kết thúc."}
-            </span>
-          )}
-        </div>
       </form>
     </Modal>
   );
@@ -498,13 +441,14 @@ export default function AdminRecordingBatches() {
       const mapped = sortedWaves.map((w, idx) => {
         const wId = w.waveId ?? w.id;
         const apiCounts = w.counts || w.scriptCounts || null;
-        const target = Number(w.targetQty ?? 0);
+        const target = Number(w.targetQty ?? w.totalScripts ?? w.scriptCount ?? 0);
         const recorded = Number(apiCounts?.recorded ?? w.doneQty ?? w.completedQty ?? 0);
         const inTask = Number(apiCounts?.inTask ?? w.assignedQty ?? w.inTaskQty ?? 0);
         const locked = Number(apiCounts?.locked ?? 0);
+        const rawAvailable = apiCounts?.available ?? w.availableQty ?? w.availableCount;
         const available =
-          apiCounts?.available !== undefined
-            ? Number(apiCounts.available)
+          rawAvailable !== undefined && rawAvailable !== null
+            ? Number(rawAvailable)
             : Math.max(0, target - recorded - inTask - locked);
 
         return {
@@ -639,7 +583,7 @@ export default function AdminRecordingBatches() {
             <div className="flex items-center gap-2">
               <span
                 className="p-1.5 text-[#9A9CA3] cursor-help"
-                title="Chỉ gộp được các đợt đã hoàn thành, cùng chủ đề và còn câu sẵn sàng. Câu bị speaker báo lỗi được khoá lại; reviewer duyệt xong thì câu trở về kho."
+                title="Chỉ gộp được các đợt cùng chủ đề và không đang ghi âm. Câu bị speaker báo lỗi được khoá lại; reviewer duyệt xong thì câu trở về kho."
                 aria-label="Quy tắc gộp đợt"
               >
                 <Info className="w-4 h-4" />
@@ -671,18 +615,16 @@ export default function AdminRecordingBatches() {
             </thead>
             <tbody className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
               {pageBatches.map((b, index) => {
-                const recording = isRecording(b);
-                const notCompleted = b.rawStatus && b.rawStatus !== "Completed";
+                const recording = isRecording(b) || b.rawStatus === "InProgress";
                 const otherDomain = selectedDomain && b.domain !== selectedDomain && !selected.has(b.batchId);
+                const availableCount = b.counts.available || (b.counts.recorded === 0 && !recording ? b.targetQty : 0);
                 const lockReason = recording
                   ? "Đang ghi âm, không gộp được"
-                  : notCompleted
-                    ? "Chỉ đợt đã hoàn thành mới có thể gộp"
-                    : b.counts.available === 0
-                      ? "Hết câu sẵn sàng"
-                      : otherDomain
-                        ? `Khác chủ đề (${topicName(selectedDomain, topics)}), không gộp chung được`
-                        : "";
+                  : availableCount === 0
+                    ? "Hết câu sẵn sàng"
+                    : otherDomain
+                      ? `Khác chủ đề (${topicName(selectedDomain, topics)}), không gộp chung được`
+                      : "";
                 const status = batchStatus(b);
                 return (
                   <tr
@@ -738,7 +680,7 @@ export default function AdminRecordingBatches() {
                         )}
                       </p>
                     </td>
-                    <td className="px-3 py-1.5 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100">{fmt(b.counts.available)}</td>
+                    <td className="px-3 py-1.5 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100">{fmt(availableCount)}</td>
                     <td className="px-3 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">{formatDate(b.createdAt)}</td>
                     <td className="pr-4 pl-2 py-1.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       <div className="inline-flex items-center gap-1">

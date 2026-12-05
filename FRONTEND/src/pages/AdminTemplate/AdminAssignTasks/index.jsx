@@ -689,7 +689,6 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
           <Field
             label="Chỉ tiêu (câu)"
             error={show("targetQty")}
-            hint={spare !== null ? `Còn dư ${fmt(spare)} câu trong đợt làm dự phòng.` : undefined}
           >
             <input
               type="number"
