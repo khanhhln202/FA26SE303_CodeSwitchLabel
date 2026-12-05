@@ -20,7 +20,7 @@ dòng cuối mà script in (`83/83 bước đúng kỳ vọng`) hoặc từ `las
 tự đếm, chạy xong thấy `KẾT QUẢ: x/y bước đúng` là biết.
 
 **Nhập `.txt` không có trong E2E** vì cần dịch vụ LLM thật. Phần này được phủ ở unit test:
-`RawScriptTextParserTests` (định dạng hai dòng, dấu chấm, giới hạn 100 cặp), `LabelingServiceTests`
+`RawScriptTextParserTests` (định dạng hai dòng, dấu chấm, nhận file lớn hơn 100 cặp), `LabelingServiceTests`
 (gọi LLM và mã lỗi) và `ScriptRawImportTests` (ghép cặp, bỏ qua cặp lỗi). E2E chỉ kiểm tra nhánh từ chối
 file `.txt` sai định dạng/thiếu `Domain`.
 

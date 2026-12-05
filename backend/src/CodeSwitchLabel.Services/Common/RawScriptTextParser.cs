@@ -12,8 +12,6 @@ internal record RawScriptPair(string Cs, string Vi);
 /// </summary>
 internal static class RawScriptTextParser
 {
-    public const int MaxPairs = 100;
-
     public static async Task<List<RawScriptPair>> ParseAsync(Stream file, CancellationToken ct)
     {
         using var reader = new StreamReader(
@@ -51,14 +49,6 @@ internal static class RawScriptTextParser
         }
 
         var pairCount = lines.Count / 2;
-
-        if (pairCount > MaxPairs)
-        {
-            throw new UnprocessableException(
-                "import_too_large",
-                $"File có {pairCount} cặp, vượt giới hạn {MaxPairs} cặp mỗi lần nhập.");
-        }
-
         var pairs = new List<RawScriptPair>(pairCount);
 
         for (var i = 0; i < lines.Count; i += 2)

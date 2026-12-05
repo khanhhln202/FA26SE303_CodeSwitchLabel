@@ -3,7 +3,7 @@ using CodeSwitchLabel.Services.Common;
 
 namespace CodeSwitchLabel.Tests.Services;
 
-/// <summary>File .txt: cặp hai dòng, bỏ dòng trống, mỗi câu kết thúc bằng dấu chấm, tối đa 100 cặp.</summary>
+/// <summary>File .txt: cặp hai dòng, bỏ dòng trống, mỗi câu kết thúc bằng dấu chấm.</summary>
 [Trait("Category", "Unit")]
 public sealed class RawScriptTextParserTests
 {
@@ -81,9 +81,9 @@ public sealed class RawScriptTextParserTests
     }
 
     [Fact]
-    public async Task Qua100Cap_ThiBaoLoi()
+    public async Task FileLonHon100Cap_VanNhan()
     {
-        var text = string.Join('\n', Enumerable.Range(0, 101).SelectMany(i => new[]
+        var text = string.Join('\n', Enumerable.Range(0, 5_000).SelectMany(i => new[]
         {
             $"Câu trộn số {i}.",
             $"Câu thuần số {i}."
@@ -91,10 +91,10 @@ public sealed class RawScriptTextParserTests
 
         using var stream = Of(text);
 
-        var ex = await Assert.ThrowsAsync<UnprocessableException>(
-            () => RawScriptTextParser.ParseAsync(stream, TestContext.Current.CancellationToken));
+        var pairs = await RawScriptTextParser.ParseAsync(
+            stream, TestContext.Current.CancellationToken);
 
-        Assert.Equal("import_too_large", ex.Code);
+        Assert.Equal(5_000, pairs.Count);
     }
 
     private static MemoryStream Of(string text) =>

@@ -139,7 +139,8 @@ public class ScriptsController(IScriptService scriptService, ILabelingService la
     ///
     /// File **.txt**: mỗi cặp đúng hai dòng không rỗng — dòng đầu là câu trộn Việt–Anh,
     /// dòng sau là câu thuần Việt tương đương; mỗi câu kết thúc bằng dấu chấm. Dòng trống
-    /// bị bỏ qua. Tối đa **100 cặp** mỗi file và bắt buộc gửi kèm trường `Domain`.
+    /// bị bỏ qua. Không giới hạn số cặp riêng cho file TXT; giới hạn kích thước request là 20 MB.
+    /// Bắt buộc gửi kèm trường `Domain`.
     /// Luật gán nhãn trước: từ ASCII là tiếng Việt khi là hư từ quen thuộc hoặc có trong từ
     /// điển âm tiết Việt không dấu và cũng xuất hiện trong câu thuần Việt; nghĩa lấy bằng cách
     /// đối chiếu các từ chung của hai câu (có thể nhiều từ, ví dụ `email` → `thư điện tử`);

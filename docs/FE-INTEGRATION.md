@@ -887,7 +887,7 @@ Kết quả nhập file có `imported`, `scriptIds` và `skipped` (kèm lý do t
 **Nhập `.txt`** — cùng endpoint, khác định dạng:
 
 - Mỗi cặp đúng **hai dòng không rỗng**: dòng đầu là câu trộn Việt–Anh, dòng sau là câu thuần Việt. Dòng trống bị bỏ qua.
-- Mỗi câu phải kết thúc bằng **dấu chấm, chấm than hoặc dấu hỏi**; tối đa **100 cặp** mỗi file (`422 invalid_text_format` khi sai, `422 import_too_large` khi vượt).
+- Mỗi câu phải kết thúc bằng **dấu chấm, chấm than hoặc dấu hỏi**; không giới hạn số cặp riêng cho `.txt` (request tối đa **20 MB**; `422 invalid_text_format` khi sai định dạng).
 - Gửi kèm trường form `Domain`: dùng `code` từ `GET /api/config/topics` (`ItTechnology`, `Education`, `DailyLife` hoặc chủ đề Admin tạo). Backend khớp `code` hoặc tên, không phân biệt hoa thường/dấu; tên cũ `IT/Technology` vẫn nhận; chủ đề đã xóa mềm → `422 domain_inactive`. Thiếu trường này → `422 domain_required`.
 - Không cần tự gán nhãn trong file. Backend chạy luật trước: từ ASCII là tiếng Việt khi là hư từ quen thuộc hoặc có trong từ điển âm tiết Việt không dấu và cũng xuất hiện trong câu thuần Việt; nghĩa lấy bằng cách đối chiếu các từ chung của hai câu, đoạn giữa hai mốc là nghĩa (có thể nhiều từ, ví dụ `email` → `thư điện tử`); đoạn không đối chiếu được lấy theo vị trí, hết từ thì `target` để trống cho người duyệt điền. Có cấu hình `Llm:Endpoint`/`Model` thì chỉ gọi LLM cho cặp mà luật để trống nghĩa hoặc báo hai câu lệch nghĩa; LLM lỗi hoặc trả kết quả không đọc được thì giữ kết quả luật.
 - Một cặp gán nhãn lỗi vào `skipped` với `id = pair-N`: luật lỗi có mã `invalid_text_format`/`invalid_language_tags`; các cặp còn lại vẫn nhập. File `.txt` cũng đi qua đúng luật import JSON: chống trùng, câu vào thẳng `Validated`.
