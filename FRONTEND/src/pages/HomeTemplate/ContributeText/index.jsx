@@ -148,8 +148,7 @@ function ContributionTaskBar({ tasks, value, onChange, selectedTask }) {
   const submitted = Math.max(done, selectedTask.myProgress?.submitted ?? done);
   const waiting = submitted - done;
   const pct = (n) => (targetQty ? Math.min(100, Math.round((n / targetQty) * 100)) : 0);
-  const percent = pct(done);
-  const waitingPct = Math.max(0, pct(submitted) - percent);
+  const percent = pct(submitted);
   const barColor = percent >= 50 ? SUCCESS : WARNING;
 
   return shell(
@@ -159,11 +158,10 @@ function ContributionTaskBar({ tasks, value, onChange, selectedTask }) {
           <span style={{ color: TEXT_BODY }}>
             Tiến độ{waiting > 0 && <span style={{ color: TEXT_FAINT }}> · {waiting} câu chờ duyệt</span>}
           </span>
-          <span className="tabular-nums" style={{ color: TEXT_HEADING }}>{done}/{targetQty} · {percent}%</span>
+          <span className="tabular-nums" style={{ color: TEXT_HEADING }}>{submitted}/{targetQty} · {percent}%</span>
         </div>
-        <div className="h-2 rounded-full overflow-hidden flex" style={{ background: SURFACE_MUTED }}>
+        <div className="h-2 rounded-full overflow-hidden" style={{ background: SURFACE_MUTED }}>
           <div className="h-full transition-all duration-500" style={{ width: `${percent}%`, background: barColor }} />
-          <div className="h-full transition-all duration-500" style={{ width: `${waitingPct}%`, background: `${barColor}55` }} />
         </div>
       </div>
 

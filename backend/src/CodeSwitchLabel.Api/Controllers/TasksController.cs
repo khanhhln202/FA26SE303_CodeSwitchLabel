@@ -40,6 +40,12 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "TaskManager,Admin")]
 public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext db) : ControllerBase
 {
+    /// <summary>Số Reviewer người tối thiểu cho task duyệt recording.</summary>
+    [HttpGet("recording-review/minimum-reviewers")]
+    [Authorize(Roles = "TaskManager,Admin")]
+    public async Task<ActionResult<int>> MinimumRecordingReviewers(CancellationToken ct) =>
+        Ok(await taskService.GetMinimumRecordingReviewersAsync(ct));
+
     /// <summary>Tạo task mới — ở trạng thái InProgress. `waveId` để trống tạo task độc lập.</summary>
     /// <remarks>
     /// **Các trường bắt buộc:** `taskType` và `deadline`. `targetQty` bắt buộc với mọi task trừ `Video`
@@ -107,14 +113,12 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         var userId = User.GetUserId();
         var isAdmin = User.IsInRole("Admin");
         var recording = await taskService.CreateAsync(recordingRequest, userId, isAdmin, ct, includeItems);
-        var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct, includeItems);
-        var reviewTask = await db.WorkTasks.SingleAsync(task => task.TaskId == review.Summary.TaskId, ct);
-        reviewTask.RecordingTaskId = recording.Summary.TaskId;
-        await db.SaveChangesAsync(ct);
+        var review = await taskService.CreateAsync(
+            reviewRequest with { RecordingTaskId = recording.Summary.TaskId },
+            userId, isAdmin, ct, includeItems);
         await transaction.CommitAsync(ct);
 
-        var result = new RecordingReviewTasksDto(
-            recording, review with { RecordingTaskId = recording.Summary.TaskId });
+        var result = new RecordingReviewTasksDto(recording, review);
         return CreatedAtAction(nameof(Get), new { id = recording.Summary.TaskId }, result);
     }
 

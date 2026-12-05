@@ -10,6 +10,14 @@ public record CreateTaskRequest
     [Range(1, long.MaxValue, ErrorMessage = "Chiến dịch không hợp lệ.")]
     public long? WaveId { get; init; }
 
+    /// <summary>Task Review: task Recording tương ứng (tùy chọn; Reviewer cùng duyệt pool này).</summary>
+    [Range(1, long.MaxValue)]
+    public long? RecordingTaskId { get; init; }
+
+    /// <summary>Task Review: task Contribution tương ứng (tùy chọn).</summary>
+    [Range(1, long.MaxValue)]
+    public long? ContributionTaskId { get; init; }
+
     /// <summary>
     /// Loại task bắt buộc. Recording cần Speaker và câu thu âm; Contribution nhận câu đóng góp;
     /// Review cần Reviewer và bản ghi; Video cần video hoặc chỉ tiêu.
@@ -153,8 +161,8 @@ public record AutoFillCriteria
 }
 
 /// <summary>
-/// giao cho NHIỀU người cùng lúc. Chỉ tiêu là của cả nhóm, không nhân theo
-/// số người — nên giao 3 người vào task chỉ tiêu 100 vẫn là 100 câu, chia đều ra.
+/// giao cho NHIỀU người cùng lúc. Task ghi âm chia tổng chỉ tiêu giữa Speakers;
+/// task Review ghép với recording cho mỗi Reviewer cùng chỉ tiêu vì họ duyệt chung pool.
 /// </summary>
 public record AssignTaskRequest
 {
@@ -186,6 +194,10 @@ public record SetTaskAssignmentsRequest
     [Required(ErrorMessage = "Phải chọn ít nhất một người nhận.")]
     [MinLength(1, ErrorMessage = "Phải chọn ít nhất một người nhận.")]
     public List<AssignmentQuotaRequest> Assignments { get; init; } = [];
+
+    /// <summary>Gắn Review task hiện có với task Recording; dùng chung pool recording cho Reviewer.</summary>
+    [Range(1, long.MaxValue)]
+    public long? RecordingTaskId { get; init; }
 
     /// <summary>Danh sách Reviewer được chia duyệt cho task Ghi âm / Đóng góp (tùy chọn).</summary>
     public List<AssignmentQuotaRequest>? Reviewers { get; init; }

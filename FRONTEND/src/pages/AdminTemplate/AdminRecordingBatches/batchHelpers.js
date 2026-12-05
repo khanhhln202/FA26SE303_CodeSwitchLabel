@@ -1,4 +1,4 @@
-// Helper dùng chung cho "Kho câu theo đợt nhập" và "Giao task" (dữ liệu thật từ API).
+// Helper dùng chung cho "Kho câu & đợt ghi âm" và "Giao task" (dữ liệu thật từ API).
 
 export const topicName = (code, topics = []) =>
   topics.find((t) => t.code === code)?.name || code || "—";

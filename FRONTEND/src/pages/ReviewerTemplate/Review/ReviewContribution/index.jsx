@@ -372,7 +372,7 @@ export default function ReviewContribution() {
   // Chỉ nhiệm vụ đóng góp (bỏ nhiệm vụ duyệt ghi âm / video)
   const tasks = (progress?.activeTasks ?? []).filter((t) => t.taskType === 'Contribution');
   const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get('taskId')) ?? null;
-  const taskId = selectedTask?.taskId; // undefined = duyệt tự do
+  const taskId = selectedTask?.contributionTaskId; // undefined = duyệt tự do
   const FREE_MODE = 'free';
 
   // 1 danh sách chung: đề xuất (Báo lỗi / Đề xuất sửa) xếp trước, câu đóng góp xếp sau

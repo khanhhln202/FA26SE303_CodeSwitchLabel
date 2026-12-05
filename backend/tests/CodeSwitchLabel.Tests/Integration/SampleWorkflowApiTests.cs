@@ -94,10 +94,8 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
     {
         var ct = TestContext.Current.CancellationToken;
         var sourceWave = await CreateWaveAsync(
-            $"Completed source {Guid.NewGuid():N}", 2000,
+            $"Open source {Guid.NewGuid():N}", 2000,
             DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), AdminUserId);
-        await Db.Waves.Where(w => w.WaveId == sourceWave.WaveId)
-            .ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, WaveStatus.Completed), ct);
 
         var waveScript = await CreateValidatedScriptAsync(
             $"[vi]Câu {Guid.NewGuid():N} [en]sourcewave.", "[vi]Câu wave.", "ItTechnology", AdminUserId);
@@ -157,6 +155,39 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
                 await Db.Waves.Where(w => w.WaveId == mergedWaveId.Value).ExecuteDeleteAsync(ct);
             await Db.Waves.Where(w => w.WaveId == sourceWave.WaveId).ExecuteDeleteAsync(ct);
             await cleanup.CommitAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task MergeWaves_RejectsWaveInProgress()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var inProgress = await CreateWaveAsync(
+            $"In progress {Guid.NewGuid():N}", 2000,
+            DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)),
+            AdminUserId, WaveStatus.InProgress);
+        var other = await CreateWaveAsync(
+            $"Other {Guid.NewGuid():N}", 2000,
+            DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), AdminUserId);
+        await CommitTestTransactionAsync();
+        try
+        {
+            var ex = await Assert.ThrowsAsync<UnprocessableException>(() =>
+                WaveService.MergeAsync(new MergeWavesRequest
+                {
+                    WaveName = $"Merged {Guid.NewGuid():N}",
+                    Domain = "ItTechnology",
+                    WaveIds = [inProgress.WaveId, other.WaveId]
+                }, AdminUserId, ct));
+
+            Assert.Equal("wave_merge_source_in_progress", ex.Code);
+        }
+        finally
+        {
+            Db.ChangeTracker.Clear();
+            await Db.Waves
+                .Where(w => w.WaveId == inProgress.WaveId || w.WaveId == other.WaveId)
+                .ExecuteDeleteAsync(ct);
         }
     }
 

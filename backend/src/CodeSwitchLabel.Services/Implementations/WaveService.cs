@@ -193,8 +193,11 @@ public class WaveService(
         }
 
         var sourceWaves = await db.Waves.AsNoTracking().Where(w => waveIds.Contains(w.WaveId)).ToListAsync(ct);
-        if (sourceWaves.Any(w => w.Status != WaveStatus.Completed))
-            throw new UnprocessableException("wave_merge_source_not_completed", "Chỉ gộp được Wave đã hoàn thành.");
+        // Đợt đang có nhiệm vụ chưa xong vẫn cần câu sẵn sàng để bù; chỉ gộp đợt chưa chạy hoặc đã xong.
+        if (sourceWaves.Any(w => w.Status == WaveStatus.InProgress))
+            throw new UnprocessableException(
+                "wave_merge_source_in_progress",
+                "Chỉ gộp được Wave chưa có nhiệm vụ hoặc đã hoàn thành.");
         if (sourceWaves.Any(w => !w.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
             throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
 

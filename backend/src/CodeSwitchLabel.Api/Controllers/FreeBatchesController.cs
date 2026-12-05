@@ -40,6 +40,14 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     public async Task<ActionResult<FreeBatchDto>> Get(long id, CancellationToken ct)
         => Ok(await freeBatches.GetAsync(id, ct));
 
+    /// <summary>Câu trong Free Batch, có phân trang.</summary>
+    [HttpGet("{id:long}/scripts")]
+    [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> GetScripts(
+        long id, [FromQuery] PageRequest request, CancellationToken ct)
+        => Ok(await freeBatches.GetScriptsAsync(id, request, ct));
+
     /// <summary>Tạo Free Batch từ các câu đã duyệt, chưa ghi âm và chưa thuộc task ghi âm đang chạy.</summary>
     /// <remarks>Chỉ Admin được gọi. Câu phải đã duyệt nội dung, chưa thuộc task ghi âm nào đang chạy.</remarks>
     [HttpPost("/api/admin/free-batches")]
