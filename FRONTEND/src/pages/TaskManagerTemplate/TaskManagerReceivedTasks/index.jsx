@@ -501,6 +501,10 @@ export default function TaskManagerReceivedTasks() {
 
   useEffect(() => {
     loadAll();
+    const refreshId = window.setInterval(() => {
+      if (document.visibilityState === "visible") loadAll();
+    }, 30_000);
+    return () => window.clearInterval(refreshId);
   }, [loadAll]);
 
   const handleExpandTask = useCallback(async (task) => {

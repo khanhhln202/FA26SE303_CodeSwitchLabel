@@ -40,6 +40,28 @@ public sealed class TaskServiceProgressTests
         Started: 8, Done: done, SubmittedPairs: submittedPairs, UsableItems: 10, TotalItems: 10);
 
     [Fact]
+    public async Task Speaker_TienDo_DongGopTangNgayKhiGuiChuaCanDuyet()
+    {
+        var contributionRow = Row(target: 10) with { TaskType = TaskType.Contribution };
+        _tasks.Setup(t => t.GetActiveRowsForAssigneeAsync(9, TaskType.Recording, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _tasks.Setup(t => t.GetActiveRowsForAssigneeAsync(9, TaskType.Contribution, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([contributionRow]);
+        _tasks.Setup(t => t.GetAssigneeSubmittedAsync(7, TaskType.Contribution, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<long, int> { [9] = 1 });
+        _tasks.Setup(t => t.GetSpeakerTotalsAsync(9, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((1, 0));
+
+        var result = await _service.GetSpeakerProgressAsync(9, TestContext.Current.CancellationToken);
+
+        var progress = Assert.Single(result.ActiveTasks).MyProgress;
+        Assert.Equal(1, progress.Done);
+        Assert.Equal(10, progress.Percent);
+        Assert.Equal(1, progress.Submitted);
+        Assert.Equal(0, result.TotalApproved);
+    }
+
+    [Fact]
     public async Task Speaker_TienDo_AnTaskQuaHan()
     {
         _tasks.Setup(t => t.GetActiveRowsForAssigneeAsync(9, TaskType.Recording, It.IsAny<CancellationToken>()))
