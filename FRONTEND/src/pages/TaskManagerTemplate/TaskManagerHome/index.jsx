@@ -143,9 +143,9 @@ export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
     videoTasksCount: 0,
   });
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const [tasksRes, wavesRes, reviewersRes] = await Promise.all([
         taskService.getTasks({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
         taskService.getWaves({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
@@ -343,6 +343,10 @@ export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
 
   useEffect(() => {
     loadData();
+    const refreshId = window.setInterval(() => {
+      if (document.visibilityState === "visible") loadData(true);
+    }, 30_000);
+    return () => window.clearInterval(refreshId);
   }, []);
 
   const withView = useMemo(

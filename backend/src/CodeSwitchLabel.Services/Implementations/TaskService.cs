@@ -1784,8 +1784,11 @@ public class TaskService(
         {
             // đếm riêng phần việc của người này. Task có 3 người nhận thì
             // cả ba sẽ thấy cùng TaskRow.Done nếu không tra riêng.
-            var mine = await tasks.GetAssigneeDoneAsync(row.TaskId, row.TaskType, ct);
             var nop = await tasks.GetAssigneeSubmittedAsync(row.TaskId, row.TaskType, ct);
+            // Đóng góp được tính ngay sau khi gửi; bản ghi âm vẫn chỉ tính khi cặp đã duyệt đạt.
+            var mine = row.TaskType == TaskType.Contribution
+                ? nop
+                : await tasks.GetAssigneeDoneAsync(row.TaskId, row.TaskType, ct);
 
             // V12: quota nằm trên lượt giao. Dữ liệu cũ chưa có quota thì lấy đúng phần
             // của người này trong phép chia (cùng thứ tự Assignees đã sắp xếp), để tổng
