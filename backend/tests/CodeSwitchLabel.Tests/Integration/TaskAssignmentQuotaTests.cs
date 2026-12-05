@@ -30,6 +30,7 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
         var ct = TestContext.Current.CancellationToken;
         var request = new CreateRecordingTaskRequest
         {
+            TargetQty = 2000,
             StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
             Deadline = DateTimeOffset.UtcNow.AddDays(30)
         };

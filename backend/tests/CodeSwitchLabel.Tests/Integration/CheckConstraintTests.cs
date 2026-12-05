@@ -24,65 +24,25 @@ public class CheckConstraintTests : IntegrationTestBase
     private async Task AssertRejectedAsync(Func<Task> act) =>
         await Assert.ThrowsAsync<DbUpdateException>(act);
 
-    /// <summary>Biên hợp lệ: đúng min/max thì database PHẢI nhận — kiểm cả hai chiều của ràng buộc.</summary>
-    [Fact]
-    public async Task Wave_TargetQty_AtBoundaries_Accepted()
+    /// <summary>Wave target is a legacy field and no longer has a database range constraint.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1000)]
+    [InlineData(6000)]
+    public async Task Wave_LegacyTargetQty_AcceptsAnyValue(int targetQty)
     {
-        // Arrange
-        var min = await CreateWaveAsync(
-            $"Boundary min {Guid.NewGuid():N}", 2000,
-            DateOnly.FromDateTime(DateTime.Today), DateOnly.FromDateTime(DateTime.Today.AddDays(30)),
-            AdminUserId, WaveStatus.Open);
-        var max = await CreateWaveAsync(
-            $"Boundary max {Guid.NewGuid():N}", 5000,
-            DateOnly.FromDateTime(DateTime.Today), DateOnly.FromDateTime(DateTime.Today.AddDays(30)),
-            AdminUserId, WaveStatus.Open);
-
-        // Act + Assert
-        Assert.NotEqual(0, min.WaveId);
-        Assert.NotEqual(0, max.WaveId);
-    }
-
-    // ---------- Wave constraints ----------
-
-    [Fact]
-    public async Task Wave_TargetQty_BelowMinimum_Rejected()
-    {
-        await AssertRejectedAsync(async () =>
+        var wave = new Wave
         {
-            var wave = new Wave
-            {
-                WaveName = "Invalid Wave",
-                Domain = "ItTechnology",
-                TargetQty = 1000, // Below minimum 2000
-                Status = WaveStatus.Open,
-                CreatedBy = AdminUserId,
-                CreatedAt = DateTimeOffset.UtcNow
-            };
-
-            Db.Waves.Add(wave);
-            await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
-        });
-    }
-
-    [Fact]
-    public async Task Wave_TargetQty_AboveMaximum_Rejected()
-    {
-        await AssertRejectedAsync(async () =>
-        {
-            var wave = new Wave
-            {
-                WaveName = "Invalid Wave",
-                Domain = "ItTechnology",
-                TargetQty = 6000, // Above maximum 5000
-                Status = WaveStatus.Open,
-                CreatedBy = AdminUserId,
-                CreatedAt = DateTimeOffset.UtcNow
-            };
-
-            Db.Waves.Add(wave);
-            await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
-        });
+            WaveName = $"Legacy target {targetQty} {Guid.NewGuid():N}",
+            Domain = "ItTechnology",
+            TargetQty = targetQty,
+            Status = WaveStatus.Open,
+            CreatedBy = AdminUserId,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        Db.Waves.Add(wave);
+        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        Assert.NotEqual(0, wave.WaveId);
     }
 
     // ---------- Script constraints ----------

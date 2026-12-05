@@ -55,10 +55,8 @@ public record LeaderboardEntryDto(
 /// <summary>
 /// Bảng xếp hạng kèm mốc để vẽ thanh tiến độ.
 ///
-/// Hai mốc vì chúng khác nhau rất xa và dùng cho hai câu hỏi khác nhau:
-/// <see cref="WaveTargetQty"/> là chỉ tiêu cả đợt (còn bao xa tới đích),
-/// <see cref="AllocatedTargetQty"/> là tổng chỉ tiêu các nhiệm vụ đã chia (còn bao nhiêu
-/// việc đang thật sự giao). Đợt mới mở thường có mốc thứ hai nhỏ hơn mốc thứ nhất rất nhiều.
+/// Hai trường chỉ tiêu Wave được giữ lại để tương thích API cũ. Mục tiêu thực tế được đặt riêng
+/// trên từng task; <see cref="AllocatedTargetQty"/> tiếp tục trả tổng chỉ tiêu task đã giao.
 /// </summary>
 public record LeaderboardDto(
     int WaveTargetQty,

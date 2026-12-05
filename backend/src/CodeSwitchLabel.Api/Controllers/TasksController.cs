@@ -65,7 +65,6 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// `enforceDeadline` và `description` là tùy chọn.
     ///
     /// Không gửi `assigneeUserIds` thì task được tạo rỗng và có thể giao người sau.
-    /// Lỗi race do vượt quota trả 422 với mã `task_target_exceeds_wave`.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để giảm tải khi task có nhiều câu.
     /// </remarks>
     [HttpPost]

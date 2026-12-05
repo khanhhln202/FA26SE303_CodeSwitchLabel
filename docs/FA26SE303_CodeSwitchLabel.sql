@@ -423,14 +423,13 @@ CREATE TABLE wave (
     wave_id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     wave_name VARCHAR(255) NOT NULL,
     domain        TEXT NOT NULL REFERENCES domain(code),
-    target_qty    INT NOT NULL,
+    target_qty    INT NOT NULL DEFAULT 0,
     status        wave_status NOT NULL DEFAULT 'open',
     created_by    BIGINT NOT NULL REFERENCES app_user(user_id),
     assigned_to   BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     buffer_qty    INT NOT NULL DEFAULT 0,
-    imported_qty  INT NOT NULL DEFAULT 0,
-    CONSTRAINT ck_wave_target_qty CHECK (target_qty BETWEEN 2000 AND 5000)
+    imported_qty  INT NOT NULL DEFAULT 0
 );
 
 ALTER TABLE script
@@ -954,162 +953,6 @@ CREATE TRIGGER trg_task_creator_role
     BEFORE INSERT OR UPDATE OF created_by ON task
     FOR EACH ROW EXECUTE FUNCTION fn_require_task_manager_creator();
 
--- [ERD / WAVE] The sum of task target quantities in one wave
--- may not exceed the wave target.
---
--- The wave row is locked in a deterministic order so concurrent
--- allocations to the same wave (or moves between waves)
--- cannot race or deadlock because of lock-order inversion.
-CREATE OR REPLACE FUNCTION fn_validate_wave_task_target() RETURNS trigger AS $$
-DECLARE
-    v_new_target       INT;
-    v_new_total        BIGINT;
-    v_old_target       INT;
-    v_first_wave   BIGINT;
-    v_second_wave  BIGINT;
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        -- Deleting a task cannot increase allocation.
-        RETURN OLD;
-    END IF;
-
-    -- Detach: leaving a wave cannot over-allocate anything.
-    IF NEW.wave_id IS NULL THEN
-        RETURN NEW;
-    END IF;
-
-    IF TG_OP = 'INSERT' THEN
-        SELECT c.target_qty
-          INTO v_new_target
-          FROM wave c
-         WHERE c.wave_id = NEW.wave_id
-         FOR UPDATE;
-
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'wave % does not exist', NEW.wave_id;
-        END IF;
-
-        SELECT COALESCE(SUM(t.target_qty), 0)
-          INTO v_new_total
-          FROM task t
-         WHERE t.wave_id = NEW.wave_id
-           AND t.task_type = NEW.task_type;
-
-        IF v_new_total + NEW.target_qty > v_new_target THEN
-            RAISE EXCEPTION
-                'wave % target exceeded: allocated task quantity % + task quantity % > wave target %',
-                NEW.wave_id, v_new_total, NEW.target_qty, v_new_target;
-        END IF;
-
-        RETURN NEW;
-    END IF;
-
-    -- Attach: OLD.wave_id IS NULL, NEW.wave_id IS NOT NULL.
-    -- Same checks as INSERT (lock new wave, count its tasks).
-    IF OLD.wave_id IS NULL THEN
-        SELECT c.target_qty
-          INTO v_new_target
-          FROM wave c
-         WHERE c.wave_id = NEW.wave_id
-         FOR UPDATE;
-
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'wave % does not exist', NEW.wave_id;
-        END IF;
-
-        SELECT COALESCE(SUM(t.target_qty), 0)
-          INTO v_new_total
-          FROM task t
-         WHERE t.wave_id = NEW.wave_id
-           AND t.task_type = NEW.task_type
-           AND t.task_id <> OLD.task_id;
-
-        IF v_new_total + NEW.target_qty > v_new_target THEN
-            RAISE EXCEPTION
-                'wave % target exceeded: allocated task quantity % + task quantity % > wave target %',
-                NEW.wave_id, v_new_total, NEW.target_qty, v_new_target;
-        END IF;
-
-        RETURN NEW;
-    END IF;
-
-    IF NEW.wave_id = OLD.wave_id THEN
-        SELECT c.target_qty
-          INTO v_new_target
-          FROM wave c
-         WHERE c.wave_id = NEW.wave_id
-         FOR UPDATE;
-
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'wave % does not exist', NEW.wave_id;
-        END IF;
-
-        SELECT COALESCE(SUM(t.target_qty), 0)
-          INTO v_new_total
-          FROM task t
-         WHERE t.wave_id = NEW.wave_id
-           AND t.task_type = NEW.task_type
-           AND t.task_id <> OLD.task_id;
-
-        IF v_new_total + NEW.target_qty > v_new_target THEN
-            RAISE EXCEPTION
-                'wave % target exceeded: allocated task quantity % + task quantity % > wave target %',
-                NEW.wave_id, v_new_total, NEW.target_qty, v_new_target;
-        END IF;
-
-        RETURN NEW;
-    END IF;
-
-    -- UPDATE moving a task from one wave to another (both non-NULL here).
-    -- Lock both wave rows in ascending wave_id order.
-    v_first_wave := LEAST(OLD.wave_id, NEW.wave_id);
-    v_second_wave := GREATEST(OLD.wave_id, NEW.wave_id);
-
-    PERFORM 1
-      FROM wave
-     WHERE wave_id = v_first_wave
-     FOR UPDATE;
-
-    PERFORM 1
-      FROM wave
-     WHERE wave_id = v_second_wave
-     FOR UPDATE;
-
-    SELECT c.target_qty
-      INTO v_old_target
-      FROM wave c
-     WHERE c.wave_id = OLD.wave_id;
-
-    SELECT c.target_qty
-      INTO v_new_target
-      FROM wave c
-     WHERE c.wave_id = NEW.wave_id;
-
-    IF v_old_target IS NULL OR v_new_target IS NULL THEN
-        RAISE EXCEPTION 'source or destination wave does not exist';
-    END IF;
-
-    -- The old wave cannot become over-allocated by moving a task out.
-    -- Check only the destination wave, excluding the row being moved.
-    SELECT COALESCE(SUM(t.target_qty), 0)
-      INTO v_new_total
-      FROM task t
-     WHERE t.wave_id = NEW.wave_id
-       AND t.task_type = NEW.task_type
-       AND t.task_id <> OLD.task_id;
-
-    IF v_new_total + NEW.target_qty > v_new_target THEN
-        RAISE EXCEPTION
-            'wave % target exceeded: allocated task quantity % + moved task quantity % > wave target %',
-            NEW.wave_id, v_new_total, NEW.target_qty, v_new_target;
-    END IF;
-
-    RETURN NEW;
-END $$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_task_wave_target
-    BEFORE INSERT OR UPDATE OF wave_id, target_qty ON task
-    FOR EACH ROW EXECUTE FUNCTION fn_validate_wave_task_target();
 
 -- [TEAM_001 / ERD / TASK] A Task Manager creates tasks only inside waves the
 -- Admin assigned to them; Admin may create tasks in any assigned wave. A wave
@@ -1227,31 +1070,6 @@ CREATE TRIGGER trg_wave_domain_change
     BEFORE UPDATE OF domain ON wave
     FOR EACH ROW EXECUTE FUNCTION fn_validate_wave_domain_change();
 
--- [ERD / WAVE] Do not lower a wave target below the
--- quantities already allocated to its tasks.
-CREATE OR REPLACE FUNCTION fn_validate_wave_target_update() RETURNS trigger AS $$
-DECLARE
-    v_task_total BIGINT;
-BEGIN
-    IF NEW.target_qty IS DISTINCT FROM OLD.target_qty THEN
-        SELECT COALESCE(SUM(target_qty), 0)
-          INTO v_task_total
-          FROM task
-         WHERE wave_id = NEW.wave_id;
-
-        IF v_task_total > NEW.target_qty THEN
-            RAISE EXCEPTION
-                'wave % target % is below allocated task quantity %',
-                NEW.wave_id, NEW.target_qty, v_task_total;
-        END IF;
-    END IF;
-
-    RETURN NEW;
-END $$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_wave_target_update
-    BEFORE UPDATE OF target_qty ON wave
-    FOR EACH ROW EXECUTE FUNCTION fn_validate_wave_target_update();
 
 -- [ERD / WAVE] assigned_to must be a Task Manager (or NULL).
 CREATE OR REPLACE FUNCTION fn_validate_wave_assigned_to() RETURNS trigger AS $$
@@ -2275,10 +2093,7 @@ SELECT
         COALESCE(SUM(t.target_qty) FILTER (WHERE t.task_type = 'recording'), 0),
         COALESCE(SUM(t.target_qty) FILTER (WHERE t.task_type = 'contribution'), 0)
     ) AS allocated_task_qty,
-    c.target_qty - GREATEST(
-        COALESCE(SUM(t.target_qty) FILTER (WHERE t.task_type = 'recording'), 0),
-        COALESCE(SUM(t.target_qty) FILTER (WHERE t.task_type = 'contribution'), 0)
-    ) AS remaining_task_qty,
+    0::BIGINT AS remaining_task_qty,
     COUNT(t.task_id) AS task_count,
     COUNT(t.task_id) FILTER (WHERE t.status = 'completed') AS completed_task_count
 FROM wave c
@@ -2308,26 +2123,18 @@ HAVING COUNT(*) FILTER (WHERE r.sentence_variant = 'code_switching') = 0
 -- trong cùng đợt chưa thu cặp câu này. ON CONFLICT DO NOTHING an toàn dưới cạnh tranh.
 CREATE OR REPLACE FUNCTION fn_backfill_recording_task_from_wave(p_task_id BIGINT, p_count INT)
 RETURNS INT LANGUAGE plpgsql AS $$
-DECLARE v_added INT := 0; v_wave BIGINT; v_domain TEXT; v_capacity INT; v_assigned INT;
+DECLARE v_added INT := 0; v_wave BIGINT; v_domain TEXT;
 BEGIN
-  SELECT t.wave_id, t.domain, w.target_qty + w.buffer_qty
-    INTO v_wave, v_domain, v_capacity
-    FROM task t JOIN wave w ON w.wave_id = t.wave_id
+  SELECT t.wave_id, t.domain
+    INTO v_wave, v_domain
+    FROM task t
    WHERE t.task_id = p_task_id AND t.task_type = 'recording';
   IF v_wave IS NULL THEN RETURN 0; END IF;
-
-  SELECT COUNT(DISTINCT ts.script_id) INTO v_assigned
-    FROM task_script ts JOIN task t ON t.task_id = ts.task_id
-   WHERE t.wave_id = v_wave AND t.task_type = 'recording'
-     AND ts.status <> 'rejected';
-  p_count := LEAST(p_count, GREATEST(0, v_capacity - v_assigned));
-  IF p_count <= 0 THEN RETURN 0; END IF;
 
   INSERT INTO task_script (task_id, script_id, status, included_at, assignee_user_id)
   SELECT p_task_id, s.script_id, 'pending', now(), NULL
   FROM script s
   WHERE s.status = 'validated' AND s.domain = v_domain AND s.wave_id = v_wave
-    AND s.wave_id IS NOT NULL
     AND NOT EXISTS (
       SELECT 1 FROM task_script ts
       JOIN task t2 ON t2.task_id = ts.task_id

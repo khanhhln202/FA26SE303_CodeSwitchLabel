@@ -107,9 +107,9 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
     public async Task<ActionResult<IEnumerable<RejectionStatDto>>> RejectionStats(CancellationToken ct)
         => Ok(await statistics.GetRejectionStatsAsync(ct));
 
-    /// <summary>Tiến độ từng đợt: chỉ tiêu, phần đã chia cho task, phần còn lại, số task đã xong.</summary>
+    /// <summary>Tiến độ từng đợt cùng các trường legacy và số task đã xong.</summary>
     /// <remarks>
-    /// Chỉ Admin được xem. Phần còn lại = chỉ tiêu đợt − tổng chỉ tiêu task đã chia trong đợt.
+    /// Chỉ Admin được xem. Các trường chỉ tiêu Wave được giữ cho tương thích; chúng không giới hạn task.
     /// </remarks>
     [HttpGet("statistics/waves")]
     [ProducesResponseType(typeof(IEnumerable<WaveProgressDto>), StatusCodes.Status200OK)]

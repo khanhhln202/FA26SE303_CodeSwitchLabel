@@ -63,14 +63,6 @@ public class GlobalExceptionHandler(
         {
             var message = current.Message ?? string.Empty;
 
-            if (message.Contains("target exceeded", StringComparison.OrdinalIgnoreCase))
-            {
-                return BusinessProblem(
-                    StatusCodes.Status422UnprocessableEntity,
-                    "task_target_exceeds_wave",
-                    "Chỉ tiêu task vượt phần còn lại của đợt.");
-            }
-
             if (message.Contains("no assigned task manager", StringComparison.OrdinalIgnoreCase)
                 || message.Contains("must be the assigned task manager", StringComparison.OrdinalIgnoreCase))
             {

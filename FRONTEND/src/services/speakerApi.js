@@ -120,7 +120,7 @@ export const getSpeakerCurrentRoundApi = async () => {
 };
 
 // Bảng xếp hạng của một đợt: GET /api/speaker/rounds/{waveId}/leaderboard?top=
-// Trả về { waveTargetQty, allocatedTargetQty, items: [{ rank, userId, name, submitted, submittedCapped, targetQty, isMe }] }
+// Trả về legacy waveTargetQty/allocatedTargetQty cùng tiến độ theo chỉ tiêu task của từng Speaker.
 // items xếp theo số bản đã nộp (không tính bản trượt QC)
 export const getRoundLeaderboardApi = async ({ waveId, top = 5 }) => {
   try {

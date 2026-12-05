@@ -173,7 +173,7 @@ public class RejectionReasonStat
 }
 
 /// <summary>
-/// Tiến độ một chiến dịch: chỉ tiêu, phần đã chia cho các task, phần còn lại, số task và số task xong.
+/// Wave summary with legacy target fields retained for API compatibility.
 /// Đọc thẳng từ view v_wave_progress.
 /// </summary>
 public class WaveProgress

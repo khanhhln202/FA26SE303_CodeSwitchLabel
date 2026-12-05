@@ -19,7 +19,7 @@ public record AvailableScriptsDto(string Domain, string TopicName, int Validated
 
 public record AvailableScriptCountDto(string Domain, int Count);
 
-/// <param name="AllocatedTaskQty">Tổng chỉ tiêu đã chia cho các task trong chiến dịch.</param>
+/// <param name="AllocatedTaskQty">Legacy aggregate of per-task targets; it is not capped by the Wave.</param>
 /// <param name="TaskCount">Số task đang gắn; xoá chiến dịch sẽ gỡ đúng số này về task độc lập.</param>
 public record WaveListItemDto(
     long WaveId,
@@ -56,9 +56,7 @@ public record CreateWaveRequest
     [Required(ErrorMessage = "Phải chọn chủ đề (domain).")]
     public string? Domain { get; init; }
 
-    /// <summary>Chỉ tiêu cặp câu cho cả chiến dịch; lược đồ giới hạn 2000..5000.</summary>
-    [Required(ErrorMessage = "Phải đặt chỉ tiêu.")]
-    [Range(2000, 5000, ErrorMessage = "Chỉ tiêu chiến dịch phải từ 2000 đến 5000 cặp câu.")]
+    /// <summary>Legacy request field accepted for compatibility and ignored.</summary>
     public int? TargetQty { get; init; }
 
     /// <summary>Số câu dự phòng thêm vào đợt khi bài bị từ chối, nhập thêm đè trên chỉ tiêu task.</summary>
@@ -105,7 +103,7 @@ public record UpdateWaveRequest
     /// </summary>
     public string? Domain { get; init; }
 
-    [Range(2000, 5000, ErrorMessage = "Chỉ tiêu chiến dịch phải từ 2000 đến 5000 cặp câu.")]
+    /// <summary>Legacy request field accepted for compatibility and ignored.</summary>
     public int? TargetQty { get; init; }
 
     /// <summary>

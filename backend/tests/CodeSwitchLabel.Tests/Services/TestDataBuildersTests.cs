@@ -42,13 +42,13 @@ public sealed class TestDataBuildersTests
     }
 
     [Fact]
-    public void WaveBuilder_MacDinh_TargetHopLe()
+    public void WaveBuilder_MacDinh_LegacyTargetIsZero()
     {
         // Arrange + Act
         var wave = new WaveBuilder().Build();
 
-        // Assert — mặc định phải nằm trong khoảng DB CHECK (2000..5000)
-        Assert.InRange(wave.TargetQty, 2000, 5000);
+        // Assert — new Waves have no Wave-level target.
+        Assert.Equal(0, wave.TargetQty);
     }
 
     [Fact]

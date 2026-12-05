@@ -61,7 +61,7 @@ export default function SpeakerDashboard() {
   });
 
   // Call API lấy top 5 của đợt đang tham gia (chỉ khi có đợt)
-  // API trả { waveTargetQty, allocatedTargetQty, items: [{ rank, userId, name, submitted, isMe }] }
+  // API giữ các trường waveTargetQty/allocatedTargetQty legacy; thanh tiến độ dùng target riêng của Speaker.
   const { data: leaderboard } = useQuery({
     queryKey: [GET_ROUND_LEADERBOARD_API, round?.waveId],
     queryFn: () => getRoundLeaderboardApi({ waveId: round.waveId, top: LIST_SLOTS }),
@@ -171,7 +171,7 @@ function Leaderboard({ rows, hasRound }) {
     const targetNote = me.targetQty
       ? leftToTarget > 0
         ? <> · còn <span style={{ color: HOME_ACCENT_HOVER }}>{leftToTarget} bản</span> nữa là đạt chỉ tiêu.</>
-        : ' · Bạn đã đạt chỉ tiêu đợt này.'
+        : ' · Bạn đã đạt chỉ tiêu task được giao.'
       : null;
     footer = ahead
       ? <>Còn <span style={{ color: HOME_ACCENT_HOVER }}>{ahead.submitted - me.submitted + 1} bản nộp</span> nữa là bạn vượt hạng {ahead.rank}{targetNote ?? '.'}</>

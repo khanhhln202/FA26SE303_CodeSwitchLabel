@@ -16,7 +16,6 @@ import {
   Clock,
   UserCheck,
   Calendar,
-  Target,
   Tag,
   FolderKanban,
   Ban,
@@ -170,7 +169,6 @@ export default function AdminTaskManagement() {
 
   const [batchFormData, setBatchFormData] = useState({
     name: "",
-    target: 2000,
     topic: "Công nghệ thông tin",
     startDate: todayIso,
     endDate: todayIso,
@@ -185,6 +183,7 @@ export default function AdminTaskManagement() {
   const [assignFormData, setAssignFormData] = useState({
     selectedBatchId: "",
     taskTitle: "",
+    targetQty: "100",
     targetRole: "Speaker",
     speakerTaskType: "Recording",
     assignedUserIds: []
@@ -329,7 +328,6 @@ export default function AdminTaskManagement() {
             id: Number(c.waveId || c.id),
             name: c.waveName || c.title || c.name || `Đợt ${c.waveId || c.id}`,
             waveName: c.waveName || c.title || c.name || `Đợt ${c.waveId || c.id}`,
-            target: Number(c.targetQty || c.targetCount || c.target || 2000),
             topic: mapDomainToTopicVN(c.domain || c.topic),
             startDate: formatDateToVN(c.startDate || todayIso),
             endDate: formatDateToVN(c.endDate || todayIso),
@@ -408,7 +406,7 @@ export default function AdminTaskManagement() {
             });
           }
 
-          const actualTaskQty = Number(currentTaskData.targetQty || currentTaskData.summary?.progress?.targetQty || 2000);
+          const actualTaskQty = Number(currentTaskData.targetQty || currentTaskData.summary?.progress?.targetQty || 0);
 
           return {
             id: taskId,
@@ -444,60 +442,7 @@ export default function AdminTaskManagement() {
     loadDataFromApi();
   }, []);
 
-  // HÀM ĐỒNG BỘ CHIA ĐỀU TỔNG MỤC TIÊU CỦA ĐỢT CHO TẤT CẢ NHIỆM VỤ THUỘC ĐỢT ĐÓ (CÓ CỘNG DƯ CHO TASK ĐẦU)
-  const rebalanceBatchTaskTargets = async (batchId, tasksList, currentBatches = batches) => {
-    const targetBatch = currentBatches.find((b) => Number(b.id) === Number(batchId));
-    if (!targetBatch) return tasksList;
 
-    const batchTasks = tasksList.filter((t) => Number(t.waveId) === Number(batchId));
-    if (batchTasks.length === 0) return tasksList;
-
-    const totalBatchTarget = Number(targetBatch.target || 2000);
-    const baseTaskTarget = Math.floor(totalBatchTarget / batchTasks.length);
-    const remainder = totalBatchTarget % batchTasks.length;
-
-    const updatedTasks = await Promise.all(
-      tasksList.map(async (t) => {
-        if (Number(t.waveId) === Number(batchId)) {
-          const taskIndex = batchTasks.findIndex((bt) => bt.id === t.id);
-          const newTaskTarget = taskIndex === 0 ? baseTaskTarget + remainder : baseTaskTarget;
-
-          if (t.targetQty !== newTaskTarget) {
-            await taskService.updateTask(t.id, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
-          }
-
-          const userCount = t.assignedUserIds ? t.assignedUserIds.length : 0;
-          let updatedUserTargets = { ...(t.assignedUserTargets || {}) };
-
-          if (userCount > 0) {
-            const baseUserTarget = Math.floor(newTaskTarget / userCount);
-            const userRemainder = newTaskTarget % userCount;
-
-            const assignmentsPayload = t.assignedUserIds.map((uId, idx) => {
-              const uTarget = idx === 0 ? baseUserTarget + userRemainder : baseUserTarget;
-              const foundUser = allAdminUsers.find((u) => Number(u.id) === uId);
-              if (foundUser) {
-                updatedUserTargets[foundUser.name] = uTarget;
-              }
-              return { userId: uId, targetQty: uTarget };
-            });
-
-            await taskService.setAssignments(t.id, assignmentsPayload).catch((err) => console.warn(err));
-          }
-
-          return {
-            ...t,
-            targetQty: newTaskTarget,
-            rawTargetQty: newTaskTarget,
-            assignedUserTargets: updatedUserTargets
-          };
-        }
-        return t;
-      })
-    );
-
-    return updatedTasks;
-  };
 
   const activeTaskManagers = useMemo(() => {
     return allAdminUsers.filter((u) => u.role === "TaskManager" && u.status === "Active");
@@ -561,6 +506,7 @@ export default function AdminTaskManagement() {
     setAssignFormData({
       selectedBatchId: initialBatch ? initialBatch.id : "",
       taskTitle: "",
+      targetQty: "100",
       targetRole: "Speaker",
       speakerTaskType: "Recording",
       assignedUserIds: []
@@ -620,20 +566,10 @@ export default function AdminTaskManagement() {
       };
       const targetDomain = domainMap[batchObj?.topic] || "ItTechnology";
 
-      const existingBatchTasks = assignTasks.filter((t) => Number(t.waveId) === targetBatchId);
-      const newTotalTaskCount = existingBatchTasks.length + 1;
-      const totalBatchTarget = Number(batchObj.target || 2000);
-      const baseTaskTarget = Math.floor(totalBatchTarget / newTotalTaskCount);
-      const remainder = totalBatchTarget % newTotalTaskCount;
-      const newTaskTarget = baseTaskTarget;
-
-      if (existingBatchTasks.length > 0) {
-        await Promise.all(
-          existingBatchTasks.map((t, idx) => {
-            const calculatedTarget = idx === 0 ? baseTaskTarget + remainder : baseTaskTarget;
-            return taskService.updateTask(t.id, { targetQty: calculatedTarget }).catch((err) => console.warn(err));
-          })
-        );
+      const newTaskTarget = Number(assignFormData.targetQty);
+      if (!Number.isInteger(newTaskTarget) || newTaskTarget < 1) {
+        toast.error("Nhập chỉ tiêu task lớn hơn 0.");
+        return;
       }
 
       let newCreatedTask;
@@ -648,22 +584,7 @@ export default function AdminTaskManagement() {
         assigneeUserIds: userIdsToAssign
       };
 
-      try {
-        newCreatedTask = await taskService.createTask(payload);
-      } catch (createErr) {
-        const errDetails = createErr?.response?.data;
-        const errMsg = String(errDetails?.detail || errDetails?.title || errDetails?.message || "");
-
-        const matchCount = errMsg.match(/kho chỉ còn (\d+)/i);
-        const availableInStock = matchCount ? Number(matchCount[1]) : 0;
-
-        if (availableInStock > 0) {
-          payload.targetQty = availableInStock;
-          newCreatedTask = await taskService.createTask(payload);
-        } else {
-          throw createErr;
-        }
-      }
+      newCreatedTask = await taskService.createTask(payload);
 
       const taskId = Number(newCreatedTask?.summary?.taskId || newCreatedTask?.taskId || newCreatedTask?.id);
 
@@ -711,30 +632,6 @@ export default function AdminTaskManagement() {
       toast.success("Tạo nhiệm vụ thành công!");
       setIsAssignModalOpen(false);
 
-      const latestTaskRes = await taskService.getTasks({ pageSize: 1000 }).catch(() => ({ items: [] }));
-      const rawTasks = latestTaskRes?.items || latestTaskRes?.data || (Array.isArray(latestTaskRes) ? latestTaskRes : []);
-
-      const tempTasks = rawTasks.map((t) => {
-        const rawT = String(t.taskType).toLowerCase();
-        const isContrib = rawT === "contribution" || rawT === "2";
-        const isSpk = rawT === "recording" || rawT === "0" || isContrib;
-        return {
-          id: Number(t.taskId || t.id),
-          taskId: Number(t.taskId || t.id),
-          title: t.description || t.title || "Nhiệm vụ",
-          role: isSpk ? "Speaker" : "Reviewer",
-          taskType: isContrib ? "Contribution" : isSpk ? "Recording" : "Review",
-          isContribution: isContrib,
-          waveId: Number(t.waveId),
-          targetQty: Number(t.targetQty || 2000),
-          assignedUserIds: (t.assignees || []).map((a) => Number(a.userId || a.id || a)),
-          assignedUsers: (t.assignees || []).map((a) => a.fullName || a.userName || `User ${a.userId || a.id}`),
-          status: t.status === "Completed" ? "Hoàn thành" : t.status === "Cancelled" ? "Đã hủy" : "Đang thực hiện"
-        };
-      });
-
-      const rebalanced = await rebalanceBatchTaskTargets(targetBatchId, tempTasks);
-      setAssignTasks(rebalanced);
       await loadDataFromApi();
     } catch (err) {
       console.error("Lỗi tạo nhiệm vụ:", err?.response?.data || err);
@@ -748,7 +645,6 @@ export default function AdminTaskManagement() {
     setModalTargetBatchId(null);
     setBatchFormData({
       name: `Đợt thu thập demo ${Math.floor(Math.random() * 1000)}`,
-      target: 2000,
       topic: "Công nghệ thông tin",
       startDate: todayIso,
       endDate: todayIso,
@@ -766,7 +662,6 @@ export default function AdminTaskManagement() {
     setSelectedBatchId(batch.id);
     setBatchFormData({
       name: batch.waveName || batch.name || "",
-      target: batch.target || 2000,
       topic: batch.topic || "Công nghệ thông tin",
       startDate: batch.startDate ? formatDateToISO(batch.startDate) : todayIso,
       endDate: batch.endDate ? formatDateToISO(batch.endDate) : todayIso,
@@ -806,12 +701,6 @@ export default function AdminTaskManagement() {
         return;
       }
 
-      const newWaveTarget = Number(batchFormData.target);
-      if (newWaveTarget < 2000 || newWaveTarget > 5000) {
-        toast.error("Chỉ tiêu đợt phải từ 2000 đến 5000 cặp câu!");
-        return;
-      }
-
       const domainMap = {
         "Công nghệ thông tin": "ItTechnology",
         "Giáo dục": "Education",
@@ -825,7 +714,6 @@ export default function AdminTaskManagement() {
         title: String(batchFormData.name).trim(),
         waveName: String(batchFormData.name).trim(),
         domain: domainMap[batchFormData.topic] || "ItTechnology",
-        targetQty: newWaveTarget,
         startDate: cleanStart,
         endDate: cleanEnd,
         StartDate: cleanStart,
@@ -850,10 +738,6 @@ export default function AdminTaskManagement() {
         }
         toast.success(`Đã cập nhật đợt thành công!`);
 
-        const updatedBatches = batches.map((b) => (b.id === targetWaveId ? { ...b, target: newWaveTarget } : b));
-        setBatches(updatedBatches);
-        const rebalanced = await rebalanceBatchTaskTargets(targetWaveId, assignTasks, updatedBatches);
-        setAssignTasks(rebalanced);
       }
 
       setIsModalOpen(false);
@@ -930,13 +814,7 @@ export default function AdminTaskManagement() {
         })
         .catch((err) => console.warn("Lỗi updateTask:", err));
 
-      const batchTasks = assignTasks.filter((t) => Number(t.waveId) === Number(editingTask.waveId));
-      const totalBatchTarget = Number(selectedBatchObj?.target || 2000);
-      const taskIndex = batchTasks.findIndex((bt) => bt.id === editingTask.id);
-
-      const baseTaskTarget = Math.floor(totalBatchTarget / batchTasks.length);
-      const remainder = totalBatchTarget % batchTasks.length;
-      const taskTargetQty = taskIndex === 0 ? baseTaskTarget + remainder : baseTaskTarget;
+      const taskTargetQty = Number(editingTask.targetQty ?? editingTask.progress?.targetQty ?? 0);
 
       const baseUserTarget = Math.floor(taskTargetQty / selectedIds.length);
       const userRemainder = taskTargetQty % selectedIds.length;
@@ -1025,9 +903,6 @@ export default function AdminTaskManagement() {
       toast.success(`Đã gỡ nhiệm vụ khỏi đợt!`);
     } finally {
       setDeletingTask(null);
-      const remainingTasks = assignTasks.filter((t) => t.id !== targetTaskId);
-      const rebalanced = await rebalanceBatchTaskTargets(targetWaveId, remainingTasks);
-      setAssignTasks(rebalanced);
       await loadDataFromApi();
     }
   };
@@ -1074,13 +949,7 @@ export default function AdminTaskManagement() {
 
     const userCount = initialUserNames.length;
 
-    const batchTasks = assignTasks.filter((t) => Number(t.waveId) === Number(currentTask.waveId));
-    const totalBatchTarget = Number(selectedBatchObj?.target || 2000);
-    const taskIndex = batchTasks.findIndex((bt) => bt.id === currentTask.id);
-
-    const baseTaskTarget = batchTasks.length > 0 ? Math.floor(totalBatchTarget / batchTasks.length) : totalBatchTarget;
-    const taskRemainder = batchTasks.length > 0 ? totalBatchTarget % batchTasks.length : 0;
-    const taskTarget = taskIndex === 0 ? baseTaskTarget + taskRemainder : baseTaskTarget;
+    const taskTarget = Number(currentTask.targetQty ?? currentTask.progress?.targetQty ?? 0);
 
     const baseTarget = userCount > 0 ? Math.floor(taskTarget / userCount) : 0;
     const remainder = userCount > 0 ? taskTarget % userCount : 0;
@@ -1177,13 +1046,7 @@ export default function AdminTaskManagement() {
   const handleSaveUserTargets = async () => {
     if (!viewingAssignedTask) return;
 
-    const batchTasks = assignTasks.filter((t) => Number(t.waveId) === Number(viewingAssignedTask.waveId));
-    const totalBatchTarget = Number(selectedBatchObj?.target || 2000);
-    const taskIndex = batchTasks.findIndex((bt) => bt.id === viewingAssignedTask.id);
-
-    const baseTaskTarget = batchTasks.length > 0 ? Math.floor(totalBatchTarget / batchTasks.length) : totalBatchTarget;
-    const taskRemainder = batchTasks.length > 0 ? totalBatchTarget % batchTasks.length : 0;
-    const taskTargetQty = taskIndex === 0 ? baseTaskTarget + taskRemainder : baseTaskTarget;
+    const taskTargetQty = Number(viewingAssignedTask.targetQty ?? viewingAssignedTask.progress?.targetQty ?? 0);
 
     const assignedUsers = viewingAssignedTask.assignedUsers || [];
     const isReviewerRole = viewingAssignedTask.role === "Reviewer";
@@ -1360,20 +1223,6 @@ export default function AdminTaskManagement() {
                   </select>
                 </div>
 
-                <div>
-                  <label className="block type-label text-[#2B2C31] dark:text-gray-200 mb-1.5">
-                    Mục tiêu
-                  </label>
-                  <input
-                    type="number"
-                    min="2000"
-                    max="5000"
-                    required
-                    value={batchFormData.target}
-                    onChange={(e) => setBatchFormData({ ...batchFormData, target: e.target.value })}
-                    className="w-full h-11 px-3.5 py-2.5 type-body border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] text-[#16171C] dark:text-white rounded-xl outline-none font-bold transition-all font-sans"
-                  />
-                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3.5">
@@ -1465,6 +1314,18 @@ export default function AdminTaskManagement() {
                   value={assignFormData.taskTitle}
                   onChange={(e) => setAssignFormData({ ...assignFormData, taskTitle: e.target.value })}
                   className="w-full h-11 px-3.5 py-2.5 type-body border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] text-[#16171C] dark:text-white rounded-xl outline-none font-medium transition-all font-sans placeholder:text-[#9A9CA3]"
+                />
+              </div>
+
+              <div>
+                <label className="block type-label text-[#2B2C31] dark:text-gray-200 mb-1.5">Chỉ tiêu task</label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={assignFormData.targetQty}
+                  onChange={(e) => setAssignFormData({ ...assignFormData, targetQty: e.target.value })}
+                  className="w-full h-11 px-3.5 py-2.5 type-body border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] text-[#16171C] dark:text-white rounded-xl outline-none font-medium transition-all font-sans"
                 />
               </div>
 
@@ -2040,13 +1901,6 @@ export default function AdminTaskManagement() {
                       </div>
 
                       <div className="flex items-center gap-1 font-medium text-[#16171C] dark:text-gray-300">
-                        <Target className="w-3 h-3 text-blue-500 shrink-0" />
-                        <span>
-                          Mục tiêu đợt: <strong className="text-[#16171C] dark:text-white font-bold">{batch.target || 2000}</strong> câu và bản
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1 font-medium text-[#16171C] dark:text-gray-300">
                         <Calendar className="w-3 h-3 text-purple-500 shrink-0" />
                         <span>
                           Thời gian:{" "}
@@ -2219,11 +2073,7 @@ export default function AdminTaskManagement() {
 
                       const statusText = isCompleted ? CHIP_SUCCESS_TEXT : isCancelled ? DANGER : CHIP_WARNING_TEXT;
 
-                      const totalBatchTarget = Number(selectedBatchObj?.target || 2000);
-                      const totalTasksInBatch = currentTasks.length || 1;
-                      const baseTarget = Math.floor(totalBatchTarget / totalTasksInBatch);
-                      const remainder = totalBatchTarget % totalTasksInBatch;
-                      const displayTargetQty = index === 0 ? baseTarget + remainder : baseTarget;
+                      const displayTargetQty = Number(task.targetQty ?? task.progress?.targetQty ?? 0);
 
                       return (
                         <tr key={task.id} className="hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50 transition-colors h-11">

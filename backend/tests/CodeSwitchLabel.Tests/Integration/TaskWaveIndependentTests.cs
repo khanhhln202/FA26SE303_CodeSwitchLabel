@@ -59,41 +59,24 @@ public sealed class TaskWaveIndependentTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task ContributionAndRecording_UseIndependentWaveQuotas()
+    public async Task ContributionAndRecording_TargetsIgnoreLegacyWaveTarget()
     {
         var ct = TestContext.Current.CancellationToken;
         var deadline = DateTimeOffset.UtcNow.AddDays(7);
 
-        await TaskService.CreateAsync(new CreateTaskRequest
-        {
-            WaveId = WaveId,
-            TaskType = TaskType.Recording,
-            Description = "Ghi âm đủ quota",
-            TargetQty = 2000,
-            Deadline = deadline
-        }, ManagerUserId, false, ct);
-
-        await TaskService.CreateAsync(new CreateTaskRequest
-        {
-            WaveId = WaveId,
-            TaskType = TaskType.Contribution,
-            Description = "Đóng góp đủ quota riêng",
-            TargetQty = 2000,
-            Deadline = deadline
-        }, ManagerUserId, false, ct);
-
+        // Wave target is legacy (V60); a task's target is independent of it.
         foreach (var taskType in new[] { TaskType.Recording, TaskType.Contribution })
         {
-            var ex = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(new CreateTaskRequest
+            var detail = await TaskService.CreateAsync(new CreateTaskRequest
             {
                 WaveId = WaveId,
                 TaskType = taskType,
-                Description = "Vượt quota riêng",
-                TargetQty = 1,
+                Description = "Vượt chỉ tiêu cũ của đợt",
+                TargetQty = 2001,
                 Deadline = deadline
-            }, ManagerUserId, false, ct));
+            }, ManagerUserId, false, ct);
 
-            Assert.Equal("task_target_exceeds_wave", ex.Code);
+            Assert.Equal(2001, detail.Summary.Progress.TargetQty);
         }
     }
 
@@ -118,9 +101,9 @@ public sealed class TaskWaveIndependentTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task Attach_ExceedsQuota_Fails()
+    public async Task Attach_AboveLegacyWaveTarget_Succeeds()
     {
-        // Lấp đầy wave (target 2000) rồi gắn thêm task độc lập target 1.
+        // Wave target is legacy (V60); attaching is no longer limited by it.
         var filler = await TaskService.CreateAsync(new CreateTaskRequest
         {
             WaveId = WaveId,
@@ -134,16 +117,15 @@ public sealed class TaskWaveIndependentTests : IntegrationTestBase
         {
             WaveId = null,
             TaskType = TaskType.Recording,
-            Description = "Vượt quota",
+            Description = "Vượt chỉ tiêu cũ",
             TargetQty = 1,
             Deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, ManagerUserId, false, TestContext.Current.CancellationToken);
 
-        var ex = await Assert.ThrowsAsync<UnprocessableException>(() =>
-            TaskService.AttachAsync(standalone.Summary.TaskId, WaveId,
-                TestContext.Current.CancellationToken, ManagerUserId, false));
+        var attached = await TaskService.AttachAsync(standalone.Summary.TaskId, WaveId,
+            TestContext.Current.CancellationToken, ManagerUserId, false);
 
-        Assert.Equal("task_target_exceeds_wave", ex.Code);
+        Assert.Equal(WaveId, attached.Summary.WaveId);
         _ = filler;
     }
 

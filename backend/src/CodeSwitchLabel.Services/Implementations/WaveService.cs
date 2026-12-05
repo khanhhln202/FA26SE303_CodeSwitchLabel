@@ -12,8 +12,7 @@ namespace CodeSwitchLabel.Services.Implementations;
 
 /// <summary>
 /// Quản lý chiến dịch thu thập — task có thể độc lập (wave_id NULL) rồi gắn sau.
-/// Các ràng buộc chỉ tiêu/ngày với task con (khi đang gắn) phần lớn do trigger của database chặn;
-/// ở đây kiểm trước những trường hợp dễ gặp để trả thông báo rõ ràng thay vì lỗi thô từ database.
+/// Chỉ tiêu thuộc từng task; Wave chỉ nhóm task theo chủ đề và người phụ trách.
 /// </summary>
 public class WaveService(
     CodeSwitchLabelDbContext db,
@@ -144,7 +143,7 @@ public class WaveService(
             Domain = request.Domain is null
                 ? throw new UnprocessableException("domain_required", "Phải chọn chủ đề (domain) cho chiến dịch.")
                 : await domains.ResolveActiveAsync(request.Domain, ct),
-            TargetQty = request.TargetQty!.Value,
+            TargetQty = 0,
             BufferQty = request.BufferQty ?? 0,
             // đợt mới tạo chưa có nhiệm vụ nào nên là Open. Sau đó trạng thái
             // đợt là hàm của các task, tự tính lại ở WaveRepository.RefreshStatusAsync.
@@ -156,8 +155,6 @@ public class WaveService(
 
         waves.Add(wave);
         await waves.SaveChangesAsync(ct);
-        await waves.AssignAvailableScriptsAsync(wave.WaveId, wave.Domain,
-            wave.TargetQty + wave.BufferQty, ct);
 
         return ToDto(wave);
     }
@@ -238,16 +235,15 @@ public class WaveService(
                 ts.Task.Status != WorkTaskStatus.Cancelled))
             .ToList();
 
-        var capacity = request.TargetQty!.Value + (request.BufferQty ?? 0);
-        if (available.Count == 0 || available.Count > capacity)
-            throw new UnprocessableException("wave_merge_capacity_invalid",
-                $"Có {available.Count} câu sẵn sàng từ các nguồn; sức chứa Wave mới là {capacity}.");
+        if (available.Count == 0)
+            throw new UnprocessableException("wave_merge_empty",
+                "Các nguồn không có câu nào sẵn sàng để đưa vào Wave mới.");
 
         var wave = new Wave
         {
             WaveName = request.WaveName.Trim(),
             Domain = domain,
-            TargetQty = request.TargetQty.Value,
+            TargetQty = 0,
             BufferQty = request.BufferQty ?? 0,
             Status = WaveStatus.Open,
             CreatedBy = createdById,
@@ -288,9 +284,7 @@ public class WaveService(
         if (wave.Status == WaveStatus.Completed)
             throw new UnprocessableException("wave_completed", "Không thể thêm câu vào Wave đã hoàn thành.");
 
-        var capacity = wave.TargetQty + wave.BufferQty;
         var current = await db.Scripts.CountAsync(s => s.WaveId == waveId, ct);
-        var remaining = Math.Max(0, capacity - current);
         var added = 0;
         var freeBatchIds = selectedFreeBatchIds.Distinct().Order().ToArray();
         if (freeBatchIds.Length > 100)
@@ -303,7 +297,7 @@ public class WaveService(
                 throw new NotFoundException("free_batch_not_found", $"Không tìm thấy Free Batch #{id}.");
         }
 
-        if (remaining > 0 && freeBatchIds.Length > 0)
+        if (freeBatchIds.Length > 0)
         {
             var freeScripts = await db.FreeBatchScripts
                 .Where(m => freeBatchIds.Contains(m.FreeBatchId) && m.Script.Domain == wave.Domain)
@@ -330,7 +324,6 @@ public class WaveService(
                             ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Reported &&
                             ts.Task.Status != WorkTaskStatus.Cancelled))
                     .OrderBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
-                    .Take(remaining)
                     .ToList();
                 var selectedIds = selected.Select(s => s.ScriptId).ToArray();
                 var memberships = await db.FreeBatchScripts.Where(m => selectedIds.Contains(m.ScriptId)).ToListAsync(ct);
@@ -342,14 +335,14 @@ public class WaveService(
                 }
                 await waves.SaveChangesAsync(ct);
                 added += selected.Count;
-                remaining -= selected.Count;
             }
         }
 
-        if (remaining > 0 && fillFromGeneralPool)
-            added += await waves.AssignAvailableScriptsAsync(waveId, wave.Domain, remaining, ct);
+        if (fillFromGeneralPool)
+            added += await waves.AssignAvailableScriptsAsync(
+                waveId, wave.Domain, await waves.CountAvailableScriptsAsync(wave.Domain, ct), ct);
         await transaction.CommitAsync(ct);
-        return new WaveScriptFillResultDto(waveId, added, current + added, capacity);
+        return new WaveScriptFillResultDto(waveId, added, current + added, current + added);
     }
 
     /// <summary>
@@ -389,24 +382,6 @@ public class WaveService(
         }
 
         // Wave status is derived from its tasks and does not change when its metadata is edited.
-
-        if (request.TargetQty.HasValue)
-        {
-            // Không hạ chỉ tiêu xuống dưới phần đã chia cho các task — trigger của database cũng chặn,
-            // nhưng kiểm ở đây để trả lỗi rõ ràng.
-            var recordingAllocated = await waves.SumAllocatedAsync(waveId, TaskType.Recording, ct);
-            var contributionAllocated = await waves.SumAllocatedAsync(waveId, TaskType.Contribution, ct);
-            var allocated = Math.Max(recordingAllocated, contributionAllocated);
-
-            if (request.TargetQty.Value < allocated)
-            {
-                throw new UnprocessableException(
-                    "wave_target_below_allocated",
-                    $"Chỉ tiêu {request.TargetQty.Value} nhỏ hơn {allocated} đã chia cho các task của chiến dịch.");
-            }
-
-            wave.TargetQty = request.TargetQty.Value;
-        }
 
         await waves.SaveChangesAsync(ct);
         return ToDto(wave);

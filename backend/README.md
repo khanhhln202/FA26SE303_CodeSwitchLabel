@@ -324,6 +324,8 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
   `PUT /api/tasks/{id}/assignments` thay cả bảng phân công và đặt quota từng người. Speaker thấy
   `myProgress` tính trên quota của mình, `teamProgress` trên chỉ tiêu task; trang chủ và bảng xếp
   hạng đợt cũng dùng quota cá nhân.
+- **Wave không còn chỉ tiêu.** `wave.target_qty` được giữ làm trường legacy để tương thích API
+  (giá trị Wave mới là `0`); mọi Task có chỉ tiêu riêng và không bị giới hạn bởi tổng Wave.
 - **Lượt giao tự chuyển trạng thái theo quota riêng** (V17): `TaskProgressTracker` chấm lại sau
   mỗi việc thật — `done >= target_qty` → `Completed`, `done < target_qty` → `Active`. Nâng chỉ
   tiêu hoặc bản ghi bị từ chối làm done tụt thì lượt giao tự mở lại. `Completed` **không phải
