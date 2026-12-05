@@ -46,6 +46,8 @@ public interface IWaveRepository
     Task<List<WaveProgress>> GetProgressAsync(
         IReadOnlyCollection<long>? waveIds, CancellationToken ct = default);
 
+    Task<long> SumAllocatedAsync(long waveId, CancellationToken ct = default);
+
     /// <summary>Số liệu tổng hợp của một chiến dịch cho dashboard Task Manager.</summary>
     Task<WaveDashboardRow?> GetDashboardAsync(long waveId, CancellationToken ct = default);
 
@@ -222,6 +224,12 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
 
         return query.OrderByDescending(p => p.WaveId).ToListAsync(ct);
     }
+
+    public Task<long> SumAllocatedAsync(long waveId, CancellationToken ct = default) =>
+        db.WaveProgress.AsNoTracking()
+            .Where(p => p.WaveId == waveId)
+            .Select(p => p.AllocatedTaskQty)
+            .SingleOrDefaultAsync(ct);
 
     public async Task<bool> IsTaskManagerAsync(long userId, CancellationToken ct = default)
     {
