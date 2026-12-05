@@ -195,7 +195,8 @@ function ImportBatchModal({ topics, onClose, onImported }) {
             ))}
           </select>
         </Field>
-        <p className="-mt-2 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề; mọi câu trong file được nhập vào kho ở trạng thái sẵn sàng.</p>
+        <p className="-mt-2 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề; mọi câu trong file thuộc chủ đề này.</p>
+        <p className="type-caption text-[#9A9CA3]">Câu nhập vào nằm trong kho ở trạng thái sẵn sàng, chưa thuộc nhiệm vụ nào.</p>
       </div>
     </Modal>
   );
@@ -440,8 +441,8 @@ export default function AdminRecordingBatches() {
                 <th className="px-3 py-2 font-label">Đợt nhập</th>
                 <th className="px-3 py-2 font-label w-[130px]">Chủ đề</th>
                 <th className="px-3 py-2 font-label w-[140px]">Trạng thái</th>
-                <th className="px-3 py-2 font-label w-[24%]">Tồn kho</th>
-                <th className="px-3 py-2 font-label text-right w-[90px] whitespace-nowrap">Sẵn sàng</th>
+                <th className="px-3 py-2 font-label w-[32%]">Tồn kho</th>
+                <th className="px-3 py-2 font-label text-right w-[100px] whitespace-nowrap">Sẵn sàng</th>
                 <th className="px-3 py-2 font-label w-[110px] whitespace-nowrap">Ngày nhập</th>
               </tr>
             </thead>
@@ -505,7 +506,7 @@ export default function AdminRecordingBatches() {
                       </p>
                     </td>
                     <td className="px-3 py-1.5 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100">{fmt(b.counts.available)}</td>
-                    <td className="px-3 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">{formatDate(b.createdAt)}</td>
+                    <td className="px-4 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">{formatDate(b.createdAt)}</td>
                   </tr>
                 );
               })}

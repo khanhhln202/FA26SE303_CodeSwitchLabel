@@ -46,7 +46,8 @@ function PersonCell({ s }) {
     case "waiting":
       return (
         <span>
-          {[s.speaker, s.task].filter(Boolean).join(" · ") || "Đang trong nhiệm vụ"}
+          {s.task || "Đang trong nhiệm vụ"}
+          <span className={muted}>{s.speaker ? `${s.speaker} đã nhận` : "chưa có người nhận"}</span>
         </span>
       );
     case "pendingReview":
@@ -78,7 +79,7 @@ function PersonCell({ s }) {
 function Expanded({ s }) {
   const hasAudio = s.status === "recorded" || s.status === "pendingReview";
   return (
-    <div className="pl-[64px] pr-4 pb-4 pt-1 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="pl-[88px] pr-4 pb-4 pt-1 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="space-y-3">
         <div>
           <p className="type-caption font-label text-[#9A9CA3]">Tiếng Việt tương đương</p>
@@ -212,7 +213,7 @@ export default function AdminRecordingBatchDetail() {
       setBatch({
         batchId: batchRes.batchId,
         batchName: batchRes.batchName,
-        scriptCount: target,
+        fileName: batchRes.fileName,
         domain: mapped[0]?.domain || "",
         mergedInto: null,
         createdAt: batchRes.createdAt || new Date().toISOString(),
@@ -262,7 +263,7 @@ export default function AdminRecordingBatchDetail() {
     );
   }
 
-  const total = batch.counts.recorded + batch.counts.inTask + batch.counts.locked + batch.counts.available;
+  const total = sentences.length;
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const current = Math.min(page, pages);
   const rows = filtered.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
@@ -305,7 +306,7 @@ export default function AdminRecordingBatchDetail() {
             <span className={`px-2 py-0.5 rounded-md type-caption font-label ${status.cls}`}>{status.label}</span>
           </div>
           <p className="mt-0.5 type-caption text-[#9A9CA3]">
-            {fmt(batch.scriptCount)} câu · {topicName(batch.domain, topics)} · {batch.createdAt.slice(0, 10).split("-").reverse().join("/")}
+            {batch.fileName ? `${batch.fileName} · ` : ""}{fmt(total)} câu · {topicName(batch.domain, topics)} · nhập {batch.createdAt.slice(0, 10).split("-").reverse().join("/")}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -366,7 +367,7 @@ export default function AdminRecordingBatchDetail() {
           <table className="w-full min-w-[860px] text-left border-collapse type-ui">
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
-                <th className="pl-4 pr-2 py-2 w-[64px] text-center">STT</th>
+                <th className="pl-4 pr-2 py-2 w-[88px]">Mã</th>
                 <th className="px-2 py-2">Nội dung câu</th>
                 <th className="px-2 py-2 w-[140px]">Trạng thái</th>
                 <th className="px-2 py-2 w-[200px]">Người / nhiệm vụ</th>
@@ -374,7 +375,7 @@ export default function AdminRecordingBatchDetail() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((s, index) => {
+              {rows.map((s) => {
                 const open = openId === s.id;
                 const playable = s.status === "recorded";
                 return (
@@ -386,8 +387,8 @@ export default function AdminRecordingBatchDetail() {
                         open ? "bg-[#F7F5EF] dark:bg-[#25272E] border-b-0" : "hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"
                       }`}
                     >
-                      <td className="pl-4 pr-2 py-2.5 text-center tabular-nums text-[#9A9CA3] type-meta">
-                        {(current - 1) * PAGE_SIZE + index + 1}
+                      <td className="pl-4 pr-2 py-2.5 tabular-nums text-[#9A9CA3] type-meta">
+                        #{s.id}
                       </td>
                       <td className="px-2 py-2.5 text-[#16171C] dark:text-gray-100">
                         <CodeSwitchText transcript={s.tagged} accent={ADMIN_ACCENT} />
