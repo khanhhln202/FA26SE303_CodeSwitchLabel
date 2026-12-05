@@ -231,7 +231,7 @@ export default function ReviewDashboard() {
               const percent = Math.min(100, task.percent);
               const urgent = task === urgentTask;
               const title = task.description || `Nhiệm vụ #${task.taskId}`;
-              const taskPath = task.taskType === 'Contribution'
+              const taskPath = task.taskType === 'Contribution' || task.contributionTaskId != null
                 ? `/reviewer/contribution?taskId=${task.taskId}`
                 : task.taskType === 'Video'
                   ? `/reviewer/source-video?taskId=${task.taskId}`
