@@ -10,6 +10,7 @@ using CodeSwitchLabel.Services.Options;
 using Google.Apis.Auth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Newtonsoft.Json;
 using Npgsql;
 
 namespace CodeSwitchLabel.Services.Implementations;
@@ -62,7 +63,7 @@ public class AuthService(
                 request.Credential,
                 new GoogleJsonWebSignature.ValidationSettings { Audience = [clientId] });
         }
-        catch (InvalidJwtException)
+        catch (Exception ex) when (ex is InvalidJwtException or JsonReaderException)
         {
             throw new BadRequestException("invalid_google_credential", "Thông tin đăng nhập Google không hợp lệ hoặc đã hết hạn.");
         }
