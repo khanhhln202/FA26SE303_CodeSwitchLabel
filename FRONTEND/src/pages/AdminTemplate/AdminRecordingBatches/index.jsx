@@ -169,56 +169,49 @@ function DomainChip({ domain, topics }) {
 }
 
 function ImportBatchModal({ topics, onClose, onImported }) {
-  const today = todayISO();
   const [batchName, setBatchName] = useState("");
   const [domain, setDomain] = useState("");
-  const [targetQty, setTargetQty] = useState("");
-  const [startDate, setStartDate] = useState(today);
-  const [endDate, setEndDate] = useState("");
   const [availableInPool, setAvailableInPool] = useState(null);
+  const [loadingAvailable, setLoadingAvailable] = useState(false);
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!domain) {
       setAvailableInPool(null);
+      setLoadingAvailable(false);
       return;
     }
     let cancelled = false;
+    setLoadingAvailable(true);
     taskService
       .getAvailableScriptsCount(domain)
       .then((res) => {
         if (!cancelled) {
-          setAvailableInPool(res?.availableCount ?? res?.count ?? res?.available ?? null);
+          setAvailableInPool(res?.availableCount ?? res?.count ?? res?.available ?? 0);
         }
       })
       .catch(() => {
         if (!cancelled) setAvailableInPool(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingAvailable(false);
       });
     return () => {
       cancelled = true;
     };
   }, [domain]);
 
-  const parsedTarget = Number(targetQty) || 0;
-  const targetError =
-    parsedTarget < 2000 || parsedTarget > 5000
-      ? "Chỉ tiêu đợt phải từ 2.000 đến 5.000 cặp câu."
+  const parsedTarget = Number(availableInPool) || 0;
+  const domainError = !domain
+    ? "Chọn chủ đề cho đợt nhập."
+    : !loadingAvailable && availableInPool != null && parsedTarget < 1
+      ? "Chủ đề này hiện chưa có câu sẵn sàng nào trong kho."
       : "";
-
-  const periodError = !startDate
-    ? "Chọn ngày bắt đầu."
-    : startDate < today
-      ? "Ngày bắt đầu phải từ hôm nay trở đi."
-      : !endDate
-        ? "Chọn ngày kết thúc."
-        : endDate <= startDate
-          ? "Ngày kết thúc phải sau ngày bắt đầu."
-          : "";
 
   const submit = async () => {
     setTouched(true);
-    if (!batchName.trim() || !domain || targetError || periodError || submitting) return;
+    if (!batchName.trim() || domainError || loadingAvailable || submitting) return;
     setSubmitting(true);
     try {
       await taskService.createWave({
@@ -226,8 +219,6 @@ function ImportBatchModal({ topics, onClose, onImported }) {
         domain,
         targetQty: parsedTarget,
         bufferQty: 0,
-        startDate,
-        endDate,
         assignedToUserId: null,
       });
 
@@ -248,7 +239,7 @@ function ImportBatchModal({ topics, onClose, onImported }) {
       footer={
         <>
           <SecondaryBtn onClick={onClose} disabled={submitting}>Huỷ</SecondaryBtn>
-          <PrimaryBtn onClick={submit} disabled={submitting}>
+          <PrimaryBtn onClick={submit} disabled={submitting || loadingAvailable}>
             <Upload className="w-4 h-4" /> {submitting ? "Đang tạo..." : "Tạo đợt"}
           </PrimaryBtn>
         </>
@@ -258,48 +249,25 @@ function ImportBatchModal({ topics, onClose, onImported }) {
         <Field label="Tên đợt nhập" error={touched && !batchName.trim() ? "Nhập tên đợt, ví dụ: Đợt ghi âm tháng 12." : ""}>
           <input value={batchName} onChange={(e) => setBatchName(e.target.value)} placeholder="Đợt ghi âm tháng 12" className={INPUT} />
         </Field>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Chủ đề của đợt" error={touched && !domain ? "Chọn chủ đề cho đợt nhập." : ""}>
-            <select value={domain} onChange={(e) => setDomain(e.target.value)} className={`${INPUT} cursor-pointer`}>
-              <option value="">Chọn chủ đề</option>
-              {topics.map((t) => (
-                <option key={t.code} value={t.code}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Số câu của đợt" error={touched && targetError ? targetError : ""}>
-            <input
-              type="number"
-              min={2000}
-              max={5000}
-              value={targetQty}
-              onChange={(e) => setTargetQty(e.target.value)}
-              placeholder="2000"
-              className={INPUT}
-            />
-          </Field>
-        </div>
-        {!(touched && !domain) && (
+        <Field label="Chủ đề của đợt" error={touched ? domainError : ""}>
+          <select value={domain} onChange={(e) => setDomain(e.target.value)} className={`${INPUT} cursor-pointer`}>
+            <option value="">Chọn chủ đề</option>
+            {topics.map((t) => (
+              <option key={t.code} value={t.code}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {!(touched && domainError) && (
           <p className="-mt-2 type-caption text-[#9A9CA3]">
-            Mỗi đợt chỉ một chủ đề; hệ thống tự động lấy các câu sẵn sàng từ kho vào đợt
-            {availableInPool != null ? ` (kho hiện có ${fmt(availableInPool)} câu sẵn sàng).` : "."}
+            {loadingAvailable
+              ? "Đang kiểm tra số câu sẵn sàng trong kho..."
+              : availableInPool != null
+                ? `Hệ thống sẽ tự động lấy toàn bộ ${fmt(availableInPool)} câu sẵn sàng của chủ đề này vào đợt.`
+                : "Mỗi đợt chỉ một chủ đề; hệ thống tự động lấy toàn bộ các câu sẵn sàng từ kho vào đợt."}
           </p>
         )}
-        <div>
-          <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Thời gian của đợt</span>
-          <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
-            <DateInputVN ariaLabel="Ngày bắt đầu đợt" min={today} value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-            <ArrowRight className="w-4 h-4 text-[#9A9CA3]" aria-hidden="true" />
-            <DateInputVN ariaLabel="Ngày kết thúc đợt" min={startDate || today} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
-          </div>
-          {touched && periodError && (
-            <span className="mt-1 block type-caption" style={{ color: DANGER }}>
-              {periodError}
-            </span>
-          )}
-        </div>
       </div>
     </Modal>
   );
@@ -697,7 +665,6 @@ export default function AdminRecordingBatches() {
                 <th className="px-3 py-2 font-label w-[140px]">Trạng thái</th>
                 <th className="px-3 py-2 font-label w-[24%]">Tồn kho</th>
                 <th className="px-3 py-2 font-label text-right w-[90px] whitespace-nowrap">Sẵn sàng</th>
-                <th className="px-3 py-2 font-label w-[185px] whitespace-nowrap">Thời gian đợt</th>
                 <th className="px-3 py-2 font-label w-[110px] whitespace-nowrap">Ngày nhập</th>
                 <th className="pr-4 pl-2 py-2 font-label text-center w-[92px] whitespace-nowrap">Thao tác</th>
               </tr>
@@ -717,14 +684,6 @@ export default function AdminRecordingBatches() {
                         ? `Khác chủ đề (${topicName(selectedDomain, topics)}), không gộp chung được`
                         : "";
                 const status = batchStatus(b);
-                const periodText =
-                  b.startDate && b.endDate
-                    ? `${formatDMY(b.startDate)} → ${formatDMY(b.endDate)}`
-                    : b.startDate
-                      ? formatDMY(b.startDate)
-                      : b.endDate
-                        ? formatDMY(b.endDate)
-                        : "—";
                 return (
                   <tr
                     key={b.batchId}
@@ -780,7 +739,6 @@ export default function AdminRecordingBatches() {
                       </p>
                     </td>
                     <td className="px-3 py-1.5 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100">{fmt(b.counts.available)}</td>
-                    <td className="px-3 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">{periodText}</td>
                     <td className="px-3 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">{formatDate(b.createdAt)}</td>
                     <td className="pr-4 pl-2 py-1.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       <div className="inline-flex items-center gap-1">
@@ -809,7 +767,7 @@ export default function AdminRecordingBatches() {
               })}
               {!loading && batches.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
+                  <td colSpan={9} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
                     Chưa có đợt nào.
                   </td>
                 </tr>

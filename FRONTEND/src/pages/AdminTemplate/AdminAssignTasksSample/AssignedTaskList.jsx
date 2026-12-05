@@ -397,7 +397,7 @@ export default function AssignedTaskList({ tasks, onCreate, onExtend }) {
                           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 type-meta">
                             {t.batchId && (
                               <Link
-                                to={`/admin/recording-batches/${t.batchId}`}
+                                to={`/admin/recording-batches-sample/${t.batchId}`}
                                 onClick={(e) => e.stopPropagation()}
                                 className="inline-flex items-center gap-1 hover:underline"
                                 style={{ color: ADMIN_ACCENT }}

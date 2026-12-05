@@ -388,14 +388,6 @@ export default function AssignedTaskList({
                 const faded = (t.view === "done" || t.view === "cancelled") && !open;
                 const accent = open ? { boxShadow: `inset 3px 0 0 ${ADMIN_ACCENT}` } : undefined;
                 const canChangeStatus = t.view === "inProgress" || t.view === "done";
-                const batchPeriod =
-                  t.batchStartDate && t.batchEndDate
-                    ? `${dmy(t.batchStartDate)} → ${dmy(t.batchEndDate)}`
-                    : t.batchStartDate
-                      ? dmy(t.batchStartDate)
-                      : t.batchEndDate
-                        ? dmy(t.batchEndDate)
-                        : "";
                 const batchQtyText = t.batchTargetQty > 0 ? ` · ${fmt(t.batchTargetQty)} câu` : "";
                 const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}${batchQtyText}`;
                 return (
@@ -437,11 +429,6 @@ export default function AssignedTaskList({
                                 </span>
                               )}
                             </p>
-                            {batchPeriod && (
-                              <p className="mt-0.5 type-caption text-[#9A9CA3] tabular-nums">
-                                {batchPeriod}
-                              </p>
-                            )}
                           </div>
                         ) : (
                           <span className="text-[#9A9CA3]">—</span>
