@@ -204,7 +204,7 @@ public record SetTaskAssignmentsRequest
 }
 
 /// <param name="Unit">Đơn vị của chỉ tiêu: cặp câu hay bản ghi.</param>
-/// <param name="Done">Task thu âm: số cặp câu đã đủ hai bản duyệt đạt. Task duyệt: số bản ghi đã duyệt.</param>
+/// <param name="Done">Đóng góp: số câu đã gửi. Task thu âm: số cặp câu đủ hai bản; task duyệt: số bản ghi đã duyệt.</param>
 /// <param name="Submitted">Task thu âm: số bản ghi đã nộp, không tính bản trượt QC. Task duyệt: số lượt đã duyệt.</param>
 public record TaskProgressDto(
     string Unit,

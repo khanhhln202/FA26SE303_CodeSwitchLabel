@@ -609,8 +609,6 @@ export default function AdminRecordingBatches() {
   };
 
   const lockReason = (item) => {
-    if (item.type === "wave" && item.rawStatus === "InProgress") return "Đợt đang có nhiệm vụ, không gộp được";
-    if (item.counts.available === 0) return "Hết câu sẵn sàng";
     if (!item.domain) return "Chưa xác định chủ đề";
     if (selectedDomain && item.domain !== selectedDomain && !selected.has(item.key))
       return `Khác chủ đề (${topicName(selectedDomain, topics)}), không gộp chung được`;

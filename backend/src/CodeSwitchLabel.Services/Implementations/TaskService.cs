@@ -16,8 +16,7 @@ namespace CodeSwitchLabel.Services.Implementations;
 internal static class TaskMapper
 {
     /// <param name="doneOverride">
-    /// Task Manager đếm việc đã ĐƯỢC DUYỆT xong; Speaker đếm việc đã THU xong. Cùng một task
-    /// nhưng hai bộ số khác nhau, nên chỗ nào muốn bộ nào thì truyền bộ đó vào.
+    /// Contribution tính ngay khi gửi; ghi âm và task duyệt vẫn tính theo việc đã hoàn tất.
     /// </param>
     public static TaskProgressDto ProgressOf(
         this TaskRow r, DateTimeOffset now, int? doneOverride = null,

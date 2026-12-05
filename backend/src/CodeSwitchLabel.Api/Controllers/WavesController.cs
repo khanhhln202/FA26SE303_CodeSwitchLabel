@@ -101,11 +101,11 @@ public class WavesController(
     public async Task<ActionResult<WaveDto>> RecordingBatch(long id, CancellationToken ct)
         => Ok(await waveService.GetAsync(id, User.GetUserId(), true, ct));
 
-    /// <summary>Tạo Wave mới từ các script còn sẵn sàng ở Wave chưa chạy/đã xong, batch nhập và Free Batch.</summary>
+    /// <summary>Tạo Wave mới từ các nguồn đã chọn, chuyển câu sẵn sàng và task của các Wave nguồn.</summary>
     /// <remarks>
     /// Chọn ít nhất hai nguồn tổng cộng trong `waveIds`, `batchIds` và `freeBatchIds`. Chỉ câu đã duyệt,
     /// chưa ghi âm, chưa bị giữ trong task và chưa thuộc Free Batch khác được chuyển sang Wave mới.
-    /// Chủ đề phải khớp; Wave đang có nhiệm vụ (`InProgress`) không gộp được.
+    /// Chủ đề phải khớp. Nguồn không có câu sẵn sàng vẫn được gộp; task của Wave nguồn chuyển sang Wave mới.
     /// </remarks>
     [HttpPost("/api/admin/recording-batches/merge")]
     [Authorize(Roles = "Admin")]

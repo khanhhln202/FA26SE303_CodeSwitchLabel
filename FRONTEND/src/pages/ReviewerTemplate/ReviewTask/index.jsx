@@ -26,7 +26,7 @@ function remainingText(hours) {
 // Loại nhiệm vụ theo taskType (+ stage với video) của GET /api/reviewer/tasks.
 // Task video: API trả 1 dòng/nhiệm vụ (stage null); có stage thì ghi thêm bước.
 function taskKind(task) {
-  if (task.taskType === 'Contribution') {
+  if (task.taskType === 'Contribution' || task.contributionTaskId != null) {
     return { label: 'Duyệt câu đóng góp', Icon: FileText, unit: 'câu', path: `/reviewer/contribution?taskId=${task.taskId}` };
   }
   if (task.taskType === 'Video') {

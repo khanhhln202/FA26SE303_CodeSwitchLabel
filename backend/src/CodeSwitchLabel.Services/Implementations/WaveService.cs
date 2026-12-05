@@ -193,12 +193,15 @@ public class WaveService(
         }
 
         var sourceWaves = await db.Waves.AsNoTracking().Where(w => waveIds.Contains(w.WaveId)).ToListAsync(ct);
-        // Đợt đang có nhiệm vụ chưa xong vẫn cần câu sẵn sàng để bù; chỉ gộp đợt chưa chạy hoặc đã xong.
-        if (sourceWaves.Any(w => w.Status == WaveStatus.InProgress))
-            throw new UnprocessableException(
-                "wave_merge_source_in_progress",
-                "Chỉ gộp được Wave chưa có nhiệm vụ hoặc đã hoàn thành.");
         if (sourceWaves.Any(w => !w.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
+            throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
+
+        var batchDomains = await db.Scripts.AsNoTracking()
+            .Where(s => s.ImportBatchId.HasValue && batchIds.Contains(s.ImportBatchId.Value))
+            .Select(s => s.Domain)
+            .Distinct()
+            .ToListAsync(ct);
+        if (batchDomains.Any(sourceDomain => !sourceDomain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
             throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
 
         var freeBatchScripts = await db.FreeBatchScripts.AsNoTracking()
@@ -238,10 +241,6 @@ public class WaveService(
                 ts.Task.Status != WorkTaskStatus.Cancelled))
             .ToList();
 
-        if (available.Count == 0)
-            throw new UnprocessableException("wave_merge_empty",
-                "Các nguồn không có câu nào sẵn sàng để đưa vào Wave mới.");
-
         var wave = new Wave
         {
             WaveName = request.WaveName.Trim(),
@@ -257,6 +256,10 @@ public class WaveService(
         waves.Add(wave);
         await waves.SaveChangesAsync(ct);
 
+        var sourceTasks = await db.WorkTasks.Where(t => t.WaveId.HasValue && waveIds.Contains(t.WaveId.Value)).ToListAsync(ct);
+        foreach (var task in sourceTasks)
+            task.WaveId = wave.WaveId;
+
         var movedScriptIds = available.Select(s => s.ScriptId).ToArray();
         var consumedFreeBatchMemberships = await db.FreeBatchScripts
             .Where(m => movedScriptIds.Contains(m.ScriptId))
@@ -268,6 +271,9 @@ public class WaveService(
             script.UpdatedAt = wave.CreatedAt;
         }
         await waves.SaveChangesAsync(ct);
+        foreach (var sourceWave in sourceWaves)
+            await waves.RefreshStatusAsync(sourceWave.WaveId, ct);
+        await waves.RefreshStatusAsync(wave.WaveId, ct);
         await transaction.CommitAsync(ct);
         return ToDto(wave);
     }
