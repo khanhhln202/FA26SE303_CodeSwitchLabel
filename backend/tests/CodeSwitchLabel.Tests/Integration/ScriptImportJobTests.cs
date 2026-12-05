@@ -56,20 +56,44 @@ public sealed class ScriptImportJobTests(DatabaseFixture fixture) : IntegrationT
         var service = new ScriptImportJobService(
             Db, storage.Object, Services.GetRequiredService<IServiceScopeFactory>(),
             TimeProvider.System, Mock.Of<ILogger<ScriptImportJobService>>());
-        var before = (await Waves.GetAsync(WaveId, TestContext.Current.CancellationToken))!.ImportedQty;
+        var waveBefore = (await Waves.GetAsync(WaveId, TestContext.Current.CancellationToken))!;
+        var importedBefore = waveBefore.ImportedQty;
+        var bufferBefore = waveBefore.BufferQty;
 
         await using var file = new MemoryStream(bytes);
         var job = await service.EnqueueAsync(file, "job.json", AdminUserId, null, "ItTechnology", WaveId, 7,
             TestContext.Current.CancellationToken);
         await CommitTestTransactionAsync();
 
-        Assert.True(await service.ProcessNextAsync(TestContext.Current.CancellationToken));
+        try
+        {
+            Assert.True(await service.ProcessNextAsync(TestContext.Current.CancellationToken));
 
-        var completed = await service.GetAsync(job.JobId, AdminUserId, TestContext.Current.CancellationToken);
-        var wave = await Waves.GetAsync(WaveId, TestContext.Current.CancellationToken);
-        Assert.Equal("Completed", completed.Job.Status);
-        Assert.Equal(before + 1, wave!.ImportedQty);
-        Assert.Equal(7, wave.BufferQty);
+            var completed = await service.GetAsync(job.JobId, AdminUserId, TestContext.Current.CancellationToken);
+            var wave = await Waves.GetAsync(WaveId, TestContext.Current.CancellationToken);
+            Assert.Equal("Completed", completed.Job.Status);
+            Assert.Equal(importedBefore + 1, wave!.ImportedQty);
+            Assert.Equal(7, wave.BufferQty);
+        }
+        finally
+        {
+            Db.ChangeTracker.Clear();
+            await using var cleanup = await Db.Database.BeginTransactionAsync(TestContext.Current.CancellationToken);
+            var scriptIds = await Db.Scripts.Where(s => s.CsContent.Contains(uid))
+                .Select(s => s.ScriptId).ToArrayAsync(TestContext.Current.CancellationToken);
+            var batchIds = await Db.Scripts.Where(s => scriptIds.Contains(s.ScriptId) && s.ImportBatchId.HasValue)
+                .Select(s => s.ImportBatchId!.Value).Distinct().ToArrayAsync(TestContext.Current.CancellationToken);
+            await Db.ScriptReviews.Where(r => scriptIds.Contains(r.ScriptId)).ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+            await Db.ScriptWords.Where(w => scriptIds.Contains(w.ScriptId)).ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+            await Db.Scripts.Where(s => scriptIds.Contains(s.ScriptId)).ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+            await Db.ImportBatches.Where(b => batchIds.Contains(b.BatchId)).ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+            await Db.ScriptImportJobs.Where(j => j.JobId == job.JobId).ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+            await Db.Waves.Where(w => w.WaveId == WaveId)
+                .ExecuteUpdateAsync(update => update
+                    .SetProperty(w => w.ImportedQty, importedBefore)
+                    .SetProperty(w => w.BufferQty, bufferBefore), TestContext.Current.CancellationToken);
+            await cleanup.CommitAsync(TestContext.Current.CancellationToken);
+        }
     }
 
     [Fact]
