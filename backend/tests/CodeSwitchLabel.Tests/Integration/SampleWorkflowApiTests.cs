@@ -58,6 +58,7 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
             }
 
             var scopeFactory = Services.GetRequiredService<IServiceScopeFactory>();
+            var expected = await Waves.CountAvailableScriptsAsync("ItTechnology", ct);
             using var scope1 = scopeFactory.CreateScope();
             using var scope2 = scopeFactory.CreateScope();
             var fill1 = scope1.ServiceProvider.GetRequiredService<IWaveService>()
@@ -66,7 +67,7 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
                 .FillAvailableScriptsAsync(wave.WaveId, ct);
             var results = await Task.WhenAll(fill1, fill2);
 
-            Assert.Equal(2, results.Sum(r => r.Added));
+            Assert.Equal(expected, results.Sum(r => r.Added));
             Assert.Equal(wave.WaveId, await Db.Scripts.Where(s => s.ScriptId == second.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
             Assert.Equal(wave.WaveId, await Db.Scripts.Where(s => s.ScriptId == spare.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
             Assert.Equal(await Db.Scripts.CountAsync(s => s.WaveId == wave.WaveId, ct), results[0].ScriptCount);
