@@ -93,15 +93,12 @@ public static class TestDataBuilders
         private string _name = $"Wave {Guid.NewGuid():N}";
         private string _domain = "ItTechnology"; // TEAM_003
         private int _targetQty = 2000;
-        private DateOnly _startDate = DateOnly.FromDateTime(DateTime.Today);
-        private DateOnly _endDate = DateOnly.FromDateTime(DateTime.Today.AddDays(30));
         private WaveStatus _status = WaveStatus.Open;
         private long _createdBy = 1;
 
         public WaveBuilder WithName(string name) { _name = name; return this; }
         public WaveBuilder WithDomain(string domain) { _domain = domain; return this; }
         public WaveBuilder WithTargetQty(int qty) { _targetQty = qty; return this; }
-        public WaveBuilder WithDates(DateOnly start, DateOnly end) { _startDate = start; _endDate = end; return this; }
         public WaveBuilder WithStatus(WaveStatus status) { _status = status; return this; }
         public WaveBuilder WithCreatedBy(long userId) { _createdBy = userId; return this; }
 
@@ -110,8 +107,6 @@ public static class TestDataBuilders
             WaveName = _name,
             Domain = _domain,
             TargetQty = _targetQty,
-            StartDate = _startDate,
-            EndDate = _endDate,
             Status = _status,
             CreatedBy = _createdBy,
             CreatedAt = DateTimeOffset.UtcNow

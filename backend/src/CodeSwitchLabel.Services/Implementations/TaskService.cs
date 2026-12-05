@@ -151,6 +151,8 @@ public class TaskService(
                 "Nhiệm vụ duyệt video phải gồm từ 1 đến 3 video.");
         }
         var deadline = ToUtcFuture(request.Deadline!.Value, now);
+        if (request.StartDate.HasValue && request.StartDate.Value > ToVietnamDate(deadline))
+            throw new UnprocessableException("task_dates_invalid", "Ngày bắt đầu task phải trước hoặc bằng hạn hoàn thành.");
 
         if (request.ManagerId.HasValue)
         {
@@ -181,7 +183,7 @@ public class TaskService(
         }
 
         // waveId null = task độc lập (C1): bỏ qua mọi kiểm tra chiến dịch.
-        // Trigger trg_task_wave_window / trg_task_wave_target / trg_task_creator_assigned
+        // Trigger trg_task_wave_target / trg_task_creator_assigned
         // đều RETURN NEW ngay khi NEW.wave_id IS NULL.
         var requestedDomain = request.Domain is null
             ? null
@@ -211,17 +213,6 @@ public class TaskService(
             // nghĩa là đã chốt kết quả; giờ nó chỉ có nghĩa là mọi task đã xong, và gắn task mới
             // vào thì đợt tự quay lại `InProgress`. Chặn ở đây sẽ thành vòng luẩn quanh: đợt xong
             // → không gắn được → không bao giờ mở lại được nữa.
-
-            // Hạn task phải nằm trong khoảng ngày của chiến dịch (trigger của database cũng chặn).
-            var deadlineDate = ToVietnamDate(deadline);
-
-            if (deadlineDate < wave.StartDate || deadlineDate > wave.EndDate)
-            {
-                throw new UnprocessableException(
-                    "task_deadline_outside_wave",
-                    $"Hạn {deadlineDate:yyyy-MM-dd} phải nằm trong khoảng ngày của chiến dịch " +
-                    $"{wave.StartDate:yyyy-MM-dd} đến {wave.EndDate:yyyy-MM-dd}.");
-            }
 
             var domain = requestedDomain ?? wave.Domain;
 
@@ -501,18 +492,6 @@ public class TaskService(
                     $"Chủ đề nhiệm vụ ({task.Domain}) không khớp với chủ đề của chiến dịch #{waveId.Value} ({wave.Domain}).");
             }
 
-            if (task.Deadline.HasValue)
-            {
-                var deadlineDate = ToVietnamDate(task.Deadline.Value);
-                if (deadlineDate < wave.StartDate || deadlineDate > wave.EndDate)
-                {
-                    throw new UnprocessableException(
-                        "task_deadline_outside_wave",
-                        $"Hạn {deadlineDate:yyyy-MM-dd} phải nằm trong khoảng ngày của chiến dịch " +
-                        $"{wave.StartDate:yyyy-MM-dd} đến {wave.EndDate:yyyy-MM-dd}.");
-                }
-            }
-
             var allocated = await waves.SumAllocatedAsync(waveId.Value, task.TaskType, ct);
             var isQuotaWork = task.TaskType is TaskType.Recording or TaskType.Contribution;
             var withoutThis = task.WaveId == waveId.Value && isQuotaWork
@@ -603,7 +582,8 @@ public class TaskService(
     /// đã duyệt nội dung cho tới khi đủ chỉ tiêu hoặc hết câu phù hợp.
     /// </summary>
     public async Task<TaskDetailDto> GetOrCreateRecordingTaskAsync(
-        long waveId, bool autoFill, long callerId, bool isAdmin, CancellationToken ct = default)
+        long waveId, CreateRecordingTaskRequest request, bool autoFill, long callerId, bool isAdmin,
+        CancellationToken ct = default)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
 
@@ -631,9 +611,9 @@ public class TaskService(
 
         if (task is null)
         {
-            // Hạn cuối ngày cuối chiến dịch theo giờ Việt Nam, đúng khung trigger chấp nhận.
-            var deadline = new DateTimeOffset(
-                wave.EndDate.ToDateTime(TimeOnly.MaxValue), VietnamOffset).ToUniversalTime();
+            var deadline = ToUtcFuture(request.Deadline!.Value, now);
+            if (request.StartDate!.Value > ToVietnamDate(deadline))
+                throw new UnprocessableException("task_dates_invalid", "Ngày bắt đầu task phải trước hoặc bằng hạn hoàn thành.");
 
             task = new WorkTask
             {
@@ -645,7 +625,7 @@ public class TaskService(
                 Domain = wave.Domain,
                 Description = wave.WaveName,
                 TargetQty = wave.TargetQty,
-                StartDate = wave.StartDate,
+                StartDate = request.StartDate.Value,
                 ImportedQty = wave.ImportedQty,
                 Deadline = deadline,
                 Status = WorkTaskStatus.InProgress,
@@ -700,6 +680,17 @@ public class TaskService(
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
         if (request.Description is not null) task.Description = Clean(request.Description);
+
+        var updatedStartDate = request.StartDate ?? task.StartDate;
+        var updatedDeadline = request.Deadline.HasValue
+            ? ToUtcFuture(request.Deadline.Value, clock.GetUtcNow())
+            : task.Deadline;
+        if (updatedStartDate.HasValue && updatedDeadline.HasValue
+            && updatedStartDate.Value > ToVietnamDate(updatedDeadline.Value))
+        {
+            throw new UnprocessableException("task_dates_invalid", "Ngày bắt đầu task phải trước hoặc bằng hạn hoàn thành.");
+        }
+
         if (request.StartDate.HasValue) task.StartDate = request.StartDate.Value;
 
         // Cập nhật chủ đề (nếu task đang gắn chiến dịch thì phải khớp chủ đề chiến dịch)
@@ -723,22 +714,7 @@ public class TaskService(
 
         if (request.Deadline.HasValue)
         {
-            var deadline = ToUtcFuture(request.Deadline.Value, clock.GetUtcNow());
-            var wave = task.WaveId.HasValue
-                ? await waves.GetAsync(task.WaveId.Value, ct)
-                : null;
-            if (wave is not null)
-            {
-                var deadlineDate = ToVietnamDate(deadline);
-                if (deadlineDate < wave.StartDate || deadlineDate > wave.EndDate)
-                {
-                    throw new UnprocessableException(
-                        "task_deadline_outside_wave",
-                        $"Hạn {deadlineDate:yyyy-MM-dd} phải nằm trong khoảng ngày của chiến dịch " +
-                        $"{wave.StartDate:yyyy-MM-dd} đến {wave.EndDate:yyyy-MM-dd}.");
-                }
-            }
-            task.Deadline = deadline;
+            task.Deadline = updatedDeadline;
         }
 
         if (request.EnforceDeadline.HasValue) task.EnforceDeadline = request.EnforceDeadline.Value;
@@ -1802,7 +1778,7 @@ public class TaskService(
         var mine = progress
             .Where(p => isAdmin || p.AssignedTo == managerId)
             .Select(p => new WaveProgressDto(
-                p.WaveId, p.WaveName, p.Domain, p.WaveTargetQty, p.StartDate, p.EndDate,
+                p.WaveId, p.WaveName, p.Domain, p.WaveTargetQty,
                 p.WaveStatus, p.AssignedTo, p.AllocatedTaskQty, p.RemainingTaskQty,
                 p.TaskCount, p.CompletedTaskCount))
             .ToList();
@@ -2108,13 +2084,6 @@ public class TaskService(
             return new UnprocessableException(
                 "task_target_exceeds_wave",
                 "Chỉ tiêu task vượt phần còn lại của chiến dịch. Lấy allocatedTaskQty ở danh sách chiến dịch để chia lại.");
-        }
-
-        if (message.Contains("must be within wave", StringComparison.OrdinalIgnoreCase))
-        {
-            return new UnprocessableException(
-                "task_deadline_outside_wave",
-                "Hạn của task nằm ngoài khoảng ngày của chiến dịch. Giới hạn ô chọn ngày theo startDate/endDate.");
         }
 
         if (message.Contains("no assigned task manager", StringComparison.OrdinalIgnoreCase)

@@ -91,6 +91,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task do Admin giao cho Task Manager",
             targetQty = 1,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7),
             managerId
         }, adminToken);
@@ -118,6 +119,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task trong đợt do chính manager tạo",
             targetQty = 10,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
 
@@ -212,6 +214,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task sẽ thành độc lập sau khi đợt bị xoá",
             targetQty = 10,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
         Assert.Equal(HttpStatusCode.Created, taskRes.StatusCode);
@@ -246,6 +249,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology", // Lệch với Education!
             description = "Task IT trong đợt Giáo dục",
             targetQty = 10,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
 
@@ -260,6 +264,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task độc lập IT",
             targetQty = 10,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
         Assert.Equal(HttpStatusCode.Created, createStandaloneRes.StatusCode);
@@ -288,6 +293,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task độc lập rảnh để xoá",
             targetQty = 5,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
         Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
@@ -317,6 +323,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task đang nằm trong đợt",
             targetQty = 5,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
         Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
@@ -362,6 +369,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task có người nhận",
             targetQty = 1,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
         Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
@@ -399,6 +407,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task đã hoàn thành vẫn xoá được",
             targetQty = 5,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
         Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
@@ -430,6 +439,7 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             domain = "ItTechnology",
             description = "Task thuộc đợt A",
             targetQty = 5,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
         Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);

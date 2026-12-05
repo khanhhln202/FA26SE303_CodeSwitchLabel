@@ -57,6 +57,7 @@ public sealed class ScriptImportDedupeTests
             config.Object,
             Mock.Of<ITaskProgressTracker>(),
             Mock.Of<ITaskRepository>(),
+            Mock.Of<IWaveRepository>(),
             Mock.Of<ILabelingService>(),
             TimeProvider.System,
             Mock.Of<ILogger<ScriptService>>());
@@ -153,6 +154,7 @@ public sealed class ScriptImportDedupeTests
             config.Object,
             Mock.Of<ITaskProgressTracker>(),
             Mock.Of<ITaskRepository>(),
+            Mock.Of<IWaveRepository>(),
             Mock.Of<ILabelingService>(),
             TimeProvider.System,
             Mock.Of<ILogger<ScriptService>>());

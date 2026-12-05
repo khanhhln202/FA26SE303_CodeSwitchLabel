@@ -69,7 +69,7 @@ public class WaveService(
 
             // Truyền c.Domain sang WaveListItemDto
             return new WaveListItemDto(
-                c.WaveId, c.WaveName, c.Domain, c.TargetQty, c.StartDate, c.EndDate, status, c.CreatedAt,
+                c.WaveId, c.WaveName, c.Domain, c.TargetQty, status, c.CreatedAt,
                 p?.AllocatedTaskQty ?? 0, (int)(p?.TaskCount ?? 0), (int)(p?.CompletedTaskCount ?? 0), c.AssignedTo,
                 c.BufferQty, c.ImportedQty,
                 new WaveScriptCountsDto(counts.Available, counts.InTask, counts.Recorded, counts.Locked));
@@ -133,15 +133,6 @@ public class WaveService(
     public async Task<WaveDto> CreateAsync(
         CreateWaveRequest request, long createdById, CancellationToken ct = default)
     {
-        var start = request.StartDate!.Value;
-        var end = request.EndDate!.Value;
-
-        if (start > end)
-        {
-            throw new UnprocessableException(
-                "wave_dates_invalid", "Ngày bắt đầu chiến dịch phải trước hoặc bằng ngày kết thúc.");
-        }
-
         // Giao ngay lúc tạo nếu Admin chọn người. Trước đây chỗ này tự gán đợt cho chính người
         // tạo khi người đó không phải Admin — nay chỉ Admin tạo được đợt nên nhánh đó không còn
         // nghĩa, và "tạo nhiệm vụ CHO manager" phải là một hành động chứ không phải hai.
@@ -155,8 +146,6 @@ public class WaveService(
                 : await domains.ResolveActiveAsync(request.Domain, ct),
             TargetQty = request.TargetQty!.Value,
             BufferQty = request.BufferQty ?? 0,
-            StartDate = start,
-            EndDate = end,
             // đợt mới tạo chưa có nhiệm vụ nào nên là Open. Sau đó trạng thái
             // đợt là hàm của các task, tự tính lại ở WaveRepository.RefreshStatusAsync.
             Status = WaveStatus.Open,
@@ -183,10 +172,6 @@ public class WaveService(
             waveIds.Length > 100 || batchIds.Length > 100 || freeBatchIds.Length > 100)
             throw new UnprocessableException("wave_merge_sources_invalid", "Chọn ít nhất hai nguồn Wave, batch nhập hoặc Free Batch để gộp.");
 
-        var start = request.StartDate!.Value;
-        var end = request.EndDate!.Value;
-        if (start > end)
-            throw new UnprocessableException("wave_dates_invalid", "Ngày bắt đầu chiến dịch phải trước hoặc bằng ngày kết thúc.");
         await RequireTaskManagerAsync(request.AssignedToUserId, ct);
         var domain = await domains.ResolveActiveAsync(request.Domain!, ct);
 
@@ -264,8 +249,6 @@ public class WaveService(
             Domain = domain,
             TargetQty = request.TargetQty.Value,
             BufferQty = request.BufferQty ?? 0,
-            StartDate = start,
-            EndDate = end,
             Status = WaveStatus.Open,
             CreatedBy = createdById,
             AssignedTo = request.AssignedToUserId,
@@ -405,18 +388,7 @@ public class WaveService(
                 request.Domain, ct, allowInactiveCodes: [wave.Domain]);
         }
 
-        // UpdateWaveRequest không còn trường `status`. Trạng thái đợt là hàm
-        // của các task bên trong nên không bấm tay được — sửa tên/chủ đề/ngày không được đổi nó,
-        // và nó cũng không cần đổi vì những thay đổi đó không đụng tới task.
-
-        if (request.StartDate.HasValue) wave.StartDate = request.StartDate.Value;
-        if (request.EndDate.HasValue) wave.EndDate = request.EndDate.Value;
-
-        if (wave.StartDate > wave.EndDate)
-        {
-            throw new UnprocessableException(
-                "wave_dates_invalid", "Ngày bắt đầu chiến dịch phải trước hoặc bằng ngày kết thúc.");
-        }
+        // Wave status is derived from its tasks and does not change when its metadata is edited.
 
         if (request.TargetQty.HasValue)
         {
@@ -471,8 +443,9 @@ public class WaveService(
 
     /// <summary>Task thu âm duy nhất của chiến dịch, tạo nếu chưa có.</summary>
     public Task<TaskDetailDto> GetOrCreateRecordingTaskAsync(
-        long waveId, bool autoFill, long callerId, bool isAdmin, CancellationToken ct = default)
-        => tasks.GetOrCreateRecordingTaskAsync(waveId, autoFill, callerId, isAdmin, ct);
+        long waveId, CreateRecordingTaskRequest request, bool autoFill, long callerId, bool isAdmin,
+        CancellationToken ct = default)
+        => tasks.GetOrCreateRecordingTaskAsync(waveId, request, autoFill, callerId, isAdmin, ct);
 
     private static void EnsureWaveOwner(Wave wave, long? callerId, bool isAdmin)
     {
@@ -485,7 +458,7 @@ public class WaveService(
     }
 
     private static WaveDto ToDto(Wave c) =>
-        new(c.WaveId, c.WaveName, c.Domain, c.TargetQty, c.StartDate, c.EndDate, c.Status, c.CreatedBy, c.AssignedTo, c.CreatedAt, c.BufferQty, c.ImportedQty);
+        new(c.WaveId, c.WaveName, c.Domain, c.TargetQty, c.Status, c.CreatedBy, c.AssignedTo, c.CreatedAt, c.BufferQty, c.ImportedQty);
 
     private static NotFoundException NotFound(long waveId) =>
         new("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");

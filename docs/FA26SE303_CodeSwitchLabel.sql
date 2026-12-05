@@ -247,6 +247,30 @@ CREATE TABLE import_batch (
     CONSTRAINT ck_import_batch_count CHECK (script_count >= 0)
 );
 
+CREATE TABLE script_import_job (
+    job_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    submitted_by BIGINT NOT NULL REFERENCES app_user(user_id),
+    file_name   VARCHAR(255) NOT NULL,
+    file_key    VARCHAR(1024) NOT NULL,
+    batch_name  VARCHAR(200),
+    domain      VARCHAR(64),
+    wave_id     BIGINT,
+    buffer_qty  INT,
+    status      VARCHAR(16) NOT NULL DEFAULT 'Queued',
+    total       INT NOT NULL DEFAULT 0,
+    processed   INT NOT NULL DEFAULT 0,
+    result_json JSONB,
+    error       TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_script_import_job_status CHECK (status IN ('Queued', 'Processing', 'Completed', 'Failed')),
+    CONSTRAINT ck_script_import_job_counts CHECK (total >= 0 AND processed >= 0 AND processed <= total),
+    CONSTRAINT ck_script_import_job_buffer CHECK (buffer_qty IS NULL OR buffer_qty BETWEEN 0 AND 10000)
+);
+
+CREATE INDEX idx_script_import_job_owner_created ON script_import_job (submitted_by, created_at DESC);
+CREATE INDEX idx_script_import_job_queue ON script_import_job (status, created_at) WHERE status = 'Queued';
+
 CREATE TABLE script (
     script_id       VARCHAR(16) PRIMARY KEY,       -- natural key: s_ + 9 legacy digits or 12 new digits
     cs_content      TEXT NOT NULL,                 -- code-switching sentence
@@ -400,16 +424,13 @@ CREATE TABLE wave (
     wave_name VARCHAR(255) NOT NULL,
     domain        TEXT NOT NULL REFERENCES domain(code),
     target_qty    INT NOT NULL,
-    start_date    DATE NOT NULL,
-    end_date      DATE NOT NULL,
     status        wave_status NOT NULL DEFAULT 'open',
     created_by    BIGINT NOT NULL REFERENCES app_user(user_id),
     assigned_to   BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     buffer_qty    INT NOT NULL DEFAULT 0,
     imported_qty  INT NOT NULL DEFAULT 0,
-    CONSTRAINT ck_wave_target_qty CHECK (target_qty BETWEEN 2000 AND 5000),
-    CONSTRAINT ck_wave_dates CHECK (start_date <= end_date)
+    CONSTRAINT ck_wave_target_qty CHECK (target_qty BETWEEN 2000 AND 5000)
 );
 
 ALTER TABLE script
@@ -418,7 +439,6 @@ ALTER TABLE script
 
 CREATE INDEX idx_wave_created_by ON wave (created_by);
 CREATE INDEX idx_wave_status     ON wave (status);
-CREATE INDEX idx_wave_dates      ON wave (start_date, end_date);
 CREATE INDEX idx_wave_assigned_to ON wave (assigned_to);
 CREATE INDEX idx_wave_domain     ON wave (domain);
 
@@ -934,49 +954,6 @@ CREATE TRIGGER trg_task_creator_role
     BEFORE INSERT OR UPDATE OF created_by ON task
     FOR EACH ROW EXECUTE FUNCTION fn_require_task_manager_creator();
 
--- [ERD / WAVE] Every task deadline, when present, must fall
--- inside its wave period (inclusive of the end date).
-CREATE OR REPLACE FUNCTION fn_validate_task_wave_window() RETURNS trigger AS $$
-DECLARE
-    v_start_date DATE;
-    v_end_date   DATE;
-BEGIN
-    -- Standalone task (NULL wave_id): no wave window to check.
-    IF NEW.wave_id IS NULL THEN
-        RETURN NEW;
-    END IF;
-
-    -- Recording and Contribution each consume the wave target independently.
-    IF NEW.task_type NOT IN ('recording', 'contribution') THEN
-        RETURN NEW;
-    END IF;
-
-    SELECT start_date, end_date
-      INTO v_start_date, v_end_date
-      FROM wave
-     WHERE wave_id = NEW.wave_id;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'wave % does not exist', NEW.wave_id;
-    END IF;
-
-    IF NEW.deadline IS NOT NULL
-       AND (
-           NEW.deadline < (v_start_date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-           OR NEW.deadline >= ((v_end_date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-       ) THEN
-        RAISE EXCEPTION
-            'task % deadline % must be within wave % (% to %)',
-            NEW.task_id, NEW.deadline, NEW.wave_id, v_start_date, v_end_date;
-    END IF;
-
-    RETURN NEW;
-END $$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_task_wave_window
-    BEFORE INSERT OR UPDATE OF wave_id, deadline ON task
-    FOR EACH ROW EXECUTE FUNCTION fn_validate_task_wave_window();
-
 -- [ERD / WAVE] The sum of task target quantities in one wave
 -- may not exceed the wave target.
 --
@@ -1269,35 +1246,11 @@ BEGIN
         END IF;
     END IF;
 
-    IF NEW.start_date > NEW.end_date THEN
-        RAISE EXCEPTION 'wave % start_date must be on or before end_date',
-            NEW.wave_id;
-    END IF;
-
-    -- Existing task deadlines must remain inside the new wave window.
-    IF NEW.start_date IS DISTINCT FROM OLD.start_date
-       OR NEW.end_date IS DISTINCT FROM OLD.end_date THEN
-        IF EXISTS (
-            SELECT 1
-              FROM task
-             WHERE wave_id = NEW.wave_id
-               AND deadline IS NOT NULL
-               AND (
-                   deadline < (NEW.start_date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-                   OR deadline >= ((NEW.end_date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-               )
-        ) THEN
-            RAISE EXCEPTION
-                'wave % date range would make one or more task deadlines invalid',
-                NEW.wave_id;
-        END IF;
-    END IF;
-
     RETURN NEW;
 END $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER trg_wave_target_update
-    BEFORE UPDATE OF target_qty, start_date, end_date ON wave
+    BEFORE UPDATE OF target_qty ON wave
     FOR EACH ROW EXECUTE FUNCTION fn_validate_wave_target_update();
 
 -- [ERD / WAVE] assigned_to must be a Task Manager (or NULL).
@@ -2316,8 +2269,6 @@ SELECT
     c.wave_name,
     c.domain,
     c.target_qty AS wave_target_qty,
-    c.start_date,
-    c.end_date,
     c.status AS wave_status,
     c.assigned_to,
     GREATEST(
@@ -2337,8 +2288,6 @@ GROUP BY
     c.wave_name,
     c.domain,
     c.target_qty,
-    c.start_date,
-    c.end_date,
     c.status,
     c.assigned_to;
 

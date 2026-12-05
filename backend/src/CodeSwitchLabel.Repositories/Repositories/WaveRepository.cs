@@ -193,19 +193,13 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
             WaveSortField.WaveId => sort.Descending
                 ? query.OrderByDescending(c => c.WaveId)
                 : query.OrderBy(c => c.WaveId),
-            WaveSortField.StartDate => sort.Descending
-                ? query.OrderByDescending(c => c.StartDate)
-                : query.OrderBy(c => c.StartDate),
-            WaveSortField.EndDate => sort.Descending
-                ? query.OrderByDescending(c => c.EndDate)
-                : query.OrderBy(c => c.EndDate),
             WaveSortField.Status => sort.Descending
                 ? query.OrderByDescending(c => c.Status)
                 : query.OrderBy(c => c.Status),
             WaveSortField.CreatedAt => sort.Descending
                 ? query.OrderByDescending(c => c.CreatedAt)
                 : query.OrderBy(c => c.CreatedAt),
-            _ => query.OrderByDescending(c => c.StartDate)
+            _ => query.OrderByDescending(c => c.CreatedAt)
         };
 
         var items = await ordered
@@ -232,7 +226,7 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
             query = query.Where(p => ids.Contains(p.WaveId));
         }
 
-        return query.OrderByDescending(p => p.StartDate).ThenBy(p => p.WaveId).ToListAsync(ct);
+        return query.OrderByDescending(p => p.WaveId).ToListAsync(ct);
     }
 
     public async Task<bool> IsTaskManagerAsync(long userId, CancellationToken ct = default)

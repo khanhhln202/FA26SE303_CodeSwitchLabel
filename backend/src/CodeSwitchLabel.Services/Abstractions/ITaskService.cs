@@ -18,7 +18,8 @@ public interface ITaskService
     /// <paramref name="autoFill"/> tự lấp cặp câu đã duyệt nội dung cho tới khi đủ chỉ tiêu.
     /// </summary>
     Task<TaskDetailDto> GetOrCreateRecordingTaskAsync(
-        long waveId, bool autoFill, long callerId, bool isAdmin, CancellationToken ct = default);
+        long waveId, CreateRecordingTaskRequest request, bool autoFill, long callerId, bool isAdmin,
+        CancellationToken ct = default);
 
     Task<TaskDetailDto> UpdateAsync(
         long taskId, UpdateTaskRequest request, CancellationToken ct = default,

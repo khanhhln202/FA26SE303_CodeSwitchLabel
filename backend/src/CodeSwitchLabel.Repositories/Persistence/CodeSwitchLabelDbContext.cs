@@ -32,6 +32,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
+    public DbSet<ScriptImportJob> ScriptImportJobs => Set<ScriptImportJob>();
     public DbSet<FreeBatch> FreeBatches => Set<FreeBatch>();
     public DbSet<FreeBatchSource> FreeBatchSources => Set<FreeBatchSource>();
     public DbSet<FreeBatchScript> FreeBatchScripts => Set<FreeBatchScript>();
@@ -259,6 +260,21 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
                 .IsRequired(false).OnDelete(DeleteBehavior.SetNull);
         });
 
+        modelBuilder.Entity<ScriptImportJob>(e =>
+        {
+            e.ToTable("script_import_job");
+            e.HasKey(x => x.JobId);
+            e.Property(x => x.FileName).HasMaxLength(255);
+            e.Property(x => x.FileKey).HasMaxLength(1024);
+            e.Property(x => x.BatchName).HasMaxLength(200);
+            e.Property(x => x.Domain).HasMaxLength(64);
+            e.Property(x => x.Status).HasMaxLength(16);
+            e.Property(x => x.ResultJson).HasColumnType("jsonb");
+            e.HasIndex(x => new { x.SubmittedBy, x.CreatedAt });
+            e.HasIndex(x => new { x.Status, x.CreatedAt });
+            e.HasOne(x => x.Submitter).WithMany().HasForeignKey(x => x.SubmittedBy);
+        });
+
         modelBuilder.Entity<FreeBatch>(e =>
         {
             e.ToTable("free_batch");
@@ -406,9 +422,6 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("wave");
             e.HasKey(x => x.WaveId);
             e.Property(x => x.WaveName).HasMaxLength(255);
-            e.Property(x => x.StartDate).HasColumnType("date");
-            e.Property(x => x.EndDate).HasColumnType("date");
-
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
             e.HasOne(x => x.AssignedToUser).WithMany().HasForeignKey(x => x.AssignedTo);
         });

@@ -245,8 +245,6 @@ public abstract class IntegrationTestBase : IAsyncLifetime
                 WaveName = "Test Wave",
                 Domain = "ItTechnology",
                 TargetQty = 2000,
-                StartDate = DateOnly.FromDateTime(DateTime.Today),
-                EndDate = DateOnly.FromDateTime(DateTime.Today.AddDays(30)),
                 Status = WaveStatus.Open,
                 CreatedBy = admin.UserId,
                 AssignedTo = manager.UserId,
@@ -386,8 +384,6 @@ public abstract class IntegrationTestBase : IAsyncLifetime
             WaveName = name,
             Domain = "ItTechnology",
             TargetQty = targetQty,
-            StartDate = startDate,
-            EndDate = endDate,
             Status = status,
             CreatedBy = createdBy,
             CreatedAt = DateTimeOffset.UtcNow

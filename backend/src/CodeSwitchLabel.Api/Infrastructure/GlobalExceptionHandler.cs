@@ -71,14 +71,6 @@ public class GlobalExceptionHandler(
                     "Chỉ tiêu task vượt phần còn lại của đợt.");
             }
 
-            if (message.Contains("must be within wave", StringComparison.OrdinalIgnoreCase))
-            {
-                return BusinessProblem(
-                    StatusCodes.Status422UnprocessableEntity,
-                    "task_deadline_outside_wave",
-                    "Hạn của task nằm ngoài khoảng ngày của đợt.");
-            }
-
             if (message.Contains("no assigned task manager", StringComparison.OrdinalIgnoreCase)
                 || message.Contains("must be the assigned task manager", StringComparison.OrdinalIgnoreCase))
             {

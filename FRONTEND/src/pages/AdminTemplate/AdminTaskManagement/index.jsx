@@ -639,6 +639,7 @@ export default function AdminTaskManagement() {
       let newCreatedTask;
       const payload = {
         waveId: targetBatchId,
+        startDate: batchObj.rawStartDateIso || todayIso,
         taskType: isContribution ? "Contribution" : isSpeaker ? "Recording" : "Review",
         domain: targetDomain,
         description: assignFormData.taskTitle.trim(),

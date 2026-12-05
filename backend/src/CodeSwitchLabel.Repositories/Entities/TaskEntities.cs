@@ -5,8 +5,8 @@ namespace CodeSwitchLabel.Repositories.Entities;
 /// <summary>
 /// Chiến dịch thu thập — đơn vị kế hoạch của Task Manager cho một đợt (thường 1-2 tuần).
 /// Task có thể độc lập (wave_id NULL) rồi gắn vào chiến dịch sau, hoặc gỡ ra mà không bị xoá.
-/// Chỉ tiêu và thời gian chỉ ràng buộc khi task đang gắn với chiến dịch: tổng chỉ tiêu task
-/// không được vượt chỉ tiêu chiến dịch, và hạn task phải nằm trong khoảng ngày của chiến dịch.
+/// Chỉ tiêu chỉ ràng buộc khi task đang gắn với chiến dịch: tổng chỉ tiêu task
+/// không được vượt chỉ tiêu chiến dịch. Ngày bắt đầu và hạn thuộc về từng task.
 /// </summary>
 public class Wave
 {
@@ -22,8 +22,6 @@ public class Wave
     /// <summary>Chỉ tiêu cặp câu cho cả chiến dịch; lược đồ giới hạn 2000..5000.</summary>
     public int TargetQty { get; set; }
 
-    public DateOnly StartDate { get; set; }
-    public DateOnly EndDate { get; set; }
     public WaveStatus Status { get; set; }
 
     /// <summary>

@@ -17,7 +17,7 @@ public class WaveRepositoryTests : IntegrationTestBase
     public async Task SearchAsync_ReturnsWaves_WhenWaveExists()
     {
         // Act
-        var (items, total) = await Waves.SearchAsync(null, null, 1, 10, default, TestContext.Current.CancellationToken);
+        var (items, total) = await Waves.SearchAsync(null, null, 1, 100, default, TestContext.Current.CancellationToken);
 
         // Assert
         Assert.True(total >= 1);
@@ -114,7 +114,7 @@ public class WaveRepositoryTests : IntegrationTestBase
 
     // ---------------------------------------------------------------- sắp xếp
 
-    /// <summary>Ba chiến dịch có ngày bắt đầu khác nhau. Danh sách chiến dịch không lọc theo
+    /// <summary>Ba chiến dịch được tạo theo thứ tự. Danh sách chiến dịch không lọc theo
     /// tên nên test lấy cả trang rồi chỉ giữ lại ba cái vừa tạo để so thứ tự tương đối.
     /// Chỉ tiêu phải nằm trong khoảng 2000..5000 mà lược đồ chặn.</summary>
     private async Task<Wave[]> CreateThreeSortedWavesAsync()
@@ -142,7 +142,7 @@ public class WaveRepositoryTests : IntegrationTestBase
     [Fact]
     public async Task SearchAsync_KhongTruyenSort_GiuNguyenThuTuDotMoiNhatTruoc()
     {
-        // Regression mặc định của /api/waves là ngày bắt đầu giảm dần.
+        // Đợt mới nhất hiển thị trước.
         var mine = await CreateThreeSortedWavesAsync();
 
         var (items, _) = await Waves.SearchAsync(
@@ -150,20 +150,6 @@ public class WaveRepositoryTests : IntegrationTestBase
 
         Assert.Equal(
             [mine[2].WaveId, mine[1].WaveId, mine[0].WaveId],
-            RelativeOrder(items, mine));
-    }
-
-    [Fact]
-    public async Task SearchAsync_SapXepTheoStartDate_TangDan()
-    {
-        var mine = await CreateThreeSortedWavesAsync();
-
-        var (items, _) = await Waves.SearchAsync(
-            null, null, 1, 50,
-            SortSpec<WaveSortField>.From("startDate", "asc"), TestContext.Current.CancellationToken);
-
-        Assert.Equal(
-            [mine[0].WaveId, mine[1].WaveId, mine[2].WaveId],
             RelativeOrder(items, mine));
     }
 

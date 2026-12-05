@@ -265,6 +265,7 @@ public sealed class EndToEndFlowTests : ApiTestBase
             taskType = "Recording",
             description = "E2E unassigned",
             targetQty = 1,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, manager);
 
@@ -490,6 +491,7 @@ public sealed class EndToEndFlowTests : ApiTestBase
             taskType = "Recording",
             description = "E2E flow",
             targetQty = 1,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
 

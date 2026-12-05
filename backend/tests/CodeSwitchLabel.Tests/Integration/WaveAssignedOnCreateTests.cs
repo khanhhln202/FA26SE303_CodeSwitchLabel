@@ -78,7 +78,5 @@ public sealed class WaveAssignedOnCreateTests(DatabaseFixture fixture) : Integra
         WaveName = $"Nhiệm vụ {Guid.NewGuid():N}",
         Domain = "ItTechnology",
         TargetQty = 2000,
-        StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
-        EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(10))
     };
 }

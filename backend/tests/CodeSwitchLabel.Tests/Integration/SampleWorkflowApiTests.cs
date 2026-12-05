@@ -40,8 +40,6 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
                 WaveName = $"Wave fill {Guid.NewGuid():N}",
                 Domain = "ItTechnology",
                 TargetQty = 2000,
-                StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
-                EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5))
             }, AdminUserId, ct);
             waveId = wave.WaveId;
 
@@ -133,8 +131,6 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
                 WaveName = $"Merged {Guid.NewGuid():N}",
                 Domain = "ItTechnology",
                 TargetQty = 2000,
-                StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
-                EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)),
                 WaveIds = [sourceWave.WaveId],
                 BatchIds = [batch.BatchId]
             }, AdminUserId, ct);

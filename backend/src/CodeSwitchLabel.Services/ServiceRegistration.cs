@@ -139,6 +139,7 @@ public static class ServiceRegistration
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IScriptService, ScriptService>();
+        services.AddScoped<IScriptImportJobService, ScriptImportJobService>();
         services.AddScoped<IScriptProposalService, ScriptProposalService>();
         services.AddScoped<IScriptAssignmentService, ScriptAssignmentService>();
         services.AddScoped<IRecordingService, RecordingService>();

@@ -62,7 +62,7 @@ public enum TaskSortField { TaskId, Deadline, Status, TaskType, CreatedAt, Targe
 public enum UserSortField { UserId, FullName, Email, Status, Role, CreatedAt }
 
 /// <summary>Chiến dịch: GET /api/waves.</summary>
-public enum WaveSortField { WaveId, StartDate, EndDate, Status, CreatedAt }
+public enum WaveSortField { WaveId, Status, CreatedAt }
 
 /// <summary>Bộ dữ liệu: GET /api/datasets.</summary>
 public enum DatasetSortField { DatasetId, CreatedAt, Status, DatasetName, RecordingCount }

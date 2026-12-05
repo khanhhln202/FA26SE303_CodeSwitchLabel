@@ -15,9 +15,8 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// đợt là xoá vĩnh viễn task đó.
 /// </summary>
 /// <remarks>
-/// Chỉ tiêu và thời gian của đợt ràng buộc với các task con, phần lớn do trigger của
-/// database chặn: tổng chỉ tiêu task không được vượt chỉ tiêu đợt, hạn task phải nằm
-/// trong khoảng ngày của đợt, và không được hạ chỉ tiêu xuống dưới phần đã chia.
+/// Chỉ tiêu của đợt ràng buộc với task con: tổng chỉ tiêu task không được vượt chỉ tiêu đợt,
+/// và không được hạ chỉ tiêu xuống dưới phần đã chia.
 /// Chỉ Task Manager phụ trách đợt và Admin được sửa/xoá.
 /// </remarks>
 [ApiController]
@@ -120,7 +119,7 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
     /// Mỗi dòng kèm tiến độ: tổng chỉ tiêu đã chia cho các task, số task và số task đã xong.
     /// Task Manager chỉ xem được đợt được giao cho mình (read-only).
     ///
-    /// `?sort=` nhận `waveId`, `startDate`, `endDate`, `status`, `createdAt`;
+    /// `?sort=` nhận `waveId`, `status`, `createdAt`;
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra đợt mới nhất trước.
     /// </remarks>
     [HttpGet]
@@ -155,8 +154,8 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
     /// Lấy task thu âm duy nhất của đợt; nếu chưa có thì tạo mới với chỉ tiêu bằng cả đợt.
     /// </summary>
     /// <remarks>
-    /// Idempotent: gọi lại nhiều lần vẫn trả về đúng một task thu âm. Chỉ tiêu của task bằng
-    /// `targetQty` của đợt, hạn là cuối ngày `endDate` theo giờ Việt Nam.
+    /// Idempotent: gọi lại nhiều lần vẫn trả về đúng một task thu âm. Khi chưa có task,
+    /// body cần `startDate` và `deadline` riêng cho task.
     ///
     /// `autoFill=true` (mặc định) tự lấp các cặp câu đã duyệt nội dung cho tới khi đủ chỉ tiêu
     /// hoặc hết câu phù hợp; `autoFill=false` chỉ tạo task rỗng để Task Manager tự thêm mục.
@@ -167,9 +166,10 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<TaskDetailDto>> GetOrCreateRecordingTask(
-        long id, [FromQuery] bool autoFill = true, CancellationToken ct = default)
+        long id, [FromBody] CreateRecordingTaskRequest request,
+        [FromQuery] bool autoFill = true, CancellationToken ct = default)
         => Ok(await waveService.GetOrCreateRecordingTaskAsync(
-            id, autoFill, User.GetUserId(), User.IsInRole("Admin"), ct));
+            id, request, autoFill, User.GetUserId(), User.IsInRole("Admin"), ct));
 
     /// <summary>Chi tiết một đợt.</summary>
     /// <remarks>

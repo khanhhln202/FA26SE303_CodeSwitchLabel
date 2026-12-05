@@ -81,11 +81,15 @@ export const adminService = {
     if (bufferQty !== undefined && bufferQty !== null) {
       formData.append("bufferQty", String(bufferQty));
     }
-    const res = await httpClient.post("/api/scripts/import", formData, {
+    const res = await httpClient.post("/api/scripts/import/jobs", formData, {
       headers: {
         "Content-Type": "multipart/form-data"
       }
     });
+    return res.data;
+  },
+  getScriptImportJobs: async () => {
+    const res = await httpClient.get("/api/scripts/import/jobs");
     return res.data;
   },
   getImportBatches: async (params) => {
