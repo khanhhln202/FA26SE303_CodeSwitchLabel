@@ -14,8 +14,8 @@ public interface ITaskService
         long taskId, long? callerId = null, bool isAdmin = false, CancellationToken ct = default);
 
     /// <summary>
-    /// Lấy (hoặc tạo idempotent) task thu âm duy nhất của chiến dịch, chỉ tiêu bằng cả chiến dịch.
-    /// <paramref name="autoFill"/> tự lấp cặp câu đã duyệt nội dung cho tới khi đủ chỉ tiêu.
+    /// Lấy (hoặc tạo idempotent) task thu âm duy nhất của chiến dịch với chỉ tiêu riêng trong request.
+    /// <paramref name="autoFill"/> tự lấp cặp câu đã duyệt nội dung cho tới khi đủ chỉ tiêu task.
     /// </summary>
     Task<TaskDetailDto> GetOrCreateRecordingTaskAsync(
         long waveId, CreateRecordingTaskRequest request, bool autoFill, long callerId, bool isAdmin,

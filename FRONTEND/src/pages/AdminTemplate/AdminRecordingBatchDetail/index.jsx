@@ -5,7 +5,6 @@ import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download,
 import { ADMIN_ACCENT } from "../../../constants/theme";
 import CodeSwitchText from "../../../components/CodeSwitchText/CodeSwitchText";
 import { adminService } from "../../../services/adminService";
-import { taskService } from "../../../services/taskService";
 import { SENTENCE_STATUS, computeBatchCounts, isRecording, mapScriptStatusToView, topicName } from "../AdminRecordingBatches/batchHelpers";
 
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
@@ -120,7 +119,8 @@ export default function AdminRecordingBatchDetail() {
   const [batch, setBatch] = useState(null);
   const [sentences, setSentences] = useState([]);
   const [topics, setTopics] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loadedBatchId, setLoadedBatchId] = useState(null);
+  const loading = String(loadedBatchId) !== String(batchId);
 
   const [group, setGroup] = useState("all");
   const [query, setQuery] = useState("");
@@ -128,53 +128,26 @@ export default function AdminRecordingBatchDetail() {
   const [openId, setOpenId] = useState(null);
 
   const loadBatchDetail = useCallback(async (isCancelled = () => false) => {
-    setLoading(true);
     try {
-      const [waveRes, wavesListRes, firstScriptsRes, topicsRes, tasksRes] = await Promise.all([
-        taskService.getAdminRecordingBatchById(batchId),
-        taskService.getAdminRecordingBatches({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
-        taskService.getAdminRecordingBatchScripts(batchId, { page: 1, pageSize: 200 }),
+      const [batchRes, firstScriptsRes, topicsRes] = await Promise.all([
+        adminService.getImportBatchDetail(batchId),
+        adminService.getImportBatchScripts(batchId, { page: 1, pageSize: 100 }),
         adminService.getTopics(),
-        taskService.getTasks({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
       ]);
       if (isCancelled()) return;
-
-      const w = waveRes?.summary || waveRes;
-      const rawWavesList = wavesListRes?.items || wavesListRes || [];
-      const sortedWaves = [...rawWavesList].sort((a, b) => Number(a.waveId || a.id) - Number(b.waveId || b.id));
-      const foundWaveItem = sortedWaves.find((item) => Number(item.waveId ?? item.id) === Number(w.waveId ?? batchId));
-      const foundIdx = sortedWaves.findIndex((item) => Number(item.waveId ?? item.id) === Number(w.waveId ?? batchId));
-      const waveNumber = foundIdx >= 0 ? foundIdx + 1 : w.waveId;
 
       const activeTopics = (Array.isArray(topicsRes) ? topicsRes : topicsRes?.items || []).filter((t) => t.isActive !== false);
       setTopics(activeTopics);
 
-      // Lấy các task thuộc đợt này để hiển thị tên nhiệm vụ / speaker nếu scriptDto chưa có đủ
-      const rawTasks = tasksRes?.items || tasksRes || [];
-      const waveTasks = rawTasks.filter(
-        (t) => Number(t.waveId) === Number(w.waveId ?? batchId) && t.status !== "Cancelled" && t.taskType !== "Review"
-      );
-      const taskNameById = new Map();
-      for (const wt of waveTasks) {
-        const resolvedTaskName = wt.description || wt.title || wt.taskName || `Task T-${wt.taskId}`;
-        taskNameById.set(Number(wt.taskId), resolvedTaskName);
-      }
-      const primaryWaveTask = waveTasks[0] || null;
-      const primaryTaskAssignees = (primaryWaveTask?.assignees || []).filter(
-        (a) => String(a.role || "").toLowerCase() !== "taskmanager"
-      );
-      const primaryFallbackSpeaker = primaryTaskAssignees.length === 1 ? primaryTaskAssignees[0].fullName : null;
-
-      // Lấy toàn bộ danh sách script thuộc đợt từ GET /api/admin/recording-batches/{id}/scripts
       let rawScripts = firstScriptsRes?.items || (Array.isArray(firstScriptsRes) ? firstScriptsRes : []);
-      const totalScripts = Number(firstScriptsRes?.totalCount ?? firstScriptsRes?.total ?? rawScripts.length);
-      const effectivePageSize = Number(firstScriptsRes?.pageSize || rawScripts.length || 200);
+      const totalScripts = Number(firstScriptsRes?.total ?? rawScripts.length);
+      const effectivePageSize = Number(firstScriptsRes?.pageSize || rawScripts.length || 100);
       const totalScriptPages = Number(firstScriptsRes?.totalPages) || Math.ceil(totalScripts / effectivePageSize);
       if (rawScripts.length < totalScripts && totalScriptPages > 1) {
         const extraPages = [];
         for (let p = 2; p <= totalScriptPages; p += 1) {
           extraPages.push(
-            taskService.getAdminRecordingBatchScripts(batchId, { page: p, pageSize: 200 }).catch(() => ({ items: [] }))
+            adminService.getImportBatchScripts(batchId, { page: p, pageSize: 100 }).catch(() => ({ items: [] }))
           );
         }
         const extraResults = await Promise.all(extraPages);
@@ -187,11 +160,6 @@ export default function AdminRecordingBatchDetail() {
 
       const mapped = rawScripts.map((item) => {
         const scriptKey = String(item.scriptId ?? item.id);
-        const effectiveTaskId = item.taskId || primaryWaveTask?.taskId || null;
-        const effectiveTaskName =
-          item.taskName ||
-          (effectiveTaskId != null ? taskNameById.get(Number(effectiveTaskId)) : null) ||
-          (effectiveTaskId != null ? `Task T-${effectiveTaskId}` : null);
         const viewStatus = mapScriptStatusToView(item.inventoryStatus || item.status);
         const createdDate = item.createdAt ? item.createdAt.slice(5, 10).split("-").reverse().join("/") : "";
         const apiHistory = Array.isArray(item.history) && item.history.length > 0
@@ -225,10 +193,11 @@ export default function AdminRecordingBatchDetail() {
         return {
           id: scriptKey,
           tagged: item.csContent,
-          vi: item.viPlain || item.viContent?.replace(/\[(vi|en)\]/g, "") || "",
+          vi: item.viContent?.replace(/\[(vi|en)\]/g, "") || "",
+          domain: item.domain,
           status: viewStatus,
-          task: effectiveTaskName,
-          speaker: item.speakerName || primaryFallbackSpeaker || null,
+          task: item.taskName || (item.taskId != null ? `Task T-${item.taskId}` : null),
+          speaker: item.speakerName || null,
           reviewer: item.reviewerName || null,
           reason: item.errorReason || item.rejectionReason || null,
           attempt: item.attempt || 1,
@@ -236,26 +205,17 @@ export default function AdminRecordingBatchDetail() {
         };
       });
 
-      const target = Number(w.targetQty ?? mapped.length);
-      const apiCounts = w.counts || foundWaveItem?.counts || null;
-      const computed = apiCounts
-        ? {
-            recorded: Number(apiCounts.recorded ?? 0),
-            inTask: Number(apiCounts.inTask ?? 0),
-            locked: Number(apiCounts.locked ?? 0),
-            available: Number(apiCounts.available ?? 0),
-          }
-        : computeBatchCounts(rawScripts, target);
+      const target = Number(batchRes.scriptCount ?? mapped.length);
+      const computed = computeBatchCounts(rawScripts, target);
 
       setSentences(mapped);
       setBatch({
-        batchId: w.waveId,
-        waveNumber,
-        batchName: w.waveName,
-        targetQty: target,
-        domain: w.domain,
-        rawStatus: w.status,
-        createdAt: w.createdAt || w.startDate || new Date().toISOString(),
+        batchId: batchRes.batchId,
+        batchName: batchRes.batchName,
+        scriptCount: target,
+        domain: mapped[0]?.domain || "",
+        mergedInto: null,
+        createdAt: batchRes.createdAt || new Date().toISOString(),
         counts: computed,
       });
     } catch (err) {
@@ -264,13 +224,15 @@ export default function AdminRecordingBatchDetail() {
         setBatch(null);
       }
     } finally {
-      if (!isCancelled()) setLoading(false);
+      if (!isCancelled()) setLoadedBatchId(String(batchId));
     }
   }, [batchId]);
 
   useEffect(() => {
     let cancelled = false;
-    loadBatchDetail(() => cancelled);
+    Promise.resolve().then(() => {
+      if (!cancelled) loadBatchDetail(() => cancelled);
+    });
     return () => {
       cancelled = true;
     };
@@ -343,7 +305,7 @@ export default function AdminRecordingBatchDetail() {
             <span className={`px-2 py-0.5 rounded-md type-caption font-label ${status.cls}`}>{status.label}</span>
           </div>
           <p className="mt-0.5 type-caption text-[#9A9CA3]">
-            Đợt {batch.waveNumber} · {fmt(batch.targetQty)} câu · {topicName(batch.domain, topics)} · nhập {batch.createdAt.slice(0, 10).split("-").reverse().join("/")}
+            {fmt(batch.scriptCount)} câu · {topicName(batch.domain, topics)} · {batch.createdAt.slice(0, 10).split("-").reverse().join("/")}
           </p>
         </div>
         <div className="flex items-center gap-2">

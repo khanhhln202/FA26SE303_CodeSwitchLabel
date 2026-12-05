@@ -172,6 +172,13 @@ public class TaskProgressTracker(
         foreach (var taskId in items.Select(i => i.TaskId).Distinct())
         {
             await RefreshStatusAsync(taskId, ct);
+
+            var row = await tasks.GetRowAsync(taskId, ct);
+            if (row is not null && row.TaskType == TaskType.Recording && row.UsableItems < row.TargetQty)
+            {
+                await tasks.BackfillFromWaveBufferAsync(taskId, row.TargetQty - row.UsableItems, ct);
+                await RefreshStatusAsync(taskId, ct);
+            }
         }
     }
 

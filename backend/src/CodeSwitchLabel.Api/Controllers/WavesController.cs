@@ -15,16 +15,76 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// đợt là xoá vĩnh viễn task đó.
 /// </summary>
 /// <remarks>
-/// Chỉ tiêu của đợt ràng buộc với task con: tổng chỉ tiêu task không được vượt chỉ tiêu đợt,
-/// và không được hạ chỉ tiêu xuống dưới phần đã chia.
+/// Chỉ tiêu thuộc từng task. Các trường chỉ tiêu Wave cũ được giữ cho tương thích API nhưng không còn được dùng.
 /// Chỉ Task Manager phụ trách đợt và Admin được sửa/xoá.
 /// </remarks>
 [ApiController]
 [Route("api/waves")]
 [Tags(ApiTags.Waves)]
 [Authorize(Roles = "TaskManager,Admin")]
-public class WavesController(IWaveService waveService, IScriptService scriptService) : ControllerBase
+public class WavesController(
+    IWaveService waveService, IScriptService scriptService, IScriptImportJobService importJobs) : ControllerBase
 {
+    /// <summary>Tạo đợt mới và xếp file câu vào đợt để import nền.</summary>
+    /// <remarks>
+    /// Gửi multipart/form-data: waveName, domain, file; targetQty cũ được nhận nhưng bỏ qua. Có thể kèm bufferQty,
+    /// assignedToUserId và batchName. File nhận .json hoặc .txt (tối đa 20 MB).
+    /// Trả 202 cùng Wave và import job vừa tạo.
+    /// </remarks>
+    [HttpPost("import")]
+    [Authorize(Roles = "Admin")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(20 * 1024 * 1024)]
+    [ProducesResponseType(StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> CreateAndImport(
+        [FromForm] CreateWaveImportForm form, CancellationToken ct)
+    {
+        var file = form.File!;
+        var fileName = string.IsNullOrWhiteSpace(file.FileName) ? "import.json" : file.FileName;
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (ext is not (".json" or ".txt" or ""))
+            return UnprocessableEntity(new ProblemDetails
+            {
+                Status = StatusCodes.Status422UnprocessableEntity,
+                Title = $"File {fileName} không phải JSON hoặc TXT."
+            });
+        if (file.Length == 0)
+            return UnprocessableEntity(new ProblemDetails
+            {
+                Status = StatusCodes.Status422UnprocessableEntity,
+                Title = "File rỗng, không có gì để nhập."
+            });
+        if (ext == ".txt" && string.IsNullOrWhiteSpace(form.Domain))
+            return UnprocessableEntity(new ProblemDetails
+            {
+                Status = StatusCodes.Status422UnprocessableEntity,
+                Title = "File .txt cần chọn chủ đề đang hoạt động."
+            });
+
+        var wave = await waveService.CreateAsync(new CreateWaveRequest
+        {
+            WaveName = form.WaveName,
+            Domain = form.Domain,
+            TargetQty = form.TargetQty,
+            BufferQty = form.BufferQty,
+            AssignedToUserId = form.AssignedToUserId
+        }, User.GetUserId(), ct);
+
+        try
+        {
+            await using var stream = file.OpenReadStream();
+            var job = await importJobs.EnqueueAsync(stream, fileName, User.GetUserId(), form.BatchName,
+                form.Domain, wave.WaveId, form.BufferQty, ct);
+            return Accepted(new { wave, importJob = job });
+        }
+        catch
+        {
+            await waveService.DeleteAsync(wave.WaveId, User.GetUserId(), true, CancellationToken.None);
+            throw;
+        }
+    }
+
     /// <summary>Danh sách Wave cho trang Kho câu theo đợt.</summary>
     [HttpGet("/api/admin/recording-batches")]
     [Authorize(Roles = "Admin")]
@@ -45,7 +105,7 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
     /// <remarks>
     /// Chọn ít nhất hai nguồn tổng cộng trong `waveIds`, `batchIds` và `freeBatchIds`. Chỉ câu đã duyệt,
     /// chưa ghi âm, chưa bị giữ trong task và chưa thuộc Free Batch khác được chuyển sang Wave mới.
-    /// Chủ đề phải khớp; số câu được chuyển không vượt `targetQty + bufferQty`.
+    /// Chủ đề phải khớp; Wave không giới hạn số câu được chuyển.
     /// </remarks>
     [HttpPost("/api/admin/recording-batches/merge")]
     [Authorize(Roles = "Admin")]
@@ -59,7 +119,7 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
         return CreatedAtAction(nameof(Get), new { id = wave.WaveId }, wave);
     }
 
-    /// <summary>Bổ sung script đang rảnh cùng chủ đề cho tới chỉ tiêu cộng buffer của Wave.</summary>
+    /// <summary>Bổ sung tất cả script đang rảnh cùng chủ đề vào Wave.</summary>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
@@ -88,8 +148,7 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
         long id, [FromQuery] PageRequest request, CancellationToken ct)
         => Ok(await scriptService.GetWaveScriptsAsync(id, request, ct));
 
-    /// <summary>Tạo đợt mới — CHỈ Admin. Ở trạng thái Open (chưa có nhiệm vụ nào).
-    /// Chỉ tiêu từ 2000 đến 5000 cặp câu.</summary>
+    /// <summary>Tạo đợt mới — CHỈ Admin. Ở trạng thái Open (chưa có nhiệm vụ nào).</summary>
     /// <remarks>
     /// **Chỉ Admin tạo được đợt.** Trước đây Task Manager cũng tạo được và **tự gán đợt cho
     /// chính mình**, tức đi vòng qua Admin — không khớp luồng nghiệp vụ, nơi Admin giao việc
@@ -99,8 +158,8 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
     /// CHO manager" là một hành động, không phải hai. Bỏ trống thì đợt nằm im và **không Task
     /// Manager nào nhìn thấy** cho tới khi gọi `POST /api/waves/{id}/assign`.
     ///
-    /// Trả 422 nếu chỉ tiêu ngoài khoảng 2000–5000, ngày không hợp lệ, hoặc
-    /// `assigned_to_invalid_role` khi người được chọn không giữ vai Task Manager.
+    /// Request cũ có thể gửi targetQty nhưng trường này bị bỏ qua. Trả `assigned_to_invalid_role`
+    /// khi người được chọn không giữ vai Task Manager.
     /// </remarks>
     [HttpPost]
     [Authorize(Roles = "Admin")]
@@ -151,13 +210,13 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
         => Ok(await waveService.GetAvailableScriptCountAsync(domain, ct));
 
     /// <summary>
-    /// Lấy task thu âm duy nhất của đợt; nếu chưa có thì tạo mới với chỉ tiêu bằng cả đợt.
+    /// Lấy task thu âm duy nhất của đợt; nếu chưa có thì tạo mới theo chỉ tiêu riêng trong request.
     /// </summary>
     /// <remarks>
     /// Idempotent: gọi lại nhiều lần vẫn trả về đúng một task thu âm. Khi chưa có task,
-    /// body cần `startDate` và `deadline` riêng cho task.
+    /// body cần `targetQty`, `startDate` và `deadline` riêng cho task.
     ///
-    /// `autoFill=true` (mặc định) tự lấp các cặp câu đã duyệt nội dung cho tới khi đủ chỉ tiêu
+    /// `autoFill=true` (mặc định) tự lấp các cặp câu đã duyệt nội dung cho tới khi đủ chỉ tiêu task
     /// hoặc hết câu phù hợp; `autoFill=false` chỉ tạo task rỗng để Task Manager tự thêm mục.
     /// </remarks>
     [HttpPost("{id:long}/recording-task")]
@@ -173,7 +232,7 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
 
     /// <summary>Chi tiết một đợt.</summary>
     /// <remarks>
-    /// Trả thông tin đợt kèm tiến độ: tổng chỉ tiêu đã chia, số task, số task đã xong.
+    /// Trả thông tin đợt kèm thống kê task; các trường chỉ tiêu Wave cũ vẫn có để tương thích API.
     /// Task Manager chỉ xem được đợt được giao cho mình. Trả 404 nếu đợt không tồn tại.
     /// </remarks>
     [HttpGet("{id:long}")]
@@ -194,9 +253,9 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
         => Ok(await waveService.GetDashboardAsync(id, User.GetUserId(), User.IsInRole("Admin"), ct));
 
     // TaskManager phụ trách đợt và Admin đều sửa được
-    /// <summary>Sửa tên, chủ đề, chỉ tiêu hoặc khoảng ngày. Trường nào để trống thì giữ nguyên.</summary>
+    /// <summary>Sửa tên hoặc chủ đề. targetQty cũ được nhận nhưng bỏ qua.</summary>
     /// <remarks>
-    /// Không hạ chỉ tiêu xuống dưới phần đã chia cho các task — database sẽ từ chối.
+    /// Wave không có chỉ tiêu; targetQty cũ được nhận nhưng bỏ qua.
     ///
     /// body **không còn nhận `status`**. Trạng thái đợt là hàm của các nhiệm vụ bên
     /// trong (chưa có nhiệm vụ nào → `Open`, có nhiệm vụ → `InProgress`, mọi nhiệm vụ đều
@@ -262,4 +321,28 @@ public class WavesController(IWaveService waveService, IScriptService scriptServ
 public record AssignWaveRequest
 {
     public long? AssignedToUserId { get; init; }
+}
+
+public sealed class CreateWaveImportForm
+{
+    [Required, StringLength(255, MinimumLength = 1)]
+    public string WaveName { get; init; } = string.Empty;
+
+    [Required]
+    public string? Domain { get; init; }
+
+    // Legacy request field accepted for compatibility and ignored.
+    public int? TargetQty { get; init; }
+
+    [Range(0, 10_000)]
+    public int? BufferQty { get; init; }
+
+    [Range(1, long.MaxValue)]
+    public long? AssignedToUserId { get; init; }
+
+    [Required]
+    public IFormFile? File { get; init; }
+
+    [StringLength(200)]
+    public string? BatchName { get; init; }
 }

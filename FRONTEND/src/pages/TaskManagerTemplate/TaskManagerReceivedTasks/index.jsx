@@ -134,68 +134,6 @@ function VideoSection({ videos, reviewersPool = [] }) {
 const GHOST_BTN =
   "h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] cursor-pointer transition-colors";
 
-// Đồng bộ chia đều tổng mục tiêu của đợt cho tất cả nhiệm vụ thuộc đợt đó (cộng dư cho task đầu tiên)
-async function rebalanceWaveTaskTargets(waveId, waveTargetQty) {
-  const wId = Number(waveId);
-  if (!wId) return;
-
-  const tasksRes = await taskService.getTasks({ page: 1, pageSize: 500 }).catch(() => ({ items: [] }));
-  const rawTasks = tasksRes?.items || tasksRes || [];
-  const waveTasks = rawTasks
-    .filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType !== "Review")
-    .sort((a, b) => Number(a.taskId || a.id) - Number(b.taskId || b.id));
-  const reviewTasks = rawTasks.filter((t) => Number(t.waveId) === wId && t.status !== "Cancelled" && t.taskType === "Review");
-
-  if (waveTasks.length === 0) return;
-
-  const totalBatchTarget = Number(waveTargetQty || 2000);
-  const baseTaskTarget = Math.floor(totalBatchTarget / waveTasks.length);
-  const remainder = totalBatchTarget % waveTasks.length;
-
-  await Promise.all(
-    waveTasks.map(async (t, taskIndex) => {
-      const tId = Number(t.taskId || t.id);
-      const newTaskTarget = taskIndex === 0 ? baseTaskTarget + remainder : baseTaskTarget;
-      const currentTarget = Number(t.progress?.targetQty ?? t.targetQty ?? 0);
-
-      if (currentTarget !== newTaskTarget) {
-        await taskService.updateTask(tId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
-      }
-
-      const assignees = (t.assignees || []).filter((a) => String(a.role || "").toLowerCase() !== "taskmanager");
-      if (assignees.length > 0 && typeof taskService.setAssignments === "function") {
-        const baseUserTarget = Math.floor(newTaskTarget / assignees.length);
-        const userRemainder = newTaskTarget % assignees.length;
-        const assignmentsPayload = assignees.map((a, idx) => ({
-          userId: Number(a.userId),
-          targetQty: idx === 0 ? baseUserTarget + userRemainder : baseUserTarget,
-        }));
-        await taskService.setAssignments(tId, { assignments: assignmentsPayload }).catch((err) => console.warn(err));
-      }
-
-      const pairedRev = reviewTasks.find(
-        (rt) => Number(rt.recordingTaskId) === tId || Number(rt.contributionTaskId) === tId
-      );
-      if (pairedRev) {
-        const revTaskId = Number(pairedRev.taskId || pairedRev.id);
-        await taskService.updateTask(revTaskId, { targetQty: newTaskTarget }).catch((err) => console.warn(err));
-        const revAssignees = (pairedRev.assignees || []).filter(
-          (a) => String(a.role || "").toLowerCase() !== "taskmanager"
-        );
-        if (revAssignees.length > 0) {
-          const baseRevTarget = Math.floor(newTaskTarget / revAssignees.length);
-          const revRemainder = newTaskTarget % revAssignees.length;
-          const revAssignmentsPayload = revAssignees.map((a, idx) => ({
-            userId: Number(a.userId),
-            targetQty: idx === 0 ? baseRevTarget + revRemainder : baseRevTarget,
-          }));
-          await taskService.setAssignments(revTaskId, { assignments: revAssignmentsPayload }).catch((err) => console.warn(err));
-        }
-      }
-    })
-  );
-}
-
 function computeSpeakerFromDetail(people, detail) {
   if (!people?.length) return [];
   const items = detail?.items || [];
@@ -526,7 +464,6 @@ export default function TaskManagerReceivedTasks() {
             batchId: wId,
             waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
             batchName: hasWave ? (t.waveName || wave?.waveName || null) : null,
-            batchTargetQty: hasWave ? Number(wave?.targetQty ?? 2000) : 0,
             domain: t.domain,
             status: t.status,
             isNew: isVideoTask
@@ -814,7 +751,6 @@ export default function TaskManagerReceivedTasks() {
     try {
       if (deletingTask.batchId) {
         await taskService.deleteTaskFromWave(deletingTask.batchId, deletingTask.taskId);
-        await rebalanceWaveTaskTargets(deletingTask.batchId, deletingTask.batchTargetQty || 2000);
       } else {
         await taskService.deleteTask(deletingTask.taskId);
       }
@@ -915,8 +851,7 @@ export default function TaskManagerReceivedTasks() {
                 const st = STATUS_DISPLAY[t.view] || STATUS.inProgress;
                 const faded = (t.view === "done" || t.view === "cancelled") && !open;
                 const accent = open ? { boxShadow: `inset 3px 0 0 ${TASK_MANAGER_ACCENT}` } : undefined;
-                const batchQtyText = t.batchTargetQty > 0 ? ` · ${fmt(t.batchTargetQty)} câu` : "";
-                const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}${batchQtyText}`;
+                const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}`;
                 const onRow = () => {
                   const nextOpen = open ? null : t.taskId;
                   setOpenId(nextOpen);
@@ -957,11 +892,6 @@ export default function TaskManagerReceivedTasks() {
                                 </span>
                               )}
                               <span>{t.batchName}</span>
-                              {t.batchTargetQty > 0 && (
-                                <span className="text-[#6E7078] dark:text-gray-400 tabular-nums whitespace-nowrap">
-                                  {" "}· {fmt(t.batchTargetQty)} câu
-                                </span>
-                              )}
                             </p>
                           </div>
                         ) : (

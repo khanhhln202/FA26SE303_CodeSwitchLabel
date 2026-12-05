@@ -295,7 +295,7 @@ Có **năm dạng phản hồi lỗi khác nhau**, frontend phải phân biệt 
 {
   "title": "One or more validation errors occurred.",
   "status": 400,
-  "errors": { "Deadline": ["Phải đặt hạn hoàn thành."], "TargetQty": ["Phải đặt chỉ tiêu."] },
+  "errors": { "Deadline": ["Phải đặt hạn hoàn thành."], "TargetQty": ["Phải đặt chỉ tiêu task."] },
   "traceId": "00-0618b63e..."
 }
 ```
@@ -371,8 +371,6 @@ Lỗi hệ thống trả 500 với `code: "internal_error"`. Gặp lỗi này th
 | `invalid_current_password` | 422 | Đổi mật khẩu mà nhập sai mật khẩu hiện tại | Hiện lỗi cạnh ô mật khẩu hiện tại |
 | `same_password` | 422 | Mật khẩu mới trùng mật khẩu hiện tại | Hiện lỗi cạnh ô mật khẩu mới |
 | `task_completed` | 409 | Huỷ hoặc xoá task đã xong — muốn huỷ thì mở lại bằng `PATCH ... { "status": "InProgress" }` trước | Hiện nút **Huỷ** nhưng kèm bước mở lại trong hộp thoại xác nhận |
-| `task_target_exceeds_wave` | 422 | Chỉ tiêu task vượt phần còn lại của chiến dịch | Hiện `title` — trong đó có số đã chia và chỉ tiêu chiến dịch. Lấy `allocatedTaskQty` ở danh sách chiến dịch để chặn ngay trên form |
-| `wave_target_below_allocated` | 422 | Hạ chỉ tiêu chiến dịch xuống dưới phần đã chia cho task | Hiện `title`, có kèm con số đã chia |
 | `assigned_to_invalid_role` | 422 | Giao chiến dịch cho người không phải Task Manager | Ô chọn người nhận chỉ lọc Task Manager |
 | `already_registered` | 409 | Đăng ký đợt đã đăng ký rồi | Hiện `title`, không làm gì thêm |
 | `registration_not_found` | 404 | Huỷ đăng ký đợt chưa đăng ký | Tải lại trạng thái đăng ký |
@@ -537,7 +535,8 @@ Mỗi dòng của `GET /api/speaker/rounds/{waveId}/leaderboard` mang:
   được giao, giao diện nên hiện mẫu số `—`;
 - `submittedCapped` — `min(submitted, targetQty)`, dùng hiển thị tiến độ để không vượt mốc 100%.
 
-`waveTargetQty` và `allocatedTargetQty` vẫn là hai mốc của cả đợt.
+`waveTargetQty` và `allocatedTargetQty` được giữ lại trong response để tương thích API.
+Wave mới trả `waveTargetQty: 0`; không trường nào giới hạn task hay ghi âm.
 
 **Lịch sử ghi âm — mỗi dòng là MỘT CẶP** (cả cs + vi), phân trang theo cặp:
 
@@ -767,7 +766,7 @@ giao) — các dòng có `canReview: false`, nộp duyệt vẫn trả 403 `task
    người đó không sửa/xoá được: **403 `wave_not_owned`**.
 2. Task Manager tạo task **không cần `waveId`** (bỏ trống hoặc `null` = task độc lập),
    rồi gắn sau bằng `PATCH /api/tasks/{id}/wave`. Tạo kèm `waveId` thì kiểm tra
-   quota như cũ. Quy tắc quota (`task_target_exceeds_wave`) **chỉ áp dụng khi task đang gắn với chiến dịch**.
+   chỉ tiêu riêng của task; target của task khác trong Wave không ảnh hưởng.
 3. **Xoá hẳn khỏi đợt:** `DELETE /api/waves/{id}/tasks/{taskId}` → **204** xoá vĩnh viễn task.
    Task biến mất khỏi đợt, trang Speaker/Reviewer và API chi tiết task (404). Xoá được cả task đã
    hoàn thành hoặc đã có dữ liệu nộp. Lượt giao, mục công việc và hàng đợi bị xoá theo; bản ghi thu âm
@@ -914,13 +913,13 @@ speaker_{speakerId}_{yyyy-MM-dd_HHmmss}/
 
 | Việc | API |
 |---|---|
-| Tạo | `POST /api/waves` `{ "waveName": "Thu dữ liệu đợt 1", "targetQty": 2000, "domain": "ItTechnology" }` |
+| Tạo | `POST /api/waves` `{ "waveName": "Thu dữ liệu đợt 1", "domain": "ItTechnology" }` |
 | Danh sách, chi tiết | `GET /api/waves`, `GET /api/waves/{id}` |
-| Sửa | `PATCH /api/waves/{id}` — chỉ gửi trường cần đổi (tên, chủ đề, chỉ tiêu). **Không nhận `status`**: trạng thái đợt tự tính từ task (`Open` chưa có nhiệm vụ nào, `InProgress` đang làm, `Completed` khi mọi nhiệm vụ xong) |
+| Sửa | `PATCH /api/waves/{id}` — chỉ gửi tên hoặc chủ đề. `targetQty` cũ được nhận nhưng bỏ qua. **Không nhận `status`**: trạng thái đợt tự tính từ task (`Open` chưa có nhiệm vụ nào, `InProgress` đang làm, `Completed` khi mọi nhiệm vụ xong) |
 | Xoá | `DELETE /api/waves/{id}` — 204; không phải của mình thì **403 `wave_not_owned`** (Admin qua được). Task đang gắn vào không mất: nó thành task độc lập (`waveId: null`). **Đăng ký của người đọc thì bị xoá hẳn** (`wave_registration` khai `ON DELETE CASCADE`) — không có API lấy lại, nên hỏi trước khi bấm |
 | Giao cho Task Manager | `POST /api/waves/{id}/assign` `{ "assignedToUserId": 2 }` — **chỉ Admin** |
 
-- `targetQty` **phải từ 2000 đến 5000** cặp câu; ngoài khoảng đó là **400**. Đây là giới hạn của lược đồ database.
+- Mỗi task tự có `targetQty`; Wave không giới hạn tổng chỉ tiêu task hoặc số câu trong Wave. Trường `targetQty` vẫn có trong response để tương thích: Wave cũ giữ giá trị cũ, Wave mới trả `0`. Request create/update cũ có thể tiếp tục gửi trường này, nhưng không được dùng làm mục tiêu.
 - Chiến dịch mới tạo ở `Open` và `assignedTo: null`. **Chưa giao thì Task Manager chưa tạo được task nào trong đó.**
 - Gắn task mới vào đợt đã `Completed` thì đợt tự quay lại `InProgress` — đó là đường mở lại duy nhất, vì trạng thái đợt không bấm tay được.
 

@@ -183,8 +183,7 @@ public class TaskService(
         }
 
         // waveId null = task độc lập (C1): bỏ qua mọi kiểm tra chiến dịch.
-        // Trigger trg_task_wave_target / trg_task_creator_assigned
-        // đều RETURN NEW ngay khi NEW.wave_id IS NULL.
+        // Trigger phân quyền creator RETURN NEW ngay khi NEW.wave_id IS NULL.
         var requestedDomain = request.Domain is null
             ? null
             : await domains.ResolveActiveAsync(request.Domain, ct);
@@ -224,18 +223,6 @@ public class TaskService(
                     $"Chủ đề nhiệm vụ ({domain}) không khớp với chủ đề của chiến dịch #{waveId} ({wave.Domain}).");
             }
 
-            // Tổng chỉ tiêu các task không được vượt chỉ tiêu chiến dịch.
-            var taskType = request.TaskType!.Value;
-            var allocated = await waves.SumAllocatedAsync(waveId, taskType, ct);
-
-            if (taskType is TaskType.Recording or TaskType.Contribution &&
-                allocated + targetQty > wave.TargetQty)
-            {
-                throw new UnprocessableException(
-                    "task_target_exceeds_wave",
-                    $"Chiến dịch #{waveId} đã chia {allocated}/{wave.TargetQty} cặp câu; " +
-                    $"thêm {targetQty} là vượt chỉ tiêu.");
-            }
         }
 
         string? batchDomain = null;
@@ -492,18 +479,6 @@ public class TaskService(
                     $"Chủ đề nhiệm vụ ({task.Domain}) không khớp với chủ đề của chiến dịch #{waveId.Value} ({wave.Domain}).");
             }
 
-            var allocated = await waves.SumAllocatedAsync(waveId.Value, task.TaskType, ct);
-            var isQuotaWork = task.TaskType is TaskType.Recording or TaskType.Contribution;
-            var withoutThis = task.WaveId == waveId.Value && isQuotaWork
-                ? allocated - task.TargetQty
-                : allocated;
-            if (isQuotaWork && withoutThis + task.TargetQty > wave.TargetQty)
-            {
-                throw new UnprocessableException(
-                    "task_target_exceeds_wave",
-                    $"Chiến dịch #{waveId} đã chia {allocated}/{wave.TargetQty} cặp câu; " +
-                    $"gắn task này ({task.TargetQty}) là vượt chỉ tiêu.");
-            }
         }
 
         task.WaveId = waveId;
@@ -577,7 +552,7 @@ public class TaskService(
     }
 
     /// <summary>
-    /// Lấy task thu âm duy nhất của chiến dịch; chưa có thì tạo với chỉ tiêu bằng cả chiến dịch.
+    /// Lấy task thu âm duy nhất của chiến dịch; chưa có thì tạo với chỉ tiêu riêng trong request.
     /// Idempotent: gọi lại không tạo task thứ hai. <paramref name="autoFill"/> tự lấp các cặp câu
     /// đã duyệt nội dung cho tới khi đủ chỉ tiêu hoặc hết câu phù hợp.
     /// </summary>
@@ -611,8 +586,13 @@ public class TaskService(
 
         if (task is null)
         {
-            var deadline = ToUtcFuture(request.Deadline!.Value, now);
-            if (request.StartDate!.Value > ToVietnamDate(deadline))
+            if (request.TargetQty is not > 0)
+                throw new UnprocessableException("target_required", "Phải đặt chỉ tiêu task lớn hơn 0.");
+            if (request.StartDate is null || request.Deadline is null)
+                throw new UnprocessableException("task_dates_required", "Phải đặt ngày bắt đầu và hạn hoàn thành cho task.");
+
+            var deadline = ToUtcFuture(request.Deadline.Value, now);
+            if (request.StartDate.Value > ToVietnamDate(deadline))
                 throw new UnprocessableException("task_dates_invalid", "Ngày bắt đầu task phải trước hoặc bằng hạn hoàn thành.");
 
             task = new WorkTask
@@ -624,7 +604,7 @@ public class TaskService(
                 TaskType = TaskType.Recording,
                 Domain = wave.Domain,
                 Description = wave.WaveName,
-                TargetQty = wave.TargetQty,
+                TargetQty = request.TargetQty.Value,
                 StartDate = request.StartDate.Value,
                 ImportedQty = wave.ImportedQty,
                 Deadline = deadline,
@@ -721,24 +701,6 @@ public class TaskService(
 
         if (request.TargetQty.HasValue)
         {
-            // Giữ quota chiến dịch như lúc Create: tổng đã chia (trừ task này) + chỉ tiêu mới <= target.
-            // Task độc lập (wave_id NULL) bỏ qua kiểm tra này; trigger cũng RETURN NEW ngay.
-            var wave = task.WaveId.HasValue
-                ? await waves.GetAsync(task.WaveId.Value, ct)
-                : null;
-            if (wave is not null && task.TaskType is TaskType.Recording or TaskType.Contribution)
-            {
-                var allocated = await waves.SumAllocatedAsync(task.WaveId!.Value, task.TaskType, ct);
-                var withoutThis = allocated - task.TargetQty;
-                if (withoutThis + request.TargetQty.Value > wave.TargetQty)
-                {
-                    throw new UnprocessableException(
-                        "task_target_exceeds_wave",
-                        $"Chiến dịch #{wave.WaveId} đã chia {allocated}/{wave.TargetQty} cặp câu; " +
-                        $"đổi task này thành {request.TargetQty.Value} là vượt chỉ tiêu.");
-                }
-            }
-
             // trước đây nhánh này bỏ qua khi task còn ở trạng thái `Draft`
             // (chưa giao cho ai). `Draft` đã bị bỏ, nên điều kiện được hỏi lại đúng bằng nghĩa
             // cũ: CHƯA CÓ NGƯỜI NHẬN thì cứ đặt chỉ tiêu trước, thêm mục vào sau.
@@ -2060,8 +2022,7 @@ public class TaskService(
     }
 
     /// <summary>
-    /// Lưu thay đổi task, dịch lỗi thô của trigger PostgreSQL (khi race với
-    /// kiểm tra ở trên) thành lỗi nghiệp vụ có mã để frontend hiện được.
+    /// Lưu thay đổi task, dịch lỗi thô của trigger PostgreSQL thành lỗi nghiệp vụ.
     /// </summary>
     private async Task SaveTasksAsync(CancellationToken ct)
     {
@@ -2078,13 +2039,6 @@ public class TaskService(
     private static AppException? MapTriggerException(DbUpdateException ex)
     {
         var message = ex.InnerException?.Message ?? ex.Message;
-
-        if (message.Contains("target exceeded", StringComparison.OrdinalIgnoreCase))
-        {
-            return new UnprocessableException(
-                "task_target_exceeds_wave",
-                "Chỉ tiêu task vượt phần còn lại của chiến dịch. Lấy allocatedTaskQty ở danh sách chiến dịch để chia lại.");
-        }
 
         if (message.Contains("no assigned task manager", StringComparison.OrdinalIgnoreCase)
             || message.Contains("must be the assigned task manager", StringComparison.OrdinalIgnoreCase))

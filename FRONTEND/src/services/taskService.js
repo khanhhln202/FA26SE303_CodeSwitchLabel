@@ -61,8 +61,8 @@ export const taskService = {
     return res.data;
   },
 
-  createWaveRecordingTask: async (waveId, autoFill = true) => {
-    const res = await apiClient.post(`/api/waves/${Number(waveId)}/recording-task`, null, {
+  createWaveRecordingTask: async (waveId, task, autoFill = true) => {
+    const res = await apiClient.post(`/api/waves/${Number(waveId)}/recording-task`, task, {
       params: { autoFill }
     });
     return res.data;

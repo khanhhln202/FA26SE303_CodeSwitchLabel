@@ -26,15 +26,13 @@ const VIDEO_STATUS = {
 
 export function DeadlineCell({ t, status }) {
   const diff = daysBetween(new Date(t.deadline), startOfToday());
-  let sub = "";
+  let sub;
   let color;
-  if (status === "cancelled") {
-    sub = "";
-  } else if (status === "done") sub = t.completedAt ? `xong ${dmy(t.completedAt)}` : "đã xong";
+  if (status === "done") sub = t.completedAt ? `xong ${dmy(t.completedAt)}` : "đã xong";
   else if (status === "overdue") {
     sub = `trễ ${-diff} ngày`;
     color = "#B42318";
-  } else sub = diff === 0 ? "hạn hôm nay" : `còn ${diff} ngày`;
+  } else if (status !== "cancelled") sub = diff === 0 ? "hạn hôm nay" : `còn ${diff} ngày`;
   return (
     <span className="tabular-nums" style={color ? { color } : undefined}>
       {t.startDate && <span className="text-[#9A9CA3]">{dmy(t.startDate)} → </span>}
@@ -388,8 +386,7 @@ export default function AssignedTaskList({
                 const faded = (t.view === "done" || t.view === "cancelled") && !open;
                 const accent = open ? { boxShadow: `inset 3px 0 0 ${ADMIN_ACCENT}` } : undefined;
                 const canChangeStatus = t.view === "inProgress" || t.view === "done";
-                const batchQtyText = t.batchTargetQty > 0 ? ` · ${fmt(t.batchTargetQty)} câu` : "";
-                const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}${batchQtyText}`;
+                const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}`;
                 return (
                   <Fragment key={t.taskId}>
                     <tr
@@ -423,11 +420,6 @@ export default function AssignedTaskList({
                                 </span>
                               )}
                               <span>{t.batchName}</span>
-                              {t.batchTargetQty > 0 && (
-                                <span className="text-[#6E7078] dark:text-gray-400 tabular-nums whitespace-nowrap">
-                                  {" "}· {fmt(t.batchTargetQty)} câu
-                                </span>
-                              )}
                             </p>
                           </div>
                         ) : (
@@ -494,7 +486,7 @@ export default function AssignedTaskList({
                           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 type-meta">
                             {t.batchId && (
                               <Link
-                                to={`/admin/recording-batches/${t.batchId}`}
+                                to={`/admin/recording-waves/${t.batchId}`}
                                 onClick={(e) => e.stopPropagation()}
                                 className="inline-flex items-center gap-1 hover:underline"
                                 style={{ color: ADMIN_ACCENT }}

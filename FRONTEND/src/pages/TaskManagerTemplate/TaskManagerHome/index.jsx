@@ -301,7 +301,6 @@ export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
             batchId: wId,
             waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
             batchName: hasWave ? (t.waveName || wave?.waveName || null) : null,
-            batchTargetQty: hasWave ? Number(wave?.targetQty ?? 2000) : 0,
             domain: t.domain,
             status: t.status,
             isNew: isVideoTask
@@ -497,8 +496,7 @@ export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
                   const { Icon: TypeIcon, cls: typeCls } = TYPE_ICON[t.taskType] || TYPE_ICON.Recording;
                   const st = STATUS_DISPLAY[t.view] || STATUS.inProgress;
                   const faded = t.view === "done" || t.view === "cancelled";
-                  const batchQtyText = t.batchTargetQty > 0 ? ` · ${fmt(t.batchTargetQty)} câu` : "";
-                  const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}${batchQtyText}`;
+                  const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}`;
 
                   return (
                     <tr
@@ -531,11 +529,6 @@ export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
                                 </span>
                               )}
                               <span>{t.batchName}</span>
-                              {t.batchTargetQty > 0 && (
-                                <span className="text-[#6E7078] dark:text-gray-400 tabular-nums whitespace-nowrap">
-                                  {" "}· {fmt(t.batchTargetQty)} câu
-                                </span>
-                              )}
                             </p>
                           </div>
                         ) : (

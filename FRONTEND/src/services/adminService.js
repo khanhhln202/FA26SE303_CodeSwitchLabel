@@ -66,6 +66,19 @@ export const adminService = {
   },
 
   // 5. Quản lý Scripts (Văn bản)
+  importWaveScripts: async (file, domain, waveName, batchName) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("domain", domain);
+    formData.append("waveName", waveName);
+    formData.append("batchName", batchName);
+    const res = await httpClient.post("/api/waves/import", formData, {
+      headers: {
+        "Content-Type": "multipart/form-data"
+      }
+    });
+    return res.data;
+  },
   importScripts: async (file, domain, batchName, waveId, bufferQty) => {
     const formData = new FormData();
     formData.append("file", file);
@@ -92,12 +105,20 @@ export const adminService = {
     const res = await httpClient.get("/api/scripts/import/jobs");
     return res.data;
   },
+  getScriptImportJob: async (jobId) => {
+    const res = await httpClient.get(`/api/scripts/import/jobs/${jobId}`);
+    return res.data;
+  },
   getImportBatches: async (params) => {
     const res = await httpClient.get("/api/scripts/import/batches", { params });
     return res.data;
   },
   getImportBatchDetail: async (batchId) => {
     const res = await httpClient.get(`/api/scripts/import/batches/${batchId}`);
+    return res.data;
+  },
+  getImportBatchScripts: async (batchId, params) => {
+    const res = await httpClient.get(`/api/scripts/import/batches/${batchId}/scripts`, { params });
     return res.data;
   },
   mergeImportBatches: async (data) => {

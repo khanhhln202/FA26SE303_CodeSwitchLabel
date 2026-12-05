@@ -237,6 +237,10 @@ const routes = [
         element: lazy(() => import("../pages/AdminTemplate/AdminRecordingBatchDetail/index")),
       },
       {
+        path: "recording-waves/:batchId",
+        element: lazy(() => import("../pages/AdminTemplate/AdminWaveBatchDetail/index")),
+      },
+      {
         path: "assign-tasks",
         element: lazy(() => import("../pages/AdminTemplate/AdminAssignTasks/index")),
       },    

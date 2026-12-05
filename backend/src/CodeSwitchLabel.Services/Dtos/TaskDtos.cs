@@ -69,10 +69,11 @@ public record CreateTaskRequest
 
 public record CreateRecordingTaskRequest
 {
-    [Required(ErrorMessage = "Phải chọn ngày bắt đầu.")]
+    [Range(1, int.MaxValue, ErrorMessage = "Chỉ tiêu task phải lớn hơn 0.")]
+    public int? TargetQty { get; init; }
+
     public DateOnly? StartDate { get; init; }
 
-    [Required(ErrorMessage = "Phải chọn ngày kết thúc.")]
     public DateTimeOffset? Deadline { get; init; }
 }
 
