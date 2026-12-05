@@ -996,7 +996,17 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .AsNoTracking()
             .Where(s => s.Status == ScriptStatus.Validated);
 
-        if (waveId.HasValue) query = query.Where(s => s.WaveId == waveId);
+        // Câu của CHÍNH đợt này, hoặc câu trong kho chung (wave_id NULL).
+        //
+        // Trước đây chỉ nhận `s.WaveId == waveId`, mà script.wave_id chỉ được gán lúc import
+        // vào một đợt cụ thể. Câu import vào kho chung thì không đợt nào dùng được, nên mọi
+        // task thu âm thuộc đợt đều lấp được 0 mục rồi kẹt ở target_exceeds_items.
+        //
+        // Vế đó còn đánh nhau với CountAvailableScriptsAsync — hàm đứng sau
+        // GET /api/waves/available-scripts mà màn hình tạo task đang gọi — vì hàm ấy đếm
+        // ĐÚNG câu `WaveId == null` là "câu dùng được cho đợt". Màn hình báo còn 5005 câu
+        // rồi task ra 0 mục là vì hai vế này ngược nhau.
+        if (waveId.HasValue) query = query.Where(s => s.WaveId == waveId || s.WaveId == null);
         if (domain is not null) query = query.Where(s => s.Domain == domain);
         if (excludedIds.Length > 0) query = query.Where(s => !excludedIds.Contains(s.ScriptId));
 
