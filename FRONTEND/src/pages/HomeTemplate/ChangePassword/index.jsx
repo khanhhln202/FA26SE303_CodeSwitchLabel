@@ -55,10 +55,12 @@ function PasswordField({ formik, name, label, autoComplete }) {
   );
 }
 
-// Trang dùng chung cho Speaker và Reviewer - nút quay lại về hồ sơ của đúng role đang mở
+// Trang dùng chung cho Speaker, Reviewer, Task Manager và Admin.
+// Speaker/Reviewer quay lại hồ sơ của role; Task Manager/Admin không có hồ sơ nên quay lại trang trước.
 export default function ChangePassword() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  const hasProfile = pathname.startsWith('/reviewer') || pathname.startsWith('/speaker');
   const profilePath = pathname.startsWith('/reviewer') ? '/reviewer/profile' : '/speaker/profile';
   const queryClient = useQueryClient();
 
@@ -85,11 +87,11 @@ export default function ChangePassword() {
     <div className="max-w-xl mx-auto space-y-4 text-left font-sans">
       <button
         type="button"
-        onClick={() => navigate(profilePath)}
+        onClick={() => (hasProfile ? navigate(profilePath) : navigate(-1))}
         className="type-label flex items-center gap-1.5 hover:underline cursor-pointer"
         style={{ color: ACCENT }}
       >
-        <ArrowLeft className="w-3.5 h-3.5" /> Về hồ sơ cá nhân
+        <ArrowLeft className="w-3.5 h-3.5" /> {hasProfile ? 'Về hồ sơ cá nhân' : 'Quay lại'}
       </button>
 
       <form

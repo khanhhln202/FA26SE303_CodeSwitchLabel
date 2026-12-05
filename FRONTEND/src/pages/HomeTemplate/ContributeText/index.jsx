@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Send, Check, Trash2, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { contributeScriptApi, getSpeakerProgressApi } from '../../../services/speakerApi';
 import { getTopicsApi } from '../../../services/configApi';
@@ -182,8 +183,9 @@ export default function ContributeText() {
   });
   const contributionTasks = (progress?.activeTasks ?? []).filter((t) => t.taskType === 'Contribution');
 
-  // Chưa chọn thì mặc định nhiệm vụ đầu tiên; không có nhiệm vụ -> đóng góp tự do
-  const [selectedTaskId, setSelectedTaskId] = useState(null);
+  // Chưa chọn thì mặc định nhiệm vụ đầu tiên (hoặc nhiệm vụ mở từ trang Nhiệm vụ qua ?taskId=); không có nhiệm vụ -> đóng góp tự do
+  const [searchParams] = useSearchParams();
+  const [selectedTaskId, setSelectedTaskId] = useState(() => searchParams.get('taskId'));
   const selectedTask = selectedTaskId === FREE
     ? null
     : contributionTasks.find((t) => String(t.taskId) === String(selectedTaskId)) ?? contributionTasks[0] ?? null;

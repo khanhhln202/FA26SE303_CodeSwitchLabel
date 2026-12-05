@@ -18,4 +18,11 @@ export const HEADER_CONFIG = {
     // Không có profilePath: menu tài khoản của Reviewer không hiện mục "Hồ sơ cá nhân"
     changePasswordPath: '/reviewer/change-password',
   },
+  // Task Manager và Admin: không có hồ sơ cá nhân, chỉ có "Đổi mật khẩu" (accent lấy trong Header)
+  taskManager: {
+    changePasswordPath: '/task-manager/change-password',
+  },
+  admin: {
+    changePasswordPath: '/admin/change-password',
+  },
 };

@@ -220,7 +220,7 @@ export default function AdminSourceVideos() {
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder="https://www.youtube.com/watch?v=..."
-            className="flex-1 min-w-[220px] h-9 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+            className="flex-1 min-w-[220px] h-9 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]"
           />
           <button
             type="submit"
@@ -237,7 +237,7 @@ export default function AdminSourceVideos() {
             type="button"
             onClick={handleExport}
             disabled={isExporting}
-            className="h-9 px-3.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#0052CC] hover:text-[#0052CC] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+            className="h-9 px-3.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
           >
             {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
             <span>{isExporting ? "Đang tải..." : "Tải corpus"}</span>
@@ -337,7 +337,7 @@ export default function AdminSourceVideos() {
                               rel="noopener noreferrer"
                               title={v.youtubeUrl}
                               aria-label={`Mở video trên YouTube: ${v.youtubeUrl}`}
-                              className="shrink-0 p-0.5 rounded text-[#9A9CA3] hover:text-[#0052CC] transition-colors"
+                              className="shrink-0 p-0.5 rounded text-[#9A9CA3] hover:text-[#15803D] transition-colors"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                             </a>
@@ -387,7 +387,7 @@ export default function AdminSourceVideos() {
                               type="button"
                               onClick={() => retryMutation.mutate(id)}
                               disabled={retryMutation.isPending}
-                              className="px-2.5 py-1 rounded-lg border type-meta font-label inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 hover:bg-[#0052CC]/5"
+                              className="px-2.5 py-1 rounded-lg border type-meta font-label inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 hover:bg-[#15803D]/5"
                               style={{ borderColor: `${ADMIN_ACCENT}40`, color: ADMIN_ACCENT }}
                             >
                               {retryMutation.isPending && retryMutation.variables === id ? (

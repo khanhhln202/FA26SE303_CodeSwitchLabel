@@ -1,10 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
-import { Bell, ChevronDown, User, LogOut, KeyRound, Loader2, CircleCheck, CircleX } from 'lucide-react';
+import { ChevronDown, User, LogOut, KeyRound } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  TEXT_BODY,
   BORDER_LIGHT,
   CHIP_DANGER_BG, CHIP_DANGER_TEXT,
   ADMIN_ACCENT,
@@ -28,15 +27,12 @@ export default function Header({ role }) {
   const logout = useLogout();
   const { pathname } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const menuRef = useRef(null);
-  const notificationsRef = useRef(null);
   const importStatuses = useRef(new Map());
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
-      if (notificationsRef.current && !notificationsRef.current.contains(e.target)) setNotificationsOpen(false);
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -53,11 +49,8 @@ export default function Header({ role }) {
     ? TASK_MANAGER_ACCENT 
     : config.accent;
 
-  const profilePath = isAdmin 
-    ? '/admin/profile' 
-    : isTaskManager 
-    ? '/task-manager/profile' 
-    : config.profilePath;
+  // Chỉ Speaker có trang hồ sơ cá nhân; Admin, Task Manager, Reviewer không hiện mục này.
+  const profilePath = isAdmin || isTaskManager ? null : config.profilePath;
 
   // Người đang đăng nhập: hiện ngay bản lưu lúc đăng nhập, rồi gọi GET /api/auth/me lấy bản mới nhất
   const { data: user } = useQuery({
@@ -110,7 +103,8 @@ export default function Header({ role }) {
   };
 
   // Mọi trang chỉ 1 tiêu đề, cùng vị trí và độ đậm (luồng ghi âm đã có sidebar + TaskStepper chỉ bước)
-  const pageTitle = PAGE_TITLES[pathname];
+  // Trang Admin không hiện tiêu đề trên header.
+  const pageTitle = isAdmin ? null : PAGE_TITLES[pathname];
 
   return (
     <header
@@ -121,58 +115,15 @@ export default function Header({ role }) {
         <span className="block truncate text-[#2B2C31] dark:text-gray-100">{pageTitle}</span>
       </div>
 
-      {/* Bên phải: Nút Sáng Tối (chỉ hiện cho Admin & Task Manager) + Thông báo + Tài khoản */}
+      {/* Bên phải: menu tài khoản (đã bỏ nút chuông thông báo) */}
       <div className="flex items-center gap-1 shrink-0">
-        {/* Chuông trong khung viền 36px như header cũ để header không trông mỏng */}
-        {/* Nút thông báo nguyên bản */}
-        <div className="relative" ref={notificationsRef}>
-          <button
-            onClick={() => setNotificationsOpen((open) => !open)}
-            className="relative w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-            style={{ color: TEXT_BODY, border: `1px solid ${BORDER_LIGHT}` }}
-            aria-label="Thông báo import"
-            aria-expanded={notificationsOpen}
-          >
-            <Bell className="w-4 h-4 text-[#6E7078] dark:text-gray-300" />
-            {importJobs.some((job) => job.status === 'Queued' || job.status === 'Processing') && (
-              <span className="absolute top-1.5 right-1.5 w-[7px] h-[7px] rounded-full" style={{ background: accent, boxShadow: '0 0 0 2px #FFFFFF' }} />
-            )}
-          </button>
-          {notificationsOpen && isAdmin && (
-            <div className="absolute right-0 top-full mt-2 w-[min(24rem,calc(100vw-2rem))] max-h-[min(70vh,34rem)] overflow-y-auto rounded-xl z-40 bg-white dark:bg-[#1C1D22] border border-[#E5E2D8] dark:border-gray-800 shadow-[0_12px_28px_rgba(16,17,20,0.14)]">
-              <div className="px-4 py-3 border-b border-[#E5E2D8] dark:border-gray-800 type-ui font-semibold text-[#2B2C31] dark:text-gray-100">Import kho câu</div>
-              {importJobs.length === 0 ? (
-                <p className="px-4 py-5 type-meta text-[#6E7078] dark:text-gray-400">Chưa có tác vụ import.</p>
-              ) : importJobs.map((job) => {
-                const running = job.status === 'Queued' || job.status === 'Processing';
-                const percent = job.total > 0 ? Math.min(100, Math.floor(job.processed * 100 / job.total)) : 0;
-                return (
-                  <div key={job.jobId} className="px-4 py-3 border-b last:border-b-0 border-[#F0EEE6] dark:border-gray-800">
-                    <div className="flex items-start gap-2.5">
-                      {running ? <Loader2 className="w-4 h-4 mt-0.5 animate-spin text-[#0052CC]" /> : job.status === 'Completed' ? <CircleCheck className="w-4 h-4 mt-0.5 text-emerald-600" /> : <CircleX className="w-4 h-4 mt-0.5 text-red-600" />}
-                      <div className="min-w-0 flex-1">
-                        <p className="type-meta font-semibold truncate text-[#2B2C31] dark:text-gray-100">{job.fileName}</p>
-                        <p className="type-caption mt-0.5 text-[#6E7078] dark:text-gray-400">
-                          {job.status === 'Queued' ? 'Đang chờ xử lý' : job.status === 'Processing' ? `Đang nhập ${job.processed.toLocaleString('vi-VN')}/${job.total.toLocaleString('vi-VN')} (${percent}%)` : job.status === 'Completed' ? `Hoàn tất: ${job.imported.toLocaleString('vi-VN')} câu, ${job.skipped.toLocaleString('vi-VN')} câu bỏ qua` : job.error || 'Import thất bại'}
-                        </p>
-                        {running && job.total > 0 && <div className="mt-2 h-1.5 rounded-full bg-[#E5E2D8] dark:bg-gray-700 overflow-hidden"><div className="h-full bg-[#0052CC] transition-all" style={{ width: `${percent}%` }} /></div>}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <span className="w-px h-5 mx-2 bg-[#E5E2D8] dark:bg-gray-800" />
-
         <div className="relative" ref={menuRef}>
           {/* Tên + vai trò (không avatar vì API không có ảnh đại diện); vai trò tô theo màu accent của role */}
           <button
             onClick={() => setMenuOpen((v) => !v)}
-            className="h-[42px] flex items-center gap-2.5 pl-3.5 pr-2.5 rounded-[10px] cursor-pointer transition-colors bg-white dark:bg-[#1C1D22] hover:bg-black/[0.02] dark:hover:bg-white/[0.04]"
-            style={{ border: `1px solid ${BORDER_LIGHT}`, boxShadow: '0 1px 2px rgba(16,17,20,0.06)' }}
+            // Bỏ viền focus xanh dương mặc định của trình duyệt; khi mở menu viền đổi theo màu vai trò.
+            className="h-[42px] flex items-center gap-2.5 pl-3.5 pr-2.5 rounded-[10px] cursor-pointer transition-colors bg-white dark:bg-[#1C1D22] hover:bg-black/[0.02] dark:hover:bg-white/[0.04] outline-none focus-visible:outline-2 focus-visible:outline-offset-2"
+            style={{ border: `1px solid ${menuOpen ? accent : BORDER_LIGHT}`, boxShadow: '0 1px 2px rgba(16,17,20,0.06)', outlineColor: accent }}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
           >

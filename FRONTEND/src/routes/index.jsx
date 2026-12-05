@@ -7,6 +7,8 @@ import TaskManagerTemplate from "../pages/TaskManagerTemplate/index";
 import AdminTemplate from "../pages/AdminTemplate/index";
 import ProtectedRoute from "../components/Auth/ProtectedRoute";
 
+const SpeakerIndexRedirect = () => <Navigate to="/speaker/review-text" replace />;
+
 const HelpCenterLazy = lazy(() => import("../pages/HelpCenter/HelpCenter"));
 
 const routes = [
@@ -32,9 +34,18 @@ const routes = [
     element: HomeTemplate,
     role: "Speaker",
     nested: [
+      // Vào /speaker là tới thẳng Câu chờ ghi âm để ghi luôn
       {
         path: "",
+        element: SpeakerIndexRedirect,
+      },
+      {
+        path: "leaderboard",
         element: lazy(() => import("../pages/HomeTemplate/Home/index")),
+      },
+      {
+        path: "task",
+        element: lazy(() => import("../pages/HomeTemplate/SpeakerTask/index")),
       },
       {
         path: "review-text",
@@ -172,6 +183,10 @@ const routes = [
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerReceivedTasks/index")),
       },     
       {
+        path: "change-password",
+        element: lazy(() => import("../pages/HomeTemplate/ChangePassword/index")),
+      },
+      {
         path: "help-center",
         element: HelpCenterLazy,
       },
@@ -187,6 +202,10 @@ const routes = [
       {
         path: "profile",
         element: lazy(() => import("../pages/AdminTemplate/AdminProfile/index")),
+      },
+      {
+        path: "change-password",
+        element: lazy(() => import("../pages/HomeTemplate/ChangePassword/index")),
       },
       {
         path: "",
