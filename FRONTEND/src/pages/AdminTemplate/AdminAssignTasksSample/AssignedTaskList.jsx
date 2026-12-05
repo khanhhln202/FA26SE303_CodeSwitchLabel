@@ -77,9 +77,9 @@ export function FilterDropdown({ label, value, options, onChange }) {
       <div
         className={`h-9 rounded-xl border inline-flex items-center type-ui transition-colors ${
           filtering
-            ? "border-[#0052CC] bg-[#0052CC]/[0.06] text-[#0B4FB3] dark:text-[#9DBDF2]"
+            ? "border-[#15803D] bg-[#15803D]/[0.06] text-[#15803D] dark:text-[#86EFAC]"
             : open
-              ? "border-[#0052CC] bg-white dark:bg-[#25272E] shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              ? "border-[#15803D] bg-white dark:bg-[#25272E] shadow-[0_0_0_4px_rgba(22,163,74,0.1)]"
               : "border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] hover:border-[#C9C6BB]"
         }`}
       >
@@ -124,7 +124,7 @@ export function FilterDropdown({ label, value, options, onChange }) {
                     setOpen(false);
                   }}
                   className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg type-ui text-left cursor-pointer ${
-                    active ? "bg-[#0052CC]/[0.06] text-[#0B4FB3] dark:text-[#9DBDF2] font-label" : "text-[#16171C] dark:text-gray-200 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
+                    active ? "bg-[#15803D]/[0.06] text-[#15803D] dark:text-[#86EFAC] font-label" : "text-[#16171C] dark:text-gray-200 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
                   }`}
                 >
                   <span className="w-4 shrink-0">{active && <Check className="w-4 h-4" />}</span>
@@ -274,7 +274,7 @@ export default function AssignedTaskList({ tasks, onCreate, onExtend }) {
               value={query}
               onChange={(e) => filterBy(setQuery)(e.target.value)}
               placeholder="Tìm task, đợt hoặc manager"
-              className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]"
             />
           </label>
           <button
@@ -413,7 +413,7 @@ export default function AssignedTaskList({ tasks, onCreate, onExtend }) {
                                   e.stopPropagation();
                                   setExtending(t);
                                 }}
-                                className="ml-auto h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#0052CC] hover:text-[#0052CC] cursor-pointer transition-colors"
+                                className="ml-auto h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] cursor-pointer transition-colors"
                               >
                                 <CalendarPlus className="w-4 h-4" /> Gia hạn
                               </button>

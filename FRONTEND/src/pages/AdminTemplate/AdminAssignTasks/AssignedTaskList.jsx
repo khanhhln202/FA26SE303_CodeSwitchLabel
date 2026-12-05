@@ -347,7 +347,7 @@ export default function AssignedTaskList({
               value={query}
               onChange={(e) => filterBy(setQuery)(e.target.value)}
               placeholder="Tìm nhiệm vụ, đợt hoặc manager"
-              className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]"
             />
           </label>
           <button
@@ -416,18 +416,9 @@ export default function AssignedTaskList({
                       <td className="px-2 py-1.5">
                         {t.batchName ? (
                           <div className="min-w-0">
+                            {/* Chỉ hiện tên đợt; số đợt và chỉ tiêu câu vẫn xem được khi rê chuột. */}
                             <p className="font-medium text-[#16171C] dark:text-gray-100 leading-snug break-words" title={fullBatchTitle}>
-                              {t.waveNumber != null && (
-                                <span className="font-semibold text-[#6E7078] dark:text-gray-400">
-                                  Đợt {t.waveNumber} ·{" "}
-                                </span>
-                              )}
-                              <span>{t.batchName}</span>
-                              {t.batchTargetQty > 0 && (
-                                <span className="text-[#6E7078] dark:text-gray-400 tabular-nums whitespace-nowrap">
-                                  {" "}· {fmt(t.batchTargetQty)} câu
-                                </span>
-                              )}
+                              {t.batchName}
                             </p>
                           </div>
                         ) : (
@@ -519,7 +510,7 @@ export default function AssignedTaskList({
                                   }}
                                   className={`h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 transition-colors ${
                                     canChangeStatus
-                                      ? "hover:border-[#0052CC] hover:text-[#0052CC] active:border-[#0052CC] active:text-[#0052CC] cursor-pointer"
+                                      ? "hover:border-[#15803D] hover:text-[#15803D] active:border-[#15803D] active:text-[#15803D] cursor-pointer"
                                       : "opacity-45 cursor-not-allowed"
                                   }`}
                                 >
@@ -532,7 +523,7 @@ export default function AssignedTaskList({
                                   e.stopPropagation();
                                   setRenaming(t);
                                 }}
-                                className="h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#0052CC] hover:text-[#0052CC] active:border-[#0052CC] active:text-[#0052CC] cursor-pointer transition-colors"
+                                className="h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] active:border-[#15803D] active:text-[#15803D] cursor-pointer transition-colors"
                               >
                                 <PencilLine className="w-4 h-4" /> Đổi tên nhiệm vụ
                               </button>
@@ -543,7 +534,7 @@ export default function AssignedTaskList({
                                     e.stopPropagation();
                                     setExtending(t);
                                   }}
-                                  className="h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#0052CC] hover:text-[#0052CC] active:border-[#0052CC] active:text-[#0052CC] cursor-pointer transition-colors"
+                                  className="h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] active:border-[#15803D] active:text-[#15803D] cursor-pointer transition-colors"
                                 >
                                   <CalendarPlus className="w-4 h-4" /> Gia hạn
                                 </button>
@@ -667,7 +658,7 @@ export default function AssignedTaskList({
                       onClick={() => setNextStatus("Completed")}
                       className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
                         nextStatus === "Completed"
-                          ? "border-[#0052CC] bg-[#0052CC]/[0.05]"
+                          ? "border-[#15803D] bg-[#15803D]/[0.05]"
                           : "border-[#E5E2D8] dark:border-gray-700 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
                       }`}
                     >
@@ -676,7 +667,7 @@ export default function AssignedTaskList({
                         name="task-status"
                         checked={nextStatus === "Completed"}
                         onChange={() => setNextStatus("Completed")}
-                        className="mt-1 accent-[#0052CC]"
+                        className="mt-1 accent-[#15803D]"
                       />
                       <div>
                         <p className="type-ui font-label text-[#16171C] dark:text-gray-100">Hoàn thành</p>
@@ -712,14 +703,14 @@ export default function AssignedTaskList({
                 ) : (
                   <label
                     onClick={() => setNextStatus("InProgress")}
-                    className="flex items-start gap-3 p-3 rounded-xl border border-[#0052CC] bg-[#0052CC]/[0.05] cursor-pointer"
+                    className="flex items-start gap-3 p-3 rounded-xl border border-[#15803D] bg-[#15803D]/[0.05] cursor-pointer"
                   >
                     <input
                       type="radio"
                       name="task-status"
                       checked={nextStatus === "InProgress"}
                       onChange={() => setNextStatus("InProgress")}
-                      className="mt-1 accent-[#0052CC]"
+                      className="mt-1 accent-[#15803D]"
                     />
                     <div>
                       <p className="type-ui font-label text-[#16171C] dark:text-gray-100">Đang làm</p>

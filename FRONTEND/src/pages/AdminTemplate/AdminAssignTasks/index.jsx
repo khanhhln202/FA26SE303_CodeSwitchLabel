@@ -15,7 +15,7 @@ const TYPES = [
 
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 const INPUT =
-  "w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]";
+  "w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]";
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const formatDMY = (iso) => (iso && iso.length >= 10 ? iso.slice(0, 10).split("-").reverse().join("/") : "");
@@ -72,9 +72,9 @@ function VideoPicker({ videos, loading, value, onChange, error }) {
                 return (
                   <label
                     key={v.sourceVideoId}
-                    className={`grid grid-cols-[16px_minmax(0,1fr)_48px] items-center gap-3 px-3 py-2 cursor-pointer hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50 ${picked ? "bg-[#0052CC]/[0.04]" : ""}`}
+                    className={`grid grid-cols-[16px_minmax(0,1fr)_48px] items-center gap-3 px-3 py-2 cursor-pointer hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50 ${picked ? "bg-[#15803D]/[0.04]" : ""}`}
                   >
-                    <input type="checkbox" checked={picked} onChange={() => toggle(v.sourceVideoId)} className="w-4 h-4 accent-[#0052CC]" />
+                    <input type="checkbox" checked={picked} onChange={() => toggle(v.sourceVideoId)} className="w-4 h-4 accent-[#15803D]" />
                     <span className="min-w-0">
                       <span className="block type-ui text-[#16171C] dark:text-gray-100 truncate">{v.title}</span>
                       <span className="block type-caption text-[#9A9CA3] truncate">{(v.youtubeUrl || "").replace(/^https?:\/\//, "")}</span>
@@ -208,7 +208,7 @@ function BatchDropdown({ value, options, topics, onChange, showCount = true, all
                 }}
                 className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg type-ui text-left cursor-pointer ${
                   !value
-                    ? "bg-[#0052CC]/[0.06] text-[#0B4FB3] dark:text-[#9DBDF2] font-label"
+                    ? "bg-[#15803D]/[0.06] text-[#15803D] dark:text-[#86EFAC] font-label"
                     : "text-[#16171C] dark:text-gray-200 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
                 }`}
               >
@@ -234,7 +234,7 @@ function BatchDropdown({ value, options, topics, onChange, showCount = true, all
                     }}
                     className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg type-ui text-left cursor-pointer ${
                       active
-                        ? "bg-[#0052CC]/[0.06] text-[#0B4FB3] dark:text-[#9DBDF2] font-label"
+                        ? "bg-[#15803D]/[0.06] text-[#15803D] dark:text-[#86EFAC] font-label"
                         : "text-[#16171C] dark:text-gray-200 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
                     }`}
                   >
@@ -594,7 +594,7 @@ function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, on
               aria-checked={active}
               onClick={() => changeType(t.key)}
               className={`text-left px-3.5 py-3 rounded-xl border transition-colors cursor-pointer ${
-                active ? "border-[#0052CC] bg-[#0052CC]/[0.05]" : "border-[#E5E2D8] dark:border-gray-700 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
+                active ? "border-[#15803D] bg-[#15803D]/[0.05]" : "border-[#E5E2D8] dark:border-gray-700 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
               }`}
             >
               <span className="flex items-center gap-2 type-ui font-label" style={{ color: active ? ADMIN_ACCENT : undefined }}>

@@ -346,11 +346,11 @@ function RerecordView({ recordingId }) {
         className="type-label flex items-center gap-1.5 hover:underline cursor-pointer"
         style={{ color: ACCENT }}
       >
-        <ArrowLeft className="w-3.5 h-3.5" /> Về trang chủ
+        <ArrowLeft className="w-3.5 h-3.5" /> Về câu chờ ghi âm
       </button>
 
       {!item ? (
-        <EmptyState title="Bản ghi này không còn cần ghi lại" description="Có thể bạn đã gửi bản ghi lại. Xem các câu còn lại ở trang chủ." />
+        <EmptyState title="Bản ghi này không còn cần ghi lại" description="Có thể bạn đã gửi bản ghi lại. Xem các câu còn lại ở mục Câu chờ ghi âm." />
       ) : (
         <>
           {/* Lý do bị từ chối */}

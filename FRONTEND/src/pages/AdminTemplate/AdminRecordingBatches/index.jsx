@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowRight, Calendar, Check, ChevronRight, Combine, Edit3, Info, Lock, Trash2, Upload, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Calendar, Check, ChevronRight, Combine, Edit3, FileUp, Info, Lock, Trash2, Upload, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
@@ -17,7 +17,7 @@ const STOCK_PARTS = [
 
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 const INPUT =
-  "w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]";
+  "w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]";
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const totalOf = (counts) => STOCK_PARTS.reduce((sum, p) => sum + (counts[p.key] || 0), 0);
@@ -61,7 +61,7 @@ function DateInputVN({ value, min, onChange, ariaLabel }) {
 
 const batchStatus = (b) => {
   if (b.rawStatus === "Completed") return { label: "Đã ghi âm xong", bg: "#F0EEE6", color: "#6E7078" };
-  if (isRecording(b) || b.rawStatus === "InProgress") return { label: "Đang ghi âm", bg: "#0052CC14", color: ADMIN_ACCENT };
+  if (isRecording(b) || b.rawStatus === "InProgress") return { label: "Đang ghi âm", bg: "#15803D14", color: ADMIN_ACCENT };
   if (b.mergedInto) return { label: "Đã gộp", bg: "#F0EEE6", color: "#6E7078" };
   if (b.counts.recorded === 0) return { label: "Sẵn sàng", bg: "#E8F5EE", color: "#1F5C3F" };
   return { label: "Đã ghi âm xong", bg: "#F0EEE6", color: "#6E7078" };
@@ -168,65 +168,71 @@ function DomainChip({ domain, topics }) {
   );
 }
 
+// Đợt bắt buộc 2.000–5.000 câu (CreateWaveRequest.TargetQty); file .txt backend nhận tối đa 100 cặp.
+const WAVE_MIN = 2000;
+const WAVE_MAX = 5000;
+
+// Đếm số câu trong file trước khi gửi: .json là mảng câu, .txt mỗi cặp hai dòng không rỗng.
+async function countPairsInFile(file) {
+  const text = await file.text();
+  if (file.name.toLowerCase().endsWith(".txt")) {
+    return Math.floor(text.split(/\r?\n/).filter((line) => line.trim()).length / 2);
+  }
+  const data = JSON.parse(text);
+  if (!Array.isArray(data)) throw new Error("File JSON phải là một mảng câu.");
+  return data.length;
+}
+
 function ImportBatchModal({ topics, onClose, onImported }) {
   const [batchName, setBatchName] = useState("");
+  const [file, setFile] = useState(null);
+  const [pairCount, setPairCount] = useState(null);
+  const [fileError, setFileError] = useState("");
   const [domain, setDomain] = useState("");
-  const [availableInPool, setAvailableInPool] = useState(null);
-  const [loadingAvailable, setLoadingAvailable] = useState(false);
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (!domain) {
-      setAvailableInPool(null);
-      setLoadingAvailable(false);
-      return;
+  const pickFile = async (picked) => {
+    setFile(picked);
+    setPairCount(null);
+    setFileError("");
+    if (!picked) return;
+    try {
+      const count = await countPairsInFile(picked);
+      setPairCount(count);
+      if (count < WAVE_MIN || count > WAVE_MAX) {
+        setFileError(`File có ${fmt(count)} câu; mỗi đợt cần từ ${fmt(WAVE_MIN)} đến ${fmt(WAVE_MAX)} câu.`);
+      }
+    } catch (err) {
+      setFileError(err?.message?.startsWith("File") ? err.message : "Không đọc được file, kiểm tra lại định dạng JSON.");
     }
-    let cancelled = false;
-    setLoadingAvailable(true);
-    taskService
-      .getAvailableScriptsCount(domain)
-      .then((res) => {
-        if (!cancelled) {
-          setAvailableInPool(res?.availableCount ?? res?.count ?? res?.available ?? 0);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setAvailableInPool(null);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingAvailable(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [domain]);
+  };
 
-  const parsedTarget = Number(availableInPool) || 0;
-  const domainError = !domain
-    ? "Chọn chủ đề cho đợt nhập."
-    : !loadingAvailable && availableInPool != null && parsedTarget < 1
-      ? "Chủ đề này hiện chưa có câu sẵn sàng nào trong kho."
-      : "";
+  const fileMessage = !file ? "Chọn file JSON hoặc TXT." : fileError;
 
   const submit = async () => {
     setTouched(true);
-    if (!batchName.trim() || domainError || loadingAvailable || submitting) return;
+    if (!batchName.trim() || fileMessage || !domain || submitting) return;
     setSubmitting(true);
+    let created = null;
     try {
-      await taskService.createWave({
+      created = await taskService.createWave({
         waveName: batchName.trim(),
         domain,
-        targetQty: parsedTarget,
+        targetQty: pairCount,
         bufferQty: 0,
         assignedToUserId: null,
       });
-
-      toast.success(`Đã tạo đợt "${batchName.trim()}" (${fmt(parsedTarget)} câu).`);
+      const waveId = created?.waveId ?? created?.id;
+      // Nhập file chạy nền (import job); câu nhập vào được gắn thẳng vào đợt vừa tạo.
+      await adminService.importScripts(file, domain, batchName.trim(), waveId, 0);
+      toast.success(`Đã tạo đợt "${batchName.trim()}" và đang nhập ${fmt(pairCount)} câu từ ${file.name}.`);
       await onImported?.();
       onClose();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.response?.data?.title || err?.message || "Tạo đợt mới thất bại.");
+      const reason = err?.response?.data?.detail || err?.response?.data?.title || err?.message || "lỗi không rõ";
+      toast.error(created ? `Đã tạo đợt nhưng nhập file thất bại: ${reason}` : `Tạo đợt thất bại: ${reason}`);
+      if (created) await onImported?.();
     } finally {
       setSubmitting(false);
     }
@@ -239,8 +245,8 @@ function ImportBatchModal({ topics, onClose, onImported }) {
       footer={
         <>
           <SecondaryBtn onClick={onClose} disabled={submitting}>Huỷ</SecondaryBtn>
-          <PrimaryBtn onClick={submit} disabled={submitting || loadingAvailable}>
-            <Upload className="w-4 h-4" /> {submitting ? "Đang tạo..." : "Tạo đợt"}
+          <PrimaryBtn onClick={submit} disabled={submitting}>
+            <Upload className="w-4 h-4" /> {submitting ? "Đang nhập..." : "Nhập câu"}
           </PrimaryBtn>
         </>
       }
@@ -249,7 +255,18 @@ function ImportBatchModal({ topics, onClose, onImported }) {
         <Field label="Tên đợt nhập" error={touched && !batchName.trim() ? "Nhập tên đợt, ví dụ: Đợt ghi âm tháng 12." : ""}>
           <input value={batchName} onChange={(e) => setBatchName(e.target.value)} placeholder="Đợt ghi âm tháng 12" className={INPUT} />
         </Field>
-        <Field label="Chủ đề của đợt" error={touched ? domainError : ""}>
+        <Field
+          label="File câu (.json hoặc .txt)"
+          error={(touched || fileError) && fileMessage ? fileMessage : ""}
+          hint={pairCount != null ? `File có ${fmt(pairCount)} câu.` : ""}
+        >
+          <label className="flex items-center gap-2.5 px-3.5 py-3 rounded-xl border border-dashed border-[#D8D5CB] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] cursor-pointer hover:border-[#15803D]">
+            <FileUp className="w-4 h-4 shrink-0" style={{ color: ADMIN_ACCENT }} />
+            <span className={`type-ui truncate ${file ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3]"}`}>{file ? file.name : "Chọn file trên máy"}</span>
+            <input type="file" accept=".json,.txt" className="hidden" onChange={(e) => pickFile(e.target.files?.[0] || null)} />
+          </label>
+        </Field>
+        <Field label="Chủ đề của đợt" error={touched && !domain ? "Chọn chủ đề cho đợt nhập." : ""}>
           <select value={domain} onChange={(e) => setDomain(e.target.value)} className={`${INPUT} cursor-pointer`}>
             <option value="">Chọn chủ đề</option>
             {topics.map((t) => (
@@ -259,15 +276,8 @@ function ImportBatchModal({ topics, onClose, onImported }) {
             ))}
           </select>
         </Field>
-        {!(touched && domainError) && (
-          <p className="-mt-2 type-caption text-[#9A9CA3]">
-            {loadingAvailable
-              ? "Đang kiểm tra số câu sẵn sàng trong kho..."
-              : availableInPool != null
-                ? `Hệ thống sẽ tự động lấy toàn bộ ${fmt(availableInPool)} câu sẵn sàng của chủ đề này vào đợt.`
-                : "Mỗi đợt chỉ một chủ đề; hệ thống tự động lấy toàn bộ các câu sẵn sàng từ kho vào đợt."}
-          </p>
-        )}
+        {!(touched && !domain) && <p className="-mt-2.5 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề; mọi câu trong file thuộc chủ đề này.</p>}
+        <p className="type-caption text-[#9A9CA3]">Câu nhập vào nằm trong đợt ở trạng thái chờ duyệt; duyệt xong mới dùng để ghi âm.</p>
       </div>
     </Modal>
   );
@@ -470,7 +480,8 @@ export default function AdminRecordingBatches() {
           },
         };
       });
-      setBatches(mapped);
+      // Số "Đợt N" đánh theo thứ tự tạo (cũ → mới), nhưng hiển thị đợt mới nhất lên đầu.
+      setBatches(mapped.reverse());
     } catch (err) {
       toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không tải được danh sách đợt.");
     } finally {
@@ -559,7 +570,7 @@ export default function AdminRecordingBatches() {
     <div className="w-full h-full flex flex-col gap-2.5 text-left font-sans p-1 overflow-hidden">
       <div className={`${CARD} flex-1 min-h-[320px] flex flex-col overflow-hidden`}>
         {selected.size > 0 ? (
-          <div className="shrink-0 min-h-[66px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-[#0052CC]/25 bg-[#0052CC]/[0.06]">
+          <div className="shrink-0 min-h-[66px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-[#15803D]/25 bg-[#15803D]/[0.06]">
             <p className="type-ui text-[#0B3A80] dark:text-[#9DBDF2]" aria-live="polite">
               <b className="font-label">Đã chọn {selected.size} đợt</b>
               <span className="tabular-nums"> · {fmt(selectedAvailable)} câu sẵn sàng</span>
@@ -603,7 +614,6 @@ export default function AdminRecordingBatches() {
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
                 <th className="pl-4 pr-1 py-2 w-[36px]" aria-label="Chọn" />
-                <th scope="col" className="px-2 py-2 font-label w-[52px] text-center">STT</th>
                 <th className="px-3 py-2 font-label">Đợt nhập</th>
                 <th className="px-3 py-2 font-label w-[130px]">Chủ đề</th>
                 <th className="px-3 py-2 font-label w-[140px]">Trạng thái</th>
@@ -614,7 +624,7 @@ export default function AdminRecordingBatches() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
-              {pageBatches.map((b, index) => {
+              {pageBatches.map((b) => {
                 const recording = isRecording(b) || b.rawStatus === "InProgress";
                 const otherDomain = selectedDomain && b.domain !== selectedDomain && !selected.has(b.batchId);
                 const availableCount = b.counts.available || (b.counts.recorded === 0 && !recording ? b.targetQty : 0);
@@ -631,7 +641,7 @@ export default function AdminRecordingBatches() {
                     key={b.batchId}
                     onClick={() => navigate(`/admin/recording-batches/${b.batchId}`)}
                     title="Xem các câu của đợt"
-                    className={`group transition-colors cursor-pointer ${selected.has(b.batchId) ? "bg-[#0052CC]/[0.04]" : "hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"}`}
+                    className={`group transition-colors cursor-pointer ${selected.has(b.batchId) ? "bg-[#15803D]/[0.04]" : "hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"}`}
                   >
                     <td className="pl-4 pr-1 py-1.5" onClick={(e) => e.stopPropagation()}>
                       <input
@@ -641,11 +651,8 @@ export default function AdminRecordingBatches() {
                         onChange={() => toggle(b.batchId)}
                         title={lockReason || "Chọn để gộp"}
                         aria-label={`Chọn ${b.batchName}`}
-                        className="w-4 h-4 accent-[#0052CC] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        className="w-4 h-4 accent-[#15803D] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                       />
-                    </td>
-                    <td className="px-2 py-1.5 text-center type-meta text-[#9A9CA3] tabular-nums">
-                      {(current - 1) * pageSize + index + 1}
                     </td>
                     <td className="px-3 py-1.5 min-w-0">
                       <p className="font-bold text-[#16171C] dark:text-gray-100 truncate flex items-center gap-1">
@@ -689,7 +696,7 @@ export default function AdminRecordingBatches() {
                           onClick={() => setEditingBatch(b)}
                           title="Chỉnh sửa đợt"
                           aria-label={`Chỉnh sửa ${b.batchName}`}
-                          className="p-1.5 rounded-lg text-[#6E7078] dark:text-gray-400 hover:bg-[#0052CC]/10 hover:text-[#0052CC] cursor-pointer transition-colors"
+                          className="p-1.5 rounded-lg text-[#6E7078] dark:text-gray-400 hover:bg-[#15803D]/10 hover:text-[#15803D] cursor-pointer transition-colors"
                         >
                           <Edit3 className="w-4 h-4" />
                         </button>
@@ -709,7 +716,7 @@ export default function AdminRecordingBatches() {
               })}
               {!loading && batches.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
+                  <td colSpan={8} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
                     Chưa có đợt nào.
                   </td>
                 </tr>

@@ -107,7 +107,7 @@ export default function ExtendDeadlineDialog({ task, topics = [], onClose, onCon
             <span className="type-meta text-[#6E7078] dark:text-gray-400">Chọn hạn mới</span>
             <div
               onClick={openPicker}
-              className="mt-1 relative w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui flex items-center justify-between gap-2 cursor-pointer tabular-nums focus-within:border-[#0052CC] focus-within:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              className="mt-1 relative w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui flex items-center justify-between gap-2 cursor-pointer tabular-nums focus-within:border-[#15803D] focus-within:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]"
             >
               <span className={date ? "text-[#16171C] dark:text-white" : "text-[#9A9CA3]"}>
                 {date ? dmy(date) : "dd/mm/yyyy"}

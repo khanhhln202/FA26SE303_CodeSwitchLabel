@@ -14,6 +14,8 @@ const SITE_NAME = 'CodeSwitchLabel';
 export const PAGE_TITLES = {
   // Speaker
   '/': 'Trang chủ',
+  '/speaker/task': 'Nhiệm vụ',
+  '/speaker/leaderboard': 'Bảng xếp hạng',
   '/review-text': 'Duyệt văn bản',
   '/record-speech': 'Ghi âm',
   '/submit-task': 'Gửi bản ghi',
@@ -38,6 +40,7 @@ export const PAGE_TITLES = {
   '/task-manager': 'Trang chủ',
   '/task-manager/received-tasks': 'Nhiệm vụ được giao',
   '/task-manager/profile': 'Hồ sơ cá nhân',
+  '/task-manager/change-password': 'Đổi mật khẩu',
 
   // --- ADMIN ---
   '/admin': 'Bảng điều khiển',
@@ -52,6 +55,7 @@ export const PAGE_TITLES = {
   '/admin/configuration/topic': 'Chủ đề',
   '/admin/configuration/text': 'Câu đóng góp',
   '/admin/profile': 'Hồ sơ cá nhân',
+  '/admin/change-password': 'Đổi mật khẩu',
 };
 
 export default function usePageTitle() {
