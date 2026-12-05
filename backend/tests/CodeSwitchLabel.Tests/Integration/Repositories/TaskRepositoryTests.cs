@@ -148,13 +148,7 @@ public class TaskRepositoryTests : IntegrationTestBase
     /// </summary>
     private async Task<WorkTask[]> CreateThreeSortedTasksAsync()
     {
-        // Trigger trg_task_wave_window: hạn của task phải nằm trong cửa sổ chiến dịch,
-        // tính theo giờ Việt Nam — nên lấy hạn từ chính chiến dịch đó, không đặt mốc cứng.
-        // Npgsql chỉ nhận DateTimeOffset có offset 0, nên phải quy ra UTC.
-        var wave = await Waves.GetAsync(WaveId, TestContext.Current.CancellationToken);
-        var deadline = new DateTimeOffset(
-                wave!.StartDate.AddDays(2).ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7))
-            .ToUniversalTime();
+        var deadline = DateTimeOffset.UtcNow.AddDays(2);
 
         return
         [
@@ -388,13 +382,7 @@ public class TaskRepositoryTests : IntegrationTestBase
         await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         // Overdue active task on good speaker — approval still wins, but overdue is
-        // visible for Task Manager triage. The deadline trigger requires the date
-        // inside the wave window, so pull the wave start back first
-        // (per-test transaction rolls this back).
-        var wave = await Db.Waves.FirstAsync(c => c.WaveId == WaveId, TestContext.Current.CancellationToken);
-        wave.StartDate = DateOnly.FromDateTime(DateTime.Today.AddDays(-10));
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
-
+        // visible for Task Manager triage.
         var overdue = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId,
             deadline: DateTimeOffset.UtcNow.AddDays(-1), status: WorkTaskStatus.InProgress);
         Db.TaskAssignments.Add(new TaskAssignment

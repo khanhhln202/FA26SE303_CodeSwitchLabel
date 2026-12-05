@@ -8,8 +8,6 @@ public record WaveDto(
     string WaveName,
     string Domain,
     int TargetQty,
-    DateOnly StartDate,
-    DateOnly EndDate,
     WaveStatus Status,
     long CreatedBy,
     long? AssignedTo,
@@ -28,8 +26,6 @@ public record WaveListItemDto(
     string WaveName,
     string Domain,
     int TargetQty,
-    DateOnly StartDate,
-    DateOnly EndDate,
     WaveStatus Status,
     DateTimeOffset CreatedAt,
     long AllocatedTaskQty,
@@ -68,12 +64,6 @@ public record CreateWaveRequest
     /// <summary>Số câu dự phòng thêm vào đợt khi bài bị từ chối, nhập thêm đè trên chỉ tiêu task.</summary>
     [Range(0, 10_000, ErrorMessage = "Đệm phải từ 0 đến 10.000 câu.")]
     public int? BufferQty { get; init; }
-
-    [Required(ErrorMessage = "Phải chọn ngày bắt đầu.")]
-    public DateOnly? StartDate { get; init; }
-
-    [Required(ErrorMessage = "Phải chọn ngày kết thúc.")]
-    public DateOnly? EndDate { get; init; }
 
     /// <summary>
     /// Task Manager nhận đợt này. Để trống thì đợt tạo xong chưa có ai nhận, và phải giao sau
@@ -117,9 +107,6 @@ public record UpdateWaveRequest
 
     [Range(2000, 5000, ErrorMessage = "Chỉ tiêu chiến dịch phải từ 2000 đến 5000 cặp câu.")]
     public int? TargetQty { get; init; }
-
-    public DateOnly? StartDate { get; init; }
-    public DateOnly? EndDate { get; init; }
 
     /// <summary>
     /// không còn trường <c>status</c>. Trạng thái đợt là hàm của các task bên

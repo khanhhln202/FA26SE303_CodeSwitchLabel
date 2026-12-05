@@ -449,7 +449,7 @@ public class StatisticsService(IStatisticsRepository repository, IWaveRepository
     public async Task<IReadOnlyList<WaveProgressDto>> GetWaveProgressAsync(
         CancellationToken ct = default) =>
         [.. (await waves.GetProgressAsync(null, ct)).Select(p => new WaveProgressDto(
-            p.WaveId, p.WaveName, p.Domain, p.WaveTargetQty, p.StartDate, p.EndDate,
+            p.WaveId, p.WaveName, p.Domain, p.WaveTargetQty,
             p.WaveStatus, p.AssignedTo, p.AllocatedTaskQty, p.RemainingTaskQty,
             p.TaskCount, p.CompletedTaskCount))];
 }

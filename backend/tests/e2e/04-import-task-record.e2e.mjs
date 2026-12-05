@@ -165,7 +165,7 @@ man('MÀN 3 · CHIẾN DỊCH VÀ PHÂN TASK  (Admin → Task Manager → Speake
 
 const chienDich = B('3.1', 'admin', 'POST', '/api/waves',
   await goi(admin.token, 'POST', '/api/waves',
-    { waveName: `Đợt thu thập demo ${dau}`, targetQty: 2000, domain: 'ItTechnology', startDate: ngay(-1), endDate: ngay(30) }), 201,
+    { waveName: `Đợt thu thập demo ${dau}`, targetQty: 2000, domain: 'ItTechnology' }), 201,
   (b) => ({ maChienDich: b.waveId, trangThai: b.status, chiTieu: b.targetQty }));
 const maChienDich = chienDich.body.waveId;
 
@@ -175,7 +175,7 @@ B('3.2', 'admin', 'POST', `/api/waves/${maChienDich}/assign`,
 
 const task = B('3.3', 'manager', 'POST', '/api/tasks',
   await goi(manager.token, 'POST', '/api/tasks',
-    { waveId: maChienDich, taskType: 'Recording', description: 'Thu âm hai câu vừa nhập', targetQty: 2, deadline: ngay(7) }), 201,
+    { waveId: maChienDich, taskType: 'Recording', description: 'Thu âm hai câu vừa nhập', targetQty: 2, startDate: ngay(0), deadline: ngay(7) }), 201,
   (b) => ({ maTask: b.summary.taskId, trangThai: b.summary.status }));
 const maTask = task.body.summary.taskId;
 

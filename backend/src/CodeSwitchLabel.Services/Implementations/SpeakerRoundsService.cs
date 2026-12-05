@@ -47,7 +47,6 @@ public class SpeakerRoundsService(
     public async Task<IReadOnlyList<UpcomingRoundDto>> GetUpcomingAsync(
         long speakerId, CancellationToken ct = default)
     {
-        var today = VietnamTime.Today(clock.GetUtcNow());
         var mine = await db.WaveRegistrations.AsNoTracking()
             .Where(r => r.SpeakerId == speakerId)
             .Select(r => r.WaveId)
@@ -58,8 +57,7 @@ public class SpeakerRoundsService(
         // Trước đây lọc cả `Draft` — trạng thái đó không tồn tại nữa, và đợt mới tạo đã là Open.
         var waves = await db.Waves.AsNoTracking()
             .Where(c => c.Status == WaveStatus.Open)
-            .Where(c => c.EndDate >= today)
-            .OrderBy(c => c.StartDate)
+            .OrderByDescending(c => c.WaveId)
             .Take(3)
             .ToListAsync(ct);
 
@@ -68,8 +66,8 @@ public class SpeakerRoundsService(
             c.WaveName,
             null,
             c.TargetQty,
-            $"{c.StartDate:dd/MM} – {c.EndDate:dd/MM}",
-            HumanizeDays((c.StartDate.ToDateTime(TimeOnly.MinValue) - today.ToDateTime(TimeOnly.MinValue)).Days),
+            "Chưa có task",
+            null,
             null,
             mine.Contains(c.WaveId)))];
     }
@@ -517,6 +515,14 @@ public class SpeakerRoundsService(
         if (wave is null) return null;
 
         var today = VietnamTime.Today(clock.GetUtcNow());
+        var taskDates = await db.WorkTasks.AsNoTracking()
+            .Where(t => t.WaveId == waveId && t.TaskType == TaskType.Recording)
+            .Select(t => new { t.StartDate, t.Deadline })
+            .ToListAsync(ct);
+        var startDate = taskDates.Where(t => t.StartDate.HasValue).Select(t => t.StartDate).Min();
+        var endDate = taskDates.Where(t => t.Deadline.HasValue)
+            .Select(t => (DateOnly?)DateOnly.FromDateTime(t.Deadline!.Value.ToOffset(TimeSpan.FromHours(7)).DateTime))
+            .Max();
 
         var speakerCounts = await db.Recordings.AsNoTracking()
             .Where(r => r.SpeakerId == speakerId)
@@ -556,9 +562,9 @@ public class SpeakerRoundsService(
             wave.WaveName,
             topic,
             wave.Status,
-            wave.StartDate,
-            wave.EndDate,
-            HumanizeDays((wave.EndDate.ToDateTime(TimeOnly.MinValue) - today.ToDateTime(TimeOnly.MinValue)).Days),
+            startDate,
+            endDate,
+            endDate.HasValue ? HumanizeDays((endDate.Value.ToDateTime(TimeOnly.MinValue) - today.ToDateTime(TimeOnly.MinValue)).Days) : null,
             Math.Max(speakersInWave, registered),
             target,
             submitted,

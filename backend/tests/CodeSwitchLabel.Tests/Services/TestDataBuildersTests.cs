@@ -42,14 +42,13 @@ public sealed class TestDataBuildersTests
     }
 
     [Fact]
-    public void WaveBuilder_MacDinh_NgayHopLe()
+    public void WaveBuilder_MacDinh_TargetHopLe()
     {
         // Arrange + Act
         var wave = new WaveBuilder().Build();
 
         // Assert — mặc định phải nằm trong khoảng DB CHECK (2000..5000)
         Assert.InRange(wave.TargetQty, 2000, 5000);
-        Assert.True(wave.EndDate >= wave.StartDate);
     }
 
     [Fact]

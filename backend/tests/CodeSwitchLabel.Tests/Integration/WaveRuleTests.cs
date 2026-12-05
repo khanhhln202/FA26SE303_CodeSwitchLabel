@@ -106,6 +106,7 @@ public sealed class WaveRuleTests(DatabaseFixture fixture) : ApiTestBase(fixture
         taskType = "Recording",
         description = "Task kiểm thử luật chiến dịch",
         targetQty = 1,
+        startDate = DateOnly.FromDateTime(DateTime.UtcNow),
         deadline = DateTimeOffset.UtcNow.AddDays(7)
     };
 

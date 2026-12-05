@@ -28,11 +28,16 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     public async Task WaveRecordingTask_GoiLai_KhongTaoTaskThuHai()
     {
         var ct = TestContext.Current.CancellationToken;
+        var request = new CreateRecordingTaskRequest
+        {
+            StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            Deadline = DateTimeOffset.UtcNow.AddDays(30)
+        };
 
         var first = await WaveService.GetOrCreateRecordingTaskAsync(
-            WaveId, autoFill: false, ManagerUserId, isAdmin: false, ct);
+            WaveId, request, autoFill: false, ManagerUserId, isAdmin: false, ct);
         var second = await WaveService.GetOrCreateRecordingTaskAsync(
-            WaveId, autoFill: false, ManagerUserId, isAdmin: false, ct);
+            WaveId, request, autoFill: false, ManagerUserId, isAdmin: false, ct);
 
         Assert.Equal(first.Summary.TaskId, second.Summary.TaskId);
         Assert.Equal(TaskType.Recording, second.Summary.TaskType);

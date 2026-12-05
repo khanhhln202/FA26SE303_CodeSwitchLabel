@@ -246,7 +246,7 @@ POST /api/auth/login
   | `GET /api/recordings` | `recordingId` `recordedAt` `status` `scriptId` `durationSec` | `recordedAt` giảm dần |
   | `GET /api/tasks` | `taskId` `deadline` `status` `taskType` `createdAt` `targetQty` | hạn gần nhất trước, không hạn ở cuối |
   | `GET /api/users` | `userId` `fullName` `email` `status` `role` `createdAt` | `fullName` tăng dần |
-  | `GET /api/waves` | `waveId` `startDate` `endDate` `status` `createdAt` | `startDate` giảm dần |
+  | `GET /api/waves` | `waveId` `status` `createdAt` | `createdAt` giảm dần |
   | `GET /api/datasets` | `datasetId` `createdAt` `status` `datasetName` `recordingCount` | `createdAt` giảm dần |
   | `GET /api/reviewer/tasks/{id}/recordings` | `recordedAt` `status` `reviewCount` `scriptId` | bản gần đủ lượt duyệt trước |
   | `GET /api/reviewer/history/recordings` | `reviewedAt` `decision` `scriptId` | `reviewedAt` giảm dần |
@@ -372,7 +372,6 @@ Lỗi hệ thống trả 500 với `code: "internal_error"`. Gặp lỗi này th
 | `same_password` | 422 | Mật khẩu mới trùng mật khẩu hiện tại | Hiện lỗi cạnh ô mật khẩu mới |
 | `task_completed` | 409 | Huỷ hoặc xoá task đã xong — muốn huỷ thì mở lại bằng `PATCH ... { "status": "InProgress" }` trước | Hiện nút **Huỷ** nhưng kèm bước mở lại trong hộp thoại xác nhận |
 | `task_target_exceeds_wave` | 422 | Chỉ tiêu task vượt phần còn lại của chiến dịch | Hiện `title` — trong đó có số đã chia và chỉ tiêu chiến dịch. Lấy `allocatedTaskQty` ở danh sách chiến dịch để chặn ngay trên form |
-| `task_deadline_outside_wave` | 422 | Hạn của task nằm ngoài khoảng ngày của chiến dịch | Giới hạn ô chọn ngày theo `startDate` và `endDate` của chiến dịch |
 | `wave_target_below_allocated` | 422 | Hạ chỉ tiêu chiến dịch xuống dưới phần đã chia cho task | Hiện `title`, có kèm con số đã chia |
 | `assigned_to_invalid_role` | 422 | Giao chiến dịch cho người không phải Task Manager | Ô chọn người nhận chỉ lọc Task Manager |
 | `already_registered` | 409 | Đăng ký đợt đã đăng ký rồi | Hiện `title`, không làm gì thêm |
@@ -385,7 +384,7 @@ Lỗi hệ thống trả 500 với `code: "internal_error"`. Gặp lỗi này th
 | `dataset_incomplete` | 422 | Phát hành khi còn cặp câu thiếu một biến thể | Hiện `title` + mở chi tiết xem `missingPairs` |
 
 Các mã còn lại: `alignment_incomplete`, `alignment_word_missing`, `batch_not_found`,
-`wave_dates_invalid`, `wave_not_found`, `config_not_found`, `deadline_in_past`, `duplicate_content`,
+`wave_not_found`, `config_not_found`, `deadline_in_past`, `duplicate_content`,
 `empty_content`, `empty_file`, `en_word_count_out_of_range`, `error_reason_inactive`, `error_reason_required`,
 `error_reason_unknown`, `external_recording`, `import_too_large`, `invalid_json`, `invalid_language_tags`,
 `items_source_required`, `last_admin`, `recording_not_found`, `rejection_reason_inactive`,
@@ -768,8 +767,7 @@ giao) — các dòng có `canReview: false`, nộp duyệt vẫn trả 403 `task
    người đó không sửa/xoá được: **403 `wave_not_owned`**.
 2. Task Manager tạo task **không cần `waveId`** (bỏ trống hoặc `null` = task độc lập),
    rồi gắn sau bằng `PATCH /api/tasks/{id}/wave`. Tạo kèm `waveId` thì kiểm tra
-   quota/hạn như cũ. Quy tắc quota (`task_target_exceeds_wave`) và khung hạn
-   (`task_deadline_outside_wave`) **chỉ áp dụng khi task đang gắn với chiến dịch**.
+   quota như cũ. Quy tắc quota (`task_target_exceeds_wave`) **chỉ áp dụng khi task đang gắn với chiến dịch**.
 3. **Xoá hẳn khỏi đợt:** `DELETE /api/waves/{id}/tasks/{taskId}` → **204** xoá vĩnh viễn task.
    Task biến mất khỏi đợt, trang Speaker/Reviewer và API chi tiết task (404). Xoá được cả task đã
    hoàn thành hoặc đã có dữ liệu nộp. Lượt giao, mục công việc và hàng đợi bị xoá theo; bản ghi thu âm
@@ -794,7 +792,7 @@ giao) — các dòng có `canReview: false`, nộp duyệt vẫn trả 403 `task
 | Chi tiết chiến dịch | `GET /api/waves/{id}` |
 | Đếm script trống theo chủ đề | `GET /api/waves/available-scripts?domain=ItTechnology` → `{ "domain": "ItTechnology", "count": 120 }`; chỉ đếm script `Validated` chưa thuộc wave, chưa nằm trong task chưa huỷ, và chưa có recording `PendingReview`/`Approved` |
 | Danh sách task | `GET /api/tasks` — lọc tuỳ chọn: `taskType`, `status`, `assigneeId`, `overdue`, `page`, `pageSize`. Mỗi dòng kèm `waveId`, `waveName` |
-| Tạo task | `POST /api/tasks` `{ "waveId": 2, "taskType": "Recording", "description": "…", "targetQty": 10, "deadline": "2026-09-30T17:00:00+07:00", "assigneeUserIds": [6, 7] }` — `waveId` để trống/`null` = task độc lập; `assigneeUserIds` tuỳ chọn, bỏ qua hoặc `[]` để tạo chưa phân công. Recording tạo kèm người nhận vẫn tạo được khi kho câu ít hơn `targetQty`; mỗi Speaker nhận tối đa số câu còn thu được, nhiều Speaker có thể nhận cùng cặp |
+| Tạo task | `POST /api/tasks` `{ "waveId": 2, "taskType": "Recording", "description": "…", "targetQty": 10, "startDate": "2026-09-01", "deadline": "2026-09-30T17:00:00+07:00", "assigneeUserIds": [6, 7] }` — task phải có ngày bắt đầu và hạn riêng; `waveId` để trống/`null` = task độc lập; `assigneeUserIds` tuỳ chọn, bỏ qua hoặc `[]` để tạo chưa phân công. Recording tạo kèm người nhận vẫn tạo được khi kho câu ít hơn `targetQty`; mỗi Speaker nhận tối đa số câu còn thu được, nhiều Speaker có thể nhận cùng cặp |
 | Tạo cặp Contribution + Review | `POST /api/tasks/contribution-review` `{ "contribution": { ...taskType: "Contribution" }, "review": { ...taskType: "Review" } }` — cùng `waveId` hoặc cùng độc lập (`null`); response `review.contributionTaskId` cho biết task đóng góp ghép cặp |
 | Gắn/chuyển/gỡ chiến dịch | `PATCH /api/tasks/{id}/wave` `{ "waveId": 2 }` — `null` = gỡ về độc lập |
 | Xoá task khỏi chiến dịch (vĩnh viễn) | `DELETE /api/waves/{id}/tasks/{taskId}` → 204 — task và dữ liệu điều phối bị xoá; bản ghi thu âm/lượt duyệt giữ lại |
@@ -916,14 +914,13 @@ speaker_{speakerId}_{yyyy-MM-dd_HHmmss}/
 
 | Việc | API |
 |---|---|
-| Tạo | `POST /api/waves` `{ "waveName": "Thu dữ liệu đợt 1", "targetQty": 2000, "startDate": "2026-10-05", "endDate": "2027-01-05" }` |
+| Tạo | `POST /api/waves` `{ "waveName": "Thu dữ liệu đợt 1", "targetQty": 2000, "domain": "ItTechnology" }` |
 | Danh sách, chi tiết | `GET /api/waves`, `GET /api/waves/{id}` |
-| Sửa | `PATCH /api/waves/{id}` — chỉ gửi trường cần đổi (tên, chủ đề, chỉ tiêu, ngày). **Không nhận `status`**: trạng thái đợt tự tính từ task (`Open` chưa có nhiệm vụ nào, `InProgress` đang làm, `Completed` khi mọi nhiệm vụ xong) |
+| Sửa | `PATCH /api/waves/{id}` — chỉ gửi trường cần đổi (tên, chủ đề, chỉ tiêu). **Không nhận `status`**: trạng thái đợt tự tính từ task (`Open` chưa có nhiệm vụ nào, `InProgress` đang làm, `Completed` khi mọi nhiệm vụ xong) |
 | Xoá | `DELETE /api/waves/{id}` — 204; không phải của mình thì **403 `wave_not_owned`** (Admin qua được). Task đang gắn vào không mất: nó thành task độc lập (`waveId: null`). **Đăng ký của người đọc thì bị xoá hẳn** (`wave_registration` khai `ON DELETE CASCADE`) — không có API lấy lại, nên hỏi trước khi bấm |
 | Giao cho Task Manager | `POST /api/waves/{id}/assign` `{ "assignedToUserId": 2 }` — **chỉ Admin** |
 
 - `targetQty` **phải từ 2000 đến 5000** cặp câu; ngoài khoảng đó là **400**. Đây là giới hạn của lược đồ database.
-- `startDate` và `endDate` là **ngày thuần** dạng `YYYY-MM-DD`, không có giờ và không có múi giờ.
 - Chiến dịch mới tạo ở `Open` và `assignedTo: null`. **Chưa giao thì Task Manager chưa tạo được task nào trong đó.**
 - Gắn task mới vào đợt đã `Completed` thì đợt tự quay lại `InProgress` — đó là đường mở lại duy nhất, vì trạng thái đợt không bấm tay được.
 

@@ -60,14 +60,12 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     ///   `422 video_task_insufficient_videos`. Nếu bỏ `targetQty`, chỉ các `videoIds` được chọn
     ///   mới được thêm và chỉ tiêu bằng số đó. Video được chọn phải chưa thuộc task khác.
     ///
-    /// `waveId` là tùy chọn. Task gắn chiến dịch phải thuộc cùng chủ đề và hạn nằm trong khoảng
-    /// ngày của chiến dịch; task độc lập bỏ qua hai ràng buộc này. Hạn có thể gửi kèm múi giờ,
-    /// ví dụ `2026-09-30T17:00:00+07:00`; backend lưu UTC. `startDate`, `enforceDeadline` và
-    /// `description` là tùy chọn.
+    /// `waveId` là tùy chọn. Task gắn chiến dịch phải thuộc cùng chủ đề. Hạn có thể gửi kèm múi giờ,
+    /// ví dụ `2026-09-30T17:00:00+07:00`; backend lưu UTC. `startDate` và `deadline` bắt buộc;
+    /// `enforceDeadline` và `description` là tùy chọn.
     ///
     /// Không gửi `assigneeUserIds` thì task được tạo rỗng và có thể giao người sau.
-    /// Lỗi race do vượt quota hoặc khung hạn trả 422 với mã
-    /// `task_target_exceeds_wave` hoặc `task_deadline_outside_wave`.
+    /// Lỗi race do vượt quota trả 422 với mã `task_target_exceeds_wave`.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để giảm tải khi task có nhiều câu.
     /// </remarks>
     [HttpPost]

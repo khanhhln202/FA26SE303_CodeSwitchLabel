@@ -406,9 +406,6 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("wave");
             e.HasKey(x => x.WaveId);
             e.Property(x => x.WaveName).HasMaxLength(255);
-            e.Property(x => x.StartDate).HasColumnType("date");
-            e.Property(x => x.EndDate).HasColumnType("date");
-
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
             e.HasOne(x => x.AssignedToUser).WithMany().HasForeignKey(x => x.AssignedTo);
         });

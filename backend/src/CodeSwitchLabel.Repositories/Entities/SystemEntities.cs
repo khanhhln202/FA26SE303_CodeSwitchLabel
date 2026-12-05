@@ -185,8 +185,6 @@ public class WaveProgress
     public string Domain { get; set; } = string.Empty;
 
     public int WaveTargetQty { get; set; }
-    public DateOnly StartDate { get; set; }
-    public DateOnly EndDate { get; set; }
     public WaveStatus WaveStatus { get; set; }
     public long? AssignedTo { get; set; }
     public long AllocatedTaskQty { get; set; }

@@ -196,6 +196,7 @@ public sealed class TaskStatusApiTests(DatabaseFixture fixture) : ApiTestBase(fi
             taskType = "Recording",
             description = "Nhiệm vụ kiểm thử đổi trạng thái tay",
             targetQty,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(10)
         }, ctx.Token);
 

@@ -55,6 +55,7 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
                 waveId,
                 taskType = "Recording",
                 targetQty = 1,
+                startDate = DateOnly.FromDateTime(DateTime.UtcNow),
                 deadline,
                 description = "API pair recording"
             },
@@ -63,6 +64,7 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
                 waveId,
                 taskType = "Review",
                 targetQty = 1,
+                startDate = DateOnly.FromDateTime(DateTime.UtcNow),
                 deadline,
                 description = "API pair review"
             }
@@ -100,6 +102,7 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
                 taskType = "Contribution",
                 domain = "ItTechnology",
                 targetQty = 1000,
+                startDate = DateOnly.FromDateTime(DateTime.UtcNow),
                 deadline,
                 description = "API pair contribution",
                 assigneeUserIds = speakerIds
@@ -109,6 +112,7 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
                 taskType = "Review",
                 domain = "ItTechnology",
                 targetQty = 1000,
+                startDate = DateOnly.FromDateTime(DateTime.UtcNow),
                 deadline,
                 description = "API pair contribution review",
                 assigneeUserIds = new[] { reviewerId }
@@ -280,6 +284,7 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
             taskType,
             description,
             targetQty,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, managerToken);
 

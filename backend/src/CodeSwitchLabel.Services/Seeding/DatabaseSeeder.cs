@@ -250,8 +250,6 @@ public static partial class DatabaseSeeder
 
         if (managerId == 0) return;
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-
         // Bản cũ đặt CreatedBy = manager nên vi phạm trigger trg_wave_creator_role
         // (người tạo wave phải là admin) — database trống là vỡ ngay lúc khởi động.
         db.Waves.Add(new Wave
@@ -259,8 +257,6 @@ public static partial class DatabaseSeeder
             WaveName = "Đợt thu thập mẫu",
             Domain = "ItTechnology", // TEAM_003
             TargetQty = 2000,
-            StartDate = today,
-            EndDate = today.AddDays(30),
             Status = WaveStatus.Open,
             CreatedBy = adminId,
             AssignedTo = managerId,

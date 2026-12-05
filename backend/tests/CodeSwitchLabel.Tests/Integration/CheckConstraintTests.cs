@@ -55,8 +55,6 @@ public class CheckConstraintTests : IntegrationTestBase
                 WaveName = "Invalid Wave",
                 Domain = "ItTechnology",
                 TargetQty = 1000, // Below minimum 2000
-                StartDate = DateOnly.FromDateTime(DateTime.Today),
-                EndDate = DateOnly.FromDateTime(DateTime.Today.AddDays(30)),
                 Status = WaveStatus.Open,
                 CreatedBy = AdminUserId,
                 CreatedAt = DateTimeOffset.UtcNow
@@ -77,30 +75,6 @@ public class CheckConstraintTests : IntegrationTestBase
                 WaveName = "Invalid Wave",
                 Domain = "ItTechnology",
                 TargetQty = 6000, // Above maximum 5000
-                StartDate = DateOnly.FromDateTime(DateTime.Today),
-                EndDate = DateOnly.FromDateTime(DateTime.Today.AddDays(30)),
-                Status = WaveStatus.Open,
-                CreatedBy = AdminUserId,
-                CreatedAt = DateTimeOffset.UtcNow
-            };
-
-            Db.Waves.Add(wave);
-            await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
-        });
-    }
-
-    [Fact]
-    public async Task Wave_StartDateAfterEndDate_Rejected()
-    {
-        await AssertRejectedAsync(async () =>
-        {
-            var wave = new Wave
-            {
-                WaveName = "Invalid Wave",
-                Domain = "ItTechnology",
-                TargetQty = 2000,
-                StartDate = DateOnly.FromDateTime(DateTime.Today.AddDays(10)),
-                EndDate = DateOnly.FromDateTime(DateTime.Today), // Before start
                 Status = WaveStatus.Open,
                 CreatedBy = AdminUserId,
                 CreatedAt = DateTimeOffset.UtcNow

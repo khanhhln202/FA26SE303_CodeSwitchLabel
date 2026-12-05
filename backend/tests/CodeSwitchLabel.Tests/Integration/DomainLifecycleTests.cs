@@ -182,7 +182,5 @@ public sealed class DomainLifecycleTests(DatabaseFixture fixture) : IntegrationT
         WaveName = $"Đợt {Guid.NewGuid():N}",
         Domain = domain,
         TargetQty = 2000,
-        StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
-        EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(10)),
     };
 }

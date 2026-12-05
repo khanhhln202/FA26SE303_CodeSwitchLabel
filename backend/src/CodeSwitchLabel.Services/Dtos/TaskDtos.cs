@@ -48,7 +48,8 @@ public record CreateTaskRequest
     [Required(ErrorMessage = "Phải đặt hạn hoàn thành.")]
     public DateTimeOffset? Deadline { get; init; }
 
-    /// <summary>Ngày bắt đầu task; để trống có thể dùng ngày tạo.</summary>
+    /// <summary>Ngày bắt đầu task.</summary>
+    [Required(ErrorMessage = "Phải chọn ngày bắt đầu.")]
     public DateOnly? StartDate { get; init; }
 
     /// <summary>thành viên nhận task ngay lúc tạo (tùy chọn). Không chọn thì giữ luồng hiện tại.</summary>
@@ -64,6 +65,15 @@ public record CreateTaskRequest
 
     /// <summary>true: quá hạn thì chặn nộp. Mặc định false để không đổi hành vi cũ.</summary>
     public bool EnforceDeadline { get; init; }
+}
+
+public record CreateRecordingTaskRequest
+{
+    [Required(ErrorMessage = "Phải chọn ngày bắt đầu.")]
+    public DateOnly? StartDate { get; init; }
+
+    [Required(ErrorMessage = "Phải chọn ngày kết thúc.")]
+    public DateTimeOffset? Deadline { get; init; }
 }
 
 /// <summary>Tạo hai task cùng chiến dịch để bản ghi thu âm được chuyển sang hàng chờ duyệt.</summary>

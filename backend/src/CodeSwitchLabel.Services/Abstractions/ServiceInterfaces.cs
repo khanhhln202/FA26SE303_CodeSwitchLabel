@@ -207,7 +207,8 @@ public interface IWaveService
     /// Idempotent và có thể tự lấp cặp câu đã duyệt nội dung.
     /// </summary>
     Task<TaskDetailDto> GetOrCreateRecordingTaskAsync(
-        long waveId, bool autoFill, long callerId, bool isAdmin, CancellationToken ct = default);
+        long waveId, CreateRecordingTaskRequest request, bool autoFill, long callerId, bool isAdmin,
+        CancellationToken ct = default);
 }
 
 public record SystemConfigDto(
@@ -245,8 +246,6 @@ public record WaveProgressDto(
     string WaveName,
     string Domain,
     int WaveTargetQty,
-    DateOnly StartDate,
-    DateOnly EndDate,
     WaveStatus WaveStatus,
     long? AssignedTo,
     long AllocatedTaskQty,

@@ -148,7 +148,7 @@ public sealed class TaskWaveIndependentTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task Attach_OutsideWindow_Fails()
+    public async Task Attach_TaskDatesRemainIndependentFromWave()
     {
         var standalone = await TaskService.CreateAsync(new CreateTaskRequest
         {
@@ -166,11 +166,10 @@ public sealed class TaskWaveIndependentTests : IntegrationTestBase
             AdminUserId, WaveStatus.Open);
         await WaveService.AssignAsync(future.WaveId, ManagerUserId, TestContext.Current.CancellationToken);
 
-        var ex = await Assert.ThrowsAsync<UnprocessableException>(() =>
-            TaskService.AttachAsync(standalone.Summary.TaskId, future.WaveId,
-                TestContext.Current.CancellationToken, ManagerUserId, false));
+        var attached = await TaskService.AttachAsync(standalone.Summary.TaskId, future.WaveId,
+            TestContext.Current.CancellationToken, ManagerUserId, false);
 
-        Assert.Equal("task_deadline_outside_wave", ex.Code);
+        Assert.Equal(future.WaveId, attached.Summary.WaveId);
     }
 
     [Fact]
@@ -299,6 +298,7 @@ public sealed class TaskWaveIndependentTests : IntegrationTestBase
                 taskType = "Recording",
                 description = "Xoá qua endpoint",
                 targetQty = 1,
+                startDate = DateOnly.FromDateTime(DateTime.UtcNow),
                 deadline = DateTimeOffset.UtcNow.AddDays(7)
             }, ct);
         Assert.Equal(HttpStatusCode.Created, createTask.StatusCode);

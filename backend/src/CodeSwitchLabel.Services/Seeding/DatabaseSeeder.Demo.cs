@@ -124,8 +124,8 @@ public static partial class DatabaseSeeder
 
         var now = DateTimeOffset.UtcNow;
 
-        // Hạn nằm trong khoảng ngày của chiến dịch — trigger trg_task_wave_window chặn nếu lệch.
-        var deadline = EndOfWaveDay(wave.EndDate);
+        var startDate = DateOnly.FromDateTime(now.Date);
+        var deadline = EndOfWaveDay(startDate.AddDays(30));
 
         var recordingTask = new WorkTask
         {
@@ -135,6 +135,7 @@ public static partial class DatabaseSeeder
             Domain = wave.Domain, // TEAM_003
             Description = RecordingTaskName,
             TargetQty = 8,
+            StartDate = startDate,
             Deadline = deadline,
             Status = WorkTaskStatus.InProgress,
             CreatedAt = now
@@ -148,6 +149,7 @@ public static partial class DatabaseSeeder
             Domain = wave.Domain, // TEAM_003
             Description = ReviewTaskName,
             TargetQty = 4,
+            StartDate = startDate,
             Deadline = deadline,
             Status = WorkTaskStatus.InProgress,
             CreatedAt = now
@@ -214,15 +216,14 @@ public static partial class DatabaseSeeder
     private const string RecordingTaskName = "Ghi âm đợt mẫu";
     private const string ReviewTaskName = "Duyệt bản ghi đợt mẫu";
 
-    /// <summary>Múi giờ của ngày trong chiến dịch — phải khớp 'Asia/Ho_Chi_Minh' trong lược đề.</summary>
+    /// <summary>Múi giờ dùng để lưu deadline ở cuối ngày Việt Nam.</summary>
     internal static readonly TimeSpan WaveTimeZone = TimeSpan.FromHours(7);
 
     /// <summary>
-    /// 23:59:59 giờ Việt Nam của một ngày trong chiến dịch, đổi sang UTC.
+    /// 23:59:59 giờ Việt Nam của ngày kết thúc task, đổi sang UTC.
     ///
-    /// Ngày của chiến dịch là ngày LỊCH ở Việt Nam: trigger trg_task_wave_window quy
-    /// đổi sang giờ địa phương (+07) rồi mới so, nên "23:59:59 UTC" là 7 giờ vượt sang
-    /// ngày hôm sau và bị trigger chặn — seeder vỡ, API không lên được với database mới.
+    /// Ngày lịch được hiểu theo múi giờ Việt Nam, nên chuyển ngày kết thúc task sang UTC
+    /// sau khi đặt giờ 23:59:59 tại múi giờ +07:00.
     ///
     /// Phải trả về DateTimeOffset có offset 0: Npgsql từ chối ghi DateTimeOffset lệch UTC
     /// vào cột timestamptz.

@@ -625,8 +625,6 @@ private async Task SeedTestDataAsync()
                     WaveName = "Test Wave",
                     Domain = "ItTechnology",
                     TargetQty = 2000,
-                    StartDate = DateOnly.FromDateTime(DateTime.Today),
-                    EndDate = DateOnly.FromDateTime(DateTime.Today.AddDays(30)),
                     Status = WaveStatus.Open,
                     CreatedBy = admin.UserId,
                     AssignedTo = manager.UserId,

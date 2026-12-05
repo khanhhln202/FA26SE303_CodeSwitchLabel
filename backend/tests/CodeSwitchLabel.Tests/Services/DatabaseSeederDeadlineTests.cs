@@ -3,9 +3,7 @@ using CodeSwitchLabel.Services.Seeding;
 namespace CodeSwitchLabel.Tests.Services;
 
 /// <summary>
-/// Hạn của task mẫu phải nằm trong cửa sổ ngày của chiến dịch, và trigger
-/// trg_task_wave_window so giờ Việt Nam. Sai múi giờ ở đây thì seeder ném exception
-/// lúc khởi động và API không dựng được trên database mới — chỉ lộ ra lúc chạy thật.
+/// Hạn của task mẫu kết thúc lúc 23:59:59 theo ngày lịch Việt Nam.
 /// </summary>
 [Trait("Category", "Unit")]
 public sealed class DatabaseSeederDeadlineTests
