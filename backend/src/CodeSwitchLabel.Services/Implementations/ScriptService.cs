@@ -198,7 +198,8 @@ public class ScriptService(
 
     public async Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, long? waveId = null, CancellationToken ct = default,
-        string? batchName = null, string? domain = null)
+        string? batchName = null, string? domain = null,
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null)
     {
         var cap = await config.GetIntAsync(ConfigKeys.ImportMaxScriptsPerBatch, 100_000, ct);
         var items = await ReadItemsAsync(jsonFile, cap, ct);
@@ -208,13 +209,15 @@ public class ScriptService(
             throw new UnprocessableException("empty_file", "File không có câu nào để nhập.");
         }
 
+        if (progress is not null) await progress(0, items.Count, ct);
+
         if (!string.IsNullOrWhiteSpace(domain))
         {
             var domainCode = await domains.ResolveActiveAsync(domain, ct);
             items = [.. items.Select(item => item with { Domain = domainCode })];
         }
 
-        return await ImportCoreAsync(items, [], fileName, batchName, importedById, false, waveId, ct);
+        return await ImportCoreAsync(items, [], fileName, batchName, importedById, false, waveId, ct, progress, importJobId);
     }
 
     public Task<ImportResultDto> ImportAsync(
@@ -223,7 +226,8 @@ public class ScriptService(
 
     public async Task<ImportResultDto> ImportRawAsync(
         Stream textFile, string fileName, long importedById, string domain, long? waveId = null,
-        CancellationToken ct = default, string? batchName = null)
+        CancellationToken ct = default, string? batchName = null,
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null)
     {
         if (string.IsNullOrWhiteSpace(domain))
         {
@@ -235,6 +239,7 @@ public class ScriptService(
         var domainCode = await domains.ResolveActiveAsync(domain, ct);
 
         var pairs = await RawScriptTextParser.ParseAsync(textFile, ct);
+        if (progress is not null) await progress(0, pairs.Count, ct);
 
         // AutoLabelAsync chạy luật trước, chỉ gọi LLM khi luật thiếu nghĩa hoặc nghi lệch nghĩa.
         // Luật có thể để trống nghĩa tiếng Việt (hết từ tương ứng) nên vẫn cho qua như trước
@@ -270,9 +275,13 @@ public class ScriptService(
                 // Một cặp gán nhãn hỏng không làm hỏng cả file; ghi lý do rồi đi tiếp.
                 skipped.Add(new ImportSkippedDto(id, ex.Code, ex.Message));
             }
+
+            if (progress is not null && ((i + 1) % Math.Max(1, pairs.Count / 100) == 0 || i + 1 == pairs.Count))
+                await progress(i + 1, pairs.Count, ct);
         }
 
-        return await ImportCoreAsync(items, skipped, fileName, batchName, importedById, allowEmptyTargets, waveId, ct);
+        return await ImportCoreAsync(items, skipped, fileName, batchName, importedById, allowEmptyTargets, waveId, ct,
+            importJobId: importJobId);
     }
 
     public Task<ImportResultDto> ImportRawAsync(
@@ -281,7 +290,8 @@ public class ScriptService(
 
     private async Task<ImportResultDto> ImportCoreAsync(
         List<ImportScriptItem> items, List<ImportSkippedDto> skipped,
-        string fileName, string? batchName, long importedById, bool allowEmptyTargets, long? waveId, CancellationToken ct)
+        string fileName, string? batchName, long importedById, bool allowEmptyTargets, long? waveId, CancellationToken ct,
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null)
     {
         var maxEnglishWords = await config.GetIntAsync(ConfigKeys.ScriptMaxEnglishWords, 5, ct);
         var safeName = SanitizeFileName(fileName);
@@ -316,8 +326,9 @@ public class ScriptService(
         var imported = new List<string>();
         var fileIdByScriptId = new Dictionary<string, string?>(StringComparer.Ordinal);
 
-        foreach (var item in items)
+        for (var itemIndex = 0; itemIndex < items.Count; itemIndex++)
         {
+            var item = items[itemIndex];
             try
             {
                 var cs = (item.CsTranscript ?? string.Empty).Trim();
@@ -374,6 +385,9 @@ public class ScriptService(
                 // Một câu hỏng không được làm hỏng cả file — ghi lại mã + lý do rồi đi tiếp.
                 skipped.Add(new ImportSkippedDto(item.Id, ex.Code, ex.Message));
             }
+
+            if (progress is not null && ((itemIndex + 1) % Math.Max(1, items.Count / 100) == 0 || itemIndex + 1 == items.Count))
+                await progress(itemIndex + 1, items.Count, ct);
         }
 
         if (pendingScripts.Count > 0)
@@ -429,9 +443,11 @@ public class ScriptService(
             // Xoá bằng stub có cùng key vì entity hiện không được track trong transaction này.
             repository.RemoveBatch(new ImportBatch { BatchId = batch.BatchId });
             await repository.SaveChangesAsync(ct);
+            var result = new ImportResultDto(batch.BatchId, safeBatchName, safeName, 0, imported, skipped);
+            if (importJobId.HasValue) await CompleteImportJobAsync(importJobId.Value, result, items.Count + skipped.Count, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
 
-            return new ImportResultDto(batch.BatchId, safeBatchName, safeName, 0, imported, skipped);
+            return result;
         }
 
         batch.ScriptCount = imported.Count;
@@ -444,9 +460,26 @@ public class ScriptService(
         // trước, rồi mới đổi status — trigger trg_script_validated_domain đòi lượt duyệt
         // nằm sẵn trong database khi status chuyển sang validated.
         await repository.AutoValidateAsync(imported, importedById, clock.GetUtcNow(), ct);
+        var importResult = new ImportResultDto(batch.BatchId, safeBatchName, safeName, imported.Count, imported, skipped);
+        if (importJobId.HasValue)
+            await CompleteImportJobAsync(importJobId.Value, importResult, items.Count + skipped.Count, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
-        return new ImportResultDto(batch.BatchId, safeBatchName, safeName, imported.Count, imported, skipped);
+        return importResult;
+    }
+
+    private async Task CompleteImportJobAsync(long jobId, ImportResultDto result, int total, CancellationToken ct)
+    {
+        var updated = await _db.ScriptImportJobs
+            .Where(x => x.JobId == jobId && x.Status == "Processing")
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.Status, "Completed")
+                .SetProperty(x => x.Total, total)
+                .SetProperty(x => x.Processed, total)
+                .SetProperty(x => x.ResultJson, JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+                .SetProperty(x => x.Error, (string?)null)
+                .SetProperty(x => x.UpdatedAt, clock.GetUtcNow()), ct);
+        if (updated != 1) throw new InvalidOperationException($"Import job {jobId} is no longer processing.");
     }
 
     public async Task<PagedResult<ImportBatchDto>> ListBatchesAsync(PageRequest request, CancellationToken ct = default)

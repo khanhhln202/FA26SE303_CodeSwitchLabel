@@ -48,6 +48,53 @@ public sealed class ScriptRawImportTests
     }
 
     [Fact]
+    public async Task ImportRaw_BaoTienDoTrongLucGanNhan()
+    {
+        var (service, _, labeling) = CreateService();
+        labeling.Setup(l => l.AutoLabelAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new LabeledPair(
+                "[vi]Em nên [en]scan [vi]tài liệu này.",
+                [new AlignmentItem { Source = "scan", Target = "quét" }]));
+
+        using var stream = Of("Em nên scan tài liệu này.\nEm nên quét tài liệu này.\nEm nên scan hợp đồng.\nEm nên quét hợp đồng.");
+        var progress = new List<(int Processed, int Total)>();
+
+        await service.ImportRawAsync(stream, "raw.txt", 1, "IT/Technology", ct: TestContext.Current.CancellationToken,
+            progress: (processed, total, _) =>
+            {
+                progress.Add((processed, total));
+                return Task.CompletedTask;
+            });
+
+        Assert.Equal([(0, 2), (1, 2), (2, 2)], progress);
+    }
+
+    [Fact]
+    public async Task ImportJson_BaoTienDoTheoTungMuc()
+    {
+        var (service, _, _) = CreateService();
+        using var stream = Of("""
+            [
+              {"id":"1","domain":"IT/Technology","cs_transcript":"[vi]Em nên [en]scan [vi]tài liệu này.","vi_equivalent":"[vi]Em nên quét tài liệu này.","alignment":[{"source":"scan","target":"quét"}]},
+              {"id":"2","domain":"IT/Technology","cs_transcript":"[vi]Em nên [en]scan [vi]hợp đồng.","vi_equivalent":"[vi]Em nên quét hợp đồng.","alignment":[{"source":"scan","target":"quét"}]}
+            ]
+            """);
+        var progress = new List<(int Processed, int Total)>();
+
+        var result = await service.ImportAsync(stream, "input.json", 1,
+            ct: TestContext.Current.CancellationToken,
+            progress: (processed, total, _) =>
+            {
+                progress.Add((processed, total));
+                return Task.CompletedTask;
+            });
+
+        Assert.Equal(2, result.Imported);
+        Assert.Equal([(0, 2), (1, 2), (2, 2)], progress);
+    }
+
+    [Fact]
     public async Task ImportRaw_MotCapLoiLlm_VanNhapCapConLai()
     {
         var (service, repo, labeling) = CreateService();

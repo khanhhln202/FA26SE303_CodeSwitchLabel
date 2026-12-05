@@ -22,6 +22,27 @@ public class ImportBatch
     public ICollection<Script> Scripts { get; set; } = [];
 }
 
+public class ScriptImportJob
+{
+    public long JobId { get; set; }
+    public long SubmittedBy { get; set; }
+    public string FileName { get; set; } = string.Empty;
+    public string FileKey { get; set; } = string.Empty;
+    public string? BatchName { get; set; }
+    public string? Domain { get; set; }
+    public long? WaveId { get; set; }
+    public int? BufferQty { get; set; }
+    public string Status { get; set; } = "Queued";
+    public int Total { get; set; }
+    public int Processed { get; set; }
+    public string? ResultJson { get; set; }
+    public string? Error { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public AppUser Submitter { get; set; } = null!;
+}
+
 public class FreeBatch
 {
     public long FreeBatchId { get; set; }

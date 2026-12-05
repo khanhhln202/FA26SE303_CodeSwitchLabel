@@ -13,6 +13,7 @@ import {
   Loader2
 } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import Pagination from "../../../components/Pagination/Pagination";
 import {
   ADMIN_ACCENT,
@@ -104,6 +105,7 @@ const normalizeStr = (str) => {
 };
 
 export default function AdminTextData() {
+  const queryClient = useQueryClient();
   const [textList, setTextList] = useState([]);
   const [searchInput, setSearchInput] = useState("");
   const [activeSearchTerm, setActiveSearchTerm] = useState("");
@@ -429,28 +431,9 @@ export default function AdminTextData() {
           return;
         }
 
-        const res = await adminService.importScripts(selectedTxtFile, domainSelect);
-        
-        // KIỂM TRA PHẢN HỒI SKIPPED TỪ BACKEND ĐỂ BÁO TOAST LỖI
-        const skippedList = res?.skipped || res?.data?.skipped || [];
-        const importedCount = res?.imported ?? res?.data?.imported ?? 0;
-
-        if (skippedList.length > 0) {
-          const dupReason = skippedList.find(
-            (s) => s.code?.toLowerCase().includes("duplicate") || s.reason?.toLowerCase().includes("trùng")
-          );
-          
-          if (dupReason) {
-            toast.error(`Import bị từ chối: Phát hiện ${skippedList.length} câu văn bản bị trùng lặp trong hệ thống!`);
-          } else {
-            const firstReason = skippedList[0]?.reason || "Câu văn bản bị trùng lặp hoặc không đúng định dạng!";
-            toast.error(`Lỗi import (${skippedList.length} câu bị bỏ qua): ${firstReason}`);
-          }
-        } else if (importedCount > 0) {
-          toast.success(`Đã tải lên thành công ${importedCount} câu văn bản!`);
-        } else {
-          toast.success("Đã tải lên file .txt thành công!");
-        }
+        await adminService.importScripts(selectedTxtFile, domainSelect);
+        await queryClient.invalidateQueries({ queryKey: ["scriptImportJobs"] });
+        toast.success(`Đã đưa ${selectedTxtFile.name} vào hàng đợi import. Theo dõi tiến độ ở chuông thông báo.`);
       }
 
       setShowModal(false);

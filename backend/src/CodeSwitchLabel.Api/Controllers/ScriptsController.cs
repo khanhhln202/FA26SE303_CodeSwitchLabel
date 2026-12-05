@@ -17,7 +17,9 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Route("api/scripts")]
 [Tags(ApiTags.Scripts)]
 [Authorize]
-public class ScriptsController(IScriptService scriptService, ILabelingService labelingService, IWaveRepository waves) : ControllerBase
+public class ScriptsController(
+    IScriptService scriptService, IScriptImportJobService importJobs,
+    ILabelingService labelingService, IWaveRepository waves) : ControllerBase
 {
     /// <summary>Tìm kiếm, lọc theo trạng thái và chủ đề, có phân trang.</summary>
     /// <remarks>
@@ -241,6 +243,61 @@ public class ScriptsController(IScriptService scriptService, ILabelingService la
 
         return Ok(result);
     }
+
+    [HttpPost("import/jobs")]
+    [Authorize(Roles = "Admin")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(20 * 1024 * 1024)]
+    [ProducesResponseType(typeof(ScriptImportJobDto), StatusCodes.Status202Accepted)]
+    public async Task<ActionResult<ScriptImportJobDto>> EnqueueImport(
+        [FromForm] ImportScriptsForm form, CancellationToken ct)
+    {
+        var file = form.File!;
+        var fileName = string.IsNullOrWhiteSpace(file.FileName) ? "import.json" : file.FileName;
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (ext is not (".json" or ".txt" or ""))
+            return UnprocessableEntity(new ProblemDetails
+            {
+                Status = StatusCodes.Status422UnprocessableEntity,
+                Title = $"File {fileName} không phải JSON hoặc TXT.",
+                Type = "https://codeswitchlabel.local/errors/invalid_file_type"
+            });
+        if (file.Length == 0)
+            return UnprocessableEntity(new ProblemDetails
+            {
+                Status = StatusCodes.Status422UnprocessableEntity,
+                Title = "File rỗng, không có gì để nhập.",
+                Type = "https://codeswitchlabel.local/errors/empty_file"
+            });
+        if (ext == ".txt" && string.IsNullOrWhiteSpace(form.Domain))
+            return UnprocessableEntity(new ProblemDetails
+            {
+                Status = StatusCodes.Status422UnprocessableEntity,
+                Title = "File .txt cần chọn chủ đề đang hoạt động.",
+                Type = "https://codeswitchlabel.local/errors/domain_required"
+            });
+
+        if (form.WaveId.HasValue)
+            _ = await waves.GetAsync(form.WaveId.Value, ct)
+                ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{form.WaveId.Value}.");
+
+        await using var stream = file.OpenReadStream();
+        var job = await importJobs.EnqueueAsync(stream, fileName, User.GetUserId(), form.BatchName,
+            form.Domain, form.WaveId, form.BufferQty, ct);
+        return AcceptedAtAction(nameof(GetImportJob), new { jobId = job.JobId }, job);
+    }
+
+    [HttpGet("import/jobs")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(IReadOnlyList<ScriptImportJobDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<ScriptImportJobDto>>> ListImportJobs(CancellationToken ct) =>
+        Ok(await importJobs.ListAsync(User.GetUserId(), ct));
+
+    [HttpGet("import/jobs/{jobId:long}")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(ScriptImportJobDetailDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ScriptImportJobDetailDto>> GetImportJob(long jobId, CancellationToken ct) =>
+        Ok(await importJobs.GetAsync(jobId, User.GetUserId(), ct));
 
     /// <summary>Danh sách batch đã nhập, mới nhất trước.</summary>
     /// <remarks>`?sort=` nhận `batchId`, `createdAt`, `fileName`, `scriptCount`.</remarks>

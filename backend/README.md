@@ -187,6 +187,8 @@ Admin nhập input_text.json (hoặc .txt, LLM/luật)  →  script: pending_val
 
 `POST /api/scripts/import` nhận thêm file `.txt` bên cạnh JSON:
 
+- Giao diện Admin dùng `POST /api/scripts/import/jobs`: API lưu file vào object storage, tạo job rồi trả `202` cùng `jobId`; worker xử lý tuần tự, kể cả sau khi request hoặc trang kết thúc. Theo dõi 20 job gần nhất bằng `GET /api/scripts/import/jobs`, xem kết quả đầy đủ bằng `GET /api/scripts/import/jobs/{jobId}`. Job chỉ hiện với Admin đã gửi nó. Route đồng bộ `POST /api/scripts/import` vẫn được giữ cho client cũ.
+
 - Mỗi cặp đúng **hai dòng không rỗng**: dòng đầu là câu trộn Việt–Anh, dòng sau là câu thuần Việt; dòng trống bị bỏ qua.
 - Mỗi câu phải kết thúc bằng **dấu chấm, chấm than hoặc dấu hỏi**; không có giới hạn riêng về số cặp (request tối đa **20 MB**).
 - Bắt buộc gửi kèm trường form `Domain`: dùng `code` lấy từ `GET /api/config/topics` (`ItTechnology`, `Education`, `DailyLife`, hoặc chủ đề Admin tự tạo). Backend khớp `code` hoặc tên, không phân biệt hoa thường/dấu; tên cũ như `IT/Technology` vẫn nhận, nhưng chủ đề đã xóa mềm trả `422 domain_inactive`.

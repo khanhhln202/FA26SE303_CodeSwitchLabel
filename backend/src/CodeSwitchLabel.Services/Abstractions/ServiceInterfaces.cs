@@ -43,7 +43,8 @@ public interface IScriptService
     /// <summary>Nhập hàng loạt từ file input_text.json. Câu hợp lệ vào thẳng đã duyệt kèm lượt duyệt tự động; câu hỏng không làm hỏng cả file.</summary>
     Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, long? waveId = null, CancellationToken ct = default,
-        string? batchName = null, string? domain = null);
+        string? batchName = null, string? domain = null,
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null);
     Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, CancellationToken ct);
 
@@ -55,7 +56,8 @@ public interface IScriptService
     /// </summary>
     Task<ImportResultDto> ImportRawAsync(
         Stream textFile, string fileName, long importedById, string domain, long? waveId = null,
-        CancellationToken ct = default, string? batchName = null);
+        CancellationToken ct = default, string? batchName = null,
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null);
     Task<ImportResultDto> ImportRawAsync(
         Stream textFile, string fileName, long importedById, string domain, CancellationToken ct);
 
@@ -99,6 +101,18 @@ public interface IScriptService
 
     /// <summary>Khôi phục câu đã bị loại/ngừng dùng (Rejected/Deactivated) về chờ duyệt.</summary>
     Task<ScriptDetailDto> ReactivateAsync(string scriptId, CancellationToken ct = default);
+}
+
+public interface IScriptImportJobService
+{
+    Task<ScriptImportJobDto> EnqueueAsync(
+        Stream file, string fileName, long submittedBy, string? batchName, string? domain,
+        long? waveId, int? bufferQty, CancellationToken ct = default);
+    Task<IReadOnlyList<ScriptImportJobDto>> ListAsync(long submittedBy, CancellationToken ct = default);
+    Task<ScriptImportJobDetailDto> GetAsync(long jobId, long submittedBy, CancellationToken ct = default);
+    Task RecoverInterruptedAsync(CancellationToken ct = default);
+    Task<bool> ProcessNextAsync(CancellationToken ct = default);
+    Task UpdateProgressAsync(long jobId, int processed, int total, CancellationToken ct = default);
 }
 
 public interface IScriptAssignmentService

@@ -1,0 +1,200 @@
+using System.Text.Json;
+using CodeSwitchLabel.Repositories.Entities;
+using CodeSwitchLabel.Repositories.Persistence;
+using CodeSwitchLabel.Repositories.Storage;
+using CodeSwitchLabel.Repositories.Repositories;
+using CodeSwitchLabel.Services.Abstractions;
+using CodeSwitchLabel.Services.Common;
+using CodeSwitchLabel.Services.Dtos;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace CodeSwitchLabel.Services.Implementations;
+
+public sealed class ScriptImportJobService(
+    CodeSwitchLabelDbContext db,
+    IObjectStorage storage,
+    IServiceScopeFactory scopes,
+    IWaveRepository waves,
+    TimeProvider clock,
+    ILogger<ScriptImportJobService> logger) : IScriptImportJobService
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public async Task<ScriptImportJobDto> EnqueueAsync(
+        Stream file, string fileName, long submittedBy, string? batchName, string? domain,
+        long? waveId, int? bufferQty, CancellationToken ct = default)
+    {
+        var safeName = Path.GetFileName(fileName);
+        if (safeName.Length > 255) safeName = safeName[^255..];
+        var key = $"script-import-jobs/{Guid.NewGuid():N}/{safeName}";
+        var tempPath = Path.GetTempFileName();
+        try
+        {
+            await using (var output = File.Create(tempPath))
+                await file.CopyToAsync(output, ct);
+
+            await storage.UploadAsync(key, tempPath, "application/octet-stream", ct);
+
+            var now = clock.GetUtcNow();
+            var job = new ScriptImportJob
+            {
+                SubmittedBy = submittedBy,
+                FileName = safeName,
+                FileKey = key,
+                BatchName = batchName,
+                Domain = domain,
+                WaveId = waveId,
+                BufferQty = bufferQty,
+                Status = "Queued",
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.ScriptImportJobs.Add(job);
+            await db.SaveChangesAsync(ct);
+            return Map(job, null);
+        }
+        catch
+        {
+            try { await storage.DeleteAsync(key, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) { logger.LogWarning(ex, "Could not clean up failed script import upload {Key}.", key); }
+            throw;
+        }
+        finally
+        {
+            File.Delete(tempPath);
+        }
+    }
+
+    public async Task<IReadOnlyList<ScriptImportJobDto>> ListAsync(long submittedBy, CancellationToken ct = default)
+    {
+        var jobs = await db.ScriptImportJobs.AsNoTracking()
+            .Where(x => x.SubmittedBy == submittedBy)
+            .OrderByDescending(x => x.CreatedAt)
+            .Take(20)
+            .ToListAsync(ct);
+        return jobs.Select(x => Map(x, ReadResult(x))).ToArray();
+    }
+
+    public async Task<ScriptImportJobDetailDto> GetAsync(long jobId, long submittedBy, CancellationToken ct = default)
+    {
+        var job = await db.ScriptImportJobs.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.JobId == jobId && x.SubmittedBy == submittedBy, ct)
+            ?? throw new NotFoundException("import_job_not_found", "Không tìm thấy tác vụ import.");
+        return new ScriptImportJobDetailDto(Map(job, ReadResult(job)), ReadResult(job));
+    }
+
+    public async Task RecoverInterruptedAsync(CancellationToken ct = default)
+    {
+        await db.ScriptImportJobs.Where(x => x.Status == "Processing")
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.Status, "Queued")
+                .SetProperty(x => x.Error, (string?)null)
+                .SetProperty(x => x.UpdatedAt, clock.GetUtcNow()), ct);
+    }
+
+    public async Task<bool> ProcessNextAsync(CancellationToken ct = default)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var job = await db.ScriptImportJobs
+            .FromSqlRaw("SELECT * FROM script_import_job WHERE status = 'Queued' ORDER BY created_at, job_id LIMIT 1 FOR UPDATE SKIP LOCKED")
+            .FirstOrDefaultAsync(ct);
+        if (job is null)
+        {
+            await transaction.CommitAsync(ct);
+            return false;
+        }
+
+        job.Status = "Processing";
+        job.UpdatedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+
+        try
+        {
+            await using var source = await storage.OpenReadAsync(job.FileKey, ct);
+            await using var scope = scopes.CreateAsyncScope();
+            var scripts = scope.ServiceProvider.GetRequiredService<IScriptService>();
+            var ext = Path.GetExtension(job.FileName).ToLowerInvariant();
+            var result = ext == ".txt"
+                ? await scripts.ImportRawAsync(source, job.FileName, job.SubmittedBy, job.Domain!, job.WaveId, ct,
+                    job.BatchName, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId)
+                : await scripts.ImportAsync(source, job.FileName, job.SubmittedBy, job.WaveId, ct,
+                    job.BatchName, job.Domain, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId);
+
+            await db.Entry(job).ReloadAsync(ct);
+            if (job.Status != "Completed")
+                throw new InvalidOperationException($"Import job {job.JobId} did not complete with its import transaction.");
+
+            if (job.WaveId.HasValue)
+            {
+                try { await waves.UpdateImportCountsAsync(job.WaveId.Value, job.BufferQty, result.Imported, ct); }
+                catch (Exception ex) { logger.LogError(ex, "Could not update wave counts after import job {JobId}.", job.JobId); }
+            }
+
+            await CleanupPayloadAsync(job, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await db.Entry(job).ReloadAsync(ct);
+            if (job.Status == "Completed")
+            {
+                logger.LogError(ex, "Import job {JobId} committed, but a follow-up step failed.", job.JobId);
+                await CleanupPayloadAsync(job, ct);
+            }
+            else
+            {
+                logger.LogError(ex, "Import job {JobId} failed.", job.JobId);
+                job.Status = "Failed";
+                job.Error = ex is AppException app ? app.Message : "Import thất bại do lỗi xử lý. Vui lòng thử lại.";
+                await CleanupPayloadAsync(job, ct);
+            }
+        }
+
+        return true;
+    }
+
+    public async Task UpdateProgressAsync(long jobId, int processed, int total, CancellationToken ct = default)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var progressDb = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+        await progressDb.ScriptImportJobs
+            .Where(x => x.JobId == jobId && x.Status == "Processing")
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.Total, total)
+                .SetProperty(x => x.Processed, processed)
+                .SetProperty(x => x.UpdatedAt, clock.GetUtcNow()), ct);
+    }
+
+    private async Task CleanupPayloadAsync(ScriptImportJob job, CancellationToken ct)
+    {
+        var key = job.FileKey;
+        job.FileKey = string.Empty;
+        job.UpdatedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+        if (string.IsNullOrWhiteSpace(key)) return;
+        try
+        {
+            await storage.DeleteAsync(key, ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not delete import payload for job {JobId}.", job.JobId);
+        }
+    }
+
+    private static ImportResultDto? ReadResult(ScriptImportJob job) =>
+        string.IsNullOrWhiteSpace(job.ResultJson)
+            ? null
+            : JsonSerializer.Deserialize<ImportResultDto>(job.ResultJson, JsonOptions);
+
+    private static ScriptImportJobDto Map(ScriptImportJob job, ImportResultDto? result) => new(
+        job.JobId, job.FileName, job.Status, job.Total, job.Processed,
+        result?.Imported ?? 0, result?.Skipped.Count ?? 0, job.Error,
+        result?.BatchId, result?.BatchName, job.CreatedAt, job.UpdatedAt);
+}
