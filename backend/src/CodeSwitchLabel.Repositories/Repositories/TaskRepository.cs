@@ -688,11 +688,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                         var mineRow = r.Assignees.First(a => a.UserId == u.UserId);
                         if (mineRow.TargetQty.HasValue) return mineRow.TargetQty.Value;
 
-                        // lượt giao cũ chưa có quota — lấy đúng phần của người
-                        // này trong phép chia (cùng thứ tự Assignees đã sắp xếp), để tổng
-                        // hiển thị đúng bằng chỉ tiêu task. Min 1 cho dữ liệu cũ bất thường.
+                        // lượt giao cũ chưa có quota — recording review dùng đủ pool cho
+                        // từng Reviewer; task khác chia chỉ tiêu theo nhóm.
                         var idx = r.Assignees.ToList().FindIndex(a => a.UserId == u.UserId);
-                        var quotas = SplitQuota(r.TargetQty, r.Assignees.Count);
+                        var quotas = r.TaskType == TaskType.Review && r.RecordingTaskId.HasValue
+                            ? Enumerable.Repeat(r.TargetQty, r.Assignees.Count).ToArray()
+                            : SplitQuota(r.TargetQty, r.Assignees.Count);
                         return quotas[idx < 0 ? 0 : idx];
                     }),
                     mine.Sum(r => r.Done),

@@ -295,8 +295,8 @@ export default function AdminRecordingBatchDetail() {
     return (
       <div className="p-6 type-ui text-[#6E7078]">
         Không tìm thấy đợt này.{" "}
-        <Link to="/admin/assign-tasks" className="underline" style={{ color: ADMIN_ACCENT }}>
-          Về giao task
+        <Link to="/admin/recording-batches" className="underline" style={{ color: ADMIN_ACCENT }}>
+          Về kho câu &amp; đợt
         </Link>
       </div>
     );
@@ -337,8 +337,8 @@ export default function AdminRecordingBatchDetail() {
     <div className="w-full h-full flex flex-col gap-2.5 text-left font-sans p-1 overflow-auto">
       <div className="shrink-0 flex flex-wrap items-end justify-between gap-3 px-1">
         <div className="min-w-0">
-          <Link to="/admin/assign-tasks" className="inline-flex items-center gap-1 type-meta text-[#6E7078] dark:text-gray-400 hover:underline">
-            <ArrowLeft className="w-3.5 h-3.5" /> Giao task
+          <Link to="/admin/recording-batches" className="inline-flex items-center gap-1 type-meta text-[#6E7078] dark:text-gray-400 hover:underline">
+            <ArrowLeft className="w-3.5 h-3.5" /> Kho câu &amp; đợt
           </Link>
           <div className="mt-1 flex items-center gap-2 flex-wrap">
             <h1 className="type-section text-[#16171C] dark:text-gray-100">{batch.batchName}</h1>

@@ -350,15 +350,17 @@ public class TaskProgressTracker(
         var byUser = open.ToDictionary(a => a.UserId);
         var changed = false;
 
-        // row.Assignees sắp theo tên và là nguồn quota hiển thị cho người nhận; dùng
-        // đúng thứ tự đó để lượt giao cũ chưa có target_qty chia khớp với myProgress.
+        // row.Assignees sắp theo tên và là nguồn quota hiển thị cho người nhận; dữ liệu
+        // cũ chưa có target_qty dùng đúng luật chia theo loại task.
         for (var i = 0; i < row.Assignees.Count; i++)
         {
             var assignee = row.Assignees[i];
             if (!byUser.TryGetValue(assignee.UserId, out var assignment)) continue;
 
-            var quota = assignee.TargetQty ?? TaskService.SplitQuotaAt(
-                task.TargetQty, row.Assignees.Count, i);
+            var quota = assignee.TargetQty ??
+                (task.TaskType == TaskType.Review && task.RecordingTaskId.HasValue
+                    ? task.TargetQty
+                    : TaskService.SplitQuotaAt(task.TargetQty, row.Assignees.Count, i));
 
             var desired = quota > 0 && done.GetValueOrDefault(assignee.UserId) >= quota
                 ? AssignmentStatus.Completed

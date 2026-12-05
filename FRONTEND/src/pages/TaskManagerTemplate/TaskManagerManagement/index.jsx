@@ -374,7 +374,9 @@ export default function TaskManagerManagement() {
   }, [allAdminUsers]);
 
   const activeReviewers = useMemo(() => {
-    return allAdminUsers.filter(u => u.role === "Reviewer" && u.status === "Active");
+    return allAdminUsers.filter(
+      (u) => u.role === "Reviewer" && u.status === "Active" && u.email?.toLowerCase() !== "ai-reviewer@codeswitchlabel.local"
+    );
   }, [allAdminUsers]);
 
   const targetUserList = useMemo(() => {

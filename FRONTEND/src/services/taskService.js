@@ -115,6 +115,11 @@ export const taskService = {
     return res.data;
   },
 
+  getFreeBatchById: async (id) => {
+    const res = await apiClient.get(`/api/free-batches/${Number(id)}`);
+    return res.data;
+  },
+
   getContributionPool: async (params) => {
     const res = await apiClient.get('/api/free-batches/contribution-pool', { params });
     return res.data;
@@ -133,6 +138,11 @@ export const taskService = {
 
   createTask: async (data) => {
     const res = await apiClient.post('/api/tasks', data);
+    return res.data;
+  },
+
+  getMinimumRecordingReviewers: async () => {
+    const res = await apiClient.get('/api/tasks/recording-review/minimum-reviewers');
     return res.data;
   },
 
@@ -183,6 +193,7 @@ export const taskService = {
       ? { assignments: data }
       : {
           assignments: data?.assignments || [],
+          ...(data?.recordingTaskId !== undefined ? { recordingTaskId: Number(data.recordingTaskId) } : {}),
           ...(data?.reviewers !== undefined ? { reviewers: data.reviewers } : {}),
         };
     const res = await apiClient.put(`/api/tasks/${id}/assignments`, payload);

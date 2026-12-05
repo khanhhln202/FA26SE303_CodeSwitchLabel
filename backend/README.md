@@ -208,6 +208,11 @@ Admin nhập input_text.json (hoặc .txt, LLM/luật)  →  script: pending_val
   chính họ thì mở đủ phiếu sau khi họ đã bỏ phiếu (xem `docs/FE-INTEGRATION.md`).
 - **Trigger `trg_review_majority` chốt ngay khi một bên đủ đa số** `(n/2)+1` — với 3 lượt là 2 phiếu.
   Lượt thứ ba chỉ còn cần khi hai phiếu đầu lệch nhau; hoà ở số vòng chẵn thì tính là trượt.
+- **Quota của task Review ghép với task Recording là quota riêng cho từng Reviewer.** N recording
+  cần N lượt của mỗi Reviewer được giao; các Reviewer cùng thấy pool, không chia thành các nửa câu
+  riêng. Mặc định cần ít nhất `review.rounds_required` Reviewer người. Với cấu hình mặc định 3 lượt,
+  ngưỡng giảm còn 2 khi máy duyệt được bật, ASR đã cấu hình và tài khoản AI Reviewer tồn tại; AI xử lý
+  lượt thứ ba nếu hai phiếu người bất đồng. Tiến độ task đếm recording đã chốt; quota mỗi người đếm phiếu.
 - **Từ chối bắt buộc ít nhất một lý do**; duyệt đạt thì không được kèm lý do.
 - **Lý do thuộc nhóm `content`** là lỗi của bản ghi — người đọc đọc lệch văn bản.
   Từ V18, từ chối bản ghi vì nhóm này **không** đưa cặp câu về `pending_validation` nữa;
