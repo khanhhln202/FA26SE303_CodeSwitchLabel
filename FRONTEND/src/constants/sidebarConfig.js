@@ -52,9 +52,9 @@ export const SIDEBAR_CONFIG = {
             name: 'Câu chờ ghi âm', to: '/speaker/review-text', icon: CheckSquare,
             activeOn: ['/speaker/record-speech', '/speaker/submit-task'],
           },
+          { name: 'Đóng góp văn bản', to: '/speaker/contribute', icon: PlusCircle },
           { name: 'Nhiệm vụ', to: '/speaker/task', icon: ListTodo },
           { name: 'Bảng xếp hạng', to: '/speaker/leaderboard', icon: Trophy },
-          { name: 'Đóng góp văn bản', to: '/speaker/contribute', icon: PlusCircle },
         ],
       },
       {
