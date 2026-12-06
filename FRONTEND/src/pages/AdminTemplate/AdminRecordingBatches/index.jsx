@@ -474,10 +474,8 @@ export default function AdminRecordingBatches() {
       });
 
     try {
-      const [waveRows, batchRows, freeRows, topicRes, managersRes] = await Promise.all([
+      const [waveRows, topicRes, managersRes] = await Promise.all([
         safe(loadAllPages((pageNumber) => taskService.getAdminRecordingBatches({ page: pageNumber, pageSize: 100 }))),
-        safe(loadAllPages((pageNumber) => adminService.getImportBatches({ page: pageNumber, pageSize: 100 }))),
-        safe(loadAllPages((pageNumber) => taskService.getFreeBatches({ page: pageNumber, pageSize: 100 }))),
         safe(adminService.getTopics()),
         safe(adminService.getUsers({ role: "TaskManager", status: "Active", page: 1, pageSize: 100 })),
       ]);
@@ -508,52 +506,7 @@ export default function AdminRecordingBatches() {
         };
       });
 
-      const mappedBatches = batchRows.map((batch) => {
-        const counts = {
-          available: Number(batch.counts?.available || 0),
-          inTask: Number(batch.counts?.inTask || 0),
-          recorded: Number(batch.counts?.recorded || 0),
-          locked: Number(batch.counts?.locked || 0),
-        };
-        const total = totalOf(counts);
-        return {
-          key: `batch-${batch.batchId}`,
-          type: "batch",
-          id: batch.batchId,
-          name: batch.batchName,
-          domain: batch.domain,
-          createdAt: batch.createdAt,
-          mergedInto: batch.mergedInto,
-          counts,
-          subtitle: `${batch.fileName} · ${fmt(total)} câu`,
-        };
-      });
-
-      const mappedFree = freeRows.map((batch) => {
-        const counts = {
-          available: Number(batch.availableCount || 0),
-          inTask: Number(batch.inTaskCount || 0),
-          recorded: Number(batch.recordedCount || 0),
-          locked: Number(batch.lockedCount || 0),
-        };
-        const total = totalOf(counts) || Number(batch.scriptCount || 0);
-        return {
-          key: `free-${batch.freeBatchId}`,
-          type: "free",
-          id: batch.freeBatchId,
-          name: batch.name,
-          domain: batch.domain,
-          createdAt: batch.createdAt,
-          counts,
-          subtitle: `Kho câu đóng góp · ${fmt(total)} câu`,
-        };
-      });
-
-      setItems(
-        [...mappedWaves, ...mappedBatches, ...mappedFree].sort(
-          (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
-        )
-      );
+      setItems(mappedWaves.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
       if (partialError) toast.error("Không tải được một phần danh sách. Vui lòng thử lại.");
     } catch (err) {
       toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không tải được danh sách đợt.");
