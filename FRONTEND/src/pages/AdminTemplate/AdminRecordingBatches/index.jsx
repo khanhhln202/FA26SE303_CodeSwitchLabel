@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { ChevronRight, Combine, FileUp, Info, Lock, Upload, X } from "lucide-react";
+import { ChevronRight, Combine, FileUp, Info, Lock, Trash2, Upload, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
@@ -21,12 +21,6 @@ const TYPE_META = {
   free: { label: "Kho câu", bg: "#E8F5EE", color: "#1F5C3F" },
 };
 
-const TYPE_FILTERS = [
-  { key: "all", label: "Tất cả" },
-  { key: "wave", label: "Đợt ghi âm" },
-  { key: "batch", label: "Đợt nhập" },
-  { key: "free", label: "Kho câu" },
-];
 
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 const INPUT =
@@ -336,6 +330,54 @@ function MergeModal({ items, topics, managers, onClose, onMerge }) {
   );
 }
 
+// Xác nhận xoá đợt ghi âm: DELETE /api/waves/{id} (chỉ Admin).
+// Nhiệm vụ trong đợt không bị xoá mà thành nhiệm vụ độc lập; câu trong đợt quay về kho chung.
+function DeleteWaveModal({ item, onClose, onDeleted }) {
+  const [submitting, setSubmitting] = useState(false);
+  const handleDelete = async () => {
+    setSubmitting(true);
+    try {
+      await taskService.deleteWave(item.id);
+      toast.success(`Đã xoá đợt "${item.name}".`);
+      onDeleted();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không xoá được đợt. Có thể đã có kho câu tạo từ đợt này.");
+      setSubmitting(false);
+    }
+  };
+  return (
+    <Modal
+      title="Xoá đợt ghi âm"
+      onClose={submitting ? () => {} : onClose}
+      footer={
+        <>
+          <SecondaryBtn onClick={onClose} disabled={submitting}>Huỷ</SecondaryBtn>
+          <button
+            type="button"
+            onClick={handleDelete}
+            disabled={submitting}
+            style={{ backgroundColor: "#B42318" }} // đỏ đậm: chữ trắng đủ tương phản (DANGER quá nhạt cho nền nút)
+            className="h-9 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 hover:opacity-90 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Trash2 className="w-4 h-4" /> {submitting ? "Đang xoá..." : "Xoá đợt"}
+          </button>
+        </>
+      }
+    >
+      <p className="type-ui text-[#16171C] dark:text-gray-100">
+        Xoá đợt <span className="font-bold">{item.name}</span>? Không hoàn tác được.
+      </p>
+      <ul className="mt-3 space-y-1.5 type-meta text-[#6E7078] dark:text-gray-400 list-disc pl-5">
+        <li>Nhiệm vụ trong đợt không bị xoá, chỉ tách ra thành nhiệm vụ độc lập.</li>
+        <li>Câu trong đợt quay về kho chung; bản ghi âm và lượt duyệt vẫn giữ nguyên.</li>
+        {item.counts.inTask > 0 && (
+          <li style={{ color: DANGER }}>Đợt đang có {fmt(item.counts.inTask)} câu trong nhiệm vụ đang chạy.</li>
+        )}
+      </ul>
+    </Modal>
+  );
+}
+
 function FreeBatchDetailModal({ item, onClose }) {
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -414,9 +456,9 @@ export default function AdminRecordingBatches() {
   const [managers, setManagers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(() => new Set());
-  const [typeFilter, setTypeFilter] = useState("all");
   const [modal, setModal] = useState(null);
   const [freeDetail, setFreeDetail] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null); // đợt ghi âm đang chờ xác nhận xoá
   const [activeImportJob, setActiveImportJob] = useState(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -563,7 +605,7 @@ export default function AdminRecordingBatches() {
     };
   }, [activeImportJob, loadData]);
 
-  const visible = typeFilter === "all" ? items : items.filter((item) => item.type === typeFilter);
+  const visible = items;
   const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
   const current = Math.min(page, totalPages);
   const pageItems = visible.slice((current - 1) * pageSize, current * pageSize);
@@ -664,26 +706,6 @@ export default function AdminRecordingBatches() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E]">
-                {TYPE_FILTERS.map((filter) => (
-                  <button
-                    key={filter.key}
-                    type="button"
-                    onClick={() => {
-                      setTypeFilter(filter.key);
-                      setSelected(new Set());
-                      setPage(1);
-                    }}
-                    className={`h-8 px-2.5 rounded-lg type-meta whitespace-nowrap cursor-pointer transition-colors ${
-                      typeFilter === filter.key
-                        ? "bg-white dark:bg-[#1C1D22] text-[#16171C] dark:text-gray-100 font-label shadow-sm"
-                        : "text-[#6E7078] dark:text-gray-400 hover:text-[#16171C] dark:hover:text-gray-200"
-                    }`}
-                  >
-                    {filter.label}
-                  </button>
-                ))}
-              </div>
               <span
                 className="p-1.5 text-[#9A9CA3] cursor-help"
                 title="Chỉ gộp được các nguồn cùng chủ đề. Đợt đang có nhiệm vụ không gộp được; chỉ câu sẵn sàng được chuyển sang đợt mới. Câu bị speaker báo lỗi được khoá lại; reviewer duyệt xong thì câu trở về kho."
@@ -707,12 +729,12 @@ export default function AdminRecordingBatches() {
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
                 <th className="pl-4 pr-1 py-2 w-[36px]" aria-label="Chọn" />
                 <th className="px-3 py-2 font-label">Tên</th>
-                <th className="px-3 py-2 font-label w-[110px]">Loại</th>
                 <th className="px-3 py-2 font-label w-[130px]">Chủ đề</th>
                 <th className="px-3 py-2 font-label w-[140px]">Trạng thái</th>
                 <th className="px-3 py-2 font-label w-[30%]">Tồn kho</th>
                 <th className="px-3 py-2 font-label text-right w-[100px] whitespace-nowrap">Sẵn sàng</th>
                 <th className="px-3 py-2 font-label w-[110px] whitespace-nowrap">Ngày tạo</th>
+                <th className="pr-4 py-2 w-[44px]" aria-label="Thao tác" />
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
@@ -745,9 +767,6 @@ export default function AdminRecordingBatches() {
                       <p className="type-caption text-[#9A9CA3] truncate">{item.subtitle}</p>
                     </td>
                     <td className="px-3 py-1.5">
-                      <TypeChip type={item.type} />
-                    </td>
-                    <td className="px-3 py-1.5">
                       <DomainChip domain={item.domain} topics={topics} />
                     </td>
                     <td className="px-3 py-1.5">
@@ -768,6 +787,20 @@ export default function AdminRecordingBatches() {
                     </td>
                     <td className="px-3 py-1.5 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100">{fmt(item.counts.available)}</td>
                     <td className="px-4 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">{formatDate(item.createdAt)}</td>
+                    <td className="pr-4 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
+                      {/* Chỉ đợt ghi âm có API xoá; đợt nhập và kho câu chưa có */}
+                      {item.type === "wave" && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(item)}
+                          title="Xoá đợt"
+                          aria-label={`Xoá đợt ${item.name}`}
+                          className="p-1.5 rounded-lg text-[#9A9CA3] hover:bg-[#FDECEC] hover:text-[#B42318] transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -805,6 +838,21 @@ export default function AdminRecordingBatches() {
       {modal === "import" && <ImportBatchModal topics={topics} onClose={() => setModal(null)} onImported={setActiveImportJob} />}
       {modal === "merge" && <MergeModal items={selectedItems} topics={topics} managers={managers} onClose={() => setModal(null)} onMerge={handleMerge} />}
       {freeDetail && <FreeBatchDetailModal item={freeDetail} onClose={() => setFreeDetail(null)} />}
+      {deleteTarget && (
+        <DeleteWaveModal
+          item={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={() => {
+            setDeleteTarget(null);
+            setSelected((prev) => {
+              const next = new Set(prev);
+              next.delete(deleteTarget.key);
+              return next;
+            });
+            loadData();
+          }}
+        />
+      )}
     </div>
   );
 }
