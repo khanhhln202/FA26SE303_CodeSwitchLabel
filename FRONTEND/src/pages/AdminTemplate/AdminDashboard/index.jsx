@@ -23,9 +23,30 @@ const parseBeRecordingStatus = (statusFromBe) => {
     const str = String(statusFromBe).trim().toLowerCase();
     if (["approved", "accepted", "1"].includes(str)) return "Approved";
     if (["rejected", "discarded", "2"].includes(str)) return "Rejected";
-    if (["pending", "pendingreview", "qcfailed", "0", "3"].includes(str)) return "Pending";
+    if (str === "qcfailed") return "QcFailed";
+    if (["pending", "pendingreview", "0", "3"].includes(str)) return "Pending";
   }
   return "Pending";
+};
+
+const getAudioDurationSec = async (url) => {
+  if (!url) return null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const arrayBuffer = await res.arrayBuffer();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    const ctx = new AudioCtx();
+    try {
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+      return Number.isFinite(decoded.duration) ? Math.floor(decoded.duration) : null;
+    } finally {
+      await ctx.close().catch(() => {});
+    }
+  } catch {
+    return null;
+  }
 };
 
 export default function AdminDashboard() {
@@ -77,12 +98,35 @@ export default function AdminDashboard() {
         page++;
       } while (page <= totalPages);
 
-      setPairedRecordingsDataset(allPairs.map((pair) => ({
-        id: pair.id,
-        durationSec: pair.totalDurationSec ?? pair.durationSec ?? 0,
-        status: parseBeRecordingStatus(pair.status),
-        reviews: pair.reviews || [],
-      })));
+      const validPairs = allPairs
+        .map((pair) => ({
+          id: pair.id,
+          csAudioUrl: pair.csAudioUrl,
+          viAudioUrl: pair.viAudioUrl,
+          durationSec: pair.totalDurationSec ?? pair.durationSec ?? 0,
+          status: parseBeRecordingStatus(pair.status),
+          reviews: pair.reviews || [],
+        }))
+        .filter((pair) => pair.status !== "QcFailed");
+
+      const pairsWithRealDuration = await Promise.all(
+        validPairs.map(async (pair) => {
+          const [csDur, viDur] = await Promise.all([
+            getAudioDurationSec(pair.csAudioUrl),
+            getAudioDurationSec(pair.viAudioUrl),
+          ]);
+          const hasRealAudio = csDur !== null || viDur !== null;
+          const realDurationSec = hasRealAudio
+            ? (csDur || 0) + (viDur || 0)
+            : pair.durationSec;
+          return {
+            ...pair,
+            durationSec: realDurationSec,
+          };
+        })
+      );
+
+      setPairedRecordingsDataset(pairsWithRealDuration);
     } catch (err) {
       console.error("Lỗi khi tải dữ liệu dashboard:", err);
     }
@@ -150,8 +194,9 @@ export default function AdminDashboard() {
 
   const reviewR = 20;
   const reviewCIRC = 2 * Math.PI * reviewR;
-  const approvalDash = (qualityStats.approvalRate / 100) * reviewCIRC;
-  const approvalColor = getRateColor(qualityStats.approvalRate);
+  const approvedDash = qualityStats.totalRecs > 0 ? (qualityStats.approvedCount / qualityStats.totalRecs) * reviewCIRC : 0;
+  const rejectedDash = qualityStats.totalRecs > 0 ? (qualityStats.rejectedCount / qualityStats.totalRecs) * reviewCIRC : 0;
+  const pendingDash = qualityStats.totalRecs > 0 ? (qualityStats.pendingCount / qualityStats.totalRecs) * reviewCIRC : 0;
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 text-left font-sans p-1 transition-colors flex flex-col justify-start">
@@ -222,31 +267,52 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* Ô 2: TỈ LỆ DUYỆT / TỪ CHỐI / CHỜ DUYỆT */}
+        {/* Ô 2: TỔNG SỐ CẶP BẢN THU ĐƯỢC DUYỆT / BỊ TỪ CHỐI / ĐANG CHỜ DUYỆT */}
         <div className="bg-white dark:bg-[#1C1D22] p-4.5 rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)] flex items-center gap-4 transition-all">
           <div className="relative w-[50px] h-[50px] shrink-0">
             <svg width="50" height="50" viewBox="0 0 48 48">
               <circle cx="24" cy="24" r={reviewR} fill="none" className="stroke-[#F0EEE6] dark:stroke-gray-700 transition-colors" strokeWidth="4.5" />
-              <circle
-                cx="24" cy="24" r={reviewR} fill="none" stroke={approvalColor} strokeWidth="4.5"
-                strokeDasharray={`${approvalDash} ${reviewCIRC}`} strokeLinecap="round"
-                transform="rotate(-90 24 24)"
-                className="transition-all duration-500"
-              />
+              {approvedDash > 0 && (
+                <circle
+                  cx="24" cy="24" r={reviewR} fill="none" stroke={SUCCESS} strokeWidth="4.5"
+                  strokeDasharray={`${approvedDash} ${reviewCIRC}`}
+                  strokeDashoffset={0}
+                  transform="rotate(-90 24 24)"
+                  className="transition-all duration-500"
+                />
+              )}
+              {rejectedDash > 0 && (
+                <circle
+                  cx="24" cy="24" r={reviewR} fill="none" stroke={DANGER} strokeWidth="4.5"
+                  strokeDasharray={`${rejectedDash} ${reviewCIRC}`}
+                  strokeDashoffset={-approvedDash}
+                  transform="rotate(-90 24 24)"
+                  className="transition-all duration-500"
+                />
+              )}
+              {pendingDash > 0 && (
+                <circle
+                  cx="24" cy="24" r={reviewR} fill="none" stroke={WARNING} strokeWidth="4.5"
+                  strokeDasharray={`${pendingDash} ${reviewCIRC}`}
+                  strokeDashoffset={-(approvedDash + rejectedDash)}
+                  transform="rotate(-90 24 24)"
+                  className="transition-all duration-500"
+                />
+              )}
             </svg>
-            <div className="absolute inset-0 flex items-center justify-center type-caption font-bold font-sans text-[#16171C] dark:text-gray-100">
-              {qualityStats.approvalRate}%
+            <div className="absolute inset-0 flex items-center justify-center type-caption font-bold font-sans text-[#16171C] dark:text-gray-100 tabular-nums">
+              {qualityStats.totalRecs.toLocaleString('vi-VN')}
             </div>
           </div>
           <div className="min-w-0">
-            <p className="type-label text-[#6E7078] dark:text-gray-400 truncate">Tỉ lệ duyệt / từ chối / chờ duyệt</p>
+            <p className="type-label text-[#6E7078] dark:text-gray-400 truncate">Tổng số cặp bản thu được duyệt / bị từ chối / đang chờ duyệt</p>
             <h3 className="type-card-title text-[#16171C] dark:text-gray-100 font-sans mt-0.5">
               {qualityStats.totalRecs.toLocaleString('vi-VN')} <span className="type-label font-normal text-[#6E7078] dark:text-gray-400">cặp bản thu</span>
             </h3>
             <p className="type-caption mt-0.5 whitespace-nowrap">
               <span style={{ color: SUCCESS }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.approvedCount}</span> <span className="text-[#6E7078] dark:text-gray-400">đã duyệt</span>{' '}
-              &nbsp;<span style={{ color: DANGER }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.rejectedCount}</span> <span className="text-[#6E7078] dark:text-gray-400">từ chối</span>{' '}
-              &nbsp;<span style={{ color: WARNING }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.pendingCount}</span> <span className="text-[#6E7078] dark:text-gray-400">chờ duyệt</span>
+               <span style={{ color: DANGER }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.rejectedCount}</span> <span className="text-[#6E7078] dark:text-gray-400">từ chối</span>{' '}
+               <span style={{ color: WARNING }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.pendingCount}</span> <span className="text-[#6E7078] dark:text-gray-400">chờ duyệt</span>
             </p>
           </div>
         </div>
