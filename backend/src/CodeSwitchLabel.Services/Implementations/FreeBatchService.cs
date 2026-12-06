@@ -143,6 +143,41 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 .Select(s => s.SourceWaveId!.Value).Order()]);
     }
 
+    public async Task<PagedResult<FreeBatchScriptDto>> GetScriptsAsync(
+        long batchId, PageRequest request, CancellationToken ct = default)
+    {
+        if (!await db.FreeBatches.AnyAsync(b => b.FreeBatchId == batchId, ct))
+            throw new NotFoundException("free_batch_not_found", $"Không tìm thấy Free Batch #{batchId}.");
+
+        var query = db.FreeBatchScripts.AsNoTracking()
+            .Where(x => x.FreeBatchId == batchId)
+            .OrderBy(x => x.ScriptId)
+            .Select(x => new FreeBatchScriptDto(
+                x.ScriptId,
+                x.Script.CsContent,
+                x.Script.ViContent,
+                x.Script.Domain,
+                x.Script.CreatedBy,
+                x.Script.ImportBatchId,
+                x.Script.ContributionTaskId,
+                x.Script.WaveId,
+                x.Script.CreatedAt,
+                x.Script.Status == ScriptStatus.Validated &&
+                !x.Script.Recordings.Any() &&
+                !x.Script.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
+                !x.Script.TaskScripts.Any(ts =>
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                    ts.Task.TaskType == TaskType.Recording &&
+                    ts.Task.Status == WorkTaskStatus.InProgress)));
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .Skip((request.Page - 1) * request.PageSize)
+            .Take(request.PageSize)
+            .ToListAsync(ct);
+        return new PagedResult<FreeBatchScriptDto>(items, request.Page, request.PageSize, total);
+    }
+
     public async Task<PagedResult<FreeBatchScriptDto>> GetContributionPoolAsync(
         ContributionPoolQuery query, CancellationToken ct = default)
     {

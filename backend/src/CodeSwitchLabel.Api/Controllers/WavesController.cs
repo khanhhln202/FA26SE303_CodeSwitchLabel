@@ -101,11 +101,11 @@ public class WavesController(
     public async Task<ActionResult<WaveDto>> RecordingBatch(long id, CancellationToken ct)
         => Ok(await waveService.GetAsync(id, User.GetUserId(), true, ct));
 
-    /// <summary>Tạo Wave mới từ các script còn sẵn sàng ở Wave đã xong và batch nhập đã duyệt.</summary>
+    /// <summary>Tạo Wave mới từ các nguồn đã chọn, chuyển câu sẵn sàng và task của các Wave nguồn.</summary>
     /// <remarks>
     /// Chọn ít nhất hai nguồn tổng cộng trong `waveIds`, `batchIds` và `freeBatchIds`. Chỉ câu đã duyệt,
     /// chưa ghi âm, chưa bị giữ trong task và chưa thuộc Free Batch khác được chuyển sang Wave mới.
-    /// Chủ đề phải khớp; Wave không giới hạn số câu được chuyển.
+    /// Chủ đề phải khớp. Nguồn không có câu sẵn sàng vẫn được gộp; task của Wave nguồn chuyển sang Wave mới.
     /// </remarks>
     [HttpPost("/api/admin/recording-batches/merge")]
     [Authorize(Roles = "Admin")]
@@ -119,15 +119,15 @@ public class WavesController(
         return CreatedAtAction(nameof(Get), new { id = wave.WaveId }, wave);
     }
 
-    /// <summary>Bổ sung tất cả script đang rảnh cùng chủ đề vào Wave.</summary>
+    /// <summary>Bổ sung script đang rảnh cùng chủ đề vào Wave; có thể giới hạn số lượng qua query count.</summary>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<WaveScriptFillResultDto>> FillRecordingBatch(
-        long id, CancellationToken ct)
-        => Ok(await waveService.FillAvailableScriptsAsync(id, ct));
+        long id, [FromQuery, Range(1, 10_000)] int? count, CancellationToken ct)
+        => Ok(await waveService.FillAvailableScriptsAsync(id, ct, count));
 
     /// <summary>Bổ sung script từ các Free Batch đã chọn vào Wave còn thiếu câu.</summary>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill-from-free-batches")]

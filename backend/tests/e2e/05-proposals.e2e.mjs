@@ -84,9 +84,10 @@ console.log('║  API: ' + BASE.padEnd(69) + '║');
 console.log('╚' + '═'.repeat(76) + '╝');
 
 const admin = await dangNhap('admin');
+const manager = await dangNhap('manager');
 const reviewer = await dangNhap('reviewer');
 const speaker = await dangNhap('speaker1');
-console.log(`\n  Đăng nhập xong: admin #${admin.userId} · reviewer #${reviewer.userId} · speaker #${speaker.userId}`);
+console.log(`\n  Đăng nhập xong: admin #${admin.userId} · manager #${manager.userId} · reviewer #${reviewer.userId} · speaker #${speaker.userId}`);
 
 // ============================================================ MÀN 1 · CHUẨN BỊ CÂU ĐÃ DUYỆT
 man('MÀN 1 · CHUẨN BỊ HAI CÂU ĐÃ DUYỆT NỘI DUNG');
@@ -194,8 +195,26 @@ B('4.1', 'reviewer', 'POST', `/api/reviewer/proposals/${baoLoi.body.proposalId}/
     { decision: 'Accepted', comment: 'Đồng ý, đã sửa lại cho cùng nghĩa' }), 422,
   (b) => ({ ma: b.code, viSao: b.detail }));
 
+const wave = B('4.1a', 'admin', 'POST', '/api/waves',
+  await goi(admin.token, 'POST', '/api/waves', {
+    waveName: `Đợt E2E đề xuất ${tem}`,
+    domain: 'ItTechnology',
+    assignedToUserId: manager.userId
+  }), 201, (b) => ({ waveId: b.waveId }));
+const reviewTask = B('4.1b', 'manager', 'POST', '/api/tasks',
+  await goi(manager.token, 'POST', '/api/tasks', {
+    waveId: wave.body.waveId,
+    taskType: 'Review',
+    description: `Duyệt đề xuất E2E ${tem}`,
+    targetQty: 1,
+    startDate: ngay(0),
+    deadline: ngay(7),
+    assigneeUserIds: [reviewer.userId]
+  }), 201, (b) => ({ taskId: b.summary?.taskId, assignees: b.summary?.assignees?.length }));
+
 const duyet = B('4.2', 'reviewer', 'POST', `/api/reviewer/proposals/${baoLoi.body.proposalId}/resolve`,
   await goi(reviewer.token, 'POST', `/api/reviewer/proposals/${baoLoi.body.proposalId}/resolve`, {
+    reviewTaskId: reviewTask.body.summary.taskId,
     decision: 'Accepted',
     comment: 'Đồng ý, đã sửa lại cho cùng nghĩa',
     appliedCsContent: `[vi]Anh gửi em cái [en]link [vi]cho bản ${tem} nhé.`,

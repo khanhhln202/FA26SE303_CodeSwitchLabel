@@ -7,7 +7,8 @@ import { topicName } from "../../AdminTemplate/AdminRecordingBatches/batchHelper
 
 /**
  * Chia chỉ tiêu admin giao cho đội: speaker (ghi âm / viết câu) và reviewer (duyệt).
- * Mỗi bên (Speaker và Reviewer) đều chia đủ đúng chỉ tiêu của task; chia lại thì không được thấp hơn số người đó đã làm.
+ * Speaker chia tổng chỉ tiêu của task; với task ghi âm, mỗi Reviewer nhận cùng chỉ tiêu
+ * vì mỗi recording cần hai lượt duyệt độc lập. Chia lại không được thấp hơn số đã làm.
  * Nối API: PUT /api/tasks/{id}/assignments với { assignments } cho Speaker và task Review ghép cặp cho Reviewer.
  */
 
@@ -37,25 +38,30 @@ function evenSplit(rows, target) {
 }
 
 // Lỗi của 1 bên (speaker hoặc reviewer); rỗng = hợp lệ
-function sideError(rows, who, target) {
+function sideError(rows, who, target, perPerson = false, minimumReviewers = 3) {
   if (!rows.length) return `Chưa chọn ${who} nào.`;
+  if (perPerson && rows.length < minimumReviewers)
+    return `Cần ít nhất ${minimumReviewers} Reviewer để xử lý đủ các lượt duyệt.`;
   const bad = rows.find((r) => (Number(r.targetQty) || 0) < 1);
   if (bad) return `Nhập số câu cho ${bad.fullName}.`;
   const low = rows.find((r) => (Number(r.targetQty) || 0) < (r.done || 0));
   if (low) return `${low.fullName} đã làm ${fmt(low.done)} câu, không giao thấp hơn được.`;
   const total = sumOf(rows);
+  if (perPerson) return "";
   if (total < target) return `Bên ${who} còn thiếu ${fmt(target - total)} câu.`;
   if (total > target) return `Bên ${who} đang chia dư ${fmt(total - target)} câu.`;
   return "";
 }
 
-function SplitPanel({ title, icon: Icon, color, who, rows, onAdd, onRemove, onChangeQty, pool, target, showError }) {
+function SplitPanel({ title, icon: Icon, color, who, rows, onAdd, onRemove, onChangeQty, pool, target, showError, perPerson = false, minimumReviewers = 3 }) {
   const total = sumOf(rows);
   const free = pool.filter((u) => !rows.some((r) => r.userId === u.userId));
-  const error = sideError(rows, who, target);
+  const error = sideError(rows, who, target, perPerson, minimumReviewers);
 
-  const statusText = `Đã chia ${fmt(total)} / ${fmt(target)} câu`;
-  const statusColor = total === target ? "#1E7A4F" : total > target ? "#B42318" : "#8B5E0F";
+  const statusText = perPerson
+    ? `${rows.length} Reviewer · mục tiêu ${fmt(target)} recording/người`
+    : `Đã chia ${fmt(total)} / ${fmt(target)} câu`;
+  const statusColor = perPerson || total === target ? "#1E7A4F" : total > target ? "#B42318" : "#8B5E0F";
 
   return (
     <div className="min-w-0 rounded-xl border border-[#E5E2D8] dark:border-gray-700 px-5 py-4 flex flex-col h-[340px]">
@@ -64,9 +70,7 @@ function SplitPanel({ title, icon: Icon, color, who, rows, onAdd, onRemove, onCh
           <Icon className="w-4 h-4" style={{ color }} /> {title}
         </p>
       </div>
-      <div className="mt-2 flex items-center gap-2">
-        <ProgressBar done={Math.min(total, target)} target={target} color={color} />
-      </div>
+      {!perPerson && <div className="mt-2 flex items-center gap-2"><ProgressBar done={Math.min(total, target)} target={target} color={color} /></div>}
       <p className="mt-1.5 type-meta tabular-nums" style={{ color: statusColor }}>
         {statusText}
       </p>
@@ -82,6 +86,7 @@ function SplitPanel({ title, icon: Icon, color, who, rows, onAdd, onRemove, onCh
               inputMode="numeric"
               value={r.targetQty}
               onChange={(e) => onChangeQty(r.userId, e.target.value)}
+              readOnly={perPerson}
               aria-label={`Số câu giao cho ${r.fullName}`}
               placeholder="0"
               className="h-10 w-full px-3 text-right tabular-nums type-ui bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-lg outline-none focus:border-[#15803D]"
@@ -124,6 +129,7 @@ export default function SplitTaskDialog({
   task,
   speakersPool = [],
   reviewersPool = [],
+  minimumReviewers = 3,
   topics = [],
   onClose,
   onSave,
@@ -131,7 +137,13 @@ export default function SplitTaskDialog({
   const target = task.progress.targetQty;
   const resplit = task.assignees.length > 0 && task.reviewers.length > 0 && !task.draft;
   const [speakers, setSpeakers] = useState(() => toRows(task.assignees));
-  const [reviewers, setReviewers] = useState(() => toRows(task.reviewers));
+  const [reviewers, setReviewers] = useState(() => {
+    const rows = toRows(task.reviewers);
+    const isLegacyTeamQuota = task.taskType === "Recording" && rows.length > 0 && sumOf(rows) === target;
+    return isLegacyTeamQuota
+      ? rows.map((r) => ({ ...r, targetQty: String(Math.max(target, r.done || 0)) }))
+      : rows;
+  });
   const [touched, setTouched] = useState(false);
 
   useEffect(() => {
@@ -155,10 +167,14 @@ export default function SplitTaskDialog({
   const addReviewer = (userId) => {
     const u = reviewersPool.find((p) => String(p.userId) === userId);
     if (!u) return;
-    setReviewers((prev) => evenSplit([...prev, { ...u, done: 0, failed: 0 }], target));
+    setReviewers((prev) => task.taskType === "Recording"
+      ? [...prev, { ...u, done: 0, failed: 0, targetQty: String(target) }]
+      : evenSplit([...prev, { ...u, done: 0, failed: 0 }], target));
   };
   const removeReviewer = (userId) => {
-    setReviewers((prev) => evenSplit(prev.filter((r) => r.userId !== userId), target));
+    setReviewers((prev) => task.taskType === "Recording"
+      ? prev.filter((r) => r.userId !== userId)
+      : evenSplit(prev.filter((r) => r.userId !== userId), target));
   };
   const setReviewerQty = (userId, value) => {
     setReviewers((prev) => prev.map((r) => (r.userId === userId ? { ...r, targetQty: value.replace(/\D/g, "") } : r)));
@@ -168,7 +184,8 @@ export default function SplitTaskDialog({
   const spTotal = sumOf(speakers);
   const rvTotal = sumOf(reviewers);
   const spErr = sideError(speakers, speakerWho, target);
-  const rvErr = sideError(reviewers, "reviewer", target);
+  const perReviewerRecording = task.taskType === "Recording";
+  const rvErr = sideError(reviewers, "reviewer", target, perReviewerRecording, minimumReviewers);
   const errors = [spErr, rvErr].filter(Boolean);
   const summaryError = errors[0] || "";
   const pack = (rows) => rows.map((r) => ({ ...r, targetQty: Number(r.targetQty) || 0, done: r.done || 0, failed: r.failed || 0 }));
@@ -225,6 +242,8 @@ export default function SplitTaskDialog({
             pool={reviewersPool}
             target={target}
             showError={touched}
+            perPerson={perReviewerRecording}
+            minimumReviewers={minimumReviewers}
           />
         </div>
 
@@ -232,7 +251,9 @@ export default function SplitTaskDialog({
           <p className={`mr-auto type-meta ${touched && summaryError ? "text-[#B42318]" : "text-[#9A9CA3]"}`}>
             {touched && summaryError
               ? summaryError
-              : `Mỗi bên chia đủ ${fmt(target)} câu (Speaker: ${fmt(spTotal)}/${fmt(target)} · Reviewer: ${fmt(rvTotal)}/${fmt(target)}).`}
+              : perReviewerRecording
+                ? `Speaker chia ${fmt(target)} câu; mỗi Reviewer có cùng pool ${fmt(target)} recording. ${minimumReviewers === 2 ? "AI Reviewer có thể xử lý phiếu bất đồng." : `Cần ít nhất ${minimumReviewers} Reviewer người để xử lý đủ các lượt.`}`
+                : `Mỗi bên chia đủ ${fmt(target)} câu (Speaker: ${fmt(spTotal)}/${fmt(target)} · Reviewer: ${fmt(rvTotal)}/${fmt(target)}).`}
           </p>
           <button
             type="button"

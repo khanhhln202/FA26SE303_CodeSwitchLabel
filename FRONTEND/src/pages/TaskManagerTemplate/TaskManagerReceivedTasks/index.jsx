@@ -55,12 +55,15 @@ function getCurrentUserId() {
   return null;
 }
 
-function isNeedsSplit(t) {
+function isNeedsSplit(t, minimumReviewers = 3) {
   const base = statusOf(t);
   if (base === "done" || base === "cancelled") return false;
   if (t.taskType === "Video") return !t.videos?.some((v) => v.reviewerId);
   const target = t.progress.targetQty;
-  return Boolean(t.draft || sumOf(t.assignees) !== target || sumOf(t.reviewers) !== target);
+  const reviewersNeedSplit = t.taskType === "Recording"
+    ? t.reviewers.length < minimumReviewers || sumOf(t.reviewers) === target || t.reviewers.some((r) => r.targetQty < 1 || r.targetQty < r.done)
+    : sumOf(t.reviewers) !== target;
+  return Boolean(t.draft || sumOf(t.assignees) !== target || reviewersNeedSplit);
 }
 
 const STATUS_DISPLAY = {
@@ -270,6 +273,7 @@ export default function TaskManagerReceivedTasks() {
   const [tasks, setTasks] = useState([]);
   const [speakersPool, setSpeakersPool] = useState([]);
   const [reviewersPool, setReviewersPool] = useState([]);
+  const [minimumReviewers, setMinimumReviewers] = useState(3);
   const [topics, setTopics] = useState([]);
   // Mở từ ô số liệu ở trang Tổng quan: ?status=needsSplit|overdue|inProgress
   const [searchParams] = useSearchParams();
@@ -291,13 +295,14 @@ export default function TaskManagerReceivedTasks() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [tasksRes, wavesRes, speakersRes, reviewersRes, assignableReviewersRes, topicsRes] = await Promise.all([
+      const [tasksRes, wavesRes, speakersRes, reviewersRes, assignableReviewersRes, topicsRes, minimumReviewersRes] = await Promise.all([
         taskService.getTasks({ page: 1, pageSize: 200 }),
         taskService.getWaves({ page: 1, pageSize: 200 }),
         adminService.getUsers({ role: "Speaker", status: "Active", page: 1, pageSize: 200 }),
         adminService.getUsers({ role: "Reviewer", status: "Active", page: 1, pageSize: 200 }),
         taskService.getAssignableUsers("Review").catch(() => []),
         adminService.getTopics().catch(() => []),
+        taskService.getMinimumRecordingReviewers().catch(() => 3),
       ]);
 
       loadedDetailsRef.current.clear();
@@ -315,18 +320,21 @@ export default function TaskManagerReceivedTasks() {
       const assignableRevMap = new Map(
         (Array.isArray(assignableReviewersRes) ? assignableReviewersRes : []).map((u) => [Number(u.userId), u])
       );
-      const activeReviewers = (reviewersRes?.items || reviewersRes || []).map((u) => {
-        const info = assignableRevMap.get(Number(u.userId));
-        return {
-          userId: Number(u.userId),
-          fullName: u.fullName,
-          otherLoad: Number(info?.activeVideoCount ?? info?.activeTaskCount ?? 0),
-        };
-      });
+      const activeReviewers = (reviewersRes?.items || reviewersRes || [])
+        .filter((u) => u.email?.toLowerCase() !== "ai-reviewer@codeswitchlabel.local")
+        .map((u) => {
+          const info = assignableRevMap.get(Number(u.userId));
+          return {
+            userId: Number(u.userId),
+            fullName: u.fullName,
+            otherLoad: Number(info?.activeVideoCount ?? info?.activeTaskCount ?? 0),
+          };
+        });
       const activeTopics = (Array.isArray(topicsRes) ? topicsRes : topicsRes?.items || []).filter((t) => t.isActive !== false);
 
       setSpeakersPool(activeSpeakers);
       setReviewersPool(activeReviewers);
+      setMinimumReviewers(Number(minimumReviewersRes) || 3);
       setTopics(activeTopics);
 
       const meId = getCurrentUserId();
@@ -496,6 +504,10 @@ export default function TaskManagerReceivedTasks() {
 
   useEffect(() => {
     loadAll();
+    const refreshId = window.setInterval(() => {
+      if (document.visibilityState === "visible") loadAll();
+    }, 30_000);
+    return () => window.clearInterval(refreshId);
   }, [loadAll]);
 
   const handleExpandTask = useCallback(async (task) => {
@@ -597,10 +609,10 @@ export default function TaskManagerReceivedTasks() {
           ...t,
           baseStatus: base,
           view,
-          needsSplit: isNeedsSplit(t),
+          needsSplit: isNeedsSplit(t, minimumReviewers),
         };
       }),
-    [tasks]
+    [tasks, minimumReviewers]
   );
   const count = (key) => withView.filter((t) => t.view === key).length;
 
@@ -697,12 +709,19 @@ export default function TaskManagerReceivedTasks() {
             reviewTaskId = createdReview?.summary?.taskId ?? createdReview?.taskId;
           }
           if (reviewTaskId) {
-            // Xóa phân công cũ trước để BE cho phép cập nhật lại targetQty của task Review
-            await taskService.setAssignments(reviewTaskId, { assignments: [] }).catch(() => {});
-            await taskService.updateTask(reviewTaskId, {
-              targetQty: Number(targetTask.progress.targetQty),
-            });
-            await taskService.setAssignments(reviewTaskId, { assignments: reviewerAssignments });
+            const targetQty = Number(targetTask.progress.targetQty);
+            const assignments = {
+              assignments: reviewerAssignments,
+              ...(targetTask.taskType === "Recording" ? { recordingTaskId: Number(taskId) } : {}),
+            };
+            if (targetTask.taskType === "Recording") {
+              // Cập nhật target trước khi gắn nguồn: quota cá nhân phải khớp target hiện có.
+              await taskService.updateTask(reviewTaskId, { targetQty });
+              await taskService.setAssignments(reviewTaskId, assignments);
+            } else {
+              await taskService.updateTask(reviewTaskId, { targetQty });
+              await taskService.setAssignments(reviewTaskId, assignments);
+            }
           }
         }
       }
@@ -1072,6 +1091,7 @@ export default function TaskManagerReceivedTasks() {
           <VideoSplitDialog
             task={tasks.find((item) => item.taskId === splitting.taskId) || splitting}
             reviewersPool={reviewersPool}
+            minimumReviewers={minimumReviewers}
             workload={workloadExcept(splitting.taskId)}
             onClose={() => setSplitting(null)}
             onSave={handleSave}

@@ -231,6 +231,14 @@ export default function ReviewDashboard() {
               const percent = Math.min(100, task.percent);
               const urgent = task === urgentTask;
               const title = task.description || `Nhiệm vụ #${task.taskId}`;
+              const taskType = String(task.taskType || '').toLowerCase();
+              const taskPath = taskType === 'report' || taskType === 'proposal'
+                ? '/reviewer/contribution'
+                : taskType === 'contribution' || task.contributionTaskId != null
+                  ? `/reviewer/contribution?taskId=${task.taskId}`
+                  : taskType === 'video'
+                  ? `/reviewer/source-video?taskId=${task.taskId}`
+                  : `/reviewer/recording?taskId=${task.taskId}`;
               return (
                 <div key={task.taskId} className={`rounded-xl border px-3 py-1 lg:flex lg:items-center lg:gap-3 ${urgent ? 'border-[#F5DFC0] bg-[#FFFAF1]' : 'border-[#F0EEE6]'}`}>
                   <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
@@ -242,7 +250,7 @@ export default function ReviewDashboard() {
                         {urgent && !task.isOverdue && <span className="flex items-center gap-1 font-label text-[#A85E12]"><AlertTriangle className="w-3 h-3" /> Còn {task.daysLeft} ngày</span>}
                       </div>
                     </div>
-                    <button onClick={() => navigate(`/reviewer/recording?taskId=${task.taskId}`)} className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center hover:bg-[var(--accent-soft)]" style={{ color: ACCENT, '--accent-soft': ACCENT_SOFT }} aria-label={`Kiểm duyệt ${title}`}>
+                    <button onClick={() => navigate(taskPath)} className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center hover:bg-[var(--accent-soft)]" style={{ color: ACCENT, '--accent-soft': ACCENT_SOFT }} aria-label={`Kiểm duyệt ${title}`}>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>

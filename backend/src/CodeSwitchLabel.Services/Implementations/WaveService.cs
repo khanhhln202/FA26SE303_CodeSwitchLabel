@@ -169,7 +169,6 @@ public class WaveService(
             waveIds.Length > 100 || batchIds.Length > 100 || freeBatchIds.Length > 100)
             throw new UnprocessableException("wave_merge_sources_invalid", "Chọn ít nhất hai nguồn Wave, batch nhập hoặc Free Batch để gộp.");
 
-        await RequireTaskManagerAsync(request.AssignedToUserId, ct);
         var domain = await domains.ResolveActiveAsync(request.Domain!, ct);
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -193,9 +192,34 @@ public class WaveService(
         }
 
         var sourceWaves = await db.Waves.AsNoTracking().Where(w => waveIds.Contains(w.WaveId)).ToListAsync(ct);
-        if (sourceWaves.Any(w => w.Status != WaveStatus.Completed))
-            throw new UnprocessableException("wave_merge_source_not_completed", "Chỉ gộp được Wave đã hoàn thành.");
         if (sourceWaves.Any(w => !w.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
+            throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
+
+        var sourceTasks = await db.WorkTasks
+            .Where(t => t.WaveId.HasValue && waveIds.Contains(t.WaveId.Value))
+            .ToListAsync(ct);
+        var sourceManagerIds = sourceWaves
+            .Where(w => w.AssignedTo.HasValue)
+            .Select(w => w.AssignedTo!.Value)
+            .Distinct()
+            .ToArray();
+        var assignedTo = request.AssignedToUserId;
+        if (!assignedTo.HasValue && sourceManagerIds.Length == 1 &&
+            sourceWaves.All(w => w.AssignedTo == sourceManagerIds[0]))
+            assignedTo = sourceManagerIds[0];
+        if (!assignedTo.HasValue &&
+            (sourceManagerIds.Length > 1 || (sourceTasks.Count > 0 && sourceWaves.Any(w => !w.AssignedTo.HasValue))))
+            throw new UnprocessableException(
+                "wave_merge_manager_required",
+                "Chọn Task Manager nhận đợt mới khi các đợt nguồn có người quản lý khác nhau.");
+        await RequireTaskManagerAsync(assignedTo, ct);
+
+        var batchDomains = await db.Scripts.AsNoTracking()
+            .Where(s => s.ImportBatchId.HasValue && batchIds.Contains(s.ImportBatchId.Value))
+            .Select(s => s.Domain)
+            .Distinct()
+            .ToListAsync(ct);
+        if (batchDomains.Any(sourceDomain => !sourceDomain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
             throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
 
         var freeBatchScripts = await db.FreeBatchScripts.AsNoTracking()
@@ -235,10 +259,6 @@ public class WaveService(
                 ts.Task.Status != WorkTaskStatus.Cancelled))
             .ToList();
 
-        if (available.Count == 0)
-            throw new UnprocessableException("wave_merge_empty",
-                "Các nguồn không có câu nào sẵn sàng để đưa vào Wave mới.");
-
         var wave = new Wave
         {
             WaveName = request.WaveName.Trim(),
@@ -247,12 +267,15 @@ public class WaveService(
             BufferQty = request.BufferQty ?? 0,
             Status = WaveStatus.Open,
             CreatedBy = createdById,
-            AssignedTo = request.AssignedToUserId,
+            AssignedTo = assignedTo,
             CreatedAt = clock.GetUtcNow(),
             ImportedQty = available.Count(s => s.ImportBatchId.HasValue && batchIds.Contains(s.ImportBatchId.Value))
         };
         waves.Add(wave);
         await waves.SaveChangesAsync(ct);
+
+        foreach (var task in sourceTasks)
+            task.WaveId = wave.WaveId;
 
         var movedScriptIds = available.Select(s => s.ScriptId).ToArray();
         var consumedFreeBatchMemberships = await db.FreeBatchScripts
@@ -264,20 +287,24 @@ public class WaveService(
             script.WaveId = wave.WaveId;
             script.UpdatedAt = wave.CreatedAt;
         }
+        db.AuditUserId = createdById;
         await waves.SaveChangesAsync(ct);
+        foreach (var sourceWave in sourceWaves)
+            await waves.RefreshStatusAsync(sourceWave.WaveId, ct);
+        await waves.RefreshStatusAsync(wave.WaveId, ct);
         await transaction.CommitAsync(ct);
         return ToDto(wave);
     }
 
-    public Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default) =>
-        FillAvailableScriptsCoreAsync(waveId, [], true, ct);
+    public Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default, int? count = null) =>
+        FillAvailableScriptsCoreAsync(waveId, [], true, count, ct);
 
     public Task<WaveScriptFillResultDto> FillAvailableScriptsFromFreeBatchesAsync(
         long waveId, FillWaveScriptsRequest request, CancellationToken ct = default) =>
-        FillAvailableScriptsCoreAsync(waveId, request.FreeBatchIds, false, ct);
+        FillAvailableScriptsCoreAsync(waveId, request.FreeBatchIds, false, null, ct);
 
     private async Task<WaveScriptFillResultDto> FillAvailableScriptsCoreAsync(
-        long waveId, IReadOnlyList<long> selectedFreeBatchIds, bool fillFromGeneralPool, CancellationToken ct)
+        long waveId, IReadOnlyList<long> selectedFreeBatchIds, bool fillFromGeneralPool, int? count, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var wave = await waves.GetForUpdateAsync(waveId, ct) ?? throw NotFound(waveId);
@@ -340,7 +367,8 @@ public class WaveService(
 
         if (fillFromGeneralPool)
             added += await waves.AssignAvailableScriptsAsync(
-                waveId, wave.Domain, await waves.CountAvailableScriptsAsync(wave.Domain, ct), ct);
+                waveId, wave.Domain,
+                count ?? await waves.CountAvailableScriptsAsync(wave.Domain, ct), ct);
         await transaction.CommitAsync(ct);
         return new WaveScriptFillResultDto(waveId, added, current + added, current + added);
     }

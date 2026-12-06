@@ -94,10 +94,8 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
     {
         var ct = TestContext.Current.CancellationToken;
         var sourceWave = await CreateWaveAsync(
-            $"Completed source {Guid.NewGuid():N}", 2000,
+            $"Open source {Guid.NewGuid():N}", 2000,
             DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), AdminUserId);
-        await Db.Waves.Where(w => w.WaveId == sourceWave.WaveId)
-            .ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, WaveStatus.Completed), ct);
 
         var waveScript = await CreateValidatedScriptAsync(
             $"[vi]Câu {Guid.NewGuid():N} [en]sourcewave.", "[vi]Câu wave.", "ItTechnology", AdminUserId);
@@ -157,6 +155,110 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
                 await Db.Waves.Where(w => w.WaveId == mergedWaveId.Value).ExecuteDeleteAsync(ct);
             await Db.Waves.Where(w => w.WaveId == sourceWave.WaveId).ExecuteDeleteAsync(ct);
             await cleanup.CommitAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task MergeWaves_MovesTasksFromInProgressWaveEvenWithoutReadyScripts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var inProgress = await CreateWaveAsync(
+            $"In progress {Guid.NewGuid():N}", 2000,
+            DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)),
+            AdminUserId, WaveStatus.InProgress);
+        await WaveService.AssignAsync(inProgress.WaveId, ManagerUserId, ct);
+        var other = await CreateWaveAsync(
+            $"Other {Guid.NewGuid():N}", 2000,
+            DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), AdminUserId);
+        await WaveService.AssignAsync(other.WaveId, ManagerUserId, ct);
+        var task = await CreateTaskAsync(inProgress.WaveId, TaskType.Recording, 1, ManagerUserId);
+        await CommitTestTransactionAsync();
+        long? mergedWaveId = null;
+        try
+        {
+            var merged = await WaveService.MergeAsync(new MergeWavesRequest
+            {
+                WaveName = $"Merged {Guid.NewGuid():N}",
+                Domain = "ItTechnology",
+                WaveIds = [inProgress.WaveId, other.WaveId]
+            }, AdminUserId, ct);
+            mergedWaveId = merged.WaveId;
+
+            Assert.Equal((long?)merged.WaveId, await Db.WorkTasks
+                .Where(t => t.TaskId == task.TaskId)
+                .Select(t => t.WaveId)
+                .SingleAsync(ct));
+            Assert.Equal(WaveStatus.Open, await Db.Waves
+                .Where(w => w.WaveId == inProgress.WaveId)
+                .Select(w => w.Status)
+                .SingleAsync(ct));
+        }
+        finally
+        {
+            Db.ChangeTracker.Clear();
+            await Db.WorkTasks.Where(t => t.TaskId == task.TaskId).ExecuteDeleteAsync(ct);
+            await Db.Waves
+                .Where(w => w.WaveId == inProgress.WaveId || w.WaveId == other.WaveId || w.WaveId == mergedWaveId)
+                .ExecuteDeleteAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task MergeWaves_AllowsAdminToMoveTasksAcrossManagersAndKeepsTaskCreator()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var otherManager = await CreateUserAsync($"tm-merge-{Guid.NewGuid():N}@test.local", RoleName.TaskManager);
+        var first = await CreateWaveAsync(
+            $"First manager wave {Guid.NewGuid():N}", 2000,
+            DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), AdminUserId);
+        var second = await CreateWaveAsync(
+            $"Second manager wave {Guid.NewGuid():N}", 2000,
+            DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), AdminUserId);
+        await WaveService.AssignAsync(first.WaveId, ManagerUserId, ct);
+        await WaveService.AssignAsync(second.WaveId, otherManager.UserId, ct);
+        var firstTask = await CreateTaskAsync(first.WaveId, TaskType.Recording, 1, ManagerUserId);
+        var secondTask = await CreateTaskAsync(second.WaveId, TaskType.Recording, 1, otherManager.UserId);
+        await CommitTestTransactionAsync();
+
+        long? mergedWaveId = null;
+        try
+        {
+            var missingAssignee = await Assert.ThrowsAsync<UnprocessableException>(() =>
+                WaveService.MergeAsync(new MergeWavesRequest
+                {
+                    WaveName = $"Merged {Guid.NewGuid():N}",
+                    Domain = "ItTechnology",
+                    WaveIds = [first.WaveId, second.WaveId]
+                }, AdminUserId, ct));
+            Assert.Equal("wave_merge_manager_required", missingAssignee.Code);
+
+            var merged = await WaveService.MergeAsync(new MergeWavesRequest
+            {
+                WaveName = $"Merged {Guid.NewGuid():N}",
+                Domain = "ItTechnology",
+                AssignedToUserId = otherManager.UserId,
+                WaveIds = [first.WaveId, second.WaveId]
+            }, AdminUserId, ct);
+            mergedWaveId = merged.WaveId;
+
+            Assert.Equal(otherManager.UserId, merged.AssignedTo);
+            foreach (var task in new[] { firstTask, secondTask })
+            {
+                Assert.Equal((long?)merged.WaveId, await Db.WorkTasks
+                    .Where(t => t.TaskId == task.TaskId)
+                    .Select(t => t.WaveId)
+                    .SingleAsync(ct));
+            }
+            Assert.Equal(ManagerUserId, await Db.WorkTasks
+                .Where(t => t.TaskId == firstTask.TaskId)
+                .Select(t => t.CreatedBy)
+                .SingleAsync(ct));
+        }
+        finally
+        {
+            Db.ChangeTracker.Clear();
+            await Db.WorkTasks.Where(t => t.TaskId == firstTask.TaskId || t.TaskId == secondTask.TaskId).ExecuteDeleteAsync(ct);
+            await Db.Waves.Where(w => w.WaveId == first.WaveId || w.WaveId == second.WaveId || w.WaveId == mergedWaveId).ExecuteDeleteAsync(ct);
         }
     }
 

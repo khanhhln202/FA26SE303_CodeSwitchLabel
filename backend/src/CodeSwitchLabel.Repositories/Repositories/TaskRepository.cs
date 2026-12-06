@@ -619,7 +619,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         else if (type == TaskType.Contribution)
         {
             var rows = await db.Scripts.AsNoTracking()
-                .Where(s => s.ContributionTaskId == taskId && s.Status == ScriptStatus.Validated)
+                .Where(s => s.ContributionTaskId == taskId)
                 .GroupBy(s => s.CreatedBy)
                 .Select(g => new { UserId = g.Key, Done = g.Count() })
                 .ToListAsync(ct);
@@ -688,11 +688,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                         var mineRow = r.Assignees.First(a => a.UserId == u.UserId);
                         if (mineRow.TargetQty.HasValue) return mineRow.TargetQty.Value;
 
-                        // lượt giao cũ chưa có quota — lấy đúng phần của người
-                        // này trong phép chia (cùng thứ tự Assignees đã sắp xếp), để tổng
-                        // hiển thị đúng bằng chỉ tiêu task. Min 1 cho dữ liệu cũ bất thường.
+                        // lượt giao cũ chưa có quota — recording review dùng đủ pool cho
+                        // từng Reviewer; task khác chia chỉ tiêu theo nhóm.
                         var idx = r.Assignees.ToList().FindIndex(a => a.UserId == u.UserId);
-                        var quotas = SplitQuota(r.TargetQty, r.Assignees.Count);
+                        var quotas = r.TaskType == TaskType.Review && r.RecordingTaskId.HasValue
+                            ? Enumerable.Repeat(r.TargetQty, r.Assignees.Count).ToArray()
+                            : SplitQuota(r.TargetQty, r.Assignees.Count);
                         return quotas[idx < 0 ? 0 : idx];
                     }),
                     mine.Sum(r => r.Done),
@@ -1287,7 +1288,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                                  r.SpeakerId == a.UserId && r.Status == RecordingStatus.Approved))))
                         : t.TaskType == TaskType.Contribution
                             ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId &&
-                                s.CreatedBy == a.UserId && s.Status == ScriptStatus.Validated)
+                                s.CreatedBy == a.UserId)
                             : t.TaskType == TaskType.Video
                                 ? t.TaskVideos.Count(tv =>
                                     tv.Status == TaskVideoStatus.Reviewed &&
@@ -1316,7 +1317,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                 ? t.TaskScripts.Count(ts =>
                     ts.Status == TaskScriptStatus.Completed || ts.Status == TaskScriptStatus.Reported)
                 : t.TaskType == TaskType.Contribution
-                    ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId && s.Status == ScriptStatus.Validated)
+                    ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : t.TaskType == TaskType.Video
                         ? t.TaskVideos.Count(tv => tv.Status == TaskVideoStatus.Reviewed)
                         : t.TaskRecordings.Count(tr => tr.Status == TaskRecordingStatus.Reviewed) +

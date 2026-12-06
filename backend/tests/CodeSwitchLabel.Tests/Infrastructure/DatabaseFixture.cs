@@ -284,6 +284,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using var videoProgressMigration = new NpgsqlCommand(
             await File.ReadAllTextAsync(videoProgressMigrationPath, TestContext.Current.CancellationToken), connection);
         await videoProgressMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+        var waveMergeMigrationPath = FindV62Migration();
+        await using var waveMergeMigration = new NpgsqlCommand(
+            await File.ReadAllTextAsync(waveMergeMigrationPath, TestContext.Current.CancellationToken), connection);
+        await waveMergeMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()
@@ -328,6 +333,17 @@ public sealed class DatabaseFixture : IAsyncLifetime
         }
 
         throw new FileNotFoundException("V49 migration file not found under the repository.");
+    }
+
+    private static string FindV62Migration()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "migrations", "V62__allow_admin_to_reparent_wave_tasks.sql");
+            if (File.Exists(path)) return path;
+        }
+
+        throw new FileNotFoundException("V62 migration file not found under the repository.");
     }
 
 private async Task SeedTestDataAsync()

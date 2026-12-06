@@ -287,7 +287,7 @@ export default function AdminRecordingBatchDetail() {
       <div className="shrink-0 flex flex-wrap items-end justify-between gap-3 px-1">
         <div className="min-w-0">
           <Link to="/admin/recording-batches" className="inline-flex items-center gap-1 type-meta text-[#6E7078] dark:text-gray-400 hover:underline">
-            <ArrowLeft className="w-3.5 h-3.5" /> Kho câu theo đợt nhập
+            <ArrowLeft className="w-3.5 h-3.5" /> Kho câu &amp; đợt
           </Link>
           <div className="mt-1 flex items-center gap-2 flex-wrap">
             <h1 className="type-section text-[#16171C] dark:text-gray-100">{batch.batchName}</h1>

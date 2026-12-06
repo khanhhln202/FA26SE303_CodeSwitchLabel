@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { ChevronRight, Combine, FileUp, Info, Lock, Upload, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
+import { taskService } from "../../../services/taskService";
 import { isRecording, topicName } from "./batchHelpers";
 import Pagination from "../../../components/Pagination/Pagination";
 
@@ -14,6 +15,19 @@ const STOCK_PARTS = [
   { key: "available", label: "Sẵn sàng", color: "#C9CCD3" },
 ];
 
+const TYPE_META = {
+  wave: { label: "Đợt ghi âm", bg: "#0052CC14", color: ADMIN_ACCENT },
+  batch: { label: "Đợt nhập", bg: "#F0EEE7", color: "#4A4C53" },
+  free: { label: "Kho câu", bg: "#E8F5EE", color: "#1F5C3F" },
+};
+
+const TYPE_FILTERS = [
+  { key: "all", label: "Tất cả" },
+  { key: "wave", label: "Đợt ghi âm" },
+  { key: "batch", label: "Đợt nhập" },
+  { key: "free", label: "Kho câu" },
+];
+
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 const INPUT =
   "w-full h-10 px-3.5 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none transition-all placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]";
@@ -21,11 +35,30 @@ const INPUT =
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
 const totalOf = (counts) => STOCK_PARTS.reduce((sum, p) => sum + (counts[p.key] || 0), 0);
 const formatDate = (iso) => (iso ? new Date(iso).toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" }) : "—");
-const batchStatus = (b) => {
-  if (b.mergedInto) return { label: "Đã gộp", bg: "#F0EEE6", color: "#6E7078" };
-  if (isRecording(b)) return { label: "Đang ghi âm", bg: "#15803D14", color: ADMIN_ACCENT };
-  if (b.counts.recorded === 0) return { label: "Sẵn sàng", bg: "#E8F5EE", color: "#1F5C3F" };
+
+const sourceStatus = (item) => {
+  if (item.type === "wave") {
+    if (item.rawStatus === "InProgress") return { label: "Đang ghi âm", bg: "#0052CC14", color: ADMIN_ACCENT };
+    if (item.rawStatus === "Completed") return { label: "Đã ghi âm xong", bg: "#F0EEE6", color: "#6E7078" };
+    return { label: "Chưa giao", bg: "#E8F5EE", color: "#1F5C3F" };
+  }
+  if (item.mergedInto) return { label: "Đã gộp", bg: "#F0EEE6", color: "#6E7078" };
+  if (isRecording(item)) return { label: "Đang ghi âm", bg: "#0052CC14", color: ADMIN_ACCENT };
+  if (item.counts.recorded === 0) return { label: "Sẵn sàng", bg: "#E8F5EE", color: "#1F5C3F" };
   return { label: "Đã ghi âm xong", bg: "#F0EEE6", color: "#6E7078" };
+};
+
+const loadAllPages = async (fetchPage) => {
+  const first = await fetchPage(1);
+  const items = [...(first?.items || [])];
+  const totalPages = Number(first?.totalPages) || 0;
+  if (totalPages > 1) {
+    const rest = await Promise.all(
+      Array.from({ length: totalPages - 1 }, (_, index) => fetchPage(index + 2))
+    );
+    for (const result of rest) items.push(...(result?.items || []));
+  }
+  return items;
 };
 
 function StockBar({ counts }) {
@@ -129,6 +162,25 @@ function DomainChip({ domain, topics }) {
   );
 }
 
+function TypeChip({ type }) {
+  const meta = TYPE_META[type];
+  return (
+    <span
+      className="inline-flex px-2 py-0.5 rounded-md type-caption font-label whitespace-nowrap"
+      style={{ background: meta.bg, color: meta.color }}
+      title={
+        type === "wave"
+          ? "Đợt ghi âm (wave)"
+          : type === "batch"
+            ? "Đợt nhập file — nguồn gốc câu"
+            : "Kho câu đóng góp (Free Batch)"
+      }
+    >
+      {meta.label}
+    </span>
+  );
+}
+
 function ImportBatchModal({ topics, onClose, onImported }) {
   const [batchName, setBatchName] = useState("");
   const [file, setFile] = useState(null);
@@ -202,19 +254,28 @@ function ImportBatchModal({ topics, onClose, onImported }) {
   );
 }
 
-function MergeModal({ batches, onClose, onMerge }) {
+function MergeModal({ items, topics, managers, onClose, onMerge }) {
   const [name, setName] = useState("");
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const total = batches.reduce((sum, b) => sum + b.counts.available, 0);
+  const waveSources = items.filter((item) => item.type === "wave");
+  const sourceManagers = [...new Set(waveSources.map((item) => Number(item.assignedTo)).filter(Boolean))];
+  const defaultManagerId = sourceManagers.length === 1 && waveSources.every((item) => Number(item.assignedTo) === sourceManagers[0])
+    ? String(sourceManagers[0])
+    : "";
+  const needsManagerChoice = waveSources.length > 0 && !defaultManagerId;
+  const [managerId, setManagerId] = useState(defaultManagerId);
+  const total = items.reduce((sum, item) => sum + item.counts.available, 0);
+  const domain = items[0]?.domain;
   const nameError = !name.trim() ? "Đặt tên cho đợt mới." : "";
+  const managerError = needsManagerChoice && !managerId ? "Chọn Task Manager nhận đợt mới." : "";
 
   const submit = async () => {
     setTouched(true);
-    if (nameError || submitting) return;
+    if (nameError || managerError || submitting) return;
     setSubmitting(true);
     try {
-      await onMerge(name.trim());
+      await onMerge(name.trim(), managerId || defaultManagerId || null);
     } finally {
       setSubmitting(false);
     }
@@ -222,7 +283,7 @@ function MergeModal({ batches, onClose, onMerge }) {
 
   return (
     <Modal
-      title={`Gộp ${batches.length} đợt`}
+      title={`Gộp ${items.length} nguồn`}
       onClose={onClose}
       footer={
         <>
@@ -234,71 +295,224 @@ function MergeModal({ batches, onClose, onMerge }) {
       }
     >
       <div className="space-y-1.5">
-        {batches.map((b) => (
-          <div key={b.batchId} className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] type-ui">
-            <span className="text-[#16171C] dark:text-gray-100 truncate">
-              {b.batchName}
-            </span>
-            <span className="text-[#6E7078] dark:text-gray-400 tabular-nums shrink-0">{fmt(b.counts.available)} câu</span>
+        {items.map((item) => (
+          <div key={item.key} className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] type-ui">
+            <div className="min-w-0 flex items-center gap-2">
+              <TypeChip type={item.type} />
+              <span className="text-[#16171C] dark:text-gray-100 truncate">{item.name}</span>
+            </div>
+            <span className="text-[#6E7078] dark:text-gray-400 tabular-nums shrink-0">{fmt(item.counts.available)} câu</span>
           </div>
         ))}
       </div>
-      <p className="mt-3 type-ui text-[#16171C] dark:text-gray-100">Đợt mới có <b className="font-label tabular-nums">{fmt(total)}</b> câu sẵn sàng.</p>
+      <p className="mt-3 type-ui text-[#16171C] dark:text-gray-100">
+        Đợt mới có tối đa <b className="font-label tabular-nums">{fmt(total)}</b> câu sẵn sàng.
+      </p>
+      <p className="mt-1 type-caption text-[#9A9CA3]">
+        Chỉ câu sẵn sàng được chuyển. Nếu một câu nằm ở nhiều nguồn, hệ thống chỉ chuyển một lần.
+      </p>
       <div className="mt-3 space-y-3">
         <Field label="Tên đợt mới" error={touched ? nameError : ""}>
           <input maxLength={200} autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Đợt ghi âm tháng 1/2027" className={INPUT} />
         </Field>
+        {needsManagerChoice && (
+          <Field label="Task Manager nhận đợt mới" error={touched ? managerError : ""}>
+            <select value={managerId} onChange={(e) => setManagerId(e.target.value)} className={`${INPUT} cursor-pointer`}>
+              <option value="">Chọn Task Manager</option>
+              {managers.map((manager) => (
+                <option key={manager.userId} value={manager.userId}>{manager.fullName}</option>
+              ))}
+            </select>
+          </Field>
+        )}
+        <Field label="Chủ đề">
+          <div className="h-10 flex items-center">
+            <DomainChip domain={domain} topics={topics} />
+          </div>
+        </Field>
       </div>
-      <p className="mt-3 type-caption text-[#9A9CA3]">Chỉ câu sẵn sàng được chuyển sang đợt mới. Câu đã ghi âm vẫn ở đợt cũ để giữ lịch sử.</p>
+      <p className="mt-3 type-caption text-[#9A9CA3]">Câu đã ghi âm hoặc đang trong nhiệm vụ vẫn ở nguồn cũ để giữ lịch sử.</p>
+    </Modal>
+  );
+}
+
+function FreeBatchDetailModal({ item, onClose }) {
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    taskService
+      .getFreeBatchScripts(item.id, { page, pageSize: 10 })
+      .then((res) => {
+        if (!cancelled) setResult(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không tải được chi tiết kho câu.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [item.id, page]);
+
+  const scripts = result?.items || [];
+
+  return (
+    <Modal
+      title={`Kho câu: ${item.name}`}
+      onClose={onClose}
+      footer={<SecondaryBtn onClick={onClose}>Đóng</SecondaryBtn>}
+    >
+      {loading ? (
+        <p className="py-8 text-center type-ui text-[#9A9CA3]">Đang tải câu...</p>
+      ) : scripts.length === 0 ? (
+        <p className="py-8 text-center type-ui text-[#9A9CA3]">Kho câu chưa có câu nào.</p>
+      ) : (
+        <>
+          <p className="mb-2 type-caption text-[#9A9CA3]">
+            {fmt(totalOf(item.counts))} câu · {fmt(item.counts.available)} sẵn sàng
+          </p>
+          <div className="space-y-1.5">
+            {scripts.map((s) => (
+              <div key={s.scriptId} className="px-3 py-2 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E]">
+                <p className="type-ui text-[#16171C] dark:text-gray-100">{s.csContent}</p>
+                <p className="type-caption text-[#6E7078] dark:text-gray-400">{s.viContent}</p>
+                <span className={`mt-1 inline-flex px-2 py-0.5 rounded-full type-caption font-label ${s.isAvailable ? "bg-[#E8F5EE] text-[#1F5C3F]" : "bg-[#F0EEE6] text-[#6E7078]"}`}>
+                  {s.isAvailable ? "Sẵn sàng" : "Không sẵn sàng"}
+                </span>
+              </div>
+            ))}
+          </div>
+          {result?.totalPages > 1 && (
+            <Pagination
+              currentPage={page}
+              totalPages={result.totalPages}
+              onPageChange={setPage}
+              pageSize={10}
+              showPageSize={false}
+              accent={ADMIN_ACCENT}
+              variant="soft"
+              compact
+            />
+          )}
+        </>
+      )}
     </Modal>
   );
 }
 
 export default function AdminRecordingBatches() {
-  const [batches, setBatches] = useState([]);
+  const [items, setItems] = useState([]);
   const [topics, setTopics] = useState([]);
+  const [managers, setManagers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(() => new Set());
+  const [typeFilter, setTypeFilter] = useState("all");
   const [modal, setModal] = useState(null);
+  const [freeDetail, setFreeDetail] = useState(null);
   const [activeImportJob, setActiveImportJob] = useState(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const navigate = useNavigate();
 
   const loadData = useCallback(async () => {
+    setLoading(true);
+    let partialError = false;
+    const safe = (promise) =>
+      promise.catch(() => {
+        partialError = true;
+        return [];
+      });
+
     try {
-      const [firstPage, topicRes] = await Promise.all([
-        adminService.getImportBatches({ page: 1, pageSize: 100 }),
-        adminService.getTopics(),
+      const [waveRows, batchRows, freeRows, topicRes, managersRes] = await Promise.all([
+        safe(loadAllPages((pageNumber) => taskService.getAdminRecordingBatches({ page: pageNumber, pageSize: 100 }))),
+        safe(loadAllPages((pageNumber) => adminService.getImportBatches({ page: pageNumber, pageSize: 100 }))),
+        safe(loadAllPages((pageNumber) => taskService.getFreeBatches({ page: pageNumber, pageSize: 100 }))),
+        safe(adminService.getTopics()),
+        safe(adminService.getUsers({ role: "TaskManager", status: "Active", page: 1, pageSize: 100 })),
       ]);
-      const totalPages = Number(firstPage?.totalPages) || Math.ceil(Number(firstPage?.total || 0) / Number(firstPage?.pageSize || 100));
-      const extraPages = await Promise.all(
-        Array.from({ length: Math.max(0, totalPages - 1) }, (_, index) =>
-          adminService.getImportBatches({ page: index + 2, pageSize: 100 })
-        )
-      );
-      const rawBatches = [...(firstPage?.items || []), ...extraPages.flatMap((result) => result?.items || [])];
+
       const activeTopics = (Array.isArray(topicRes) ? topicRes : topicRes?.items || []).filter((t) => t.isActive !== false);
       setTopics(activeTopics);
+      setManagers(managersRes?.items || managersRes || []);
 
-      const mapped = rawBatches
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-        .map((batch) => ({
-          batchId: batch.batchId,
-          batchName: batch.batchName,
-          fileName: batch.fileName,
-          scriptCount: Number(batch.scriptCount || 0),
+      const mappedWaves = waveRows.map((wave) => {
+        const counts = {
+          available: Number(wave.counts?.available || 0),
+          inTask: Number(wave.counts?.inTask || 0),
+          recorded: Number(wave.counts?.recorded || 0),
+          locked: Number(wave.counts?.locked || 0),
+        };
+        const total = totalOf(counts);
+        return {
+          key: `wave-${wave.waveId}`,
+          type: "wave",
+          id: wave.waveId,
+          name: wave.waveName,
+          domain: wave.domain,
+          createdAt: wave.createdAt,
+          rawStatus: wave.status,
+          assignedTo: wave.assignedTo,
+          counts,
+          subtitle: `${fmt(total)} câu trong đợt`,
+        };
+      });
+
+      const mappedBatches = batchRows.map((batch) => {
+        const counts = {
+          available: Number(batch.counts?.available || 0),
+          inTask: Number(batch.counts?.inTask || 0),
+          recorded: Number(batch.counts?.recorded || 0),
+          locked: Number(batch.counts?.locked || 0),
+        };
+        const total = totalOf(counts);
+        return {
+          key: `batch-${batch.batchId}`,
+          type: "batch",
+          id: batch.batchId,
+          name: batch.batchName,
           domain: batch.domain,
           createdAt: batch.createdAt,
           mergedInto: batch.mergedInto,
-          counts: {
-            available: Number(batch.counts?.available || 0),
-            inTask: Number(batch.counts?.inTask || 0),
-            recorded: Number(batch.counts?.recorded || 0),
-            locked: Number(batch.counts?.locked || 0),
-          },
-        }));
-      setBatches(mapped);
+          counts,
+          subtitle: `${batch.fileName} · ${fmt(total)} câu`,
+        };
+      });
+
+      const mappedFree = freeRows.map((batch) => {
+        const counts = {
+          available: Number(batch.availableCount || 0),
+          inTask: Number(batch.inTaskCount || 0),
+          recorded: Number(batch.recordedCount || 0),
+          locked: Number(batch.lockedCount || 0),
+        };
+        const total = totalOf(counts) || Number(batch.scriptCount || 0);
+        return {
+          key: `free-${batch.freeBatchId}`,
+          type: "free",
+          id: batch.freeBatchId,
+          name: batch.name,
+          domain: batch.domain,
+          createdAt: batch.createdAt,
+          counts,
+          subtitle: `Kho câu đóng góp · ${fmt(total)} câu`,
+        };
+      });
+
+      setItems(
+        [...mappedWaves, ...mappedBatches, ...mappedFree].sort(
+          (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+        )
+      );
+      if (partialError) toast.error("Không tải được một phần danh sách. Vui lòng thử lại.");
     } catch (err) {
       toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không tải được danh sách đợt.");
     } finally {
@@ -349,40 +563,67 @@ export default function AdminRecordingBatches() {
     };
   }, [activeImportJob, loadData]);
 
-  const totalPages = Math.max(1, Math.ceil(batches.length / pageSize));
+  const visible = typeFilter === "all" ? items : items.filter((item) => item.type === typeFilter);
+  const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
   const current = Math.min(page, totalPages);
-  const pageBatches = batches.slice((current - 1) * pageSize, current * pageSize);
+  const pageItems = visible.slice((current - 1) * pageSize, current * pageSize);
 
-  const toggle = (id) =>
+  const toggle = (key) =>
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
 
-  const selectedBatches = batches.filter((b) => selected.has(b.batchId));
-  const selectedDomain = selectedBatches[0]?.domain;
-  const selectedAvailable = selectedBatches.reduce((sum, b) => sum + b.counts.available, 0);
+  const selectedItems = items.filter((item) => selected.has(item.key));
+  const selectedDomain = selectedItems[0]?.domain;
+  const selectedAvailable = selectedItems.reduce((sum, item) => sum + item.counts.available, 0);
 
   const openMerge = () => {
-    if (selected.size >= 2) return setModal("merge");
-    toast.info(selected.size === 0 ? "Tick chọn ít nhất 2 đợt trong bảng để gộp." : "Chọn thêm ít nhất 1 đợt nữa để gộp.");
+    if (selectedItems.length >= 2) {
+      const domains = new Set(selectedItems.map((item) => item.domain));
+      if (domains.size > 1) {
+        toast.error("Chỉ gộp được các nguồn cùng chủ đề.");
+        return;
+      }
+      return setModal("merge");
+    }
+    toast.info(selectedItems.length === 0 ? "Tick chọn ít nhất 2 nguồn trong bảng để gộp." : "Chọn thêm ít nhất 1 nguồn nữa để gộp.");
   };
 
-  const handleMerge = async (batchName) => {
-    const batchIds = selectedBatches.map((b) => Number(b.batchId));
-    if (batchIds.length < 2) {
-      toast.info("Chọn ít nhất 2 đợt để gộp.");
+  const openDetail = (item) => {
+    if (item.type === "wave") navigate(`/admin/recording-waves/${item.id}`);
+    else if (item.type === "batch") navigate(`/admin/recording-batches/${item.id}`);
+    else setFreeDetail(item);
+  };
+
+  const handleMerge = async (waveName, assignedToUserId) => {
+    const waveIds = selectedItems.filter((item) => item.type === "wave").map((item) => Number(item.id));
+    const batchIds = selectedItems.filter((item) => item.type === "batch").map((item) => Number(item.id));
+    const freeBatchIds = selectedItems.filter((item) => item.type === "free").map((item) => Number(item.id));
+    if (waveIds.length + batchIds.length + freeBatchIds.length < 2) {
+      toast.info("Chọn ít nhất 2 nguồn để gộp.");
+      return false;
+    }
+    if (!selectedDomain) {
+      toast.error("Các nguồn được chọn chưa xác định chủ đề.");
       return false;
     }
     try {
-      await adminService.mergeImportBatches({ batchIds, batchName });
+      await taskService.mergeAdminRecordingBatches({
+        waveName,
+        domain: selectedDomain,
+        waveIds,
+        batchIds,
+        freeBatchIds,
+        ...(assignedToUserId ? { assignedToUserId: Number(assignedToUserId) } : {}),
+      });
       setSelected(new Set());
       setModal(null);
       setPage(1);
       await loadData();
-      toast.success(`Đã gộp thành "${batchName}".`);
+      toast.success(`Đã gộp thành "${waveName}".`);
       return true;
     } catch (err) {
       toast.error(err?.response?.data?.detail || err?.response?.data?.title || err?.message || "Gộp đợt thất bại.");
@@ -390,35 +631,62 @@ export default function AdminRecordingBatches() {
     }
   };
 
+  const lockReason = (item) => {
+    if (!item.domain) return "Chưa xác định chủ đề";
+    if (selectedDomain && item.domain !== selectedDomain && !selected.has(item.key))
+      return `Khác chủ đề (${topicName(selectedDomain, topics)}), không gộp chung được`;
+    return "";
+  };
+
   return (
     <div className="w-full h-full flex flex-col gap-2.5 text-left font-sans p-1 overflow-hidden">
       <div className={`${CARD} flex-1 min-h-[320px] flex flex-col overflow-hidden`}>
-        {selected.size > 0 ? (
-          <div className="shrink-0 min-h-[66px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-[#15803D]/25 bg-[#15803D]/[0.06]">
+        {selectedItems.length > 0 ? (
+          <div className="shrink-0 min-h-[66px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-[#0052CC]/25 bg-[#0052CC]/[0.06]">
             <p className="type-ui text-[#0B3A80] dark:text-[#9DBDF2]" aria-live="polite">
-              <b className="font-label">Đã chọn {selected.size} đợt</b>
+              <b className="font-label">Đã chọn {selectedItems.length} nguồn</b>
               <span className="tabular-nums"> · {fmt(selectedAvailable)} câu sẵn sàng</span>
             </p>
             <div className="flex items-center gap-2">
-              {selected.size < 2 && <span className="type-meta text-[#0B3A80] dark:text-[#9DBDF2]">Chọn thêm ít nhất 1 đợt để gộp</span>}
+              {selectedItems.length < 2 && <span className="type-meta text-[#0B3A80] dark:text-[#9DBDF2]">Chọn thêm ít nhất 1 nguồn để gộp</span>}
               <SecondaryBtn onClick={() => setSelected(new Set())}>Bỏ chọn</SecondaryBtn>
               <PrimaryBtn onClick={openMerge}>
-                <Combine className="w-4 h-4" /> {selected.size >= 2 ? `Gộp ${selected.size} đợt` : "Gộp đợt"}
+                <Combine className="w-4 h-4" /> {selectedItems.length >= 2 ? `Gộp ${selectedItems.length} nguồn` : "Gộp đợt"}
               </PrimaryBtn>
             </div>
           </div>
         ) : (
           <div className="shrink-0 min-h-[66px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E2D8] dark:border-gray-800">
             <div className="min-w-0">
-              <p className="type-label font-label text-[#16171C] dark:text-gray-200">Kho câu theo đợt nhập ({batches.length})</p>
+              <p className="type-label font-label text-[#16171C] dark:text-gray-200">Kho câu &amp; đợt ({visible.length})</p>
               <div className="mt-1.5">
                 <Legend />
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E]">
+                {TYPE_FILTERS.map((filter) => (
+                  <button
+                    key={filter.key}
+                    type="button"
+                    onClick={() => {
+                      setTypeFilter(filter.key);
+                      setSelected(new Set());
+                      setPage(1);
+                    }}
+                    className={`h-8 px-2.5 rounded-lg type-meta whitespace-nowrap cursor-pointer transition-colors ${
+                      typeFilter === filter.key
+                        ? "bg-white dark:bg-[#1C1D22] text-[#16171C] dark:text-gray-100 font-label shadow-sm"
+                        : "text-[#6E7078] dark:text-gray-400 hover:text-[#16171C] dark:hover:text-gray-200"
+                    }`}
+                  >
+                    {filter.label}
+                  </button>
+                ))}
+              </div>
               <span
                 className="p-1.5 text-[#9A9CA3] cursor-help"
-                title="Chỉ gộp được các đợt cùng chủ đề và không đang ghi âm. Câu bị speaker báo lỗi được khoá lại; reviewer duyệt xong thì câu trở về kho."
+                title="Chỉ gộp được các nguồn cùng chủ đề. Đợt đang có nhiệm vụ không gộp được; chỉ câu sẵn sàng được chuyển sang đợt mới. Câu bị speaker báo lỗi được khoá lại; reviewer duyệt xong thì câu trở về kho."
                 aria-label="Quy tắc gộp đợt"
               >
                 <Info className="w-4 h-4" />
@@ -434,60 +702,53 @@ export default function AdminRecordingBatches() {
         )}
 
         <div className="flex-1 min-h-0 overflow-auto">
-          <table className={`w-full min-w-[820px] text-left border-collapse type-ui ${pageBatches.length === pageSize ? "h-full" : ""}`}>
+          <table className={`w-full min-w-[980px] text-left border-collapse type-ui ${pageItems.length === pageSize ? "h-full" : ""}`}>
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
                 <th className="pl-4 pr-1 py-2 w-[36px]" aria-label="Chọn" />
-                <th className="px-3 py-2 font-label">Đợt nhập</th>
+                <th className="px-3 py-2 font-label">Tên</th>
+                <th className="px-3 py-2 font-label w-[110px]">Loại</th>
                 <th className="px-3 py-2 font-label w-[130px]">Chủ đề</th>
                 <th className="px-3 py-2 font-label w-[140px]">Trạng thái</th>
-                <th className="px-3 py-2 font-label w-[32%]">Tồn kho</th>
+                <th className="px-3 py-2 font-label w-[30%]">Tồn kho</th>
                 <th className="px-3 py-2 font-label text-right w-[100px] whitespace-nowrap">Sẵn sàng</th>
-                <th className="px-3 py-2 font-label w-[110px] whitespace-nowrap">Ngày nhập</th>
+                <th className="px-3 py-2 font-label w-[110px] whitespace-nowrap">Ngày tạo</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
-              {pageBatches.map((b) => {
-                const otherDomain = selectedDomain && b.domain !== selectedDomain && !selected.has(b.batchId);
-                const lockReason = isRecording(b)
-                  ? "Đang ghi âm, không gộp được"
-                  : b.counts.available === 0
-                    ? "Hết câu sẵn sàng"
-                    : otherDomain
-                      ? `Khác chủ đề (${topicName(selectedDomain, topics)}), không gộp chung được`
-                      : "";
-                const status = batchStatus(b);
+              {pageItems.map((item) => {
+                const reason = lockReason(item);
+                const status = sourceStatus(item);
                 return (
                   <tr
-                    key={b.batchId}
-                    onClick={() => navigate(`/admin/recording-batches/${b.batchId}`)}
-                    title="Xem các câu của đợt"
-                    className={`group transition-colors cursor-pointer ${selected.has(b.batchId) ? "bg-[#15803D]/[0.04]" : "hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"}`}
+                    key={item.key}
+                    onClick={() => openDetail(item)}
+                    title={item.type === "free" ? "Xem các câu trong kho" : "Xem các câu của đợt"}
+                    className={`group transition-colors cursor-pointer ${selected.has(item.key) ? "bg-[#0052CC]/[0.04]" : "hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"}`}
                   >
                     <td className="pl-4 pr-1 py-1.5" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
-                        checked={selected.has(b.batchId)}
-                        disabled={!!lockReason}
-                        onChange={() => toggle(b.batchId)}
-                        title={lockReason || "Chọn để gộp"}
-                        aria-label={`Chọn ${b.batchName}`}
-                        className="w-4 h-4 accent-[#15803D] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        checked={selected.has(item.key)}
+                        disabled={!!reason}
+                        onChange={() => toggle(item.key)}
+                        title={reason || "Chọn để gộp"}
+                        aria-label={`Chọn ${item.name}`}
+                        className="w-4 h-4 accent-[#0052CC] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                       />
                     </td>
                     <td className="px-3 py-1.5 min-w-0">
                       <p className="font-bold text-[#16171C] dark:text-gray-100 truncate flex items-center gap-1">
-                        <span className="truncate group-hover:underline">{b.batchName}</span>
+                        <span className="truncate group-hover:underline">{item.name}</span>
                         <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[#9A9CA3] opacity-0 group-hover:opacity-100 transition-opacity" />
                       </p>
-                      <p className="type-caption text-[#9A9CA3] truncate">
-                        {b.mergedInto
-                          ? `Câu sẵn sàng đã gộp vào "${b.mergedInto}"`
-                          : `${b.fileName} · ${fmt(b.scriptCount || totalOf(b.counts))} câu`}
-                      </p>
+                      <p className="type-caption text-[#9A9CA3] truncate">{item.subtitle}</p>
                     </td>
                     <td className="px-3 py-1.5">
-                      <DomainChip domain={b.domain} topics={topics} />
+                      <TypeChip type={item.type} />
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <DomainChip domain={item.domain} topics={topics} />
                     </td>
                     <td className="px-3 py-1.5">
                       <span className="inline-flex px-2 py-0.5 rounded-full type-caption font-label whitespace-nowrap" style={{ background: status.bg, color: status.color }}>
@@ -495,28 +756,28 @@ export default function AdminRecordingBatches() {
                       </span>
                     </td>
                     <td className="px-3 py-1.5">
-                      <StockBar counts={b.counts} />
+                      <StockBar counts={item.counts} />
                       <p className="mt-1 type-caption text-[#9A9CA3] tabular-nums">
-                        Đã ghi {fmt(b.counts.recorded)} · Trong nhiệm vụ {fmt(b.counts.inTask)}
-                        {b.counts.locked > 0 && (
+                        Đã ghi {fmt(item.counts.recorded)} · Trong nhiệm vụ {fmt(item.counts.inTask)}
+                        {item.counts.locked > 0 && (
                           <span className="inline-flex items-center gap-0.5 ml-1 text-[#8B5E0F]">
-                            · <Lock className="w-3 h-3" /> {fmt(b.counts.locked)} bị khoá
+                            · <Lock className="w-3 h-3" /> {fmt(item.counts.locked)} bị khoá
                           </span>
                         )}
                       </p>
                     </td>
-                    <td className="px-3 py-1.5 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100">{fmt(b.counts.available)}</td>
-                    <td className="px-4 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">{formatDate(b.createdAt)}</td>
+                    <td className="px-3 py-1.5 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100">{fmt(item.counts.available)}</td>
+                    <td className="px-4 py-1.5 whitespace-nowrap text-[#6E7078] dark:text-gray-400 tabular-nums">{formatDate(item.createdAt)}</td>
                   </tr>
                 );
               })}
               {loading && (
-                <tr><td colSpan={7} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">Đang tải danh sách đợt...</td></tr>
+                <tr><td colSpan={8} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">Đang tải danh sách đợt...</td></tr>
               )}
-              {!loading && batches.length === 0 && (
+              {!loading && visible.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
-                    Chưa có đợt nào.
+                  <td colSpan={8} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
+                    Chưa có đợt hay kho câu nào.
                   </td>
                 </tr>
               )}
@@ -542,7 +803,8 @@ export default function AdminRecordingBatches() {
       </div>
 
       {modal === "import" && <ImportBatchModal topics={topics} onClose={() => setModal(null)} onImported={setActiveImportJob} />}
-      {modal === "merge" && <MergeModal batches={selectedBatches} onClose={() => setModal(null)} onMerge={handleMerge} />}
+      {modal === "merge" && <MergeModal items={selectedItems} topics={topics} managers={managers} onClose={() => setModal(null)} onMerge={handleMerge} />}
+      {freeDetail && <FreeBatchDetailModal item={freeDetail} onClose={() => setFreeDetail(null)} />}
     </div>
   );
 }

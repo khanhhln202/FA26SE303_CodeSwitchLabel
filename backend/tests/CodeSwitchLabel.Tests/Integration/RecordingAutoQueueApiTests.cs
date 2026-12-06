@@ -134,6 +134,7 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
         using var reviewerTasks = await ReadJsonAsync(await GetAsync("/api/reviewer/tasks", reviewer));
         var reviewerTask = reviewerTasks.RootElement.EnumerateArray()
             .Single(task => task.GetProperty("taskId").GetInt64() == reviewTaskId);
+        Assert.Equal("Contribution", reviewerTask.GetProperty("taskType").GetString());
         Assert.Equal(contributionTaskId, reviewerTask.GetProperty("contributionTaskId").GetInt64());
 
         var pairedContributions = await GetAsync($"/api/reviewer/tasks/{reviewTaskId}/contributions", reviewer);

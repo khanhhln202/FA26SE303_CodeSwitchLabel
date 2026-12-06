@@ -183,6 +183,11 @@ export default function TaskManagerHome() {
 
   useEffect(() => {
     fetchAll();
+    // Tự làm mới mỗi 30 giây khi tab đang mở (không hiện vòng xoay)
+    const refreshId = window.setInterval(() => {
+      if (document.visibilityState === "visible") fetchAll();
+    }, 30_000);
+    return () => window.clearInterval(refreshId);
   }, [fetchAll]);
 
   const load = () => {

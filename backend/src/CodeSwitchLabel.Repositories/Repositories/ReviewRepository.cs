@@ -499,6 +499,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
             .AsNoTracking()
             .Where(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)
             .Where(a => a.Task.TaskType == TaskType.Review)
+            .Where(a => a.Task.ContributionTaskId == null)
             // trả cả task đã đủ chỉ tiêu — Reviewer vẫn vào duyệt thêm được,
             // màn hình cá nhân phải còn thấy task để mở.
             .Where(a => a.Task.Status != WorkTaskStatus.Cancelled)
@@ -524,21 +525,25 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
             .Where(a => a.UserId == reviewerId &&
                         a.AssignmentStatus != AssignmentStatus.Reassigned &&
                         a.AssignmentStatus != AssignmentStatus.Cancelled)
-            .Where(a => a.Task.TaskType == TaskType.Contribution &&
+            .Where(a => a.Task.TaskType == TaskType.Review &&
+                        a.Task.ContributionTaskId != null &&
                         a.Task.Status != WorkTaskStatus.Cancelled &&
                         (a.Task.Deadline == null || a.Task.Deadline > now))
             .OrderBy(a => a.Task.Deadline)
             .Select(a => new ReviewTaskProgress(
-                a.TaskId,
+                a.Task.TaskId,
                 a.Task.Description,
                 a.TargetQty ?? a.Task.TargetQty,
                 db.ScriptReviews
-                    .Where(r => r.UserId == reviewerId && r.Script.ContributionTaskId == a.TaskId)
+                    .Where(r => r.UserId == reviewerId && r.Script.ContributionTaskId == a.Task.ContributionTaskId)
                     .Select(r => r.ScriptId)
                     .Distinct()
                     .Count(),
                 a.Task.Deadline,
-                TaskType.Contribution))
+                TaskType.Contribution,
+                null,
+                null,
+                a.Task.ContributionTaskId))
             .ToListAsync(ct);
 
     public async Task<List<ReviewTaskProgress>> GetActiveVideoTaskProgressAsync(
