@@ -292,7 +292,34 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Assert.Equal("vi", manifestSegment.GetProperty("language").GetString());
         Assert.Equal("segment_00001.wav", manifestSegment.GetProperty("wav").GetString());
 
+        var otherVideo = await SeedReadyVideoAsync("otherexport01", ct);
+        var otherTask = await CreateVideoTaskAsync(otherVideo, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, otherTask.TaskId, ct);
+        await _corpus.SaveSegmentsAsync(otherVideo.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Another video" }]
+            }, ct);
+        await _corpus.ApproveTranscriptAsync(otherVideo.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, otherTask.TaskId, ct, SourceVideoReviewStage.Labels);
+        await _corpus.ApproveAsync(otherVideo.SourceVideoId, ReviewerUserId, ct);
+
+        var videoFile = await _corpus.ExportVideoAsync(video.SourceVideoId, ct);
+        Assert.Equal($"source-video-{video.SourceVideoId}.zip", videoFile.FileName);
+        using (videoFile.Content)
+        using (var videoZip = new ZipArchive(videoFile.Content, ZipArchiveMode.Read))
+        {
+            Assert.DoesNotContain(videoZip.Entries, entry =>
+                entry.FullName.Contains($"/{otherVideo.SourceVideoId:D3}/", StringComparison.Ordinal));
+            using var videoManifest = await JsonDocument.ParseAsync(
+                videoZip.GetEntry("manifest.json")!.Open(), cancellationToken: ct);
+            var exportedVideo = Assert.Single(videoManifest.RootElement.EnumerateArray().ToList());
+            Assert.Equal(video.YoutubeVideoId, exportedVideo.GetProperty("youtube_video_id").GetString());
+        }
+
         var pendingVideo = await SeedReadyVideoAsync("pendingvid1", ct);
+        await Assert.ThrowsAsync<ConflictException>(() => _corpus.ExportVideoAsync(pendingVideo.SourceVideoId, ct));
+
         file = await _corpus.ExportAsync(ct);
         file.Content.Position = 0;
         using var filteredZip = new ZipArchive(file.Content, ZipArchiveMode.Read);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { ChevronRight, Combine, FileUp, Info, Lock, Upload, X } from "lucide-react";
+import { ChevronRight, Combine, Info, Lock, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
@@ -20,13 +20,6 @@ const TYPE_META = {
   batch: { label: "Đợt nhập", bg: "#F0EEE7", color: "#4A4C53" },
   free: { label: "Kho câu", bg: "#E8F5EE", color: "#1F5C3F" },
 };
-
-const TYPE_FILTERS = [
-  { key: "all", label: "Tất cả" },
-  { key: "wave", label: "Đợt ghi âm" },
-  { key: "batch", label: "Đợt nhập" },
-  { key: "free", label: "Kho câu" },
-];
 
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 const INPUT =
@@ -181,79 +174,6 @@ function TypeChip({ type }) {
   );
 }
 
-function ImportBatchModal({ topics, onClose, onImported }) {
-  const [batchName, setBatchName] = useState("");
-  const [file, setFile] = useState(null);
-  const [domain, setDomain] = useState("");
-  const [touched, setTouched] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-
-  const submit = async () => {
-    setTouched(true);
-    if (!batchName.trim() || !domain || !file || submitting) return;
-    const extension = file.name.split(".").pop()?.toLowerCase();
-    if (!["json", "txt"].includes(extension)) {
-      toast.error("Chỉ hỗ trợ file JSON hoặc TXT.");
-      return;
-    }
-    if (file.size === 0 || file.size > 20 * 1024 * 1024) {
-      toast.error("File phải có dữ liệu và không vượt quá 20 MB.");
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const result = await adminService.importWaveScripts(file, domain, batchName.trim(), batchName.trim());
-      toast.success("Đã nhận file. Hệ thống đang nhập câu.");
-      onImported?.(result.importJob);
-      onClose();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.response?.data?.title || err?.message || "Nhập file thất bại.");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Modal
-      title="Nhập đợt câu mới"
-      onClose={() => !submitting && onClose()}
-      footer={
-        <>
-          <SecondaryBtn onClick={onClose} disabled={submitting}>Huỷ</SecondaryBtn>
-          <PrimaryBtn onClick={submit} disabled={submitting}>
-            <Upload className="w-4 h-4" /> {submitting ? "Đang tải lên..." : "Nhập câu"}
-          </PrimaryBtn>
-        </>
-      }
-    >
-      <div className="space-y-3.5">
-        <Field label="Tên đợt nhập" error={touched && !batchName.trim() ? "Nhập tên đợt, ví dụ: Đợt ghi âm tháng 12." : ""}>
-          <input maxLength={200} value={batchName} onChange={(e) => setBatchName(e.target.value)} placeholder="Đợt ghi âm tháng 12" className={INPUT} />
-        </Field>
-        <Field label="File câu (.json hoặc .txt)" error={touched && !file ? "Chọn file JSON hoặc TXT." : ""}>
-          <label className="flex items-center gap-2.5 px-3.5 py-3 rounded-xl border border-dashed border-[#D8D5CB] dark:border-gray-700 bg-[#F7F5EF] dark:bg-[#25272E] cursor-pointer hover:border-[#15803D]">
-            <FileUp className="w-4 h-4 shrink-0" style={{ color: ADMIN_ACCENT }} />
-            <span className={`type-ui truncate ${file ? "text-[#16171C] dark:text-gray-100" : "text-[#9A9CA3]"}`}>{file?.name || "Chọn file trên máy"}</span>
-            <input type="file" accept=".json,.txt" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-          </label>
-        </Field>
-        <Field label="Chủ đề của đợt" error={touched && !domain ? "Chọn chủ đề cho đợt nhập." : ""}>
-          <select value={domain} onChange={(e) => setDomain(e.target.value)} className={`${INPUT} cursor-pointer`}>
-            <option value="">Chọn chủ đề</option>
-            {topics.map((t) => (
-              <option key={t.code} value={t.code}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <p className="-mt-2 type-caption text-[#9A9CA3]">Mỗi đợt chỉ một chủ đề; mọi câu trong file thuộc chủ đề này.</p>
-        <p className="type-caption text-[#9A9CA3]">Câu nhập vào nằm trong kho ở trạng thái sẵn sàng, chưa thuộc nhiệm vụ nào.</p>
-      </div>
-    </Modal>
-  );
-}
-
 function MergeModal({ items, topics, managers, onClose, onMerge }) {
   const [name, setName] = useState("");
   const [touched, setTouched] = useState(false);
@@ -336,88 +256,13 @@ function MergeModal({ items, topics, managers, onClose, onMerge }) {
   );
 }
 
-function FreeBatchDetailModal({ item, onClose }) {
-  const [result, setResult] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    taskService
-      .getFreeBatchScripts(item.id, { page, pageSize: 10 })
-      .then((res) => {
-        if (!cancelled) setResult(res);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không tải được chi tiết kho câu.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [item.id, page]);
-
-  const scripts = result?.items || [];
-
-  return (
-    <Modal
-      title={`Kho câu: ${item.name}`}
-      onClose={onClose}
-      footer={<SecondaryBtn onClick={onClose}>Đóng</SecondaryBtn>}
-    >
-      {loading ? (
-        <p className="py-8 text-center type-ui text-[#9A9CA3]">Đang tải câu...</p>
-      ) : scripts.length === 0 ? (
-        <p className="py-8 text-center type-ui text-[#9A9CA3]">Kho câu chưa có câu nào.</p>
-      ) : (
-        <>
-          <p className="mb-2 type-caption text-[#9A9CA3]">
-            {fmt(totalOf(item.counts))} câu · {fmt(item.counts.available)} sẵn sàng
-          </p>
-          <div className="space-y-1.5">
-            {scripts.map((s) => (
-              <div key={s.scriptId} className="px-3 py-2 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E]">
-                <p className="type-ui text-[#16171C] dark:text-gray-100">{s.csContent}</p>
-                <p className="type-caption text-[#6E7078] dark:text-gray-400">{s.viContent}</p>
-                <span className={`mt-1 inline-flex px-2 py-0.5 rounded-full type-caption font-label ${s.isAvailable ? "bg-[#E8F5EE] text-[#1F5C3F]" : "bg-[#F0EEE6] text-[#6E7078]"}`}>
-                  {s.isAvailable ? "Sẵn sàng" : "Không sẵn sàng"}
-                </span>
-              </div>
-            ))}
-          </div>
-          {result?.totalPages > 1 && (
-            <Pagination
-              currentPage={page}
-              totalPages={result.totalPages}
-              onPageChange={setPage}
-              pageSize={10}
-              showPageSize={false}
-              accent={ADMIN_ACCENT}
-              variant="soft"
-              compact
-            />
-          )}
-        </>
-      )}
-    </Modal>
-  );
-}
-
 export default function AdminRecordingBatches() {
   const [items, setItems] = useState([]);
   const [topics, setTopics] = useState([]);
   const [managers, setManagers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(() => new Set());
-  const [typeFilter, setTypeFilter] = useState("all");
   const [modal, setModal] = useState(null);
-  const [freeDetail, setFreeDetail] = useState(null);
-  const [activeImportJob, setActiveImportJob] = useState(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const navigate = useNavigate();
@@ -432,10 +277,8 @@ export default function AdminRecordingBatches() {
       });
 
     try {
-      const [waveRows, batchRows, freeRows, topicRes, managersRes] = await Promise.all([
+      const [waveRows, topicRes, managersRes] = await Promise.all([
         safe(loadAllPages((pageNumber) => taskService.getAdminRecordingBatches({ page: pageNumber, pageSize: 100 }))),
-        safe(loadAllPages((pageNumber) => adminService.getImportBatches({ page: pageNumber, pageSize: 100 }))),
-        safe(loadAllPages((pageNumber) => taskService.getFreeBatches({ page: pageNumber, pageSize: 100 }))),
         safe(adminService.getTopics()),
         safe(adminService.getUsers({ role: "TaskManager", status: "Active", page: 1, pageSize: 100 })),
       ]);
@@ -466,52 +309,7 @@ export default function AdminRecordingBatches() {
         };
       });
 
-      const mappedBatches = batchRows.map((batch) => {
-        const counts = {
-          available: Number(batch.counts?.available || 0),
-          inTask: Number(batch.counts?.inTask || 0),
-          recorded: Number(batch.counts?.recorded || 0),
-          locked: Number(batch.counts?.locked || 0),
-        };
-        const total = totalOf(counts);
-        return {
-          key: `batch-${batch.batchId}`,
-          type: "batch",
-          id: batch.batchId,
-          name: batch.batchName,
-          domain: batch.domain,
-          createdAt: batch.createdAt,
-          mergedInto: batch.mergedInto,
-          counts,
-          subtitle: `${batch.fileName} · ${fmt(total)} câu`,
-        };
-      });
-
-      const mappedFree = freeRows.map((batch) => {
-        const counts = {
-          available: Number(batch.availableCount || 0),
-          inTask: Number(batch.inTaskCount || 0),
-          recorded: Number(batch.recordedCount || 0),
-          locked: Number(batch.lockedCount || 0),
-        };
-        const total = totalOf(counts) || Number(batch.scriptCount || 0);
-        return {
-          key: `free-${batch.freeBatchId}`,
-          type: "free",
-          id: batch.freeBatchId,
-          name: batch.name,
-          domain: batch.domain,
-          createdAt: batch.createdAt,
-          counts,
-          subtitle: `Kho câu đóng góp · ${fmt(total)} câu`,
-        };
-      });
-
-      setItems(
-        [...mappedWaves, ...mappedBatches, ...mappedFree].sort(
-          (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
-        )
-      );
+      setItems(mappedWaves.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
       if (partialError) toast.error("Không tải được một phần danh sách. Vui lòng thử lại.");
     } catch (err) {
       toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không tải được danh sách đợt.");
@@ -530,40 +328,7 @@ export default function AdminRecordingBatches() {
     };
   }, [loadData]);
 
-  useEffect(() => {
-    if (!activeImportJob?.jobId) return undefined;
-    let cancelled = false;
-    let checking = false;
-    const timer = window.setInterval(async () => {
-      if (checking) return;
-      checking = true;
-      try {
-        const jobResponse = await adminService.getScriptImportJob(activeImportJob.jobId);
-        const job = jobResponse?.job || jobResponse;
-        if (!cancelled && job && ["Completed", "Failed"].includes(job.status)) {
-          window.clearInterval(timer);
-          setActiveImportJob(null);
-          if (job.status === "Completed") {
-            toast.success(`Đã nhập xong ${fmt(job.imported || job.processed || 0)} câu.`);
-            setPage(1);
-            await loadData();
-          } else {
-            toast.error(job.error || "Nhập file thất bại.");
-          }
-        }
-      } catch {
-        // Keep polling while the import job endpoint is temporarily unavailable.
-      } finally {
-        checking = false;
-      }
-    }, 2000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [activeImportJob, loadData]);
-
-  const visible = typeFilter === "all" ? items : items.filter((item) => item.type === typeFilter);
+  const visible = items.filter((item) => item.type === "wave");
   const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
   const current = Math.min(page, totalPages);
   const pageItems = visible.slice((current - 1) * pageSize, current * pageSize);
@@ -592,11 +357,7 @@ export default function AdminRecordingBatches() {
     toast.info(selectedItems.length === 0 ? "Tick chọn ít nhất 2 nguồn trong bảng để gộp." : "Chọn thêm ít nhất 1 nguồn nữa để gộp.");
   };
 
-  const openDetail = (item) => {
-    if (item.type === "wave") navigate(`/admin/recording-waves/${item.id}`);
-    else if (item.type === "batch") navigate(`/admin/recording-batches/${item.id}`);
-    else setFreeDetail(item);
-  };
+  const openDetail = (item) => navigate(`/admin/recording-waves/${item.id}`);
 
   const handleMerge = async (waveName, assignedToUserId) => {
     const waveIds = selectedItems.filter((item) => item.type === "wave").map((item) => Number(item.id));
@@ -658,32 +419,12 @@ export default function AdminRecordingBatches() {
         ) : (
           <div className="shrink-0 min-h-[66px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E2D8] dark:border-gray-800">
             <div className="min-w-0">
-              <p className="type-label font-label text-[#16171C] dark:text-gray-200">Kho câu &amp; đợt ({visible.length})</p>
+              <p className="type-label font-label text-[#16171C] dark:text-gray-200">Đợt ghi âm ({visible.length})</p>
               <div className="mt-1.5">
                 <Legend />
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E]">
-                {TYPE_FILTERS.map((filter) => (
-                  <button
-                    key={filter.key}
-                    type="button"
-                    onClick={() => {
-                      setTypeFilter(filter.key);
-                      setSelected(new Set());
-                      setPage(1);
-                    }}
-                    className={`h-8 px-2.5 rounded-lg type-meta whitespace-nowrap cursor-pointer transition-colors ${
-                      typeFilter === filter.key
-                        ? "bg-white dark:bg-[#1C1D22] text-[#16171C] dark:text-gray-100 font-label shadow-sm"
-                        : "text-[#6E7078] dark:text-gray-400 hover:text-[#16171C] dark:hover:text-gray-200"
-                    }`}
-                  >
-                    {filter.label}
-                  </button>
-                ))}
-              </div>
               <span
                 className="p-1.5 text-[#9A9CA3] cursor-help"
                 title="Chỉ gộp được các nguồn cùng chủ đề. Đợt đang có nhiệm vụ không gộp được; chỉ câu sẵn sàng được chuyển sang đợt mới. Câu bị speaker báo lỗi được khoá lại; reviewer duyệt xong thì câu trở về kho."
@@ -694,9 +435,6 @@ export default function AdminRecordingBatches() {
               <SecondaryBtn onClick={openMerge}>
                 <Combine className="w-4 h-4" /> Gộp đợt
               </SecondaryBtn>
-              <PrimaryBtn onClick={() => setModal("import")}>
-                <Upload className="w-4 h-4" /> Nhập đợt mới
-              </PrimaryBtn>
             </div>
           </div>
         )}
@@ -777,7 +515,7 @@ export default function AdminRecordingBatches() {
               {!loading && visible.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
-                    Chưa có đợt hay kho câu nào.
+                    Chưa có đợt ghi âm nào.
                   </td>
                 </tr>
               )}
@@ -802,9 +540,7 @@ export default function AdminRecordingBatches() {
         </div>
       </div>
 
-      {modal === "import" && <ImportBatchModal topics={topics} onClose={() => setModal(null)} onImported={setActiveImportJob} />}
       {modal === "merge" && <MergeModal items={selectedItems} topics={topics} managers={managers} onClose={() => setModal(null)} onMerge={handleMerge} />}
-      {freeDetail && <FreeBatchDetailModal item={freeDetail} onClose={() => setFreeDetail(null)} />}
     </div>
   );
 }

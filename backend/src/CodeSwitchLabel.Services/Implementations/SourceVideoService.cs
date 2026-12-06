@@ -791,10 +791,37 @@ public class SourceVideoService(
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task<DatasetFileDto> ExportAsync(CancellationToken ct = default)
+    public Task<DatasetFileDto> ExportAsync(CancellationToken ct = default) =>
+        ExportApprovedVideosAsync(null, ct);
+
+    public async Task<DatasetFileDto> ExportVideoAsync(long sourceVideoId, CancellationToken ct = default)
     {
-        var videos = await db.SourceVideos.AsNoTracking()
-            .Where(v => v.Status == SourceVideoStatus.Approved)
+        var video = await db.SourceVideos.AsNoTracking()
+            .Where(v => v.SourceVideoId == sourceVideoId)
+            .Select(v => new { v.SourceVideoId, v.Status })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new NotFoundException(
+                "source_video_not_found", $"Không tìm thấy video nguồn #{sourceVideoId}.");
+
+        if (video.Status != SourceVideoStatus.Approved)
+        {
+            throw new ConflictException(
+                "source_video_not_approved", "Chỉ tải được video đã duyệt.");
+        }
+
+        return await ExportApprovedVideosAsync(sourceVideoId, ct);
+    }
+
+    private async Task<DatasetFileDto> ExportApprovedVideosAsync(long? sourceVideoId, CancellationToken ct)
+    {
+        var videoQuery = db.SourceVideos.AsNoTracking()
+            .Where(v => v.Status == SourceVideoStatus.Approved);
+        if (sourceVideoId.HasValue)
+        {
+            videoQuery = videoQuery.Where(v => v.SourceVideoId == sourceVideoId.Value);
+        }
+
+        var videos = await videoQuery
             .OrderBy(v => v.SourceVideoId)
             .Select(v => new
             {
@@ -911,7 +938,10 @@ public class SourceVideoService(
         }
 
         stream.Position = 0;
-        return new DatasetFileDto("source-corpus.zip", "application/zip", stream);
+        var fileName = sourceVideoId.HasValue
+            ? $"source-video-{sourceVideoId.Value.ToString(CultureInfo.InvariantCulture)}.zip"
+            : "source-corpus.zip";
+        return new DatasetFileDto(fileName, "application/zip", stream);
     }
 
     private static async Task WriteZipTextAsync(
