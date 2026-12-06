@@ -15,10 +15,14 @@ const isVietnameseTagged = (text) => text.startsWith('[vi]') && !text.includes('
 // Mỗi dòng nghĩa từ có đủ từ tiếng Anh và nghĩa tiếng Việt
 const pairsFilled = (pairs) => pairs.every((p) => p.source.trim() && p.target.trim());
 
+// Giới hạn độ dài 1 câu ở trang Đóng góp văn bản
+export const SENTENCE_MIN_WORDS = 5;
+export const SENTENCE_MAX_WORDS = 25;
+
 /**
- * Một câu thường (không nhãn) ở trang Đóng góp văn bản: độ dài 5-20 từ (không bắt buộc dấu câu cuối).
+ * Một câu thường (không nhãn) ở trang Đóng góp văn bản: độ dài 5-25 từ (không bắt buộc dấu câu cuối).
  * Backend tự gắn nhãn [vi]/[en] cho cặp câu thô (csRaw / viRaw).
- * Trả về { empty, words, rules } - `words` để hiện bộ đếm "x/20 từ".
+ * Trả về { empty, words, rules } - `words` để hiện bộ đếm "x/25 từ".
  */
 export function evaluateSentence(text) {
   const trimmed = stripTags(text.trim()).trim();
@@ -27,7 +31,7 @@ export function evaluateSentence(text) {
     empty: !trimmed,
     words,
     rules: [
-      { ok: words >= 5 && words <= 20, label: '5-20 từ' },
+      { ok: words >= SENTENCE_MIN_WORDS && words <= SENTENCE_MAX_WORDS, label: `${SENTENCE_MIN_WORDS}-${SENTENCE_MAX_WORDS} từ` },
     ],
   };
 }

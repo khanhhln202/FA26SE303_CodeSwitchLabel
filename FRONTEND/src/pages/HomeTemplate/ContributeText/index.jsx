@@ -5,7 +5,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { contributeScriptApi, getSpeakerProgressApi } from '../../../services/speakerApi';
 import { getTopicsApi } from '../../../services/configApi';
-import { evaluateSentence } from '../../../utils/sentenceValidation';
+import { evaluateSentence, SENTENCE_MAX_WORDS } from '../../../utils/sentenceValidation';
 import Loading from '../../../components/Loading/Loading';
 import ErrorState from '../../../components/ErrorState/ErrorState';
 import { CONTRIBUTE_SCRIPT_API, GET_SPEAKER_CONTRIBUTION_HISTORY_API, GET_SPEAKER_PROGRESS_API, GET_SPEAKER_STATS_API, GET_TOPICS_API } from '../../../utils/queryKey';
@@ -264,9 +264,9 @@ export default function ContributeText() {
         <label htmlFor={id} className="type-label" style={{ color: TEXT_HEADING }}>{label}</label>
         <span
           className="type-caption tabular-nums"
-          style={{ color: result.rules[0].ok ? CHIP_SUCCESS_TEXT : result.words > 20 ? WARNING : TEXT_FAINT }}
+          style={{ color: result.rules[0].ok ? CHIP_SUCCESS_TEXT : result.words > SENTENCE_MAX_WORDS ? WARNING : TEXT_FAINT }}
         >
-          {result.words}/20 từ
+          {result.words}/{SENTENCE_MAX_WORDS} từ
         </span>
       </div>
       <textarea
