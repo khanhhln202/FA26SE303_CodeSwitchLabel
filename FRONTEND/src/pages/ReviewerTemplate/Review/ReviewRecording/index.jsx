@@ -123,7 +123,9 @@ export default function ReviewRecording() {
     queryKey: [GET_REVIEWER_PROGRESS_API],
     queryFn: getReviewerProgressApi,
   });
-  const tasks = progress?.activeTasks ?? [];
+  const tasks = (progress?.activeTasks ?? []).filter(
+    (task) => String(task.taskType || "").toLowerCase() === "review" && task.recordingTaskId != null,
+  );
   const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get("taskId")) ?? tasks[0];
   const taskId = selectedTask?.taskId;
 
