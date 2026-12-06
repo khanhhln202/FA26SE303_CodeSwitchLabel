@@ -335,6 +335,7 @@ public record AssigneeSummaryDto(
 /// <param name="Assignees">ai cùng nhận task này.</param>
 public record SpeakerActiveTaskDto(
     long TaskId,
+    string Domain,
     string? TaskTitle,
     string? Description,
     string? WaveName,

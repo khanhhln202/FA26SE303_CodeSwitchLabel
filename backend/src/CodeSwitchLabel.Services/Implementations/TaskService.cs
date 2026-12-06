@@ -91,6 +91,7 @@ internal static class TaskMapper
     public static SpeakerActiveTaskDto ToSpeakerActiveTask(
         this TaskRow r, DateTimeOffset now, int myDone, int mySubmitted, int myTargetQty) =>
         new(r.TaskId,
+            r.Domain,
             r.Description,
             r.Description,
             r.WaveName,
