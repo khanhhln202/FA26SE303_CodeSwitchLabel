@@ -76,8 +76,7 @@ quyết định ở lại Azure và trả tiền, hay chuyển sang VPS trả th
 3. **Đổi Public IP sang Static.** Mặc định Azure cấp IP động; máy khởi động lại là đổi IP, hai bản ghi DNS
    trỏ sai và HTTPS đứt. Vào Networking → IP configuration → Assignment: **Static**.
 4. Đặt **budget alert ở mức 50 USD**, không phải 80. Ở mức 50 còn kịp xoay nhà cung cấp; tới 80 thì chỉ
-   còn vài tuần. Hết credit là Azure tắt máy, dữ liệu thu được nằm trong volume Docker nên **bản sao lưu
-   phải có từ trước**, không phải lúc đó mới làm (xem mục định kỳ bên dưới).
+   còn vài tuần. Hết credit là Azure tắt máy, nên theo dõi mức dùng để tránh gián đoạn dịch vụ.
 5. SSH vào máy rồi cài Docker theo bước 1 ở phần dưới.
 
 > Đừng tắt (deallocate) máy để tiết kiệm credit trong giai đoạn đội frontend đang ghép: IP static vẫn giữ,
@@ -315,33 +314,18 @@ làm thì workflow sẽ treo ở `timeout-minutes` rồi bỏ deploy.
 
 ### Khi auto deploy hỏng
 
-Log của workflow là nơi đọc lời giải thích: `deploy.sh` in ra đúng các lệnh
-lùi về, nhưng **không tự phục hồi database** (phục hồi bản sao lưu tạo vài
-phút trước là xoá mất dữ liệu ghi trong khoảng đó). Cần canh tay thì SSH vào
-chạy `./deploy/deploy.sh` như phần bên dưới.
+Log của workflow là nơi đọc lời giải thích. Nếu migration đã commit trước khi
+deploy lỗi, sửa tiến schema bằng migration mới; không lùi riêng code về bản cũ.
+Cần canh tay thì SSH vào chạy `./deploy/deploy.sh` như phần bên dưới.
 
 Chạy lại một lần mà không có code mới: tab **Actions** → chọn run → **Re-run
 jobs**.
 
-## Việc phải làm định kỳ
+## Deploy không tạo bản sao lưu
 
-Sao lưu cả database lẫn audio lên một nơi **ngoài máy chủ**. Mount một thư mục NFS, CIFS hoặc FUSE
-từ máy/kho lưu trữ khác, tạo thư mục trên đó, rồi đặt cùng đường dẫn trong `deploy/.env`:
-
-```bash
-BACKUP_DIR=/mnt/offsite/codeswitchlabel
-```
-
-`backup.sh` dừng API và MinIO trong lúc chụp để hai bản sao khớp nhau. Cả `deploy.sh` lẫn `backup.sh`
-chỉ ghi vào mount từ xa đã cấu hình. `backup.sh` kiểm tra loại filesystem, kiểm tra cả hai bản sao
-rồi giữ lại 7 cặp gần nhất. Nếu mount bị mất, nó dừng mà không ghi nhầm bản sao vào đĩa máy chủ.
-
-Workflow `Daily server backup` chạy hằng ngày lúc 02:00 giờ Việt Nam qua GitHub Actions. Nó dùng cùng
-SSH variables/secrets đã cấu hình cho deploy, và báo lỗi trong tab **Actions** nếu mount hoặc bản sao
-không dùng được. Có thể chạy ngay bằng **Run workflow** để kiểm tra sau khi cấu hình mount.
-
-Lượt sao lưu tạm dừng API trong lúc tạo snapshot. Mỗi cặp gồm `backup-<thời-điểm>.sql.gz` và
-`minio-<thời-điểm>.tgz`.
+`deploy.sh` không sao lưu database hoặc volume MinIO. Migration lỗi trước khi commit sẽ rollback
+transaction và bật lại API cũ; lỗi sau khi commit cần được sửa tiến bằng migration mới. Hãy quản lý
+snapshot ngoài quy trình deploy nếu cần điểm khôi phục.
 
 ### Cập nhật bằng `deploy/deploy.sh` (đường chạy tay)
 
@@ -351,13 +335,12 @@ mục gốc của repo trên máy chủ. Script làm theo đúng thứ tự này
 
 | Bước | Việc | Dừng ngay nếu |
 |---|---|---|
-| 1. Kiểm tra | Có `deploy/.env`? đang ở nhánh `main`? thư mục làm việc sạch? volume `pg-data` còn không? mount sao lưu còn ≥ 5 GB? | sai nhánh, có file sửa chưa commit, **mất volume** |
+| 1. Kiểm tra | Có `deploy/.env`? đang ở nhánh `main`? thư mục làm việc sạch? volume `pg-data` còn không? | sai nhánh, có file sửa chưa commit, **mất volume** |
 | 2. Chờ | `pg_isready` (tối đa 30 giây) | postgres không dậy |
-| 3. Sao lưu | `pg_dump` → `gzip`, kiểm tra cả gzip và tar MinIO; chỉ ghi lên mount từ xa; giữ 7 bản gần nhất | dump hoặc archive rỗng/hỏng |
-| 4. Kéo code | `git pull --ff-only` | git lỗi |
-| 5. Migration | Có file mới thì dựng image, dừng API, chụp cặp database/MinIO lần nữa, rồi chạy file `migrations/V*.sql` **chưa có** trong bảng `schema_migration` | migration lỗi (file tự rollback; API cũ được bật lại nếu chưa file nào commit) |
-| 6. Dựng lại | `docker compose up -d --build` | — |
-| 7. Kiểm tra | `/health`, đăng nhập `admin@`, `GET /api/auth/me`; ghi commit vào `deploy/.deployed-sha` | API không lên, sai mật khẩu |
+| 3. Kéo code | `git pull --ff-only` | git lỗi |
+| 4. Migration | Có file mới thì dựng image, dừng API, chạy file `migrations/V*.sql` **chưa có** trong bảng `schema_migration` | migration lỗi trước commit (file tự rollback; API cũ được bật lại) |
+| 5. Dựng lại | `docker compose up -d --build` | — |
+| 6. Kiểm tra | `/health`, đăng nhập `admin@`, `GET /api/auth/me`; ghi commit vào `deploy/.deployed-sha` | API không lên, sai mật khẩu |
 
 V22 đổi tên tại chỗ các bảng, cột, enum, view, hàm và trigger cũ sang Wave. Dữ liệu sẵn có được giữ
 nguyên; client phải dùng route `/api/waves` và các trường JSON mang tên Wave.
@@ -365,7 +348,7 @@ nguyên; client phải dùng route `/api/waves` và các trường JSON mang tê
 V23 cho Admin duyệt mọi chủ đề; V24–V26 thêm bảng `ai_review` và máy duyệt (mặc định tắt);
 V27 thêm vùng miền người đọc; V28 thêm `script.semantic_warning`; **V29** (từng đánh số V27, đổi để
 không trùng `V27__speaker_region`) đổi enum `script_domain` thành bảng `domain` — migration **một chiều**,
-`deploy.sh` đã dừng API và sao lưu lần nữa trước khi áp.
+`deploy.sh` dừng API trước khi áp.
 
 V29 có guard: database nào đã chạy bản chủ đề động dưới số V27 cũ (bảng `domain` đã tồn tại) thì file
 tự bỏ qua, `deploy.sh` vẫn ghi nhận V29 — không có lần chạy nào bị kẹt vì trùng số.
@@ -383,13 +366,11 @@ transaction; nếu một file lỗi, script dừng và chỉ ghi nhận migratio
 Điều chỉnh được bằng biến môi trường:
 
 ```bash
-BACKUP_DIR=/mnt/offsite/codeswitchlabel ./deploy/deploy.sh  # ghi đè BACKUP_DIR trong deploy/.env
-HEALTH_MAX_TRIES=120 HEALTH_INTERVAL=5 ./deploy/deploy.sh    # máy yếu, API lên lâu hơn
+HEALTH_MAX_TRIES=120 HEALTH_INTERVAL=5 ./deploy/deploy.sh  # máy yếu, API lên lâu hơn
 ```
 
-**Khi script báo lỗi, nó không tự sửa gì cả** — chỉ in ra các lệnh hoàn tác để bạn tự chạy. Đặc biệt
-nó **không tự phục hồi database**: phục hồi bản sao lưu tạo vài phút trước sẽ xoá mất dữ liệu
-ghi trong khoảng đó.
+**Khi script báo lỗi, nó không tự hoàn tác migration đã commit.** Hãy đọc log, giữ API dừng nếu schema
+đã đổi, rồi sửa tiến bằng migration mới.
 
 **Lần đầu dùng script**: script nằm trong repo nên máy chủ phải có nó trước. Kéo code bằng tay một
 lần (`git pull`), hoặc `scp deploy/deploy.sh <user>@<máy-chủ>:~/deploy/` — từ lần sau script tự kéo
@@ -399,19 +380,17 @@ chính nó.
 > bước kiểm tra cuối gọi `GET /api/auth/me`, route không đổi tên theo domain (bài học từ V22).
 
 > **Migration chạy khi API đã dừng.** Khi có file migration mới, `deploy.sh` dựng image trước (API cũ
-> vẫn phục vụ), dừng API, sao lưu database lần nữa, rồi mới áp migration. Nhờ vậy migration xoá
+> vẫn phục vụ), dừng API rồi mới áp migration. Nhờ vậy migration xoá
 > cột/đổi kiểu không cần viết theo kiểu expand/contract; đổi lại có downtime ngắn trong lúc áp
-> migration và khởi động lại. Nếu API mới không lên sau khi migration commit, phục hồi từ bản
-> `pre-migration-*.sql.gz` cùng file MinIO `pre-migration-*.tgz` có cùng dấu thời gian,
-> rồi mới lùi code (mục "Khôi phục database..." bên dưới).
+> migration và khởi động lại. Nếu migration commit rồi API mới không lên, sửa tiến bằng migration
+> mới; code cũ có thể không chạy được với schema mới.
 >
 > **Lần đầu đổi chính `deploy/deploy.sh`:** push riêng một commit chỉ có `deploy/**` trước, chờ
 > deploy xanh, rồi mới push commit có migration. Tiến trình bash đang chạy luôn là bản đã nạp trước
 > `git pull`; push chung thì script cũ sẽ áp migration. Script mới có lớp bảo vệ: thấy `deploy.sh`
 > đổi cùng migration thì dừng và yêu cầu chạy lại.
 
-File âm thanh nằm trong volume `codeswitchlabel_minio-data`; sao lưu volume này cùng với database,
-vì mất file audio là mất dữ liệu nghiên cứu, không tạo lại được.
+File âm thanh nằm trong volume `codeswitchlabel_minio-data`; deploy không dừng hay thay đổi volume này.
 
 ### Cập nhật lược đồ khi có migration mới (ví dụ V15 hàm hàng đợi ghi âm)
 
@@ -426,9 +405,6 @@ lại, nên bình thường không phải làm gì tay. Mục này giữ lại �
 tay khi cần (ví dụ muốn xem trước migration trước khi deploy).
 
 ```bash
-# 0. Trên máy deploy: sao lưu TRƯỚC khi chạm vào DB
-docker exec csl-postgres pg_dump --clean --if-exists -U csl codeswitchlabel | gzip > backup-$(date +%F)-preMigrate.sql.gz
-
 # 1. Trên máy deploy: kéo code mới (phải thấy file migration, ví dụ migrations/V15__recording_queue_assignee.sql)
 git pull
 ls -lh migrations/
@@ -449,32 +425,10 @@ docker compose -f deploy/docker-compose.prod.yml logs -f api
 
 V15 thay hàm `fn_queue_claim_next` để tôn trọng `task_script.assignee_user_id`. Nếu phải rollback thủ công, dừng API trước rồi chạy lại migration V15 cũ; thao tác này làm mất phân công câu theo Speaker và hàng đợi ghi âm sẽ phát chung như cũ.
 
-### Khôi phục database từ bản sao lưu (khi migration hoặc deploy hỏng)
+### Khắc phục lỗi sau migration
 
-`deploy.sh` tạo cặp `pre-migration-<dấu-thời-gian>.sql.gz` và
-`pre-migration-<cùng-dấu-thời-gian>.tgz` ngay trước khi áp migration. Cả hai được chụp lúc API
-đã dừng. Dùng cùng một dấu thời gian khi phục hồi database và MinIO. `backup-<...>` chỉ là
-phương án sau, và có thể cũ hơn vài phút.
-
-```bash
-# 1. Dừng API và MinIO, rồi phục hồi cả hai từ cặp pre-migration cùng dấu thời gian
-BACKUP_DIR=/mnt/offsite/codeswitchlabel  # dùng đúng đường dẫn trong deploy/.env
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env stop api minio
-gunzip -c "$BACKUP_DIR/pre-migration-<dấu-thời-gian>.sql.gz" | docker exec -i csl-postgres psql -U csl -d codeswitchlabel -v ON_ERROR_STOP=1
-docker run --rm -v codeswitchlabel_minio-data:/data -v "$BACKUP_DIR":/backup alpine sh -ec \
-  'rm -rf /data/* /data/.[!.]* /data/..?*; tar xzf /backup/pre-migration-<cùng-dấu-thời-gian>.tgz -C /data'
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env start minio
-
-# 2. Lùi code về commit trước khi migration rồi rebuild API
-git log --oneline -5   # chép sha của commit trước khi có migration
-git checkout <sha-cũ> -- backend docs migrations
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
-docker compose -f deploy/docker-compose.prod.yml logs -f api
-```
-
-Lệnh khôi phục thay toàn bộ nội dung volume MinIO. Thứ tự ngược với lúc update: **phục hồi DB trước, lùi code sau** — API cũ không bao giờ
-được chạy với schema mới và ngược lại. Xong thì smoke check lại như mục nghiệm thu
-(health, Swagger, đăng nhập, `GET /api/waves`, `GET /api/tasks`).
+Nếu migration đã commit rồi API mới không lên, không lùi riêng code vì schema có thể đã thay đổi.
+Xem log API và migration, sau đó sửa tiến bằng migration tương thích.
 
 ## Khi chuyển sang bản chạy thật
 

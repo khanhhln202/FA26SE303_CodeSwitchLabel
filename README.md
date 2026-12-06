@@ -79,7 +79,7 @@ FA26SE303_CodeSwitchLabel/
 ├── migrations/                   # V2..V64 (schema nâng cấp cho máy đang chạy; job import câu chạy nền)
 ├── deploy/                       # prod: docker-compose.prod.yml, Caddyfile, deploy.sh, .env.example, README.md
 ├── demo/                         # input_text_demo.json + wav/m4a mẫu + test-them/; demo-live-import.json (7 câu, 3 câu lỗi cố ý) do kịch bản demo tự sinh, .gitignore loại ra
-└── .github/workflows/            # backend.yml (CI), deploy.yml (triển khai), backup.yml (sao lưu hằng ngày)
+└── .github/workflows/            # backend.yml (CI), deploy.yml (triển khai)
 ```
 
 Tài liệu chi tiết:
@@ -241,7 +241,7 @@ docker exec csl-postgres psql -U csl -d codeswitchlabel -c "select changed_at, u
 
 ## Deploy
 
-Xem [`deploy/README.md`](deploy/README.md): Docker prod + Caddy tự xin Let's Encrypt, chế độ 2-domain vs 1-host (Azure free domain), checklist nghiệm thu bằng E2E, backup `pg_dump` + volume MinIO định kỳ, lưu ý credit Azure trial (~3 tháng với máy B2s).
+Xem [`deploy/README.md`](deploy/README.md): Docker prod + Caddy tự xin Let's Encrypt, chế độ 2-domain vs 1-host (Azure free domain), checklist nghiệm thu bằng E2E và lưu ý credit Azure trial (~3 tháng với máy B2s).
 
 Push code backend lên `main` thì workflow `.github/workflows/deploy.yml` tự chạy `deploy/deploy.sh` trên máy chủ (chỉ chạy sau khi CI build + test xanh). Lệnh dưới đây là **đường chạy tay**, dùng khi workflow hỏng hoặc deploy thử:
 

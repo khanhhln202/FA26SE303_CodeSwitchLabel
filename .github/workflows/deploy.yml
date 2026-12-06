@@ -5,8 +5,7 @@ name: Deploy máy chủ
 # KHÔNG gọi trực tiếp `docker compose` từ đây. Runner của GitHub không có
 # `deploy/.env`, không có volume `pg-data`, cũng không có MinIO — dựng lại ở
 # đây là dựng một máy chủ rỗng. Việc duy nhất workflow này làm là SSH vào máy
-# chủ rồi chạy `deploy/deploy.sh`, nơi mọi bước an toàn (sao lưu, sổ
-# migration, kiểm tra /health) đã nằm sẵn.
+# chủ rồi chạy `deploy/deploy.sh`, nơi sổ migration và kiểm tra /health đã nằm sẵn.
 #
 # Chỉ chạy khi `build-and-test` của workflow "Backend" đã xanh.
 #
@@ -71,7 +70,7 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           printf '%s\n' "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
-          # Không có -t: deploy.sh in rollback bằng printf, không cần TTY.
+          # Không có -t: deploy.sh in hướng dẫn lỗi bằng printf, không cần TTY.
           # HEALTH_* nâng mặc định 120s của deploy.sh lên 10 phút: B2s build xong
           # còn lạnh, lần chạy đầu tiên thường hụt mặc định và deploy fail oan.
           ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
