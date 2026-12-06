@@ -503,6 +503,13 @@ public class SourceVideoService(
 
                 for (var i = 0; i < uncertain.Length; i++)
                 {
+                    if (llmSuggestions[i] != LanguageFromTags(llmTagged[i]))
+                    {
+                        throw new UnprocessableException(
+                            "llm_parse_error",
+                            $"Nhãn ngôn ngữ chính không khớp với nhãn từ trong câu {uncertain[i] + 1}.");
+                    }
+
                     suggestions[uncertain[i]] = llmSuggestions[i];
                     tagged[uncertain[i]] = llmTagged[i];
                 }
