@@ -3,9 +3,9 @@
 API thu thập và kiểm soát chất lượng dữ liệu tiếng nói Việt–Anh (code-switching).
 Đồ án tốt nghiệp FA26SE303.
 
-**Lược đồ database là `docs/FA26SE303_CodeSwitchLabel.sql` — file nhóm đã chốt.** Dự án **không dùng EF migration**:
-PostgreSQL chạy file đó một lần lúc tạo database, còn EF Core chỉ ánh xạ vào lược đồ có sẵn.
-Sửa lược đồ thì sửa file `.sql` trước, sau đó sửa `CodeSwitchLabelDbContext` cho khớp.
+**Lược đồ database là `docs/FA26SE303_CodeSwitchLabel.sql` — file nhóm đã chốt.** Dự án không dùng EF migration:
+PostgreSQL chạy file đó khi tạo database, còn EF Core chỉ ánh xạ vào lược đồ có sẵn. Khi sửa lược đồ,
+cập nhật file này và `CodeSwitchLabelDbContext`; database đã chạy nhận thay đổi qua migration SQL trong `migrations/`.
 
 ## Yêu cầu máy
 
@@ -445,7 +445,7 @@ Phụ thuộc đi một chiều: **Api → Services → Repositories**.
 
 ## Quy ước
 
-- **Không tạo migration.** Lược đồ chỉ sửa trong `docs/FA26SE303_CodeSwitchLabel.sql`.
+- **Không dùng EF migration.** Lược đồ nguồn sửa trong `docs/FA26SE303_CodeSwitchLabel.sql`; thêm migration SQL tương ứng để nâng cấp database đã chạy.
 - **Không tự đặt `recording.status`.** Trigger chốt theo đa số; code chỉ ghi lượt duyệt rồi đọc lại.
 - **Không gán trạng thái task ở ngoài `TaskStateMachine`**, trừ Huỷ.
 - **Không sửa nội dung cặp câu khi đã có bản ghi âm**, và không đổi số từ tiếng Anh vì nó nằm trong mã câu.

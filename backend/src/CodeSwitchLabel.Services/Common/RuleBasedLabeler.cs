@@ -37,6 +37,13 @@ internal static class RuleBasedLabeler
         "cung", "rat", "tai", "lieu", "nao", "sao", "gi", "nua", "kia", "qua", "khi", "tan", "nha"
     };
 
+    private static readonly HashSet<string> EnglishSentenceStarters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "a", "an", "and", "are", "as", "at", "but", "can", "do", "for", "from", "how",
+        "i", "if", "in", "is", "it", "my", "no", "not", "of", "on", "or", "our", "so",
+        "hello", "the", "this", "to", "we", "what", "when", "where", "who", "will", "you"
+    };
+
     // Từ không dấu trong từ điển chỉ được nhận khi câu thuần Việt cũng dùng đúng âm tiết
     // đó (có dấu hay không đều được); câu Việt đổi hẳn từ đồng nghĩa vẫn có thể bị gắn [en].
     private static readonly HashSet<string> VietnameseSyllables = LoadSyllables();
@@ -256,14 +263,16 @@ internal static class RuleBasedLabeler
         var last = 0;
         bool? currentIsEnglish = null;
         hasUncertainLanguage = false;
+        var firstToken = true;
 
         foreach (Match match in TokenPattern.Matches(raw))
         {
             builder.Append(raw, last, match.Index - last);
 
-            var tokenLanguage = IsEnglishToken(match.Value, viFolded);
-            hasUncertainLanguage |= IsUncertainToken(match.Value, viFolded);
+            var tokenLanguage = IsEnglishToken(match.Value, viFolded, firstToken);
+            hasUncertainLanguage |= IsUncertainToken(match.Value, viFolded, firstToken);
             var isEnglish = tokenLanguage ?? currentIsEnglish ?? false;
+            firstToken = false;
 
             if (currentIsEnglish != isEnglish)
             {
@@ -280,16 +289,20 @@ internal static class RuleBasedLabeler
         return builder.ToString().Trim();
     }
 
-    private static bool IsUncertainToken(string token, HashSet<string> viFolded)
+    private static bool IsUncertainToken(string token, HashSet<string> viFolded, bool isSentenceStarter)
     {
         var letters = new string(token.Where(char.IsLetter).ToArray());
-        return letters.Length > 0 && letters.All(ch => ch <= 127)
-            && VietnameseSyllables.Contains(letters)
-            && !viFolded.Contains(letters);
+        if (letters.Length == 0 || letters.Any(ch => ch > 127)) return false;
+        var isNameOrCode = IsNameOrCode(token, letters);
+        if ((isNameOrCode && viFolded.Contains(letters)) ||
+            (isSentenceStarter && EnglishSentenceStarters.Contains(letters) && !viFolded.Contains(letters))) return false;
+
+        return isNameOrCode
+            || (VietnameseSyllables.Contains(letters) && !viFolded.Contains(letters));
     }
 
     /// <summary>null = dấu câu/số, giữ nguyên ngôn ngữ của đoạn đang chạy.</summary>
-    private static bool? IsEnglishToken(string token, HashSet<string> viFolded)
+    private static bool? IsEnglishToken(string token, HashSet<string> viFolded, bool isSentenceStarter)
     {
         var letters = new StringBuilder(token.Length);
 
@@ -307,8 +320,96 @@ internal static class RuleBasedLabeler
             if (ch > 127) return false;
         }
 
-        // Từ ASCII bỏ dấu vẫn là chính nó, nên tra thẳng cả hai tập.
+        // Latin spelling alone is not evidence of English. Names, acronyms, IDs and
+        // Vietnamese homographs inherit the current span and stay visible for review.
+        var isNameOrCode = IsNameOrCode(token, word);
+        if (isNameOrCode && viFolded.Contains(word)) return false;
+        if (isSentenceStarter && EnglishSentenceStarters.Contains(word) && !viFolded.Contains(word)) return true;
+
+        if (isNameOrCode ||
+            (VietnameseSyllables.Contains(word) && !viFolded.Contains(word)))
+        {
+            return null;
+        }
+
         return !(VietnameseStopWords.Contains(word)
             || (VietnameseSyllables.Contains(word) && viFolded.Contains(word)));
+    }
+
+    public static bool LlmRespectsLanguagePolicy(string csRaw, string viRaw, string csTagged)
+    {
+        var viFolded = CodeSwitchText.Tokenize(viRaw)
+            .Select(TranscriptComparison.FoldDiacritics)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var input = CodeSwitchText.Tokenize(csRaw);
+        var labeled = ParseTagged(csTagged)
+            .SelectMany(span => CodeSwitchText.Tokenize(span.Text).Select(word => (Word: word, span.IsEnglish)))
+            .ToArray();
+
+        if (input.Length != labeled.Length) return false;
+
+        for (var index = 0; index < input.Length; index++)
+        {
+            if (!string.Equals(input[index], labeled[index].Word, StringComparison.Ordinal)) return false;
+            var letters = new string(input[index].Where(char.IsLetter).ToArray());
+            if (letters.Length > 0 && letters.All(ch => ch <= 127) &&
+                (IsNameOrCode(input[index], letters) ||
+                 (VietnameseSyllables.Contains(letters) && !viFolded.Contains(letters))) &&
+                labeled[index].IsEnglish)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static bool LanguageTagsMatch(string csTagged, string viTagged, bool isCodeSwitching)
+    {
+        var viRaw = TranscriptComparison.StripLanguageTags(viTagged).Trim();
+        var actual = GetTaggedWords(isCodeSwitching ? csTagged : viTagged);
+        if (!isCodeSwitching) return actual.All(word => !word.IsEnglish);
+
+        var csRaw = TranscriptComparison.StripLanguageTags(csTagged).Trim();
+        var expected = Label(csRaw, viRaw);
+        var expectedWords = GetTaggedWords(expected.CsTagged);
+        if (actual.Count != expectedWords.Count) return false;
+
+        var viFolded = CodeSwitchText.Tokenize(viRaw)
+            .Select(TranscriptComparison.FoldDiacritics)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        for (var index = 0; index < actual.Count; index++)
+        {
+            if (!string.Equals(actual[index].Word, expectedWords[index].Word, StringComparison.Ordinal)) return false;
+
+            var letters = new string(actual[index].Word.Where(char.IsLetter).ToArray());
+            if (letters.Length > 0 && letters.All(ch => ch <= 127) &&
+                (IsNameOrCode(actual[index].Word, letters) ||
+                 (VietnameseSyllables.Contains(letters) && !viFolded.Contains(letters))))
+            {
+                if (actual[index].IsEnglish) return false;
+                continue;
+            }
+
+            if (actual[index].IsEnglish != expectedWords[index].IsEnglish) return false;
+        }
+
+        return true;
+    }
+
+    private static List<(string Word, bool IsEnglish)> GetTaggedWords(string tagged) =>
+        ParseTagged(tagged)
+            .SelectMany(span => CodeSwitchText.Tokenize(span.Text)
+                .Select(word => (word, span.IsEnglish)))
+            .ToList();
+
+    private static bool IsNameOrCode(string token, string letters)
+    {
+        if (token.Any(char.IsDigit) || token.Any(ch => ch == '_' || ch == '-')) return true;
+        if (letters.Length > 1 && letters.All(char.IsUpper)) return true;
+
+        var isTitleCase = char.IsUpper(letters[0]) && letters.Skip(1).All(char.IsLower);
+        return isTitleCase && !EnglishSentenceStarters.Contains(letters);
     }
 }

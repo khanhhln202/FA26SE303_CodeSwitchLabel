@@ -12,6 +12,8 @@ public enum ViewerRole
 
 public interface IReviewService
 {
+    Task<ReviewChecklistDto> GetChecklistAsync(CancellationToken ct = default);
+
     Task<NextReviewDto?> GetNextAsync(
         long reviewerId, long? taskId, long? speakerId, bool random, CancellationToken ct = default);
 

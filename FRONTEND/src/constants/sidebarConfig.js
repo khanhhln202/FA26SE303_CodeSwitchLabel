@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, CheckSquare, Headphones,
   History, PlusCircle, Mic, FileText, FileSearch, FolderKanban, Users, Sliders,
-  ListTodo, Trophy, Clapperboard, Boxes, ClipboardList, Inbox
+  ListTodo, Trophy, Clapperboard, Boxes, ClipboardList, Inbox, Upload
 } from 'lucide-react';
 import {
   SIDEBAR_BG_SPEAKER,
@@ -130,6 +130,8 @@ export const SIDEBAR_CONFIG = {
     logoVariant: 'dark',
     isThemeable: true,
     items: [
+      { name: "Nhập dữ liệu", to: "/task-manager/data-intake", icon: Upload },
+      { name: "Quản lý đợt và task", to: "/task-manager/management", icon: FolderKanban },
       { name: "Điều phối nhiệm vụ", to: "/task-manager/received-tasks", icon: Inbox },
       { name: "Tổng quan", to: "/task-manager", icon: LayoutDashboard, end: true },
     ],

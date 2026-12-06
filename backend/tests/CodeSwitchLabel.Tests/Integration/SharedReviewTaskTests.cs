@@ -28,6 +28,16 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
 
     private static string Dau() => Guid.NewGuid().ToString("N")[..8];
 
+    private static Dictionary<string, bool?> Checklist(ReviewDecision decision) => new()
+    {
+        ["transcript_match"] = decision != ReviewDecision.Rejected,
+        ["language_tags"] = true,
+        ["audio_qc"] = true,
+        ["speech_clarity"] = true,
+        ["background_noise"] = true,
+        ["pronunciation"] = true
+    };
+
     private Task<TaskRecordingStatus> TrangThaiLoAsync(long taskId, string recordingId, CancellationToken ct) =>
         Db.TaskRecordings.AsNoTracking()
             .Where(tr => tr.TaskId == taskId && tr.RecordingId == recordingId)
@@ -86,7 +96,9 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
             Decision = quyetDinh,
             ExpectedRound = vong,
             TaskId = taskId,
-            RejectionReasonCodes = quyetDinh == ReviewDecision.Rejected ? ["background_noise"] : []
+            RejectionReasonCodes = quyetDinh == ReviewDecision.Rejected ? ["background_noise"] : [],
+            ChecklistVersion = ReviewChecklist.CurrentVersion,
+            ChecklistResults = Checklist(quyetDinh)
         }, ct);
 
     /// <summary>
@@ -253,7 +265,9 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
             Decision = ReviewDecision.Rejected,
             ExpectedRound = 1,
             RejectionReasonCodes = ["background_noise"],
-            TaskId = task.TaskId
+            TaskId = task.TaskId,
+            ChecklistVersion = ReviewChecklist.CurrentVersion,
+            ChecklistResults = Checklist(ReviewDecision.Rejected)
         }, ct);
 
         var trang = await Rounds.GetRecordingHistoryAsync(
@@ -509,7 +523,9 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
                 Decision = ReviewDecision.Rejected,
                 ExpectedRound = vong,
                 RejectionReasonCodes = ["content_mismatch"],
-                TaskId = task.TaskId
+                TaskId = task.TaskId,
+                ChecklistVersion = ReviewChecklist.CurrentVersion,
+                ChecklistResults = Checklist(ReviewDecision.Rejected)
             }, ct);
         }
 

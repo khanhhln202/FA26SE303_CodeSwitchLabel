@@ -15,7 +15,26 @@ public record ReviewDto(
     bool IsBlind,
     string? Comment,
     IReadOnlyList<ReviewReasonDto> Reasons,
-    DateTimeOffset ReviewedAt);
+    DateTimeOffset ReviewedAt,
+    string? ChecklistVersion = null,
+    IReadOnlyDictionary<string, bool?>? ChecklistResults = null);
+
+public record ReviewChecklistItemDto(string Id, string Title, string Guidance, bool MachineCheckable);
+
+public record ReviewChecklistThresholdsDto(
+    decimal MinDurationSec,
+    decimal MaxDurationSec,
+    decimal MaxLeadingSilenceSec,
+    decimal MaxTrailingSilenceSec,
+    decimal SilenceNoiseDb,
+    decimal SilenceMinDurationSec,
+    decimal MinMeanVolumeDb,
+    decimal MaxPeakDb);
+
+public record ReviewChecklistDto(
+    string Version,
+    IReadOnlyList<ReviewChecklistItemDto> Items,
+    ReviewChecklistThresholdsDto AudioThresholds);
 
 /// <summary>
 /// Bản ghi phát cho Reviewer. Mọi vòng đều là duyệt mù nên KHÔNG kèm ý kiến của người khác.
@@ -80,6 +99,17 @@ public record SubmitReviewRequest
 
     /// <summary>Điền khi đang duyệt trong một task được giao.</summary>
     public long? TaskId { get; init; }
+
+    [Required(ErrorMessage = "Thiếu phiên bản checklist.")]
+    [StringLength(32)]
+    public string? ChecklistVersion { get; init; }
+
+    [Required(ErrorMessage = "Phải ghi kết quả cho từng tiêu chí checklist.")]
+    public Dictionary<string, bool?>? ChecklistResults { get; init; }
+
+    // Only the trusted AI service sets this; it is never accepted from API JSON.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool IsMachineVote { get; init; }
 }
 
 /// <param name="ReviewsSoFar">Số lượt đã có, kể cả lượt vừa ghi.</param>

@@ -1318,7 +1318,7 @@ Admin: GET /api/admin/source-corpus/export -> ZIP các video đã qua cả hai b
 
 | Method | Route | Vai | Ghi chú |
 |---|---|---|---|
-| POST | `/api/source-videos` | Speaker, TaskManager, Admin | Body `{ youtubeUrl }`. Chỉ một video; playlist bị từ chối `422 invalid_youtube_url`. Trùng video `409 source_video_exists`. |
+| POST | `/api/source-videos` | Speaker, TaskManager, Admin | Body `{ youtubeUrl }`. Chỉ một video; playlist bị từ chối `422 invalid_youtube_url`. Trùng video `409 source_video_exists`. Speaker tối đa 3 video đang `Queued`/`Processing`; quá giới hạn trả `409 source_video_queue_limit`. |
 | GET | `/api/source-videos/{id}` | người gửi, Admin | Tiến độ + lỗi + `audioUrl` (link tạm) + `segments`. |
 | GET | `/api/reviewer/source-videos/next?stage=Transcript|Labels` | Reviewer | Mặc định `Transcript`; `204` khi hàng đợi của bước rỗng. Claim chỉ lấy video được giao đúng bước. |
 | PUT | `/api/reviewer/source-videos/{id}/segments` | Reviewer transcript | Ghi đè toàn bộ danh sách. Body `{ segments: [{ startSec, endSec, text }] }`; timestamps phải hợp lệ, sắp thứ tự và không chồng lấn. |

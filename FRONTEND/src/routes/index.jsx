@@ -179,6 +179,10 @@ const routes = [
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerManagement/index")),
       },
       {
+        path: "data-intake",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerDataIntake/index")),
+      },
+      {
         path: "received-tasks",
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerReceivedTasks/index")),
       },     

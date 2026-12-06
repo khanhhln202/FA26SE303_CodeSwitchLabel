@@ -32,7 +32,7 @@ public class WavesController(
     /// Trả 202 cùng Wave và import job vừa tạo.
     /// </remarks>
     [HttpPost("import")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(20 * 1024 * 1024)]
     [ProducesResponseType(StatusCodes.Status202Accepted)]
@@ -68,7 +68,7 @@ public class WavesController(
             Domain = form.Domain,
             TargetQty = form.TargetQty,
             BufferQty = form.BufferQty,
-            AssignedToUserId = form.AssignedToUserId
+            AssignedToUserId = User.IsInRole("Admin") ? form.AssignedToUserId : User.GetUserId()
         }, User.GetUserId(), ct);
 
         try
@@ -148,35 +148,30 @@ public class WavesController(
         long id, [FromQuery] PageRequest request, CancellationToken ct)
         => Ok(await scriptService.GetWaveScriptsAsync(id, request, ct));
 
-    /// <summary>Tạo đợt mới — CHỈ Admin. Ở trạng thái Open (chưa có nhiệm vụ nào).</summary>
+    /// <summary>Tạo đợt mới cho Task Manager hiện tại hoặc giao một đợt cho Manager (Admin).</summary>
     /// <remarks>
-    /// **Chỉ Admin tạo được đợt.** Trước đây Task Manager cũng tạo được và **tự gán đợt cho
-    /// chính mình**, tức đi vòng qua Admin — không khớp luồng nghiệp vụ, nơi Admin giao việc
-    /// xuống cho Task Manager rồi Task Manager mới chia task cho Speaker và Reviewer.
-    ///
-    /// Giao luôn cho Task Manager bằng `assignedToUserId` ngay trong lần gọi này: "tạo nhiệm vụ
-    /// CHO manager" là một hành động, không phải hai. Bỏ trống thì đợt nằm im và **không Task
-    /// Manager nào nhìn thấy** cho tới khi gọi `POST /api/waves/{id}/assign`.
+    /// Task Manager tạo đợt của mình; `assignedToUserId` chỉ có tác dụng với Admin.
     ///
     /// Request cũ có thể gửi targetQty nhưng trường này bị bỏ qua. Trả `assigned_to_invalid_role`
     /// khi người được chọn không giữ vai Task Manager.
     /// </remarks>
     [HttpPost]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<WaveDto>> Create(
         [FromBody] CreateWaveRequest request, CancellationToken ct)
     {
-        var created = await waveService.CreateAsync(request, User.GetUserId(), ct);
+        var assignedTo = User.IsInRole("Admin") ? request.AssignedToUserId : User.GetUserId();
+        var created = await waveService.CreateAsync(request with { AssignedToUserId = assignedTo }, User.GetUserId(), ct);
         return CreatedAtAction(nameof(Get), new { id = created.WaveId }, created);
     }
 
     /// <summary>Danh sách đợt, lọc theo trạng thái, có phân trang.</summary>
     /// <remarks>
     /// Mỗi dòng kèm tiến độ: tổng chỉ tiêu đã chia cho các task, số task và số task đã xong.
-    /// Task Manager chỉ xem được đợt được giao cho mình (read-only).
+    /// Task Manager chỉ xem được đợt thuộc mình; Admin xem được tất cả.
     ///
     /// `?sort=` nhận `waveId`, `status`, `createdAt`;
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra đợt mới nhất trước.

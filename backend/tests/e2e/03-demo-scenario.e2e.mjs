@@ -62,6 +62,21 @@ function probe(label, url) {
 const batchCount = () => psqlRaw('select count(*) from import_batch;').split('\n')[2].trim();
 
 const login = (email, password) => call(null, 'POST', '/api/auth/login', { email, password });
+const reviewPayload = (decision, expectedRound, extra = {}) => ({
+  decision,
+  expectedRound,
+  rejectionReasonCodes: [],
+  checklistVersion: '1',
+  checklistResults: {
+    transcript_match: decision !== 'Rejected',
+    language_tags: true,
+    audio_qc: true,
+    speech_clarity: true,
+    background_noise: true,
+    pronunciation: true,
+  },
+  ...extra,
+});
 const mail = (n) => `${n}@codeswitchlabel.local`;
 function fileForm(field, file, type) {
   const f = new FormData();
@@ -186,14 +201,14 @@ r = await call(T.speaker1, 'GET', `/api/recordings/${recCs}/audio-url`);
 probe(`5d ${recCs}`, r.body.url);
 
 console.log('\n== Màn 6 · Duyệt ba lượt mù');
-S('6.3', 'reviewer', 'POST', `/api/recordings/${recCs}/reviews`, await call(T.reviewer, 'POST', `/api/recordings/${recCs}/reviews`, { decision: 'Approved', expectedRound: 1 }), 201);
+S('6.3', 'reviewer', 'POST', `/api/recordings/${recCs}/reviews`, await call(T.reviewer, 'POST', `/api/recordings/${recCs}/reviews`, reviewPayload('Approved', 1)), 201);
 S('6.8', 'reviewer2', 'POST', `/api/recordings/${recCs}/reviews`, await call(T.reviewer2, 'POST', `/api/recordings/${recCs}/reviews`,
-  { decision: 'Rejected', expectedRound: 2, rejectionReasonCodes: ['background_noise'], comment: 'Có tiếng quạt ở nền' }), 201);
+  reviewPayload('Rejected', 2, { rejectionReasonCodes: ['background_noise'], comment: 'Có tiếng quạt ở nền' })), 201);
 Q('6x', `select recording_id, status from recording where recording_id = '${recCs}';`);
 S('6.11', 'reviewer3', 'POST', `/api/recordings/${recCs}/reviews`, await call(T.reviewer3, 'POST', `/api/recordings/${recCs}/reviews`,
-  { decision: 'Approved', expectedRound: 3, comment: 'Tiếng quạt nhỏ, vẫn nghe rõ từng từ' }), 201, (b) => ({ isFinal: b.isFinal, recordingStatus: b.recordingStatus }));
+  reviewPayload('Approved', 3, { comment: 'Tiếng quạt nhỏ, vẫn nghe rõ từng từ' })), 201, (b) => ({ isFinal: b.isFinal, recordingStatus: b.recordingStatus }));
 for (const [who, round] of [['reviewer', 1], ['reviewer2', 2], ['reviewer3', 3]]) {
-  S('6.13', who, 'POST', `/api/recordings/${recVi}/reviews`, await call(T[who], 'POST', `/api/recordings/${recVi}/reviews`, { decision: 'Approved', expectedRound: round }), 201);
+  S('6.13', who, 'POST', `/api/recordings/${recVi}/reviews`, await call(T[who], 'POST', `/api/recordings/${recVi}/reviews`, reviewPayload('Approved', round)), 201);
 }
 Q('6a', 'select recording_id, review_round, reviewer_id, decision, left(comment, 35) as ghi_chu from review order by review_id;');
 Q('6b', 'select r.recording_id, r.review_round, rr.reason_code, rr.category from review_rejection_reason x join review r on r.review_id = x.review_id join rejection_reason rr on rr.reason_id = x.reason_id;');

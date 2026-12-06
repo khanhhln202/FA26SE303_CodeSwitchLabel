@@ -76,10 +76,10 @@ FA26SE303_CodeSwitchLabel/
 │   ├── Requirement.txt           # yêu cầu 4 actor + mẫu input_text.json
 │   ├── diagrams/                 # sơ đồ kiến trúc, ERD, trạng thái, luồng nghiệp vụ (Mermaid)
 │   └── demo-test-api.html
-├── migrations/                   # V2..V59 (schema nâng cấp cho máy đang chạy; job import câu chạy nền)
+├── migrations/                   # V2..V64 (schema nâng cấp cho máy đang chạy; job import câu chạy nền)
 ├── deploy/                       # prod: docker-compose.prod.yml, Caddyfile, deploy.sh, .env.example, README.md
 ├── demo/                         # input_text_demo.json + wav/m4a mẫu + test-them/; demo-live-import.json (7 câu, 3 câu lỗi cố ý) do kịch bản demo tự sinh, .gitignore loại ra
-└── .github/workflows/            # backend.yml (CI build + test), deploy.yml (tự động lên máy chủ)
+└── .github/workflows/            # backend.yml (CI), deploy.yml (triển khai), backup.yml (sao lưu hằng ngày)
 ```
 
 Tài liệu chi tiết:

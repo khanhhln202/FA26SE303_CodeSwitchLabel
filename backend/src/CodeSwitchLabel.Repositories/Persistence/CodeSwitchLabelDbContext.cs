@@ -556,6 +556,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("review");
             e.HasKey(x => x.ReviewId);
             e.Property(x => x.RecordingId).HasMaxLength(64);
+            e.Property(x => x.ChecklistVersion).HasMaxLength(32);
+            e.Property(x => x.ChecklistResults).HasColumnType("jsonb");
 
             e.HasOne(x => x.Recording).WithMany(r => r.Reviews).HasForeignKey(x => x.RecordingId);
             e.HasOne(x => x.Reviewer).WithMany().HasForeignKey(x => x.ReviewerId);
@@ -613,6 +615,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
                 .HasDatabaseName("uq_source_video_youtube")
                 .IsUnique()
                 .HasFilter("youtube_video_id IS NOT NULL");
+            e.HasIndex(x => new { x.SubmittedBy, x.Status })
+                .HasDatabaseName("idx_source_video_submitter_status");
 
             e.HasOne(x => x.Submitter).WithMany().HasForeignKey(x => x.SubmittedBy);
             e.HasOne(x => x.ClaimedByUser).WithMany().HasForeignKey(x => x.ClaimedBy);

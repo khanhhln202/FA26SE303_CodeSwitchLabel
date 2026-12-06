@@ -15,18 +15,13 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : ApiTestBase(fixture)
 {
     /// <summary>
-    /// Task Manager KHÔNG còn mở được đợt.
-    ///
-    /// <para>
-    /// Trước đây test này khoá hành vi ngược lại: manager tạo đợt thì service tự gán đợt cho
-    /// chính họ. Điều đó đi vòng qua Admin, trong khi đợt là tầng Admin giao việc xuống —
-    /// manager tự cấp việc cho mình thì chuỗi uỷ quyền chỉ còn trên giấy.
-    /// </para>
+    /// Task Manager có thể tự mở đợt để nhập dữ liệu và giao việc trực tiếp.
     /// </summary>
     [Fact]
-    public async Task TaskManager_KhongConMoDuocChienDich_Tra403()
+    public async Task TaskManager_TaoChienDich_DuocTuDongGanChoChinhMinh()
     {
         var managerToken = await GetManagerTokenAsync();
+        var managerId = await LayUserIdAsync(managerToken);
 
         var response = await PostAsync("/api/waves", new
         {
@@ -37,16 +32,13 @@ public sealed class WaveTaskPermissionAndDomainTests(DatabaseFixture fixture) : 
             endDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(30))
         }, managerToken);
 
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(managerId, doc.RootElement.GetProperty("assignedTo").GetInt64());
     }
 
     /// <summary>
-    /// Admin mở đợt và giao luôn cho Task Manager trong CÙNG một lần gọi.
-    ///
-    /// <para>
-    /// Đây là đường thay thế cho hành vi tự gán đã bỏ. Tách làm hai lần gọi thì giữa chúng
-    /// đợt không thuộc về ai và không manager nào nhìn thấy.
-    /// </para>
+    /// Admin vẫn có thể mở đợt và giao trực tiếp cho Task Manager trong một lần gọi.
     /// </summary>
     [Fact]
     public async Task Admin_TaoChienDich_VaGiaoLuonChoManager()

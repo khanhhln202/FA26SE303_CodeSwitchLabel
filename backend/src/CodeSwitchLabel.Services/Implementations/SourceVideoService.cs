@@ -31,6 +31,8 @@ public class SourceVideoService(
     TimeProvider clock,
     ILogger<SourceVideoService> logger) : ISourceVideoService
 {
+    private const int MaxQueuedVideosPerSpeaker = 3;
+
     private SourceCorpusOptions Options => options.Value;
 
     public async Task<SourceVideoDto> SubmitAsync(
@@ -56,6 +58,33 @@ public class SourceVideoService(
         }
 
         var now = clock.GetUtcNow();
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+
+        // Serialize this user's submissions so parallel requests cannot pass the queue cap together.
+        var submitter = await db.AppUsers
+            .FromSqlInterpolated($"SELECT * FROM app_user WHERE user_id = {userId} FOR UPDATE")
+            .SingleOrDefaultAsync(ct)
+            ?? throw new NotFoundException("user_not_found", "Không tìm thấy tài khoản gửi video.");
+        var role = await db.Roles.AsNoTracking()
+            .Where(x => x.RoleId == submitter.RoleId)
+            .Select(x => x.RoleName)
+            .SingleAsync(ct);
+
+        if (role == RoleName.Speaker)
+        {
+            var queued = await db.SourceVideos.CountAsync(v =>
+                v.SubmittedBy == userId &&
+                (v.Status == SourceVideoStatus.Queued || v.Status == SourceVideoStatus.Processing), ct);
+            if (queued >= MaxQueuedVideosPerSpeaker)
+            {
+                throw new ConflictException(
+                    "source_video_queue_limit",
+                    $"Bạn đã có {MaxQueuedVideosPerSpeaker} video đang chờ xử lý. Hãy đợi video được xử lý rồi gửi tiếp.");
+            }
+        }
+
         var video = new SourceVideo
         {
             YoutubeUrl = canonicalUrl,
@@ -79,6 +108,8 @@ public class SourceVideoService(
             throw new ConflictException(
                 "source_video_exists", "Video này đã có trong hàng đợi.");
         }
+
+        if (transaction is not null) await transaction.CommitAsync(ct);
 
         return await ToDtoAsync(video, ct);
     }
@@ -472,6 +503,13 @@ public class SourceVideoService(
 
                 for (var i = 0; i < uncertain.Length; i++)
                 {
+                    if (llmSuggestions[i] != LanguageFromTags(llmTagged[i]))
+                    {
+                        throw new UnprocessableException(
+                            "llm_parse_error",
+                            $"Nhãn ngôn ngữ chính không khớp với nhãn từ trong câu {uncertain[i] + 1}.");
+                    }
+
                     suggestions[uncertain[i]] = llmSuggestions[i];
                     tagged[uncertain[i]] = llmTagged[i];
                 }
