@@ -195,7 +195,7 @@ public interface IWaveService
 
     Task<WaveDto> MergeAsync(MergeWavesRequest request, long createdById, CancellationToken ct = default);
 
-    Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default);
+    Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default, int? count = null);
 
     Task<WaveScriptFillResultDto> FillAvailableScriptsFromFreeBatchesAsync(
         long waveId, FillWaveScriptsRequest request, CancellationToken ct = default);

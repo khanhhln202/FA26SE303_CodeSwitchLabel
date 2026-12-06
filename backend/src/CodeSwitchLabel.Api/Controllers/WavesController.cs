@@ -119,15 +119,15 @@ public class WavesController(
         return CreatedAtAction(nameof(Get), new { id = wave.WaveId }, wave);
     }
 
-    /// <summary>Bổ sung tất cả script đang rảnh cùng chủ đề vào Wave.</summary>
+    /// <summary>Bổ sung script đang rảnh cùng chủ đề vào Wave; có thể giới hạn số lượng qua query count.</summary>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<WaveScriptFillResultDto>> FillRecordingBatch(
-        long id, CancellationToken ct)
-        => Ok(await waveService.FillAvailableScriptsAsync(id, ct));
+        long id, [FromQuery, Range(1, 10_000)] int? count, CancellationToken ct)
+        => Ok(await waveService.FillAvailableScriptsAsync(id, ct, count));
 
     /// <summary>Bổ sung script từ các Free Batch đã chọn vào Wave còn thiếu câu.</summary>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill-from-free-batches")]
