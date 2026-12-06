@@ -40,6 +40,11 @@ export const taskService = {
     return res.data;
   },
 
+  fillAdminRecordingBatch: async (id, count) => {
+    const res = await apiClient.post(`/api/admin/recording-batches/${id}/fill`, null, { params: { count } });
+    return res.data;
+  },
+
   mergeAdminRecordingBatches: async (data) => {
     const res = await apiClient.post('/api/admin/recording-batches/merge', data);
     return res.data;

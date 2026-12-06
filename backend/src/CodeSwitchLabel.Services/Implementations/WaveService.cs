@@ -296,15 +296,15 @@ public class WaveService(
         return ToDto(wave);
     }
 
-    public Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default) =>
-        FillAvailableScriptsCoreAsync(waveId, [], true, ct);
+    public Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default, int? count = null) =>
+        FillAvailableScriptsCoreAsync(waveId, [], true, count, ct);
 
     public Task<WaveScriptFillResultDto> FillAvailableScriptsFromFreeBatchesAsync(
         long waveId, FillWaveScriptsRequest request, CancellationToken ct = default) =>
-        FillAvailableScriptsCoreAsync(waveId, request.FreeBatchIds, false, ct);
+        FillAvailableScriptsCoreAsync(waveId, request.FreeBatchIds, false, null, ct);
 
     private async Task<WaveScriptFillResultDto> FillAvailableScriptsCoreAsync(
-        long waveId, IReadOnlyList<long> selectedFreeBatchIds, bool fillFromGeneralPool, CancellationToken ct)
+        long waveId, IReadOnlyList<long> selectedFreeBatchIds, bool fillFromGeneralPool, int? count, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var wave = await waves.GetForUpdateAsync(waveId, ct) ?? throw NotFound(waveId);
@@ -367,7 +367,8 @@ public class WaveService(
 
         if (fillFromGeneralPool)
             added += await waves.AssignAvailableScriptsAsync(
-                waveId, wave.Domain, await waves.CountAvailableScriptsAsync(wave.Domain, ct), ct);
+                waveId, wave.Domain,
+                count ?? await waves.CountAvailableScriptsAsync(wave.Domain, ct), ct);
         await transaction.CommitAsync(ct);
         return new WaveScriptFillResultDto(waveId, added, current + added, current + added);
     }

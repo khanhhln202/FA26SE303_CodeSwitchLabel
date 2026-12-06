@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Lock, Play, Search } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Lock, Play, Search, Upload } from "lucide-react";
 import { ADMIN_ACCENT } from "../../../constants/theme";
 import CodeSwitchText from "../../../components/CodeSwitchText/CodeSwitchText";
 import { adminService } from "../../../services/adminService";
@@ -126,6 +126,8 @@ export default function AdminRecordingBatchDetail() {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [openId, setOpenId] = useState(null);
+  const [fillCount, setFillCount] = useState("100");
+  const [filling, setFilling] = useState(false);
 
   const loadBatchDetail = useCallback(async (isCancelled = () => false) => {
     setLoading(true);
@@ -328,6 +330,21 @@ export default function AdminRecordingBatchDetail() {
     URL.revokeObjectURL(url);
   };
 
+  const handleFillBatch = async () => {
+    const count = Number(fillCount);
+    if (!Number.isInteger(count) || count < 1 || count > 10000 || filling) return;
+    setFilling(true);
+    try {
+      const result = await taskService.fillAdminRecordingBatch(batchId, count);
+      toast.success(`Đã nạp ${fmt(result.added)} câu vào đợt.`);
+      await loadBatchDetail();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không nạp được câu vào đợt.");
+    } finally {
+      setFilling(false);
+    }
+  };
+
   const tabCls = (active) =>
     `h-8 px-3 rounded-lg inline-flex items-center gap-1.5 type-meta whitespace-nowrap cursor-pointer transition-colors ${
       active ? "bg-[#0052CC]/[0.08] text-[#0B4FB3] dark:text-[#9DBDF2] font-label" : "text-[#6E7078] dark:text-gray-400 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
@@ -349,6 +366,28 @@ export default function AdminRecordingBatchDetail() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <label className="flex items-center gap-2 type-caption text-[#6E7078] dark:text-gray-400">
+            <span>Số câu nạp</span>
+            <input
+              type="number"
+              min="1"
+              max="10000"
+              step="1"
+              value={fillCount}
+              onChange={(e) => setFillCount(e.target.value)}
+              aria-label="Số câu lấy từ kho chung"
+              className="w-24 h-9 px-2.5 bg-white dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none focus:border-[#0052CC]"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={handleFillBatch}
+            disabled={filling || !Number.isInteger(Number(fillCount)) || Number(fillCount) < 1 || Number(fillCount) > 10000}
+            className="h-9 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            style={{ backgroundColor: ADMIN_ACCENT }}
+          >
+            <Upload className="w-4 h-4" /> {filling ? "Đang nạp..." : "Nạp từ kho chung"}
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}
