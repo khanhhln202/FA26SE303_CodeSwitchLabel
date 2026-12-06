@@ -59,4 +59,15 @@ public class AdminSourceCorpusController(ISourceVideoService sourceVideos) : Con
         var file = await sourceVideos.ExportAsync(ct);
         return File(file.Content, file.ContentType, file.FileName);
     }
+
+    /// <summary>ZIP chứa transcript, audio và các clip của một video đã duyệt.</summary>
+    [HttpGet("source-videos/{id:long}/export")]
+    [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ExportVideo(long id, CancellationToken ct)
+    {
+        var file = await sourceVideos.ExportVideoAsync(id, ct);
+        return File(file.Content, file.ContentType, file.FileName);
+    }
 }

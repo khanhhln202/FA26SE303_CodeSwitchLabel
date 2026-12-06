@@ -36,10 +36,6 @@ public interface IRecordingRepository
     Task<bool> HasActiveRecordingAsync(
         string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default);
 
-    /// <summary>Lần thu gần nhất bị từ chối của CHÍNH Speaker này cho biến thể, null nếu không có.</summary>
-    Task<Recording?> GetRejectedTakeAsync(
-        string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default);
-
     /// <summary>Số lần Speaker này đã thu cho (cặp câu, biến thể) — lần thu mới là số này cộng một.</summary>
     Task<int> CountTakesAsync(
         string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default);
@@ -148,13 +144,6 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
             r.SentenceVariant == variant &&
             r.SpeakerId == speakerId &&
             (r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved), ct);
-
-    public Task<Recording?> GetRejectedTakeAsync(
-        string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default) =>
-        db.Recordings.AsNoTracking()
-            .Where(r => r.ScriptId == scriptId && r.SentenceVariant == variant && r.SpeakerId == speakerId && r.Status == RecordingStatus.Rejected)
-            .OrderByDescending(r => r.RecordedAt)
-            .FirstOrDefaultAsync(ct);
 
     public Task<int> CountTakesAsync(
         string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default) =>
