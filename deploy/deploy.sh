@@ -28,7 +28,7 @@ cd "$ROOT"
 
 COMPOSE=(docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env)
 MIGRATIONS_DIR="migrations"
-BACKUP_DIR="${BACKUP_DIR:-/var/backups/codeswitchlabel}"
+BACKUP_DIR="${BACKUP_DIR:-}"
 KEEP_BACKUPS=7
 # Cho phep chinh: may B2s dung yeu co the can lau hon khi vua build xong.
 #   HEALTH_MAX_TRIES=120 HEALTH_INTERVAL=5 ./deploy/deploy.sh
@@ -38,9 +38,15 @@ PG_USER="csl"
 PG_DB="codeswitchlabel"
 PG_VOLUME="codeswitchlabel_pg-data"
 MINIO_VOLUME="codeswitchlabel_minio-data"
+MINIO_STOPPED=0
 
 say()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m[CANH BAO] %s\033[0m\n' "$*" >&2; }
+
+# .env is data, not shell code. Read only the requested value.
+read_env() {
+  sed -n "s/^$1=//p" deploy/.env | tail -1 | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
+}
 
 # Lệnh hoàn tác. In ra khi deploy hỏng — nhưng KHÔNG tự chạy: phục hồi bản
 # sao lưu sẽ xoá mất dữ liệu thật ghi sau thời điểm sao lưu.
@@ -54,9 +60,13 @@ print_rollback() {
 
 2. Neu migration da commit ma API moi khong len: phuc hoi database tu ban
    pre-migration (tao luc API da dung, nen khong mat du lieu da ghi), ROI MOI
-   lui code — code cu KHONG chay duoc voi schema moi:
+   phuc hoi volume MinIO tu cung moc thoi gian roi lui code — code cu KHONG
+   chay duoc voi schema moi:
      ls -lh $BACKUP_DIR
+     docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env stop api minio
      gunzip -c $BACKUP_DIR/pre-migration-<...>.sql.gz | docker exec -i csl-postgres psql -U $PG_USER -d $PG_DB -v ON_ERROR_STOP=1
+     docker run --rm -v $MINIO_VOLUME:/data -v $BACKUP_DIR:/backup alpine sh -ec 'rm -rf /data/* /data/.[!.]* /data/..?*; tar xzf /backup/pre-migration-<...>.tgz -C /data'
+     docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env start minio
      git checkout ${OLD_SHA:-<sha cu>}
      docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
      git checkout main && git reset --hard origin/main
@@ -75,6 +85,12 @@ ROLLBACK
 # API da dung nhung chua migration nao commit: luoc do van la ban cu, bat lai
 # container cu la an toan. Khong dung toi database.
 restart_old_api() {
+  if [ "${MINIO_STOPPED:-0}" = 1 ]; then
+    warn "Bat lai MinIO sau khi sao luu that bai."
+    "${COMPOSE[@]}" start minio >/dev/null 2>&1 \
+      || warn "Khong bat lai duoc MinIO. Xem lenh rollback o tren."
+    MINIO_STOPPED=0
+  fi
   if [ "${API_STOPPED:-0}" = 1 ] && [ "${SCHEMA_CHANGED:-0}" -eq 0 ]; then
     warn "Chua migration nao commit — bat lai API cu."
     "${COMPOSE[@]}" start api >/dev/null 2>&1 \
@@ -103,6 +119,15 @@ STEP="kiem tra"
 
 [ -f deploy/.env ] || die "Khong thay deploy/.env. Copy tu deploy/.env.example va dien gia tri that."
 
+BACKUP_DIR="${BACKUP_DIR:-$(read_env BACKUP_DIR)}"
+[ -n "$BACKUP_DIR" ] || die "deploy/.env phai co BACKUP_DIR tro toi bo nho sao luu ngoai may chu."
+[ -d "$BACKUP_DIR" ] || die "Khong thay BACKUP_DIR $BACKUP_DIR. Hay mount va tao thu muc sao luu truoc."
+BACKUP_FS="$(findmnt -n -T "$BACKUP_DIR" -o FSTYPE 2>/dev/null || true)"
+case "$BACKUP_FS" in
+  nfs*|cifs|fuse*) ;;
+  *) die "BACKUP_DIR phai nam tren mount tu xa (NFS/CIFS/FUSE), hien tai la '$BACKUP_FS'." ;;
+esac
+
 command -v curl >/dev/null || die "May chu thieu curl."
 docker compose version >/dev/null 2>&1 || die "May chu thieu docker compose (v2)."
 
@@ -129,22 +154,12 @@ docker volume inspect "$PG_VOLUME" >/dev/null 2>&1 \
   || die "Khong tim thay volume '$PG_VOLUME'. Database co the da bi xoá.
 KHONG chay 'docker compose down -v' tren may chay that. Hay khoi phuc tu ban sao luu."
 
-# "|| true" o cuoi hai phep gan duoi day la bat buoc, khong phai thua. Voi "set -e" va
-# "pipefail", khi $BACKUP_DIR chua ton tai thi df that bai -> ca duong ong that bai -> phep
-# gan mang chinh ma loi do -> script chet NGAY TAI DAY va khong bao gio chay toi nhanh mkdir
-# ben duoi. Trieu chung: deploy dung o buoc "kiem tra" ma khong in ra dong nao.
+# Do not create this path: if the remote mount is missing, that would silently
+# place the only backup copy on the VM's local disk.
 AVAIL_GB="$(df -BG --output=avail "$BACKUP_DIR" 2>/dev/null | tail -1 | tr -dc '0-9' || true)"
-if [ -z "$AVAIL_GB" ]; then
-  mkdir -p "$BACKUP_DIR" 2>/dev/null || die "Khong tao duoc thu muc sao luu $BACKUP_DIR. Dat BACKUP_DIR=/duong/dan/khac."
-  AVAIL_GB="$(df -BG --output=avail "$BACKUP_DIR" | tail -1 | tr -dc '0-9' || true)"
-fi
+[ -n "$AVAIL_GB" ] || die "Khong doc duoc dung luong BACKUP_DIR $BACKUP_DIR."
 [ "${AVAIL_GB:-0}" -ge 5 ] || die "Con ${AVAIL_GB}GB o dia $BACKUP_DIR, can it nhat 5GB cho sao lưu + image Docker."
 
-# .env la file du lieu, KHONG source (tranh no bi thuc thi nhu lenh shell).
-# Doc bang grep/cut; gia tri co dau nhay hay # deu khong lam sai cau hinh.
-read_env() {
-  sed -n "s/^$1=//p" deploy/.env | tail -1 | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
-}
 API_DOMAIN="$(read_env API_DOMAIN)"
 [ -n "$API_DOMAIN" ] || die "deploy/.env khong co API_DOMAIN."
 BASE_URL="https://$API_DOMAIN"
@@ -168,10 +183,9 @@ docker exec csl-postgres pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1 \
 # -----------------------------------------------------------------------------
 STEP="sao luu"
 STAMP="$(date +%F-%H%M%S)"
-mkdir -p "$BACKUP_DIR"
 
 say "Sao luu database -> $BACKUP_DIR/backup-$STAMP.sql.gz"
-docker exec csl-postgres pg_dump -U "$PG_USER" "$PG_DB" | gzip > "$BACKUP_DIR/backup-$STAMP.sql.gz"
+docker exec csl-postgres pg_dump --clean --if-exists -U "$PG_USER" "$PG_DB" | gzip > "$BACKUP_DIR/backup-$STAMP.sql.gz"
 # gzip -t: chung minh file gzip doc duoc. Dump that bai ma van bao "thanh cong"
 # thi khong nguoi nao phat hien ra den khi can khoi phuc.
 gzip -t "$BACKUP_DIR/backup-$STAMP.sql.gz" \
@@ -181,6 +195,7 @@ gzip -t "$BACKUP_DIR/backup-$STAMP.sql.gz" \
 # File am thanh la du lieu nghien cuu, khong tao lai duoc: sao luu volume MinIO.
 # Dung chay thay the se ghi rac -> dung MinIO trong luc tar.
 say "Sao luu volume MinIO -> $BACKUP_DIR/minio-$STAMP.tgz"
+MINIO_STOPPED=1
 "${COMPOSE[@]}" stop minio >/dev/null
 minio_backup_ok=0
 if docker run --rm -v "$MINIO_VOLUME":/data -v "$BACKUP_DIR":/backup \
@@ -188,8 +203,11 @@ if docker run --rm -v "$MINIO_VOLUME":/data -v "$BACKUP_DIR":/backup \
     minio_backup_ok=1
 fi
 "${COMPOSE[@]}" start minio >/dev/null
+MINIO_STOPPED=0
 [ "$minio_backup_ok" -eq 1 ] || die "Sao luu volume MinIO that bai. KHONG deploy tiep."
-[ -s "$BACKUP_DIR/minio-$STAMP.tgz" ] || die "Ban sao luu MinIO rong. KHONG deploy tiep."
+[ -s "$BACKUP_DIR/minio-$STAMP.tgz" ] \
+  && tar -tzf "$BACKUP_DIR/minio-$STAMP.tgz" >/dev/null \
+  || die "Ban sao luu MinIO rong hoac hong. KHONG deploy tiep."
 
 say "Giu $KEEP_BACKUPS ban sao luu gan nhat"
 ls -1t "$BACKUP_DIR"/*.sql.gz 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | while read -r old; do rm -f "$old"; done
@@ -279,11 +297,27 @@ if [ "${#pending_files[@]}" -gt 0 ]; then
   # đã ghi. Bản sao lưu lúc đầu được tạo trước khi build nên có thể cũ vài phút.
   STEP="sao luu migration"
   say "Sao lưu database trước migration -> $BACKUP_DIR/pre-migration-$STAMP.sql.gz"
-  docker exec csl-postgres pg_dump -U "$PG_USER" "$PG_DB" | gzip > "$BACKUP_DIR/pre-migration-$STAMP.sql.gz"
+  docker exec csl-postgres pg_dump --clean --if-exists -U "$PG_USER" "$PG_DB" | gzip > "$BACKUP_DIR/pre-migration-$STAMP.sql.gz"
   gzip -t "$BACKUP_DIR/pre-migration-$STAMP.sql.gz" \
     || die "Bản sao lưu trước migration hỏng. KHÔNG áp migration."
   [ -s "$BACKUP_DIR/pre-migration-$STAMP.sql.gz" ] \
     || die "Bản sao lưu trước migration rỗng. KHÔNG áp migration."
+
+  say "Sao lưu volume MinIO trước migration -> $BACKUP_DIR/pre-migration-$STAMP.tgz"
+  MINIO_STOPPED=1
+  "${COMPOSE[@]}" stop minio >/dev/null
+  minio_backup_ok=0
+  if docker run --rm -v "$MINIO_VOLUME":/data -v "$BACKUP_DIR":/backup \
+    alpine tar czf "/backup/pre-migration-$STAMP.tgz" -C /data . >/dev/null; then
+      minio_backup_ok=1
+  fi
+  "${COMPOSE[@]}" start minio >/dev/null
+  MINIO_STOPPED=0
+  [ "$minio_backup_ok" -eq 1 ] || die "Bản sao lưu MinIO trước migration thất bại. KHÔNG áp migration."
+  tar -tzf "$BACKUP_DIR/pre-migration-$STAMP.tgz" >/dev/null \
+    || die "Bản sao lưu MinIO trước migration hỏng. KHÔNG áp migration."
+  [ -s "$BACKUP_DIR/pre-migration-$STAMP.tgz" ] \
+    || die "Bản sao lưu MinIO trước migration rỗng. KHÔNG áp migration."
 
   STEP="migration"
 fi

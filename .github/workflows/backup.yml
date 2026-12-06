@@ -1,0 +1,37 @@
+name: Daily server backup
+
+on:
+  schedule:
+    - cron: '0 19 * * *' # 02:00 in Vietnam (UTC+7)
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Back up PostgreSQL and MinIO
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Run the off-host backup on the server
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_REPO_DIR: ${{ vars.DEPLOY_REPO_DIR }}
+          DEPLOY_HOST_KEY: ${{ vars.DEPLOY_HOST_KEY }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_REPO_DIR DEPLOY_HOST_KEY DEPLOY_SSH_KEY; do
+            [ -n "${!v}" ] || { echo "::error::Missing $v in repository Secrets/Variables."; exit 1; }
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" \
+              "cd '$DEPLOY_REPO_DIR' && bash ./deploy/backup.sh"
