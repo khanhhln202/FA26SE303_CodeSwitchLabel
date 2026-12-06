@@ -95,13 +95,13 @@ public sealed class ScriptAutoLabelApiTests(DatabaseFixture fixture) : ApiTestBa
         var admin = await GetAdminTokenAsync();
         var suffix = Random.Shared.Next(100_000, 999_999);
 
-        // "code<số>" là một từ tiếng Anh nhưng câu Việt đã hết từ tương ứng,
+        // "standard" là một từ tiếng Anh nhưng câu Việt đã hết từ tương ứng,
         // nên luật không sinh được nghĩa. Admin tạo câu vào thẳng Validated,
         // không có bước duyệt nào điền nghĩa hộ.
         var response = await PostAsync("/api/scripts", new
         {
-            csRaw = $"Em ăn cơm rồi code{suffix}.",
-            viRaw = "Em ăn cơm rồi.",
+            csRaw = $"Em ăn cơm loại số {suffix} rồi standard.",
+            viRaw = $"Em ăn cơm loại số {suffix} rồi.",
             domain = "DailyLife"
         }, admin);
 

@@ -12,6 +12,13 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize]
 public class ReviewsController(IReviewService reviewService, IReviewerStatsService statsService) : ControllerBase
 {
+    /// <summary>Checklist duyệt hiện hành và các ngưỡng audio đang cấu hình.</summary>
+    [HttpGet("api/reviewer/review-checklist")]
+    [Authorize(Roles = "Reviewer")]
+    [ProducesResponseType(typeof(ReviewChecklistDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ReviewChecklistDto>> Checklist(CancellationToken ct)
+        => Ok(await reviewService.GetChecklistAsync(ct));
+
     /// <summary>Lấy bản ghi tiếp theo cần duyệt.</summary>
     /// <remarks>
     /// Mỗi bản ghi cần **ba lượt duyệt độc lập của ba người khác nhau**, và **mọi lượt đều duyệt mù**:
@@ -135,6 +142,8 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
 
     /// <summary>Duyệt đạt hoặc từ chối một bản ghi.</summary>
     /// <remarks>
+    /// Gửi kèm `checklistVersion` và `checklistResults` từ `GET /api/reviewer/review-checklist`;
+    /// phải có kết quả cho mọi tiêu chí. Duyệt đạt cần tất cả đạt; từ chối cần ít nhất một mục không đạt.
     /// Từ chối thì **bắt buộc ít nhất một** mã lý do lấy từ `GET /api/rejection-reasons`;
     /// duyệt đạt thì không được kèm lý do.
     ///

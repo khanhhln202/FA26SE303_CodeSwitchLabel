@@ -76,6 +76,17 @@ export const getReviewRecordingApi = async (recordingId) => {
   }
 };
 
+// Checklist đang áp dụng cho lượt duyệt: GET /api/reviewer/review-checklist
+export const getReviewerChecklistApi = async () => {
+  try {
+    const response = await httpClient.get("/api/reviewer/review-checklist");
+    return response.data;
+  } catch (error) {
+    const message = error.response?.data?.title || "Không lấy được checklist duyệt!";
+    throw new Error(message, { cause: error });
+  }
+};
+
 // Lý do từ chối bản ghi âm: GET /api/rejection-reasons
 // Trả về [{ reasonId, reasonCode, category, description, isActive }]
 export const getRejectionReasonsApi = async () => {

@@ -24,6 +24,8 @@ public sealed class AiReviewServiceTests
 {
     private const string RecordingId = "r_cs_211000000";
     private const string Expected = "[vi]Em nên [en]scan [vi]tài liệu này.";
+    private const string ViTagged = "[vi]Em nên quét tài liệu này.";
+    private const string QcMetrics = "{\"passed\":true}";
     private const string CloudLink = "http://minio:9000/recordings/r_cs_211000000.wav";
 
     /// <summary>Nửa còn lại của cùng câu/người đọc: bản tiếng Việt đi kèm bản code-switching.</summary>
@@ -289,7 +291,8 @@ public sealed class AiReviewServiceTests
     }
 
     private static AiReviewCandidate Candidate(RecordingStatus status) =>
-        new(RecordingId, "script_001", SentenceVariant.CodeSwitching, status, CloudLink, Expected, SpeakerId: 7);
+        new(RecordingId, "script_001", SentenceVariant.CodeSwitching, status, CloudLink, Expected, SpeakerId: 7,
+            CsTagged: Expected, ViTagged: ViTagged, QcMetrics: QcMetrics);
 
     // ---------------------------------------------------------------- giàn thử
 
@@ -348,7 +351,7 @@ public sealed class AiReviewServiceTests
 
         public AiReviewCandidate? Candidate { get; set; } =
             new(RecordingId, "script_001", SentenceVariant.CodeSwitching, RecordingStatus.PendingReview,
-                CloudLink, Expected, SpeakerId: 7);
+                CloudLink, Expected, SpeakerId: 7, CsTagged: Expected, ViTagged: ViTagged, QcMetrics: QcMetrics);
 
         /// <summary>Mặc định là đúng thế cần phá: 2 lượt, 1 đạt / 1 không đạt.</summary>
         public ReviewTally Tally { get; set; } = new(Total: 2, Approved: 1);
@@ -417,6 +420,9 @@ public sealed class AiReviewServiceTests
     private sealed class StubReviews : IReviewService
     {
         public List<SubmitReviewRequest> Submitted { get; } = [];
+
+        public Task<ReviewChecklistDto> GetChecklistAsync(CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
         /// <summary>Bản ghi nào đã được bỏ phiếu, theo đúng thứ tự.</summary>
         public List<string> SubmittedFor { get; } = [];

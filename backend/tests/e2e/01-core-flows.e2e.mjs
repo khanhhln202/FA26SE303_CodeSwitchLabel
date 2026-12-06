@@ -45,6 +45,21 @@ function record(id, title, r, expected, pick) {
 }
 
 const login = (name) => call(null, 'POST', '/api/auth/login', { email: `${name}@codeswitchlabel.local`, password: PASSWORD });
+const reviewPayload = (decision, expectedRound, extra = {}) => ({
+  decision,
+  expectedRound,
+  rejectionReasonCodes: [],
+  checklistVersion: '1',
+  checklistResults: {
+    transcript_match: decision !== 'Rejected',
+    language_tags: true,
+    audio_qc: true,
+    speech_clarity: true,
+    background_noise: true,
+    pronunciation: true,
+  },
+  ...extra,
+});
 
 function audioForm(file, scriptId, variant, taskId) {
   const f = new FormData();
@@ -229,11 +244,11 @@ r = record('5.1', 'reviewer nhận bản ghi', await call(T.reviewer, 'GET', '/a
 ID.underReview = r.body?.recordingId;
 
 record('5.2', 'Lượt 1 duyệt đạt',
-  await call(T.reviewer, 'POST', `/api/recordings/${ID.underReview}/reviews`, { decision: 'Approved', expectedRound: 1 }),
+  await call(T.reviewer, 'POST', `/api/recordings/${ID.underReview}/reviews`, reviewPayload('Approved', 1)),
   { status: 201, check: (b) => !b.isFinal && b.recordingStatus === 'PendingReview' }, (b) => b);
 
 record('5.3', 'Cùng người duyệt lần nữa',
-  await call(T.reviewer, 'POST', `/api/recordings/${ID.underReview}/reviews`, { decision: 'Approved', expectedRound: 2 }),
+  await call(T.reviewer, 'POST', `/api/recordings/${ID.underReview}/reviews`, reviewPayload('Approved', 2)),
   { status: 409, code: 'already_reviewed' });
 
 record('5.4', 'reviewer2 xem lịch sử khi chưa chốt',
@@ -241,11 +256,11 @@ record('5.4', 'reviewer2 xem lịch sử khi chưa chốt',
 
 record('5.5', 'Lượt 2 từ chối, kèm lý do',
   await call(T.reviewer2, 'POST', `/api/recordings/${ID.underReview}/reviews`,
-    { decision: 'Rejected', expectedRound: 2, rejectionReasonCodes: ['background_noise'], comment: 'Có tiếng quạt' }),
+    reviewPayload('Rejected', 2, { rejectionReasonCodes: ['background_noise'], comment: 'Có tiếng quạt' })),
   { status: 201, check: (b) => !b.isFinal }, (b) => b);
 
 record('5.6', 'Lượt 3 duyệt đạt — đủ ba lượt, trigger chốt theo đa số',
-  await call(T.reviewer3, 'POST', `/api/recordings/${ID.underReview}/reviews`, { decision: 'Approved', expectedRound: 3 }),
+  await call(T.reviewer3, 'POST', `/api/recordings/${ID.underReview}/reviews`, reviewPayload('Approved', 3)),
   { status: 201, check: (b) => b.isFinal && b.recordingStatus === 'Approved' }, (b) => b);
 
 record('5.7', 'speaker1 xem kết quả sau khi chốt',
@@ -257,7 +272,7 @@ record('5.7', 'speaker1 xem kết quả sau khi chốt',
 const other = ID.underReview === ID.recCs ? ID.recVi : ID.recCs;
 for (const [i, who] of ['reviewer', 'reviewer2', 'reviewer3'].entries()) {
   record(`5.8${'abc'[i]}`, `Duyệt bản còn lại của cặp — lượt ${i + 1}`,
-    await call(T[who], 'POST', `/api/recordings/${other}/reviews`, { decision: 'Approved', expectedRound: i + 1 }),
+    await call(T[who], 'POST', `/api/recordings/${other}/reviews`, reviewPayload('Approved', i + 1)),
     { status: 201 }, (b) => ({ round: b.round, isFinal: b.isFinal, status: b.recordingStatus }));
 }
 
@@ -326,7 +341,7 @@ for (const variant of ['CodeSwitching', 'PureVietnamese']) {
 
   for (const [i, who] of ['reviewer', 'reviewer2', 'reviewer3'].entries()) {
     await call(T[who], 'POST', `/api/recordings/${up.body.recording.recordingId}/reviews`,
-      { decision: 'Approved', expectedRound: i + 1 });
+      reviewPayload('Approved', i + 1));
   }
 }
 
@@ -345,7 +360,7 @@ const testRec = r.body?.recording?.recordingId;
 
 for (const [i, who] of ['reviewer', 'reviewer2', 'reviewer3'].entries()) {
   await call(T[who], 'POST', `/api/recordings/${testRec}/reviews`,
-    { decision: 'Rejected', expectedRound: i + 1, rejectionReasonCodes: ['content_mismatch'], comment: 'Câu sai chính tả' });
+    reviewPayload('Rejected', i + 1, { rejectionReasonCodes: ['content_mismatch'], comment: 'Câu sai chính tả' }));
 }
 
 record('7.2', 'Bản ghi bị từ chối', await call(T.admin, 'GET', `/api/recordings/${testRec}`),
@@ -438,7 +453,7 @@ record('10.10', 'reviewer mở bản ghi chọn từ danh sách', await call(T.r
   (b) => ({ round: b.round, host: new URL(b.audioUrl).host, scriptText: b.scriptText.slice(0, 40) }));
 
 record('10.11', 'reviewer duyệt bản đó trong task',
-  await call(T.reviewer, 'POST', `/api/recordings/${rvRec}/reviews`, { decision: 'Approved', expectedRound: 1, taskId: rvTask }),
+  await call(T.reviewer, 'POST', `/api/recordings/${rvRec}/reviews`, reviewPayload('Approved', 1, { taskId: rvTask })),
   { status: 201, check: (b) => b.reviewsSoFar === 1 && b.isFinal === false }, (b) => ({ round: b.round, reviewsSoFar: b.reviewsSoFar }));
 
 // Thứ tự là bản gần đủ lượt lên trước, nên bản vừa duyệt nằm đầu danh sách.

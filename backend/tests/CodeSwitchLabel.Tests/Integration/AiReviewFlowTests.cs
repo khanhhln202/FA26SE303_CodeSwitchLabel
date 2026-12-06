@@ -76,8 +76,11 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
         _expectedText = $"mai deploy bản mới số {n} nhé";
         _transcriptDung = $"Mai deploy bản mới số {n} nhé.";
 
-        return await CreateRecordingAsync(
+        var recording = await CreateRecordingAsync(
             script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        recording.QcMetrics = """{"passed":true}""";
+        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        return recording;
     }
 
     /// <summary>Ghi thẳng phiếu của người vào database — trigger vẫn chạy như thật.</summary>

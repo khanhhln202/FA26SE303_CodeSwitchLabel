@@ -79,6 +79,8 @@ export const GET_REVIEWER_TASKS_API = 'GET_REVIEWER_TASKS_API'
 export const GET_REVIEW_TASK_RECORDINGS_API = 'GET_REVIEW_TASK_RECORDINGS_API'
 // Mở một bản ghi để duyệt (GET /api/reviewer/recordings/{id})
 export const GET_REVIEW_RECORDING_API = 'GET_REVIEW_RECORDING_API'
+// Checklist và ngưỡng QC hiện hành (GET /api/reviewer/review-checklist)
+export const GET_REVIEW_CHECKLIST_API = 'GET_REVIEW_CHECKLIST_API'
 // Lý do từ chối bản ghi âm (GET /api/rejection-reasons)
 export const GET_REJECTION_REASONS_API = 'GET_REJECTION_REASONS_API'
 // Nộp kết quả duyệt (POST /api/recordings/{id}/reviews)

@@ -26,6 +26,23 @@ public sealed class EndToEndFlowTests : ApiTestBase
         _api = fixture;
     }
 
+    private static object ReviewPayload(string decision, int expectedRound, string[]? rejectionReasonCodes = null) => new
+    {
+        decision,
+        expectedRound,
+        rejectionReasonCodes = rejectionReasonCodes ?? [],
+        checklistVersion = "1",
+        checklistResults = new Dictionary<string, bool?>
+        {
+            ["transcript_match"] = decision != "Rejected",
+            ["language_tags"] = true,
+            ["audio_qc"] = true,
+            ["speech_clarity"] = true,
+            ["background_noise"] = true,
+            ["pronunciation"] = true
+        }
+    };
+
     [Fact]
     public async Task FullChain_ImportThenAssignThenRecord_CompletesTask()
     {
@@ -106,7 +123,7 @@ public sealed class EndToEndFlowTests : ApiTestBase
                 var round = open.RootElement.GetProperty("round").GetInt32();
 
                 var submit = await PostAsync($"/api/recordings/{recordingId}/reviews",
-                    new { decision = "Approved", expectedRound = round }, token);
+                    ReviewPayload("Approved", round), token);
                 Assert.Equal(HttpStatusCode.Created, submit.StatusCode);
 
                 using var result = await ReadJsonAsync(submit);
@@ -119,7 +136,7 @@ public sealed class EndToEndFlowTests : ApiTestBase
             }
 
             var muon = await PostAsync($"/api/recordings/{recordingId}/reviews",
-                new { decision = "Approved", expectedRound = 3 }, reviewer3);
+                ReviewPayload("Approved", 3), reviewer3);
             Assert.Equal(HttpStatusCode.Conflict, muon.StatusCode);
         }
 
@@ -220,7 +237,17 @@ public sealed class EndToEndFlowTests : ApiTestBase
                 {
                     decision = "Rejected",
                     expectedRound = round,
-                    rejectionReasonCodes = new[] { "background_noise" }
+                    rejectionReasonCodes = new[] { "background_noise" },
+                    checklistVersion = "1",
+                    checklistResults = new Dictionary<string, bool?>
+                    {
+                        ["transcript_match"] = false,
+                        ["language_tags"] = true,
+                        ["audio_qc"] = true,
+                        ["speech_clarity"] = true,
+                        ["background_noise"] = true,
+                        ["pronunciation"] = true
+                    }
                 },
                 token);
 

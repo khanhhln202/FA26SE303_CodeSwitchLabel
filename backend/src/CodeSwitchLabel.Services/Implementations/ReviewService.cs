@@ -9,6 +9,7 @@ using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.Reviews;
 using CodeSwitchLabel.Services.WorkTasks;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
@@ -25,7 +26,16 @@ internal static class ReviewMapper
             v.Comment,
             [.. v.RejectionReasons.Select(rr =>
                 new ReviewReasonDto(rr.Reason.ReasonCode, rr.Reason.Category, rr.Reason.Description))],
-            v.ReviewedAt);
+            v.ReviewedAt,
+            v.ChecklistVersion,
+            DeserializeChecklist(v.ChecklistResults));
+
+    private static IReadOnlyDictionary<string, bool?>? DeserializeChecklist(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<Dictionary<string, bool?>>(json); }
+        catch (JsonException) { return null; }
+    }
 }
 
 public class ReviewService(
@@ -40,6 +50,9 @@ public class ReviewService(
     TimeProvider clock,
     ILogger<ReviewService> logger) : IReviewService
 {
+    public async Task<ReviewChecklistDto> GetChecklistAsync(CancellationToken ct = default) =>
+        ReviewChecklist.Build(await config.GetAllAsync(ct));
+
     public async Task<NextReviewDto?> GetNextAsync(
         long reviewerId, long? taskId, long? speakerId, bool random, CancellationToken ct = default)
     {
@@ -245,6 +258,8 @@ public class ReviewService(
     {
         var decision = request.Decision!.Value;
 
+        ValidateChecklist(request, decision);
+
         var codes = request.RejectionReasonCodes
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .Select(c => c.Trim())
@@ -325,6 +340,8 @@ public class ReviewService(
             Decision = decision,
             IsBlind = await config.GetBoolAsync(ConfigKeys.ReviewDefaultBlind, true, ct),
             Comment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim(),
+            ChecklistVersion = request.ChecklistVersion,
+            ChecklistResults = JsonSerializer.Serialize(request.ChecklistResults),
             ReviewedAt = clock.GetUtcNow(),
             RejectionReasons = [.. reasons.Select(r => new ReviewRejectionReason { ReasonId = r.ReasonId })]
         };
@@ -369,6 +386,39 @@ public class ReviewService(
         return new SubmitReviewResult(
             review.ReviewId, round, roundsRequired, previous.Count + 1,
             status, status != RecordingStatus.PendingReview);
+    }
+
+    private static void ValidateChecklist(SubmitReviewRequest request, ReviewDecision decision)
+    {
+        if (!string.Equals(request.ChecklistVersion, ReviewChecklist.CurrentVersion, StringComparison.Ordinal))
+        {
+            throw new ConflictException(
+                "review_checklist_changed",
+                "Checklist đã được cập nhật. Tải lại tiêu chí trước khi gửi phiếu.");
+        }
+
+        var answers = request.ChecklistResults;
+        var required = request.IsMachineVote
+            ? ReviewChecklist.MachineItemIds
+            : ReviewChecklist.Items.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+
+        if (answers is null || answers.Count != required.Count ||
+            answers.Keys.Any(id => !required.Contains(id)) ||
+            required.Any(id => !answers.TryGetValue(id, out var result) || !result.HasValue))
+        {
+            throw new UnprocessableException(
+                "review_checklist_incomplete",
+                "Phải đánh dấu đạt hoặc không đạt cho mọi tiêu chí checklist bắt buộc.");
+        }
+
+        var hasFailure = answers.Values.Any(result => result == false);
+        if ((decision == ReviewDecision.Approved && hasFailure) ||
+            (decision == ReviewDecision.Rejected && !hasFailure))
+        {
+            throw new UnprocessableException(
+                "review_checklist_decision_mismatch",
+                "Phiếu duyệt phải có tất cả tiêu chí đạt; phiếu từ chối phải có ít nhất một tiêu chí không đạt.");
+        }
     }
 
     public async Task<RejectAudioResult> RejectAudioAsync(

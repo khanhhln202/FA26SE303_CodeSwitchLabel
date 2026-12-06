@@ -68,7 +68,8 @@ public sealed record AiReviewSettings(bool Enabled, decimal WerDecisionThreshold
 public record AiReviewDecision(
     AiReviewVerdict Verdict,
     IReadOnlyList<string> RejectionReasonCodes,
-    string Explanation);
+    string Explanation,
+    IReadOnlyDictionary<string, bool?> ChecklistResults);
 
 /// <summary>
 /// Biến một con số WER thành quyết định. Hàm thuần, không đụng database hay mạng,
@@ -82,25 +83,42 @@ public static class AiReviewEvaluator
     /// </summary>
     public const string ContentMismatch = "content_mismatch";
 
-    public static AiReviewDecision Evaluate(decimal effectiveWer, AiReviewSettings settings)
+    public static AiReviewDecision Evaluate(decimal effectiveWer, AiReviewSettings settings) =>
+        Evaluate(effectiveWer, settings, languageTagsPass: true, audioQcPass: true);
+
+    public static AiReviewDecision Evaluate(
+        decimal effectiveWer,
+        AiReviewSettings settings,
+        bool languageTagsPass,
+        bool audioQcPass)
     {
         var wer = Format(effectiveWer);
         var cut = Format(settings.WerDecisionThreshold);
+        var transcriptPass = effectiveWer < settings.WerDecisionThreshold;
+        IReadOnlyDictionary<string, bool?> results = new Dictionary<string, bool?>
+        {
+            ["transcript_match"] = transcriptPass,
+            ["language_tags"] = languageTagsPass,
+            ["audio_qc"] = audioQcPass
+        };
+        var failed = results.Where(pair => pair.Value == false).Select(pair => pair.Key).ToArray();
 
-        if (effectiveWer >= settings.WerDecisionThreshold)
+        if (failed.Length > 0)
         {
             return new(
                 AiReviewVerdict.Rejected,
                 [ContentMismatch],
-                $"Tỉ lệ sai từ {wer} đạt hoặc vượt ranh giới {cut}, phần đọc lệch so với văn bản. "
-                + "Máy vào làm phiếu thứ ba vì hai người duyệt trước cho kết quả khác nhau.");
+                $"Checklist máy không đạt: {string.Join(", ", failed)}. WER {wer}, ngưỡng {cut}. "
+                + "Máy vào làm phiếu thứ ba vì hai người duyệt trước cho kết quả khác nhau.",
+                results);
         }
 
         return new(
             AiReviewVerdict.Approved,
             [],
-            $"Tỉ lệ sai từ {wer} dưới ranh giới {cut}, phần đọc khớp văn bản. "
-            + "Máy vào làm phiếu thứ ba vì hai người duyệt trước cho kết quả khác nhau.");
+            $"Các tiêu chí máy kiểm tra đều đạt; WER {wer} dưới ngưỡng {cut}. "
+            + "Máy vào làm phiếu thứ ba vì hai người duyệt trước cho kết quả khác nhau.",
+            results);
     }
 
     /// <summary>InvariantCulture bắt buộc: máy đặt tiếng Việt dùng dấu phẩy làm dấu thập phân.</summary>

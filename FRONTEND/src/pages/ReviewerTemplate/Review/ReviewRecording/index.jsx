@@ -26,6 +26,7 @@ import {
   getReviewerProgressApi,
   getReviewTaskRecordingsApi,
   getReviewRecordingApi,
+  getReviewerChecklistApi,
   getRejectionReasonsApi,
   submitReviewApi,
 } from "../../../../services/reviewerApi";
@@ -33,6 +34,7 @@ import {
   GET_REVIEWER_PROGRESS_API,
   GET_REVIEW_TASK_RECORDINGS_API,
   GET_REVIEW_RECORDING_API,
+  GET_REVIEW_CHECKLIST_API,
   GET_REJECTION_REASONS_API,
   SUBMIT_REVIEW_API,
 } from "../../../../utils/queryKey";
@@ -107,6 +109,7 @@ export default function ReviewRecording() {
   const [selectedId, setSelectedId] = useState(null);
   // Kết quả mình đã nộp trong phiên (API duyệt mù không trả lại quyết định) - để tô icon trên danh sách
   const [sessionDecisions, setSessionDecisions] = useState({});
+  const [checklistAnswers, setChecklistAnswers] = useState({});
 
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
@@ -160,6 +163,12 @@ export default function ReviewRecording() {
   // Bản đang xem: cặp đã chọn (nếu còn trong danh sách), không thì cặp còn duyệt được đầu tiên
   const current = list.find((r) => r.scriptId === selectedId) ?? list.find(pairReviewable) ?? list[0] ?? null;
 
+  const { data: checklist, isLoading: isLoadingChecklist, isError: isChecklistError, error: checklistError, refetch: refetchChecklist } = useQuery({
+    queryKey: [GET_REVIEW_CHECKLIST_API],
+    queryFn: getReviewerChecklistApi,
+    staleTime: 5 * 60 * 1000,
+  });
+
   // Call API mở bản đang xem: link nghe + round + cặp câu đầy đủ (pair) - chỉ khi bản đó còn duyệt được
   const {
     data: detail,
@@ -173,21 +182,13 @@ export default function ReviewRecording() {
     staleTime: 10 * 60 * 1000, // link nghe hết hạn sau 15 phút
   });
 
-  // Duyệt cả cặp 1 lần bấm: bản còn lại (sibling) mình còn duyệt được thì mở luôn để lấy round (expectedRound)
-  const siblingTarget = current?.sibling?.canReview ? current.sibling : null;
-  // Call API mở bản còn lại của cặp
-  const { data: siblingDetail, isLoading: isLoadingSibling } = useQuery({
-    queryKey: [GET_REVIEW_RECORDING_API, siblingTarget?.recordingId],
-    queryFn: () => getReviewRecordingApi(siblingTarget.recordingId),
-    enabled: Boolean(siblingTarget),
-    staleTime: 10 * 60 * 1000,
-  });
-  // Các bản của cặp sẽ nộp khi bấm Duyệt / Từ chối (API duyệt từng bản -> mỗi bản 1 lần gọi)
-  const pairTargets = [
-    current?.canReview && detail ? { recordingId: detail.recordingId, round: detail.round } : null,
-    siblingTarget && siblingDetail ? { recordingId: siblingDetail.recordingId, round: siblingDetail.round } : null,
-  ].filter(Boolean);
-  const pairReady = pairTargets.length > 0 && (!current?.canReview || Boolean(detail)) && (!siblingTarget || Boolean(siblingDetail));
+  const currentAnswers = current ? (checklistAnswers[current.recordingId] ?? {}) : {};
+  const checklistComplete = Boolean(checklist?.items?.length) && checklist.items.every((item) => typeof currentAnswers[item.id] === "boolean");
+  const checklistHasFailure = checklist?.items?.some((item) => currentAnswers[item.id] === false) ?? false;
+  const checklistResults = checklist
+    ? Object.fromEntries(checklist.items.map((item) => [item.id, currentAnswers[item.id]]))
+    : {};
+  const canSubmitChecklist = checklistComplete && Boolean(detail) && Boolean(current?.canReview);
 
   // Call API lấy lý do từ chối - chỉ khi mở popup; hiện đúng mô tả backend trả về
   const {
@@ -207,75 +208,57 @@ export default function ReviewRecording() {
     return groups;
   }, {});
 
-  // Mutation duyệt CẢ CẶP: gọi POST /api/recordings/{id}/reviews lần lượt cho từng bản của cặp
-  const { mutate: submitPair, isPending: isSubmitting } = useMutation({
+  // Mỗi phiếu gắn checklist với đúng bản ghi; bản còn lại của cặp được duyệt lượt riêng.
+  const { mutate: submitOne, isPending: isSubmitting } = useMutation({
     mutationKey: [SUBMIT_REVIEW_API],
-    mutationFn: async (items) => {
-      const results = [];
-      for (const item of items) {
-        try {
-          results.push(await submitReviewApi(item));
-        } catch (error) {
-          // Bản trước vừa chốt Từ chối thì backend từ chối luôn cả cặp -> bản sau không còn chờ duyệt (409).
-          // Coi như cặp đã xong, không báo lỗi.
-          const code = error.cause?.response?.data?.code;
-          if (results.length > 0 && (code === "recording_not_reviewable" || code === "no_more_rounds")) continue;
-          throw error;
-        }
-      }
-      return results;
-    },
-    onSuccess: async (results, items) => {
-      setSessionDecisions((prev) => ({ ...prev, ...Object.fromEntries(items.map((it) => [it.recordingId, it.decision])) }));
-      const last = results[results.length - 1];
-      toast.success(items[0].decision === "Approved" ? "Đã duyệt cặp câu" : "Đã từ chối cặp câu", {
-        description: last?.isFinal ? "Bản ghi đã đủ lượt duyệt và được chốt." : `Lượt ${Math.max(...results.map((r) => r.reviewsSoFar))}/${last?.roundsRequired ?? 3}.`,
+    mutationFn: submitReviewApi,
+    onSuccess: async (result, item) => {
+      setSessionDecisions((prev) => ({ ...prev, [item.recordingId]: item.decision }));
+      toast.success(item.decision === "Approved" ? "Đã duyệt bản ghi" : "Đã từ chối bản ghi", {
+        description: result.isFinal ? "Bản ghi đã đủ lượt duyệt và được chốt." : `Lượt ${result.reviewsSoFar}/${result.roundsRequired}.`,
       });
-      // Chờ danh sách và tiến độ tải lại (số lượt mới) rồi mới chuyển cặp
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: [GET_REVIEW_TASK_RECORDINGS_API] }),
         queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROGRESS_API] }),
+        queryClient.invalidateQueries({ queryKey: [GET_REVIEW_RECORDING_API, item.recordingId] }),
       ]);
-      // Xong cặp -> sang cặp kế tiếp còn duyệt được
-      const idx = list.findIndex((r) => r.scriptId === current?.scriptId);
-      const next = [...list.slice(idx + 1), ...list.slice(0, idx)].find((r) => pairReviewable(r) && r.scriptId !== current?.scriptId);
-      setSelectedId(next?.scriptId ?? null);
     },
-    // 409 round_changed / already_reviewed...: người khác vừa duyệt -> tải lại danh sách để lấy lượt mới
     onError: (error) => {
       toast.error(error.message);
+      if (error.cause?.response?.data?.code === "review_checklist_changed") {
+        queryClient.invalidateQueries({ queryKey: [GET_REVIEW_CHECKLIST_API] });
+      }
       queryClient.invalidateQueries({ queryKey: [GET_REVIEW_TASK_RECORDINGS_API] });
       queryClient.invalidateQueries({ queryKey: [GET_REVIEW_RECORDING_API] });
     },
   });
 
-  // Duyệt: mọi bản của cặp đều đạt
+  // Duyệt bản đang mở; checklist phải đầy đủ và không có mục trượt.
   const handleApprove = () => {
-    if (!pairReady || isSubmitting) return;
-    submitPair(pairTargets.map((t) => ({ recordingId: t.recordingId, decision: "Approved", expectedRound: t.round, taskId })));
+    if (!canSubmitChecklist || checklistHasFailure || isSubmitting) return;
+    submitOne({ recordingId: detail.recordingId, decision: "Approved", expectedRound: detail.round, taskId, checklistVersion: checklist.version, checklistResults });
   };
 
-  // Từ chối: mọi bản của cặp cùng lý do
+  // Từ chối bản đang mở; cần ít nhất một tiêu chí không đạt.
   const handleRejectSubmit = (e) => {
     e.preventDefault();
-    if (!pairReady || !rejectReason || isSubmitting) return;
-    submitPair(
-      pairTargets.map((t) => ({
-        recordingId: t.recordingId,
-        decision: "Rejected",
-        expectedRound: t.round,
-        taskId,
-        rejectionReasonCodes: [rejectReason],
-        comment: rejectComment.trim() || null,
-      })),
-      {
-        onSuccess: () => {
-          setShowRejectModal(false);
-          setRejectReason("");
-          setRejectComment("");
-        },
+    if (!canSubmitChecklist || !checklistHasFailure || !rejectReason || isSubmitting) return;
+    submitOne({
+      recordingId: detail.recordingId,
+      decision: "Rejected",
+      expectedRound: detail.round,
+      taskId,
+      checklistVersion: checklist.version,
+      checklistResults,
+      rejectionReasonCodes: [rejectReason],
+      comment: rejectComment.trim() || null,
+    }, {
+      onSuccess: () => {
+        setShowRejectModal(false);
+        setRejectReason("");
+        setRejectComment("");
       },
-    );
+    });
   };
 
   const changeTask = (value) => {
@@ -427,11 +410,11 @@ export default function ReviewRecording() {
                   <span className="type-label shrink-0 text-[#6E7078]">{BLOCKER_TEXT[current.blocker] ?? "Không duyệt được"}</span>
                 ) : (
                   <div className="shrink-0 flex items-center gap-1.5">
-                    <button onClick={() => setShowRejectModal(true)} disabled={!pairReady || isSubmitting || isLoadingSibling} className="h-7 px-2.5 rounded-lg type-label flex items-center gap-1 bg-white border border-[#E5E2D8] text-[#C63B3B] hover:bg-[#FDEAEA] hover:border-[#F3C9C9] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                    <button onClick={() => setShowRejectModal(true)} disabled={!canSubmitChecklist || !checklistHasFailure || isSubmitting} className="h-7 px-2.5 rounded-lg type-label flex items-center gap-1 bg-white border border-[#E5E2D8] text-[#C63B3B] hover:bg-[#FDEAEA] hover:border-[#F3C9C9] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
                       <XCircle className="w-3.5 h-3.5" /> Từ chối
                     </button>
-                    <button onClick={handleApprove} disabled={!pairReady || isSubmitting || isLoadingSibling} className="h-7 px-2.5 rounded-lg type-label flex items-center gap-1 bg-[#2F855A] border border-[#2F855A] text-white hover:bg-[#276749] hover:border-[#276749] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> {isSubmitting ? "Đang gửi..." : "Duyệt"}
+                    <button onClick={handleApprove} disabled={!canSubmitChecklist || checklistHasFailure || isSubmitting} className="h-7 px-2.5 rounded-lg type-label flex items-center gap-1 bg-[#2F855A] border border-[#2F855A] text-white hover:bg-[#276749] hover:border-[#276749] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> {isSubmitting ? "Đang gửi..." : "Duyệt bản này"}
                     </button>
                   </div>
                 )}
@@ -443,27 +426,32 @@ export default function ReviewRecording() {
                 ) : canReviewCurrent && isDetailError ? (
                   <p className="type-meta text-[#C63B3B]">{detailError.message}</p>
                 ) : detail?.pair?.length ? (
-                  // Cặp câu đầy đủ từ API (bản cs + bản vi); nút Duyệt/Từ chối áp cho mọi bản mình còn duyệt được (pairTargets)
+                  // Câu VI-EN và bản thuần Việt để đối chiếu; mỗi phiếu chỉ chấm bản đang mở.
                   detail.pair.map((v) => {
                     return (
                       <VariantBlock key={v.recordingId ?? v.sentenceVariant}>
-                        <span className="flex items-center gap-2">
-                          <InlineLabel variant={variantOf(v)} />
-                        </span>
-                        <SentenceLines plain={v.scriptText} tagged={v.scriptTagged} />
-                        <div className="mt-3">
-                          {v.audioUrl ? (
-                          <WaveformInline
-                            key={v.recordingId}
-                            large
-                            label={variantOf(v) === "cs" ? "VI-EN" : "VI"}
-                            src={v.audioUrl}
-                            demoSeed={v.recordingId}
-                            demoDuration={v.durationSec}
-                          />
-                        ) : (
-                          <p className="type-meta text-[#9A9CA3]">Không có audio</p>
-                        )}
+                        <div className="grid gap-4 md:grid-cols-2 md:items-center">
+                          <div className="min-w-0">
+                            <span className="flex items-center gap-2">
+                              <InlineLabel variant={variantOf(v)} />
+                              {v.recordingId === detail.recordingId && <span className="type-meta text-[#2F855A]">Đang chấm</span>}
+                            </span>
+                            <SentenceLines plain={v.scriptText} tagged={v.scriptTagged} />
+                          </div>
+                          <div className="min-w-0 md:border-l md:border-[#F0EEE6] md:pl-4">
+                            {v.audioUrl ? (
+                              <WaveformInline
+                                key={v.recordingId}
+                                large
+                                label={variantOf(v) === "cs" ? "VI-EN" : "VI"}
+                                src={v.audioUrl}
+                                demoSeed={v.recordingId}
+                                demoDuration={v.durationSec}
+                              />
+                            ) : (
+                              <p className="type-meta text-[#9A9CA3]">Không có audio</p>
+                            )}
+                          </div>
                         </div>
                       </VariantBlock>
                     );
@@ -477,6 +465,64 @@ export default function ReviewRecording() {
                       <p className="type-meta text-[#9A9CA3] mt-3">Không có audio</p>
                     </VariantBlock>
                   ))
+                )}
+
+                {canReviewCurrent && (
+                  <section className="rounded-xl border border-[#E5E2D8] bg-[#FCFBF8] p-4" aria-label="Checklist kiểm duyệt">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h2 className="type-card-title text-[#16171C]">Checklist kiểm duyệt</h2>
+                        <p className="type-meta mt-1 text-[#6E7078]">Đánh giá bản ghi đang chấm; mỗi mục cần chọn Đạt hoặc Không đạt.</p>
+                      </div>
+                      {checklist && <span className="type-meta text-[#9A9CA3]">Phiên bản {checklist.version}</span>}
+                    </div>
+                    {isLoadingChecklist ? (
+                      <Loading variant="inline" className="py-3" />
+                    ) : isChecklistError ? (
+                      <ErrorState message={checklistError.message} onRetry={refetchChecklist} className="py-3" />
+                    ) : checklist && (
+                      <>
+                        <p className="type-meta mt-3 rounded-lg bg-white px-3 py-2 text-[#6E7078]">
+                          Ngưỡng QC hiện hành: thời lượng {checklist.audioThresholds.minDurationSec}–{checklist.audioThresholds.maxDurationSec}s; khoảng lặng đầu/cuối tối đa {checklist.audioThresholds.maxLeadingSilenceSec}s / {checklist.audioThresholds.maxTrailingSilenceSec}s (đo khi mức nền thấp hơn {checklist.audioThresholds.silenceNoiseDb} dBFS trong ít nhất {checklist.audioThresholds.silenceMinDurationSec}s); âm lượng trung bình tối thiểu {checklist.audioThresholds.minMeanVolumeDb} dBFS, đỉnh tối đa {checklist.audioThresholds.maxPeakDb} dBFS.
+                        </p>
+                        <div className="mt-3 grid gap-2 md:grid-cols-2">
+                          {checklist.items.map((item) => {
+                            const answer = currentAnswers[item.id];
+                            return (
+                              <fieldset key={item.id} className="rounded-lg border border-[#E5E2D8] bg-white p-3">
+                                <legend className="sr-only">{item.title}</legend>
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <p className="type-label text-[#16171C]">{item.title}</p>
+                                    <p className="type-meta mt-1 text-[#6E7078]">{item.guidance}</p>
+                                  </div>
+                                  {item.machineCheckable && <span className="shrink-0 rounded-full bg-[#EEF2F8] px-2 py-0.5 text-[10px] font-semibold text-[#52627A]">Máy có thể kiểm tra</span>}
+                                </div>
+                                <div className="mt-2 flex gap-2">
+                                  {[true, false].map((value) => (
+                                    <button
+                                      key={String(value)}
+                                      type="button"
+                                      aria-pressed={answer === value}
+                                      onClick={() => setChecklistAnswers((prev) => ({
+                                        ...prev,
+                                        [current.recordingId]: { ...(prev[current.recordingId] ?? {}), [item.id]: value },
+                                      }))}
+                                      className={`rounded-lg border px-3 py-1 text-xs font-semibold transition-colors ${answer === value ? (value ? "border-[#2F855A] bg-[#EDF7F0] text-[#1F5C3F]" : "border-[#C63B3B] bg-[#FDEAEA] text-[#A52F2F]") : "border-[#E5E2D8] text-[#6E7078] hover:bg-[#F7F5EF]"}`}
+                                    >
+                                      {value ? "Đạt" : "Không đạt"}
+                                    </button>
+                                  ))}
+                                </div>
+                              </fieldset>
+                            );
+                          })}
+                        </div>
+                        {!checklistComplete && <p className="type-meta mt-3 text-[#A66A15]">Chọn kết quả cho đủ {checklist.items.length} mục để gửi phiếu.</p>}
+                        {checklistComplete && checklistHasFailure && <p className="type-meta mt-3 text-[#C63B3B]">Có tiêu chí không đạt. Chọn lý do từ chối để ghi phiếu.</p>}
+                      </>
+                    )}
+                  </section>
                 )}
               </div>
             </div>
@@ -520,7 +566,7 @@ export default function ReviewRecording() {
                   </div>
 
                   <span className="type-section text-[#16171C]">
-                    Từ chối cặp câu · {speakerLabel(current.speakerId)}
+                    Từ chối bản ghi · {speakerLabel(current.speakerId)}
                   </span>
                 </div>
 

@@ -890,6 +890,7 @@ function LabelView({ video, onBack, onLost, onApproved }) {
   const savedVersionRef = useRef(0);
   const queueRef = useRef(Promise.resolve());
   const audioRef = useRef(null);
+  const fullAudioRef = useRef(null);
   const stopAtRef = useRef(null);
 
   useEffect(() => {
@@ -999,6 +1000,7 @@ function LabelView({ video, onBack, onLost, onApproved }) {
   const playRow = (r) => {
     const audio = audioRef.current;
     if (!audio) return;
+    fullAudioRef.current?.pause();
     if (playing === r.id) {
       audio.pause();
       setPlaying(null);
@@ -1097,7 +1099,23 @@ function LabelView({ video, onBack, onLost, onApproved }) {
             Mở trên YouTube <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>
-        {/* Không hiện thanh phát: audio ẩn chỉ để nút ▶ từng câu phát đúng đoạn */}
+        {video.audioUrl ? (
+          <audio
+            ref={fullAudioRef}
+            src={video.audioUrl}
+            controls
+            preload="metadata"
+            onPlay={() => {
+              audioRef.current?.pause();
+              stopAtRef.current = null;
+              setPlaying(null);
+            }}
+            className="mt-3 h-11 w-full"
+          />
+        ) : (
+          <p className="type-meta mt-2 text-[#9F2D2D]">Video chưa có file âm thanh.</p>
+        )}
+        {/* Player ẩn dùng cho nút nghe từng câu, cắt đúng mốc thời gian. */}
         {video.audioUrl ? (
           <audio ref={audioRef} src={video.audioUrl} preload="metadata" onTimeUpdate={onTimeUpdate} onPause={() => setPlaying(null)} className="hidden" />
         ) : (
@@ -1137,8 +1155,17 @@ function LabelView({ video, onBack, onLost, onApproved }) {
                       </button>
                     </div>
                   </div>
-                  <AutoTextarea value={r.tagged ?? r.text} onChange={(e) => editTagged(r.id, e.target.value)} aria-label={`Câu gán nhãn ${r.pos}`}
-                    className={`block w-full px-3 py-2 rounded-lg border bg-white font-mono text-[13px] leading-relaxed text-[#16171C] outline-none focus:border-[#9A9CA3] ${stripTags(r.tagged ?? r.text) ? "border-[#E5E2D8]" : "border-[#E8A5A5]"}`} />
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div className="min-w-0 rounded-xl border border-[#E5E2D8] bg-white p-3">
+                      <p className="type-caption mb-1.5 text-[#9A9CA3]">Transcript hiện tại</p>
+                      <p className="type-body whitespace-pre-wrap break-words leading-relaxed text-[#16171C]">{r.text || "(chưa có nội dung)"}</p>
+                    </div>
+                    <div className="min-w-0 rounded-xl border border-[#E5E2D8] bg-white p-3">
+                      <label className="type-caption mb-1.5 block text-[#9A9CA3]">Nhãn [vi] / [en]</label>
+                      <AutoTextarea value={r.tagged ?? r.text} onChange={(e) => editTagged(r.id, e.target.value)} aria-label={`Câu gán nhãn ${r.pos}`}
+                        className={`block w-full px-3 py-2 rounded-lg border bg-white font-mono text-[13px] leading-relaxed text-[#16171C] outline-none focus:border-[#9A9CA3] ${stripTags(r.tagged ?? r.text) ? "border-[#E5E2D8]" : "border-[#E8A5A5]"}`} />
+                    </div>
+                  </div>
                   <div className="flex flex-wrap items-center gap-3 mt-2">
                     {!r.language
                       ? <p className="type-meta text-[#C0392B] inline-flex items-center gap-1"><AlertCircle className="w-4 h-4" /> Câu chưa có nhãn vi/en</p>

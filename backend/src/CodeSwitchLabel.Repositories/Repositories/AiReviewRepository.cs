@@ -20,7 +20,10 @@ public record AiReviewCandidate(
     RecordingStatus Status,
     string CloudLink,
     string ExpectedRaw,
-    long SpeakerId);
+    long SpeakerId,
+    string CsTagged,
+    string ViTagged,
+    string? QcMetrics);
 
 /// <summary>
 /// Một dòng trong hàng đợi chờ máy phán. Kèm sẵn văn bản và hai lượt duyệt của người để
@@ -124,7 +127,10 @@ public class AiReviewRepository(CodeSwitchLabelDbContext db) : IAiReviewReposito
                 r.Status,
                 r.CloudLink,
                 r.SentenceVariant == SentenceVariant.CodeSwitching ? s.CsContent : s.ViContent,
-                r.SpeakerId))
+                r.SpeakerId,
+                s.CsContent,
+                s.ViContent,
+                r.QcMetrics))
             .FirstOrDefaultAsync(ct);
 
     /// <summary>

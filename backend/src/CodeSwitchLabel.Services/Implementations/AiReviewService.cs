@@ -223,7 +223,15 @@ public class AiReviewService(
         var transcription = await asr.TranscribeAsync(audio, $"{recordingId}.wav", ct);
 
         var comparison = TranscriptComparison.Compare(candidate.ExpectedRaw, transcription.Text);
-        var decision = AiReviewEvaluator.Evaluate(comparison.Effective, settings);
+        var qcPassed = ReadQcPass(candidate.QcMetrics)
+            ?? throw new UnprocessableException(
+                "review_checklist_evidence_missing",
+                $"Bản ghi {recordingId} không có bằng chứng QC để máy đánh giá checklist.");
+        var tagsPass = RuleBasedLabeler.LanguageTagsMatch(
+            candidate.CsTagged,
+            candidate.ViTagged,
+            candidate.Variant == SentenceVariant.CodeSwitching);
+        var decision = AiReviewEvaluator.Evaluate(comparison.Effective, settings, tagsPass, qcPassed);
 
         return await PersistAsync(
             candidate, aiReviewerId, settings, transcription, comparison, decision, ct);
@@ -260,7 +268,10 @@ public class AiReviewService(
                     : ReviewDecision.Rejected,
                 ExpectedRound = ReviewRules.NextRound(tally.Total),
                 RejectionReasonCodes = [.. decision.RejectionReasonCodes],
-                Comment = BuildComment(decision, comparison, transcription)
+                Comment = BuildComment(decision, comparison, transcription),
+                ChecklistVersion = ReviewChecklist.CurrentVersion,
+                ChecklistResults = decision.ChecklistResults.ToDictionary(pair => pair.Key, pair => pair.Value),
+                IsMachineVote = true
             },
             ct);
 
@@ -427,8 +438,27 @@ public class AiReviewService(
             explanation = decision.Explanation,
             effective_wer = comparison.Effective,
             wer_decision_threshold = settings.WerDecisionThreshold,
-            reason_codes = decision.RejectionReasonCodes
+            reason_codes = decision.RejectionReasonCodes,
+            checklist_version = ReviewChecklist.CurrentVersion,
+            checklist_results = decision.ChecklistResults
         });
+
+    private static bool? ReadQcPass(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.TryGetProperty("passed", out var passed) &&
+                passed.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? passed.GetBoolean()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static string ReadExplanation(string? details)
     {

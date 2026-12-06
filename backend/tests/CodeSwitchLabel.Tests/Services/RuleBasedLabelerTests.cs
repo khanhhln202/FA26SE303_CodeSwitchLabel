@@ -239,4 +239,35 @@ public sealed class RuleBasedLabelerTests
         Assert.Equal("scan", word.EnWord);
         Assert.Equal(string.Empty, word.ViWord);
     }
+
+    [Fact]
+    public void GanNhan_TuVietKhongDauKhongCoTrongCauDich_KhongTuDongGanEn()
+    {
+        var result = RuleBasedLabeler.Label(
+            "trang sinh đang chia se tài liệu rồi scan file.",
+            "Màn hình tạo ra tài liệu rồi quét tệp.");
+
+        Assert.Equal("[vi]trang sinh đang chia se tài liệu rồi [en]scan file.", result.CsTagged);
+        Assert.True(result.HasUncertainLanguage);
+    }
+
+    [Fact]
+    public void GanNhan_TenRiengVaMaPhong_KeThuaNgonNguXungQuanh()
+    {
+        var result = RuleBasedLabeler.Label(
+            "Mình họp với Singapore ở phòng A501 và dùng API.",
+            "Mình họp với Singapore ở phòng A501 và dùng API.");
+
+        Assert.Equal("[vi]Mình họp với Singapore ở phòng A501 và dùng API.", result.CsTagged);
+        Assert.True(result.HasUncertainLanguage);
+    }
+
+    [Fact]
+    public void LlmLanguagePolicy_TuChoiGanEnChoTenRiengVaMa()
+    {
+        Assert.False(RuleBasedLabeler.LlmRespectsLanguagePolicy(
+            "Mình họp với Singapore ở phòng A501.",
+            "Mình họp với Singapore ở phòng A501.",
+            "[vi]Mình họp với [en]Singapore [vi]ở phòng [en]A501."));
+    }
 }

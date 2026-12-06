@@ -289,7 +289,14 @@ public class LabelingService(
 
         try
         {
-            return await LabelAsync(csRaw, viRaw, ct);
+            var assisted = await LabelAsync(csRaw, viRaw, ct);
+            if (!RuleBasedLabeler.LlmRespectsLanguagePolicy(csRaw, viRaw, assisted.CsTagged))
+            {
+                logger.LogWarning("LLM labeled an ambiguous Vietnamese token, name, or code as English; keeping conservative labels.");
+                return rules;
+            }
+
+            return assisted;
         }
         catch (UnprocessableException ex) when (ex.Code is "llm_failed" or "llm_parse_error")
         {
