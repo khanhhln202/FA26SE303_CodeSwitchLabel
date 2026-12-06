@@ -84,6 +84,23 @@ export const taskService = {
     return res.data;
   },
 
+  importWaveScripts: async (file, domain, waveName, batchName) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('waveName', waveName);
+    form.append('domain', domain);
+    form.append('batchName', batchName);
+    const res = await apiClient.post('/api/waves/import', form, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    });
+    return res.data;
+  },
+
+  submitSourceVideo: async (youtubeUrl) => {
+    const res = await apiClient.post('/api/source-videos', { youtubeUrl });
+    return res.data;
+  },
+
   deleteTaskFromWave: async (waveId, taskId) => {
     const res = await apiClient.delete(`/api/waves/${waveId}/tasks/${taskId}`);
     return res.data;
@@ -235,6 +252,11 @@ export const taskService = {
   // Video Tasks
   getAssignableVideos: async () => {
     const res = await apiClient.get('/api/tasks/assignable-videos');
+    return res.data;
+  },
+
+  createVideoReviewTask: async (data) => {
+    const res = await apiClient.post('/api/tasks', data);
     return res.data;
   },
 

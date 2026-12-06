@@ -162,7 +162,8 @@ public class TaskService(
                 throw new UnprocessableException("review_source_task_type_mismatch", "Loại task nguồn không khớp.");
             if (sourceTask.WaveId != request.WaveId)
                 throw new UnprocessableException("review_source_wave_mismatch", "Task Review và task nguồn phải cùng đợt.");
-            if (!isAdmin && !sourceTask.WaveId.HasValue && sourceTask.CreatedBy != createdById)
+            if (!isAdmin && !sourceTask.WaveId.HasValue &&
+                sourceTask.CreatedBy != createdById && sourceTask.AssignedManagerId != createdById)
                 throw new ForbiddenException("source_task_not_owned", "Bạn không được ghép task Review với task nguồn của người khác.");
         }
         if (request.TaskType == TaskType.Video && targetQty is < 1 or > 3)
@@ -2051,7 +2052,7 @@ public class TaskService(
 
     /// <summary>
     /// Chỉ Task Manager sở hữu chiến dịch (wave.AssignedTo) hoặc Admin được sửa task.
-    /// Task độc lập (wave_id NULL): chỉ người tạo hoặc Admin được sửa.
+    /// Task độc lập (wave_id NULL): người tạo, Task Manager được giao phụ trách hoặc Admin được sửa.
     /// callerId null nghĩa là caller cũ (test) — bỏ qua để tương thích ngược.
     /// </summary>
     private async Task EnsureWaveOwnerAsync(WorkTask task, long? callerId, bool isAdmin, CancellationToken ct)

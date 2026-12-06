@@ -1,0 +1,57 @@
+[
+  {
+    "id": "clean-demo-01",
+    "domain": "IT/Technology",
+    "cs_transcript": "[vi]Em gửi [en]file [vi]báo cáo qua [en]email [vi]cho chị.",
+    "vi_equivalent": "[vi]Em gửi tệp báo cáo qua thư điện tử cho chị.",
+    "alignment": [
+      { "source": "file", "source_lang": "en", "target": "tệp", "target_lang": "vi", "relation": "semantic_equivalent" },
+      { "source": "email", "source_lang": "en", "target": "thư điện tử", "target_lang": "vi", "relation": "semantic_equivalent" }
+    ]
+  },
+  {
+    "id": "clean-demo-02",
+    "domain": "IT/Technology",
+    "cs_transcript": "[vi]Sinh viên mở [en]dashboard [vi]để xem lịch học.",
+    "vi_equivalent": "[vi]Sinh viên mở bảng điều khiển để xem lịch học.",
+    "alignment": [
+      { "source": "dashboard", "source_lang": "en", "target": "bảng điều khiển", "target_lang": "vi", "relation": "semantic_equivalent" }
+    ]
+  },
+  {
+    "id": "clean-demo-03",
+    "domain": "IT/Technology",
+    "cs_transcript": "[vi]Em lưu trang này vào [en]bookmark [vi]rồi.",
+    "vi_equivalent": "[vi]Em lưu trang này vào dấu trang rồi.",
+    "alignment": [
+      { "source": "bookmark", "source_lang": "en", "target": "dấu trang", "target_lang": "vi", "relation": "semantic_equivalent" }
+    ]
+  },
+  {
+    "id": "clean-demo-04",
+    "domain": "IT/Technology",
+    "cs_transcript": "[vi]Trang đăng nhập vào [en]portal [vi]của trường lúc tám giờ.",
+    "vi_equivalent": "[vi]Trang đăng nhập vào cổng thông tin của trường lúc tám giờ.",
+    "alignment": [
+      { "source": "portal", "source_lang": "en", "target": "cổng thông tin", "target_lang": "vi", "relation": "semantic_equivalent" }
+    ]
+  },
+  {
+    "id": "clean-demo-05",
+    "domain": "IT/Technology",
+    "cs_transcript": "[vi]Mình có lịch họp ở phòng A501, mở [en]calendar [vi]giúp mình nhé.",
+    "vi_equivalent": "[vi]Mình có lịch họp ở phòng A501, mở lịch giúp mình nhé.",
+    "alignment": [
+      { "source": "calendar", "source_lang": "en", "target": "lịch", "target_lang": "vi", "relation": "semantic_equivalent" }
+    ]
+  },
+  {
+    "id": "clean-demo-06",
+    "domain": "IT/Technology",
+    "cs_transcript": "[vi]Bạn kiểm tra API trên [en]dashboard [vi]trước khi gửi nhé.",
+    "vi_equivalent": "[vi]Bạn kiểm tra API trên bảng điều khiển trước khi gửi nhé.",
+    "alignment": [
+      { "source": "dashboard", "source_lang": "en", "target": "bảng điều khiển", "target_lang": "vi", "relation": "semantic_equivalent" }
+    ]
+  }
+]
