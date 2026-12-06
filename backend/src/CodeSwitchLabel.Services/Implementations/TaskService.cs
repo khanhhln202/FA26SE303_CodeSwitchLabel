@@ -1688,7 +1688,8 @@ public class TaskService(
     /// </summary>
     private static bool RequiresItemsToAssign(WorkTask task) =>
         task.TaskType == TaskType.Recording ||
-        (task.TaskType == TaskType.Review && task.WaveId is null);
+        (task.TaskType == TaskType.Review && task.WaveId is null &&
+         !task.RecordingTaskId.HasValue && !task.ContributionTaskId.HasValue);
     public async Task<TaskDetailDto> CancelAsync(
         long taskId, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
