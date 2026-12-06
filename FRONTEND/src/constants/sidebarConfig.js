@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, CheckSquare, Headphones,
-  History, Home, PlusCircle, Mic, FileText, FileSearch, FolderKanban, Users, Sliders,
+  History, PlusCircle, Mic, FileText, FileSearch, FolderKanban, Users, Sliders,
   UserCheck,
   User, 
   ListTodo, Clapperboard, Boxes, ClipboardList, Inbox, Trophy
@@ -132,8 +132,8 @@ export const SIDEBAR_CONFIG = {
     logoVariant: 'dark',
     isThemeable: true,
     items: [
-      { name: "Nhiệm vụ được giao", to: "/task-manager/received-tasks", icon: Inbox },
-      { name: "Trang chủ", to: "/task-manager", icon: Home, end: true },
+      { name: "Điều phối nhiệm vụ", to: "/task-manager/received-tasks", icon: Inbox },
+      { name: "Tổng quan", to: "/task-manager", icon: LayoutDashboard, end: true },
     ],
     promo: null,
   },

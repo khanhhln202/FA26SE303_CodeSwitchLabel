@@ -372,7 +372,9 @@ export default function ReviewContribution() {
   // Chỉ nhiệm vụ đóng góp (bỏ nhiệm vụ duyệt ghi âm / video)
   const tasks = (progress?.activeTasks ?? []).filter((t) => t.taskType === 'Contribution');
   const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get('taskId')) ?? null;
-  const taskId = selectedTask?.taskId; // undefined = duyệt tự do
+  // Task duyệt ghép cặp (vd. #320) trả contributionTaskId = task đóng góp gốc (#319);
+  // API /api/reviewer/contributions chỉ nhận mã task đóng góp gốc, gửi mã task duyệt sẽ bị 403
+  const taskId = selectedTask?.contributionTaskId ?? selectedTask?.taskId; // undefined = duyệt tự do
   const FREE_MODE = 'free';
 
   // 1 danh sách chung: đề xuất (Báo lỗi / Đề xuất sửa) xếp trước, câu đóng góp xếp sau

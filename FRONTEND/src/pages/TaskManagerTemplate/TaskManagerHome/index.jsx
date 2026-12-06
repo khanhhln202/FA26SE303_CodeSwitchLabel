@@ -1,591 +1,418 @@
-import React, { useState, useEffect, useMemo } from "react";
-import { 
-  Layers, 
-  ArrowRight,
-  Loader2,
-  Check
-} from "lucide-react";
-import { 
-  TASK_MANAGER_ACCENT
-} from "../../../constants/theme";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { AlertTriangle, ArrowRight, CalendarClock, CheckCircle2, Layers, Loader2, RefreshCw, Users } from "lucide-react";
+import { TASK_MANAGER_ACCENT } from "../../../constants/theme";
 import { taskService } from "../../../services/taskService";
-import { adminService } from "../../../services/adminService";
-import Pagination from "../../../components/Pagination/Pagination";
-import { DeadlineCell, ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskList";
-import { STATUS, TYPE_ICON, TYPE_LABEL, statusOf } from "../../AdminTemplate/AdminAssignTasks/taskShared";
+import { httpClient } from "../../../utils/setting";
+import { TYPE_ICON, TYPE_LABEL } from "../../AdminTemplate/AdminAssignTasks/taskShared";
+
+/*
+ * Tổng quan Task Manager — vừa 1 màn hình laptop, trả lời "hôm nay cần làm gì":
+ *  - 5 ô số liệu bấm được: đang chạy / cần chia / quá hạn / chờ duyệt / câu chờ duyệt văn bản
+ *      (GET /api/tasks, GET /api/task-manager/overview, GET /api/task-manager/text-queue/stats)
+ *  - Cần chú ý (có việc gấp) hoặc Sắp tới hạn (không có việc gấp)
+ *  - Đợt phụ trách: chỉ đợt đã có nhiệm vụ; đợt chưa chia gom 1 dòng
+ *  - Tải theo người: Speaker | Reviewer, ai còn nhiều việc nhất lên đầu
+ */
+
+const TASKS_PATH = "/task-manager/received-tasks";
+const SOON_HOURS = 72; // sắp hết hạn = còn dưới 3 ngày
+const MAX_ROWS = 5;
+const MAX_WAVES = 4;
+const MAX_PEOPLE = 4;
+
+const CARD =
+  "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
+const MUTED = "text-[#6E7078] dark:text-gray-400"; // chữ phụ: đủ tương phản 4.5:1 trên nền trắng
+const ZERO = "#8A8C93"; // số 0: nhạt hơn nhưng vẫn đọc được (chữ lớn)
+const DANGER_TEXT = "#B42318";
+const WARNING_TEXT = "#8B5E0F";
 
 const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
+const pct = (done, target) => (target > 0 ? Math.min(100, Math.round((done / target) * 100)) : 0);
+const hhmm = (d) => d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+const dmy = (iso) => (iso ? new Date(iso).toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit" }) : "");
+const leftText = (hours) => {
+  if (hours == null) return "";
+  const h = Math.abs(hours);
+  const v = h >= 24 ? `${Math.floor(h / 24)} ngày` : `${Math.max(1, Math.floor(h))} giờ`;
+  return hours < 0 ? `trễ ${v}` : `còn ${v}`;
+};
+const taskName = (t) => t.description || t.waveName || `Nhiệm vụ #${t.taskId}`;
+// Người nhận thật (bỏ Task Manager được gắn vào task)
+const workers = (t) => (t.assignees || []).filter((a) => String(a.role || "").toLowerCase() !== "taskmanager");
+// Ai còn nhiều việc chưa xong nhất (và có trễ) lên đầu
+const byLoad = (a, b) =>
+  b.overdueTasks - a.overdueTasks || b.totalTarget - b.totalDone - (a.totalTarget - a.totalDone) || b.activeTasks - a.activeTasks;
 
-function getCurrentUserId() {
-  try {
-    const raw =
-      localStorage.getItem("user") ||
-      localStorage.getItem("currentUser") ||
-      localStorage.getItem("authUser") ||
-      sessionStorage.getItem("user") ||
-      sessionStorage.getItem("currentUser");
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      const id = parsed?.userId ?? parsed?.id ?? parsed?.sub;
-      if (id != null) return Number(id);
-    }
-    const token =
-      localStorage.getItem("accessToken") ||
-      localStorage.getItem("token") ||
-      sessionStorage.getItem("accessToken") ||
-      sessionStorage.getItem("token");
-    if (token && token.split(".").length === 3) {
-      const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-      const id =
-        payload?.userId ??
-        payload?.id ??
-        payload?.nameid ??
-        payload?.sub ??
-        payload?.["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier"];
-      if (id != null && !Number.isNaN(Number(id))) return Number(id);
-    }
-  } catch {
-    // ignore storage parse error
-  }
-  return null;
+function Bar({ value, className = "flex-1" }) {
+  return (
+    <div className={`${className} h-1.5 rounded-full bg-[#F0EEE6] dark:bg-gray-800 overflow-hidden`}>
+      <div className="h-full rounded-full" style={{ width: `${value}%`, background: TASK_MANAGER_ACCENT }} />
+    </div>
+  );
 }
 
-const STATUS_DISPLAY = {
-  needsSplit: {
-    label: "Cần chia",
-    dot: "#E0A43B",
-    chip: "bg-[#FEF6E7] text-[#8B5E0F] dark:bg-[#332710] dark:text-[#F4C46A]",
-  },
-  inProgress: STATUS.inProgress,
-  overdue: STATUS.overdue,
-  done: STATUS.done,
-  cancelled: STATUS.cancelled || {
-    label: "Đã huỷ",
-    dot: "#9A9CA3",
-    chip: "bg-[#F0EEE7] text-[#6E7078] dark:bg-gray-800 dark:text-gray-400",
-  },
+// Ô số liệu bấm được: số 0 nhạt đi, số khác 0 mới có màu cảnh báo
+function Stat({ label, value, hint, tone, onClick }) {
+  const color = value === 0 ? ZERO : tone === "danger" ? DANGER_TEXT : tone === "warning" ? WARNING_TEXT : undefined;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`${CARD} group px-3.5 py-2.5 text-left cursor-pointer transition-colors hover:border-[#15803D]/40 focus-visible:outline-2 focus-visible:outline-offset-2`}
+      style={{ outlineColor: TASK_MANAGER_ACCENT }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className={`type-label truncate ${MUTED}`}>{label}</span>
+        <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" style={{ color: TASK_MANAGER_ACCENT }} />
+      </div>
+      <p className="type-stat leading-tight text-[#16171C] dark:text-gray-100" style={color ? { color } : undefined}>
+        {fmt(value)}
+      </p>
+      <p className={`type-caption truncate ${MUTED}`} title={hint}>{hint}</p>
+    </button>
+  );
+}
+
+function CardTitle({ Icon, children, right }) {
+  return (
+    <div className="flex items-center justify-between gap-2 mb-1.5">
+      <h3 className="type-card-title text-[#16171C] dark:text-white flex items-center gap-2">
+        <Icon className="w-4 h-4" style={{ color: TASK_MANAGER_ACCENT }} />
+        {children}
+      </h3>
+      {right}
+    </div>
+  );
+}
+
+function LinkBtn({ onClick, children }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="type-label flex items-center gap-1 cursor-pointer hover:underline whitespace-nowrap"
+      style={{ color: TASK_MANAGER_ACCENT }}
+    >
+      {children} <ArrowRight className="w-3.5 h-3.5" />
+    </button>
+  );
+}
+
+const ISSUE_CHIP = {
+  overdue: { label: "Quá hạn", cls: "bg-[#FDECEC] text-[#B42318] dark:bg-[#3A1A1A] dark:text-[#F59B9B]" },
+  needsSplit: { label: "Cần chia", cls: "bg-[#FEF6E7] text-[#8B5E0F] dark:bg-[#332710] dark:text-[#F4C46A]" },
+  soon: { label: "Sắp hạn", cls: "bg-[#F0EEE7] text-[#4A4C53] dark:bg-[#25272E] dark:text-gray-300" },
 };
 
-function TeamCell({ t }) {
-  if (!t.assignees.length && !t.reviewers.length) return <span className="text-[#9A9CA3]">Chưa có ai</span>;
-  const spCount = t.assignees.length;
-  const rvCount = t.reviewers.length;
-  const spLabel = `${spCount} speaker${spCount > 1 ? "s" : ""}`;
-  const rvLabel = `${rvCount} reviewer${rvCount > 1 ? "s" : ""}`;
-  if (t.taskType === "Video") {
-    return (
-      <span className="whitespace-nowrap text-[#4A4C53] dark:text-gray-300">
-        {rvLabel}
-      </span>
-    );
-  }
+function TypeBadge({ type }) {
+  const conf = TYPE_ICON[type];
+  if (!conf) return null;
+  const Icon = conf.Icon;
   return (
-    <span className="whitespace-nowrap text-[#4A4C53] dark:text-gray-300">
-      {spLabel}{rvCount > 0 ? ` · ${rvLabel}` : ""}
+    <span className={`shrink-0 w-6 h-6 rounded-md flex items-center justify-center ${conf.cls}`} title={TYPE_LABEL[type]}>
+      <Icon className="w-3.5 h-3.5" />
     </span>
   );
 }
 
-function mapBackendVideoStatus(rawStatus) {
-  const st = String(rawStatus || "");
-  if (st === "Reviewed" || st === "Approved") return "Approved";
-  if (st === "InReview" || st === "TranscriptApproved") return "InReview";
-  return "ReadyForReview";
+// Một cột người: Speaker hoặc Reviewer
+function PeopleColumn({ title, people }) {
+  return (
+    <div className="min-w-0">
+      <p className={`type-caption font-label mb-0.5 ${MUTED}`}>
+        {title} · {people.length} người
+      </p>
+      {people.length === 0 ? (
+        <p className={`py-2 type-meta ${MUTED}`}>Chưa giao việc cho ai.</p>
+      ) : (
+        <ul className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
+          {people.slice(0, MAX_PEOPLE).map((p) => (
+            <li key={p.userId} className="flex items-center gap-2.5 py-1.5 type-meta">
+              <span className="w-[160px] shrink-0 truncate font-label text-[#16171C] dark:text-gray-100" title={p.fullName}>
+                {p.fullName}
+              </span>
+              <span className={`shrink-0 w-[72px] ${MUTED}`}>{p.activeTasks} nhiệm vụ</span>
+              <Bar value={Math.min(100, p.percent)} />
+              <span className={`shrink-0 w-[76px] text-right tabular-nums ${MUTED}`}>
+                {fmt(p.totalDone)}/{fmt(p.totalTarget)}
+              </span>
+              <span className="shrink-0 w-[44px] text-right">
+                {p.overdueTasks > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md type-caption font-label bg-[#FDECEC] text-[#B42318] dark:bg-[#3A1A1A] dark:text-[#F59B9B]">
+                    {p.overdueTasks} trễ
+                  </span>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {people.length > MAX_PEOPLE && <p className={`mt-0.5 type-caption ${MUTED}`}>và {people.length - MAX_PEOPLE} người khác</p>}
+    </div>
+  );
 }
 
-function normalizeTaskVideos(rawVideos = []) {
-  return rawVideos
-    .filter((v) => v.status !== "Reassigned" && v.status !== "Cancelled")
-    .map((v, idx) => {
-      const durationSec = Number(v.durationSec ?? v.duration ?? 0);
-      const sentenceCount = Number(v.segmentCount ?? v.sentenceCount ?? v.scriptCount ?? (durationSec > 0 ? Math.round(durationSec / 13) : 0));
-      const reviewerId = v.transcriptReviewerUserId ?? v.reviewerUserId ?? v.reviewerId ?? v.labelsReviewerUserId ?? null;
-      const reviewerName = v.transcriptReviewerName ?? v.reviewerName ?? v.labelsReviewerName ?? null;
-      return {
-        ...v,
-        sourceVideoId: Number(v.sourceVideoId ?? v.videoId ?? v.id ?? idx + 1),
-        title: v.title || v.videoTitle || v.name || `Video #${v.sourceVideoId ?? v.videoId ?? v.id ?? idx + 1}`,
-        durationSec,
-        sentenceCount,
-        reviewerId: reviewerId != null ? Number(reviewerId) : null,
-        reviewerName,
-        status: mapBackendVideoStatus(v.status),
-      };
-    });
-}
-
-function buildVideoReviewersFromVideos(videos, reviewersPool) {
-  const map = new Map();
-  for (const v of videos) {
-    if (v.reviewerId == null) continue;
-    const prev = map.get(v.reviewerId) || {
-      userId: v.reviewerId,
-      fullName: reviewersPool.find((u) => u.userId === v.reviewerId)?.fullName || v.reviewerName || `Reviewer #${v.reviewerId}`,
-      targetQty: 0,
-      done: 0,
-    };
-    prev.targetQty += 1;
-    if (v.status === "Approved") prev.done += 1;
-    map.set(v.reviewerId, prev);
-  }
-  return [...map.values()];
-}
-
-export default function TaskManagerHome({ onNavigateToManagement, navigate }) {
-  const [isHovered, setIsHovered] = useState(false);
+export default function TaskManagerHome() {
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState(null);
   const [tasks, setTasks] = useState([]);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
-  const [stats, setStats] = useState({
-    recordingTasksCount: 0,
-    contributionTasksCount: 0,
-    videoTasksCount: 0,
-  });
+  const [overview, setOverview] = useState(null);
+  const [queue, setQueue] = useState(null);
 
-  const loadData = async () => {
-    try {
-      setLoading(true);
-      const [tasksRes, wavesRes, reviewersRes] = await Promise.all([
+  // Gọi 3 API song song rồi đổ vào state (setState chỉ chạy sau khi có dữ liệu)
+  const fetchAll = useCallback(
+    () =>
+      Promise.all([
         taskService.getTasks({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
-        taskService.getWaves({ page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
-        adminService.getUsers({ role: "Reviewer", status: "Active", page: 1, pageSize: 200 }).catch(() => ({ items: [] })),
-      ]);
-
-      const rawTasks = tasksRes?.items || tasksRes || [];
-      const rawWaves = wavesRes?.items || wavesRes || [];
-      const sortedWaves = [...rawWaves].sort((a, b) => Number(a.waveId || a.id) - Number(b.waveId || b.id));
-      const waveNumberMap = new Map(sortedWaves.map((w, idx) => [Number(w.waveId || w.id), idx + 1]));
-      const waveMap = new Map(sortedWaves.map((w) => [Number(w.waveId || w.id), w]));
-
-      const activeReviewers = (reviewersRes?.items || reviewersRes || []).map((u) => ({
-        userId: Number(u.userId),
-        fullName: u.fullName,
-      }));
-
-      const meId = getCurrentUserId();
-
-      // Gom các task Review ghép cặp theo recordingTaskId / contributionTaskId (kèm fallback theo waveId + tên)
-      const reviewTasksAll = rawTasks
-        .filter((t) => t.taskType === "Review" && t.status !== "Cancelled")
-        .sort((a, b) => Number(b.taskId) - Number(a.taskId));
-      const pairedReviewByParentId = new Map();
-      for (const rt of reviewTasksAll) {
-        if (rt.recordingTaskId != null && !pairedReviewByParentId.has(Number(rt.recordingTaskId))) {
-          pairedReviewByParentId.set(Number(rt.recordingTaskId), rt);
-        }
-        if (rt.contributionTaskId != null && !pairedReviewByParentId.has(Number(rt.contributionTaskId))) {
-          pairedReviewByParentId.set(Number(rt.contributionTaskId), rt);
-        }
-      }
-
-      const visibleTasks = rawTasks.filter(
-        (t) =>
-          t.taskType !== "Review" &&
-          ((t.waveId != null && (t.waveName || waveMap.get(Number(t.waveId))?.waveName)) ||
-            (t.waveId == null && (t.taskType === "Contribution" || t.taskType === "Video")))
-      );
-      const myTasks =
-        meId != null
-          ? visibleTasks.filter((t) => {
-              const wave = t.waveId != null ? waveMap.get(Number(t.waveId)) : null;
-              const tmAssignee = (t.assignees || []).find(
-                (a) => String(a.role || "").toLowerCase() === "taskmanager"
-              );
-              const mgrId =
-                t.managerId ??
-                tmAssignee?.userId ??
-                wave?.assignedToUserId ??
-                wave?.managerId ??
-                wave?.ownerUserId ??
-                t.assignedToUserId;
-              return mgrId == null || Number(mgrId) === meId;
-            })
-          : visibleTasks;
-
-      const finalSource = myTasks.length > 0 ? myTasks : visibleTasks;
-
-      // Nạp sẵn danh sách video cho các task Video qua GET /api/tasks/{id}/videos
-      const videoTasks = finalSource.filter((t) => t.taskType === "Video");
-      const videoEntries = await Promise.all(
-        videoTasks.map(async (vt) => {
-          try {
-            const list = await taskService.getTaskVideos(vt.taskId);
-            return [Number(vt.taskId), normalizeTaskVideos(Array.isArray(list) ? list : [])];
-          } catch {
-            return [Number(vt.taskId), []];
-          }
-        })
-      );
-      const videosByTaskId = new Map(videoEntries);
-
-      const mapped = finalSource
-        .map((t) => {
-          const hasWave = t.waveId != null;
-          const wId = hasWave ? Number(t.waveId) : null;
-          const wave = hasWave ? waveMap.get(wId) || null : null;
-          const isVideoTask = t.taskType === "Video";
-          const taskTitle = t.description || t.waveName || `Task #${t.taskId}`;
-
-          const pairedReviewTask = !isVideoTask
-            ? (pairedReviewByParentId.get(Number(t.taskId)) ||
-               reviewTasksAll.find(
-                 (rt) =>
-                   Number(rt.waveId ?? 0) === Number(wId ?? 0) &&
-                   String(rt.description || "").trim() === `Duyệt · ${taskTitle}`.trim()
-               ) ||
-               null)
-            : null;
-
-          const rawPeople = (t.assignees || [])
-            .filter((a) => String(a.role || "").toLowerCase() !== "taskmanager")
-            .map((a) => ({
-              userId: Number(a.userId),
-              fullName: a.fullName,
-              role: a.role,
-              targetQty: a.targetQty ?? 0,
-              done: a.done ?? 0,
-              failed: a.failed ?? 0,
-            }));
-
-          const pairedReviewPeople = (pairedReviewTask?.assignees || [])
-            .filter((a) => String(a.role || "").toLowerCase() !== "taskmanager")
-            .map((a) => ({
-              userId: Number(a.userId),
-              fullName: a.fullName,
-              targetQty: a.targetQty ?? 0,
-              done: a.done ?? 0,
-              failed: a.failed ?? 0,
-            }));
-
-          const rawReviewers = (t.reviewers || []).map((r) => ({
-            userId: Number(r.userId),
-            fullName: r.fullName,
-            targetQty: r.targetQty ?? 0,
-            done: r.done ?? 0,
-            failed: r.failed ?? 0,
-          }));
-
-          const videos = isVideoTask
-            ? (videosByTaskId.get(Number(t.taskId)) || normalizeTaskVideos(t.videos || t.sourceVideos || []))
-            : [];
-
-          const assignees = isVideoTask
-            ? []
-            : rawPeople.filter((p) => String(p.role || "").toLowerCase() !== "reviewer");
-
-          const reviewers = isVideoTask
-            ? (videos.length > 0 ? buildVideoReviewersFromVideos(videos, activeReviewers) : (rawReviewers.length > 0 ? rawReviewers : rawPeople))
-            : (pairedReviewPeople.length > 0
-                ? pairedReviewPeople
-                : rawReviewers.length > 0
-                  ? rawReviewers
-                  : rawPeople.filter((p) => String(p.role || "").toLowerCase() === "reviewer"));
-
-          const targetQty = isVideoTask
-            ? (videos.length || t.progress?.targetQty || 0)
-            : (t.progress?.targetQty ?? 0);
-          const done = isVideoTask && videos.length > 0
-            ? videos.filter((v) => v.status === "Approved").length
-            : (t.progress?.done ?? 0);
-          const rawSubmitted = isVideoTask && videos.length > 0
-            ? videos.filter((v) => v.status === "Approved" || v.status === "InReview").length
-            : (t.progress?.submitted ?? t.progress?.pending ?? t.progress?.recorded ?? done);
-          const submitted = Math.max(done, Number(rawSubmitted) || 0);
-
-          return {
-            taskId: t.taskId,
-            reviewTaskId: pairedReviewTask ? Number(pairedReviewTask.taskId) : null,
-            taskName: taskTitle,
-            taskType: t.taskType,
-            batchId: wId,
-            waveNumber: hasWave ? (waveNumberMap.get(wId) ?? null) : null,
-            batchName: hasWave ? (t.waveName || wave?.waveName || null) : null,
-            domain: t.domain,
-            status: t.status,
-            isNew: isVideoTask
-              ? (videos.length > 0 ? !videos.some((v) => v.reviewerId) : reviewers.length === 0) && t.status !== "Completed" && t.status !== "Cancelled"
-              : assignees.length === 0 && reviewers.length === 0 && t.status !== "Completed" && t.status !== "Cancelled",
-            assignedAt: (t.createdAt || "").slice(0, 10),
-            startDate: (wave?.startDate || t.createdAt || "").slice(0, 10),
-            deadline: (t.deadline || "").slice(0, 10),
-            completedAt: t.completedAt ? t.completedAt.slice(0, 10) : null,
-            progress: { targetQty, done, submitted },
-            videos,
-            assignees,
-            reviewers,
-          };
-        })
-        .sort((a, b) => {
-          const wa = a.waveNumber ?? a.batchId ?? Number.MAX_SAFE_INTEGER;
-          const wb = b.waveNumber ?? b.batchId ?? Number.MAX_SAFE_INTEGER;
-          if (wa !== wb) return wa - wb;
-          return Number(a.taskId) - Number(b.taskId);
-        });
-
-      const recordingTasksCount = mapped.filter((t) => t.taskType === "Recording").length;
-      const contributionTasksCount = mapped.filter((t) => t.taskType === "Contribution").length;
-      const videoTasksCount = mapped.filter((t) => t.taskType === "Video").length;
-
-      setStats({
-        recordingTasksCount,
-        contributionTasksCount,
-        videoTasksCount,
-      });
-
-      setTasks(mapped);
-    } catch (error) {
-      console.error("Lỗi tải trang Overview/Home:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
+        taskService.getOverview().catch(() => null),
+        httpClient.get("/api/task-manager/text-queue/stats").then((r) => r.data).catch(() => null),
+      ]).then(([tasksRes, ov, q]) => {
+        setTasks(tasksRes?.items || tasksRes || []);
+        setOverview(ov);
+        setQueue(q);
+        setUpdatedAt(new Date());
+        setRefreshing(false);
+        setLoading(false);
+      }),
+    []
+  );
 
   useEffect(() => {
-    loadData();
-  }, []);
+    fetchAll();
+  }, [fetchAll]);
 
-  const withView = useMemo(
-    () =>
-      tasks.map((t) => {
-        const base = statusOf(t);
-        const unassigned = !t.assignees.length && !t.reviewers.length;
-        const view = base !== "done" && base !== "cancelled" && unassigned ? "needsSplit" : base;
-        return {
-          ...t,
-          baseStatus: base,
-          view,
-        };
-      }),
+  const load = () => {
+    setRefreshing(true);
+    fetchAll();
+  };
+
+  // Nhiệm vụ đang chạy (bỏ task Review ghép cặp — tính chung với task gốc — và task đã xong/huỷ)
+  const active = useMemo(
+    () => tasks.filter((t) => t.taskType !== "Review" && t.status !== "Completed" && t.status !== "Cancelled"),
     [tasks]
   );
 
-  const totalPages = Math.max(1, Math.ceil(withView.length / pageSize));
-  const current = Math.min(page, totalPages);
-  const pageRows = withView.slice((current - 1) * pageSize, current * pageSize);
+  const speakers = useMemo(() => (overview?.byAssignee || []).filter((p) => p.role === "Speaker").sort(byLoad), [overview]);
+  const reviewers = useMemo(() => (overview?.byAssignee || []).filter((p) => p.role === "Reviewer").sort(byLoad), [overview]);
 
-  const handleNavigate = (e) => {
-    if (e) e.preventDefault();
-    if (typeof onNavigateToManagement === "function") {
-      onNavigateToManagement("received-tasks");
+  const stats = useMemo(() => {
+    const byType = { Recording: 0, Contribution: 0, Video: 0 };
+    let pendingReview = 0;
+    for (const t of active) {
+      if (byType[t.taskType] != null) byType[t.taskType] += 1;
+      pendingReview += Math.max(0, (t.progress?.submitted ?? 0) - (t.progress?.done ?? 0));
     }
-    if (typeof navigate === "function") {
-      navigate("/task-manager/received-tasks");
-      return;
-    }
-    window.dispatchEvent(new CustomEvent("navigate_task_tab", { detail: "received-tasks" }));
-    window.dispatchEvent(new CustomEvent("change_tab", { detail: "received-tasks" }));
-    if (window.location.pathname !== "/task-manager/received-tasks") {
-      window.history.pushState({}, "", "/task-manager/received-tasks");
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    }
-  };
+    // Task video giao reviewer theo từng video nên không xét "cần chia"
+    const needsSplit = active.filter((t) => t.taskType !== "Video" && workers(t).length === 0).length;
+    const overdue = active.filter((t) => t.progress?.isOverdue).length;
+    const soon = active.filter(
+      (t) => !t.progress?.isOverdue && t.progress?.hoursRemaining != null && t.progress.hoursRemaining <= SOON_HOURS
+    ).length;
+    // Reviewer chậm nhất: còn nhiều bản phải duyệt nhất (reviewers đã sắp theo tải)
+    const slowest = reviewers.find((r) => r.activeTasks > 0);
+    return { byType, pendingReview, needsSplit, overdue, soon, slowest };
+  }, [active, reviewers]);
 
-  const RecordingIcon = TYPE_ICON.Recording.Icon;
-  const ContributionIcon = TYPE_ICON.Contribution.Icon;
-  const VideoIcon = TYPE_ICON.Video.Icon;
+  // Việc gấp: quá hạn → cần chia → sắp hạn mà chưa xong
+  const issues = useMemo(() => {
+    const list = [];
+    for (const t of active) {
+      const p = t.progress || {};
+      if (p.isOverdue) list.push({ t, kind: "overdue", note: leftText(p.hoursRemaining), rank: 0 });
+      else if (t.taskType !== "Video" && workers(t).length === 0) list.push({ t, kind: "needsSplit", note: "chưa có người nhận", rank: 1 });
+      else if (p.hoursRemaining != null && p.hoursRemaining <= SOON_HOURS && (p.percent ?? 0) < 100)
+        list.push({ t, kind: "soon", note: `${leftText(p.hoursRemaining)} · ${Math.round(p.percent ?? 0)}%`, rank: 2 });
+    }
+    list.sort((a, b) => a.rank - b.rank || (a.t.progress?.hoursRemaining ?? 0) - (b.t.progress?.hoursRemaining ?? 0));
+    return list;
+  }, [active]);
+
+  // Không có việc gấp -> các nhiệm vụ gần hạn nhất
+  const upcoming = useMemo(
+    () => [...active].sort((a, b) => (a.progress?.hoursRemaining ?? Infinity) - (b.progress?.hoursRemaining ?? Infinity)),
+    [active]
+  );
+
+  const openWaves = useMemo(
+    () => (overview?.myWaves || []).filter((w) => w.waveStatus !== "Closed" && w.waveStatus !== "Completed"),
+    [overview]
+  );
+  const wavesWithTasks = useMemo(
+    () => openWaves.filter((w) => w.taskCount > 0).sort((a, b) => b.allocatedTaskQty - a.allocatedTaskQty),
+    [openWaves]
+  );
+  const emptyWaves = openWaves.length - wavesWithTasks.length;
 
   if (loading) {
     return (
       <div className="flex h-64 items-center justify-center">
-        <Loader2 className="w-8 h-8 animate-spin text-[#16A34A]" />
+        <Loader2 className="w-8 h-8 animate-spin" style={{ color: TASK_MANAGER_ACCENT }} />
       </div>
     );
   }
 
+  const goTasks = (status) => navigate(status ? `${TASKS_PATH}?status=${status}` : TASKS_PATH);
+  const hasIssues = issues.length > 0;
+  const rows = hasIssues ? issues : upcoming;
+
   return (
-    <div className="w-full h-full flex flex-col gap-4 text-left font-sans p-1 overflow-y-auto transition-colors">
-
-      {/* HÀNG THỐNG KÊ SỐ NHIỆM VỤ THEO TỪNG LOẠI */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 shrink-0">
-        {/* Ô NHIỆM VỤ GHI ÂM */}
-        <div className="bg-white dark:bg-[#1C1D22] p-4.5 rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)] flex items-center gap-3.5 transition-all hover:shadow-[0_4px_12px_rgba(16,17,20,0.06)]">
-          <div className={`w-11 h-11 rounded-2xl shrink-0 flex items-center justify-center ${TYPE_ICON.Recording.cls}`}>
-            <RecordingIcon className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="type-label text-[#6E7078] dark:text-gray-400">Nhiệm vụ ghi âm</p>
-            <h3 className="type-stat text-[#16171C] dark:text-gray-100 font-sans mt-0.5">
-              {stats.recordingTasksCount} <span className="type-label font-normal text-[#6E7078] dark:text-gray-400">nhiệm vụ</span>
-            </h3>
-          </div>
-        </div>
-
-        {/* Ô NHIỆM VỤ CÂU ĐÓNG GÓP */}
-        <div className="bg-white dark:bg-[#1C1D22] p-4.5 rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)] flex items-center gap-3.5 transition-all hover:shadow-[0_4px_12px_rgba(16,17,20,0.06)]">
-          <div className={`w-11 h-11 rounded-2xl shrink-0 flex items-center justify-center ${TYPE_ICON.Contribution.cls}`}>
-            <ContributionIcon className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="type-label text-[#6E7078] dark:text-gray-400">Nhiệm vụ câu đóng góp</p>
-            <h3 className="type-stat text-[#16171C] dark:text-gray-100 font-sans mt-0.5">
-              {stats.contributionTasksCount} <span className="type-label font-normal text-[#6E7078] dark:text-gray-400">nhiệm vụ</span>
-            </h3>
-          </div>
-        </div>
-
-        {/* Ô NHIỆM VỤ VIDEO HỘI THOẠI */}
-        <div className="bg-white dark:bg-[#1C1D22] p-4.5 rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)] flex items-center gap-3.5 transition-all hover:shadow-[0_4px_12px_rgba(16,17,20,0.06)]">
-          <div className={`w-11 h-11 rounded-2xl shrink-0 flex items-center justify-center ${TYPE_ICON.Video.cls}`}>
-            <VideoIcon className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="type-label text-[#6E7078] dark:text-gray-400">Nhiệm vụ video hội thoại</p>
-            <h3 className="type-stat text-[#16171C] dark:text-gray-100 font-sans mt-0.5">
-              {stats.videoTasksCount} <span className="type-label font-normal text-[#6E7078] dark:text-gray-400">nhiệm vụ</span>
-            </h3>
-          </div>
-        </div>
+    <div className="w-full h-full min-h-0 flex flex-col gap-3 text-left font-sans p-1 overflow-y-auto">
+      {/* Thời điểm cập nhật + làm mới */}
+      <div className={`shrink-0 -mb-1 flex items-center justify-end gap-2 type-caption ${MUTED}`}>
+        {updatedAt && <span>Cập nhật lúc {hhmm(updatedAt)}</span>}
+        <button
+          type="button"
+          onClick={load}
+          disabled={refreshing}
+          className="flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer hover:bg-[#F0EEE6] dark:hover:bg-[#25272E] disabled:opacity-60"
+          style={{ color: TASK_MANAGER_ACCENT }}
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} /> Làm mới
+        </button>
       </div>
 
-      {/* Danh sách các nhiệm vụ được giao */}
-      <div className="rounded-[24px] border border-[#E5E2D8] dark:border-gray-800 bg-white dark:bg-[#1C1D22] shadow-[0_1px_3px_rgba(16,17,20,0.04)] flex-1 flex flex-col min-h-0 overflow-hidden">
-        <div className="shrink-0 px-5 pt-5 pb-3.5 flex items-center justify-between">
-          <h3 className="type-card-title text-[#16171C] dark:text-white flex items-center gap-2">
-            <Layers style={{ color: TASK_MANAGER_ACCENT }} className="w-4 h-4" />
-            Danh sách các nhiệm vụ được giao
-          </h3>
+      {/* 5 ô số liệu — bấm để mở Điều phối nhiệm vụ với bộ lọc tương ứng */}
+      <div className="shrink-0 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+        <Stat
+          label="Đang chạy"
+          value={active.length}
+          hint={`${stats.byType.Recording} ghi âm · ${stats.byType.Contribution} đóng góp · ${stats.byType.Video} video`}
+          onClick={() => goTasks("inProgress")}
+        />
+        <Stat label="Cần chia" value={stats.needsSplit} hint="chưa có người nhận" tone="warning" onClick={() => goTasks("needsSplit")} />
+        <Stat
+          label="Quá hạn"
+          value={stats.overdue}
+          hint={stats.soon ? `${stats.soon} sắp hết hạn trong 3 ngày` : "không có nhiệm vụ sắp hết hạn"}
+          tone="danger"
+          onClick={() => goTasks("overdue")}
+        />
+        <Stat
+          label="Chờ duyệt"
+          value={stats.pendingReview}
+          hint={
+            stats.slowest
+              ? `chậm nhất: ${stats.slowest.fullName} (${fmt(stats.slowest.totalDone)}/${fmt(stats.slowest.totalTarget)})`
+              : "đã nộp, chưa chốt kết quả"
+          }
+          onClick={() => goTasks()}
+        />
+        <Stat
+          label="Câu chờ duyệt văn bản"
+          value={queue?.textQueued ?? 0}
+          hint={queue ? `${fmt(queue.textClaimed)} đang được duyệt · ${fmt(queue.recordingQueued)} chờ ghi âm` : "không tải được hàng đợi"}
+          onClick={() => goTasks()}
+        />
+      </div>
 
-          <a
-            href="/task-manager/received-tasks"
-            onClick={handleNavigate}
-            onMouseEnter={() => setIsHovered(true)}
-            onMouseLeave={() => setIsHovered(false)}
-            className="inline-flex items-center gap-1.5 type-ui font-label transition-colors cursor-pointer shrink-0"
-          >
-            <span 
-              className={isHovered ? "" : "text-[#6E7078] dark:text-gray-300"}
-              style={{ color: isHovered ? TASK_MANAGER_ACCENT : undefined }}
-            >
-              Đi đến trang nhiệm vụ được giao
-            </span>
-            <ArrowRight 
-              className={`w-3.5 h-3.5 ${isHovered ? "" : "text-[#6E7078] dark:text-gray-300"}`}
-              style={{ color: isHovered ? TASK_MANAGER_ACCENT : undefined }}
-            />
-          </a>
-        </div>
+      {/* Cần chú ý / Sắp tới hạn + Đợt phụ trách */}
+      <div className="shrink-0 grid grid-cols-1 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-3">
+        <section className={`${CARD} px-4 py-3`}>
+          <CardTitle Icon={hasIssues ? AlertTriangle : CalendarClock} right={<LinkBtn onClick={() => goTasks()}>Điều phối nhiệm vụ</LinkBtn>}>
+            {hasIssues ? `Cần chú ý · ${issues.length}` : "Sắp tới hạn"}
+          </CardTitle>
 
-        <div className="flex-1 min-h-0 overflow-auto border-t border-[#E5E2D8] dark:border-gray-800">
-          <table className={`w-full min-w-[1000px] table-fixed text-left border-collapse type-ui ${pageRows.length === pageSize ? "h-full" : ""}`}>
-            <thead>
-              <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label whitespace-nowrap text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800">
-                <th scope="col" className="pl-4 pr-1 py-2 font-label w-[52px] text-center">STT</th>
-                <th className="px-2 py-2 font-label w-[23%]">Nhiệm vụ</th>
-                <th className="px-2 py-2 font-label w-[25%]">Đợt</th>
-                <th className="px-2 py-2 font-label w-[15%]">Phân công</th>
-                <th className="px-2 py-2 font-label w-[19%]">Tiến độ</th>
-                <th className="px-2 py-2 font-label w-[16%]">Thời gian</th>
-                <th className="pl-3 pr-4 py-2 font-label w-[128px]">Trạng thái</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pageRows.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
-                    Admin chưa giao nhiệm vụ nào cho bạn.
-                  </td>
-                </tr>
-              ) : (
-                pageRows.map((t, index) => {
-                  const { targetQty, done, submitted = done } = t.progress;
-                  const pending = Math.max(0, submitted - done);
-                  const pct = targetQty ? Math.min(100, Math.round((done / targetQty) * 100)) : 0;
-                  const isVideo = t.taskType === "Video";
-                  const unit = isVideo ? (targetQty >= 2 ? "videos" : "video") : "câu";
-                  const { Icon: TypeIcon, cls: typeCls } = TYPE_ICON[t.taskType] || TYPE_ICON.Recording;
-                  const st = STATUS_DISPLAY[t.view] || STATUS.inProgress;
-                  const faded = t.view === "done" || t.view === "cancelled";
-                  const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}`;
+          {!hasIssues && rows.length > 0 && (
+            <p className="mb-0.5 flex items-center gap-1.5 type-meta" style={{ color: TASK_MANAGER_ACCENT }}>
+              <CheckCircle2 className="w-3.5 h-3.5" /> Không có việc gấp
+            </p>
+          )}
 
-                  return (
-                    <tr
-                      key={t.taskId}
-                      className={`border-b border-[#EFEDE6] dark:border-gray-800 transition-colors hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50 ${faded ? "opacity-60 hover:opacity-100" : ""}`}
-                    >
-                      <td className="pl-4 pr-1 py-1.5 text-center type-meta text-[#9A9CA3] tabular-nums">
-                        {(current - 1) * pageSize + index + 1}
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className={`w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center ${typeCls}`} aria-label={TYPE_LABEL[t.taskType]}>
-                            <TypeIcon className="w-4 h-4" />
-                          </span>
-                          {t.isNew && (
-                            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: TASK_MANAGER_ACCENT }} title="Mới giao" aria-label="Mới giao" />
-                          )}
-                          <p className="min-w-0 font-bold text-[#16171C] dark:text-gray-100 truncate" title={t.taskName}>
-                            {t.taskName}
-                          </p>
-                        </div>
-                      </td>
-                      <td className="px-2 py-1.5">
-                        {t.batchName ? (
-                          <div className="min-w-0">
-                            <p className="font-medium text-[#16171C] dark:text-gray-100 leading-snug break-words" title={fullBatchTitle}>
-                              {t.waveNumber != null && (
-                                <span className="font-semibold text-[#6E7078] dark:text-gray-400">
-                                  Đợt {t.waveNumber} ·{" "}
-                                </span>
-                              )}
-                              <span>{t.batchName}</span>
-                            </p>
-                          </div>
-                        ) : (
-                          <span className="text-[#9A9CA3]">—</span>
-                        )}
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <TeamCell t={t} />
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <div className="flex items-center gap-2.5">
-                          <ProgressBar done={done} submitted={submitted} target={targetQty} />
-                          <span className="w-10 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100" style={pct === 100 ? { color: "#1E7A4F" } : undefined}>
-                            {pct}%
-                          </span>
-                        </div>
-                        <p className="mt-0.5 type-caption text-[#9A9CA3] tabular-nums whitespace-nowrap truncate">
-                          {fmt(done)} / {fmt(targetQty)} {unit}
-                          {pending > 0 && <span className="text-[#0B4FB3] dark:text-[#9DBDF2]"> · {fmt(pending)} chờ duyệt</span>}
-                          {isVideo && t.videos?.some((v) => !v.reviewerId) && (
-                            <span className="text-[#A85E12]"> · {t.videos.filter((v) => !v.reviewerId).length} chưa giao</span>
-                          )}
-                        </p>
-                      </td>
-                      <td className="px-2 py-1.5 whitespace-nowrap">
-                        <DeadlineCell t={t} status={t.baseStatus} />
-                      </td>
-                      <td className="pl-3 pr-4 py-1.5">
-                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full type-caption font-label whitespace-nowrap ${st.chip}`}>
-                          {t.view === "done" ? <Check className="w-3 h-3" /> : <span className="w-1.5 h-1.5 rounded-full bg-current" />}
-                          {st.label}
+          {rows.length === 0 ? (
+            <p className={`py-4 text-center type-meta ${MUTED}`}>Chưa có nhiệm vụ nào đang chạy.</p>
+          ) : (
+            <ul className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
+              {hasIssues
+                ? issues.slice(0, MAX_ROWS).map(({ t, kind, note }) => (
+                    <li key={t.taskId}>
+                      <button
+                        type="button"
+                        onClick={() => goTasks(kind === "soon" ? "inProgress" : kind)}
+                        className="w-full flex items-center gap-2.5 py-1.5 px-1 -mx-1 rounded-lg text-left cursor-pointer hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"
+                      >
+                        <span className={`shrink-0 w-[70px] whitespace-nowrap text-center px-1.5 py-0.5 rounded-md type-caption font-label ${ISSUE_CHIP[kind].cls}`}>
+                          {ISSUE_CHIP[kind].label}
                         </span>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                        <TypeBadge type={t.taskType} />
+                        <span className="flex-1 min-w-0 truncate type-ui text-[#16171C] dark:text-gray-100">{taskName(t)}</span>
+                        <span className={`shrink-0 type-meta ${MUTED}`}>{note}</span>
+                      </button>
+                    </li>
+                  ))
+                : upcoming.slice(0, MAX_ROWS).map((t) => {
+                    const p = t.progress || {};
+                    const percent = Math.min(100, Math.round(p.percent ?? 0));
+                    return (
+                      <li key={t.taskId}>
+                        <button
+                          type="button"
+                          onClick={() => goTasks("inProgress")}
+                          className="w-full flex items-center gap-2.5 py-1.5 px-1 -mx-1 rounded-lg text-left cursor-pointer hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"
+                        >
+                          <TypeBadge type={t.taskType} />
+                          <span className="flex-1 min-w-0 truncate type-ui text-[#16171C] dark:text-gray-100">{taskName(t)}</span>
+                          <Bar value={percent} className="w-[72px] shrink-0" />
+                          <span className={`shrink-0 w-[34px] text-right tabular-nums type-meta ${MUTED}`}>{percent}%</span>
+                          <span className={`shrink-0 w-[118px] text-right type-meta ${MUTED}`}>
+                            {dmy(t.deadline)} · {leftText(p.hoursRemaining)}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+            </ul>
+          )}
+          {rows.length > MAX_ROWS && <p className={`mt-0.5 type-caption ${MUTED}`}>và {rows.length - MAX_ROWS} nhiệm vụ khác</p>}
+        </section>
 
-        <div className="shrink-0 border-t border-[#F0EEE6] dark:border-gray-800 px-4 sm:px-5">
-          <Pagination
-            currentPage={current}
-            totalPages={totalPages}
-            onPageChange={setPage}
-            pageSize={pageSize}
-            onPageSizeChange={(size) => {
-              setPageSize(size);
-              setPage(1);
-            }}
-            accent={TASK_MANAGER_ACCENT}
-            variant="soft"
-            compact
-          />
-        </div>
+        <section className={`${CARD} px-4 py-3 flex flex-col`}>
+          <CardTitle Icon={Layers}>Đợt phụ trách</CardTitle>
+          {wavesWithTasks.length === 0 ? (
+            <p className={`py-3 type-meta ${MUTED}`}>Chưa đợt nào được chia thành nhiệm vụ.</p>
+          ) : (
+            <ul className="space-y-2">
+              {wavesWithTasks.slice(0, MAX_WAVES).map((w) => (
+                <li key={w.waveId}>
+                  <div className="flex items-baseline justify-between gap-2 type-meta">
+                    <span className="truncate font-label text-[#16171C] dark:text-gray-100" title={w.waveName}>{w.waveName}</span>
+                    <span className={`shrink-0 tabular-nums ${MUTED}`}>
+                      {fmt(w.allocatedTaskQty)}/{fmt(w.waveTargetQty)} câu đã chia
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <Bar value={pct(w.allocatedTaskQty, w.waveTargetQty)} />
+                    <span className={`shrink-0 whitespace-nowrap type-caption ${MUTED}`}>
+                      {w.completedTaskCount}/{w.taskCount} nhiệm vụ xong
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {wavesWithTasks.length > MAX_WAVES && (
+            <p className={`mt-1 type-caption ${MUTED}`}>và {wavesWithTasks.length - MAX_WAVES} đợt khác đang chạy</p>
+          )}
+          {emptyWaves > 0 && (
+            <div className="mt-auto pt-2.5 flex items-center justify-between gap-2 border-t border-[#F0EEE6] dark:border-gray-800">
+              <span className={`type-meta ${MUTED}`}>{emptyWaves} đợt chưa chia câu</span>
+              <LinkBtn onClick={() => goTasks("needsSplit")}>Chia việc</LinkBtn>
+            </div>
+          )}
+        </section>
       </div>
+
+      {/* Tải theo người: Speaker | Reviewer */}
+      <section className={`${CARD} shrink-0 px-4 py-3`}>
+        <CardTitle Icon={Users}>Tải theo người</CardTitle>
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-x-6 gap-y-3">
+          <PeopleColumn title="Speaker" people={speakers} />
+          <PeopleColumn title="Reviewer" people={reviewers} />
+        </div>
+      </section>
     </div>
   );
 }

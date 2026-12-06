@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useSearchParams } from "react-router-dom";
 import { AlertTriangle, CalendarPlus, Check, ChevronDown, Mic, PencilLine, RefreshCw, Search, ShieldCheck, Trash2, Users, X } from "lucide-react";
 import Pagination from "../../../components/Pagination/Pagination";
 import { DANGER, TASK_MANAGER_ACCENT } from "../../../constants/theme";
@@ -270,7 +271,9 @@ export default function TaskManagerReceivedTasks() {
   const [speakersPool, setSpeakersPool] = useState([]);
   const [reviewersPool, setReviewersPool] = useState([]);
   const [topics, setTopics] = useState([]);
-  const [statusFilter, setStatusFilter] = useState("all");
+  // Mở từ ô số liệu ở trang Tổng quan: ?status=needsSplit|overdue|inProgress
+  const [searchParams] = useSearchParams();
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get("status") || "all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState(null);
@@ -621,6 +624,7 @@ export default function TaskManagerReceivedTasks() {
     { value: "all", label: "Tất cả", count: withView.length },
     { value: "needsSplit", label: "Cần chia", dot: "#E0A43B", count: count("needsSplit") },
     { value: "inProgress", label: STATUS.inProgress.label, dot: STATUS.inProgress.dot, count: count("inProgress") },
+    { value: "overdue", label: STATUS.overdue.label, dot: STATUS.overdue.dot, count: count("overdue") },
     { value: "done", label: STATUS.done.label, dot: STATUS.done.dot, count: count("done") },
     { value: "cancelled", label: STATUS_DISPLAY.cancelled.label, dot: STATUS_DISPLAY.cancelled.dot, count: count("cancelled") },
   ];
@@ -827,11 +831,10 @@ export default function TaskManagerReceivedTasks() {
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label whitespace-nowrap text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800">
                 <th scope="col" className="pl-4 pr-1 py-2 font-label w-[52px] text-center">STT</th>
-                <th className="px-2 py-2 font-label w-[22%]">Nhiệm vụ</th>
-                <th className="px-2 py-2 font-label w-[24%]">Đợt</th>
-                <th className="px-2 py-2 font-label w-[15%]">Phân công</th>
-                <th className="px-2 py-2 font-label w-[18%]">Tiến độ</th>
-                <th className="px-2 py-2 font-label w-[16%]">Thời gian</th>
+                <th className="px-2 py-2 font-label w-[30%]">Nhiệm vụ</th>
+                <th className="px-3 py-2 font-label w-[18%]">Phân công</th>
+                <th className="pl-3 pr-8 py-2 font-label w-[22%]">Tiến độ</th>
+                <th className="px-3 py-2 font-label w-[17%]">Thời gian</th>
                 <th className="pl-3 pr-2 py-2 font-label w-[124px]">Trạng thái</th>
                 <th className="pr-4 py-2 w-[36px]" aria-label="Mở rộng" />
               </tr>
@@ -850,7 +853,6 @@ export default function TaskManagerReceivedTasks() {
                 const st = STATUS_DISPLAY[t.view] || STATUS.inProgress;
                 const faded = (t.view === "done" || t.view === "cancelled") && !open;
                 const accent = open ? { boxShadow: `inset 3px 0 0 ${TASK_MANAGER_ACCENT}` } : undefined;
-                const fullBatchTitle = `${t.waveNumber != null ? `Đợt ${t.waveNumber} · ` : ""}${t.batchName || ""}`;
                 const onRow = () => {
                   const nextOpen = open ? null : t.taskId;
                   setOpenId(nextOpen);
@@ -881,29 +883,13 @@ export default function TaskManagerReceivedTasks() {
                           </p>
                         </div>
                       </td>
-                      <td className="px-2 py-1.5">
-                        {t.batchName ? (
-                          <div className="min-w-0">
-                            <p className="font-medium text-[#16171C] dark:text-gray-100 leading-snug break-words" title={fullBatchTitle}>
-                              {t.waveNumber != null && (
-                                <span className="font-semibold text-[#6E7078] dark:text-gray-400">
-                                  Đợt {t.waveNumber} ·{" "}
-                                </span>
-                              )}
-                              <span>{t.batchName}</span>
-                            </p>
-                          </div>
-                        ) : (
-                          <span className="text-[#9A9CA3]">—</span>
-                        )}
-                      </td>
-                      <td className="px-2 py-1.5">
+                      <td className="px-3 py-1.5">
                         <TeamCell t={t} />
                       </td>
-                      <td className="px-2 py-1.5">
-                        <div className="flex items-center gap-2.5">
+                      <td className="pl-3 pr-8 py-1.5">
+                        <div className="flex items-center gap-2">
                           <ProgressBar done={done} submitted={submitted} target={targetQty} />
-                          <span className="w-10 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100" style={pct === 100 ? { color: "#1E7A4F" } : undefined}>
+                          <span className="w-9 shrink-0 text-right font-bold tabular-nums text-[#16171C] dark:text-gray-100" style={pct === 100 ? { color: "#1E7A4F" } : undefined}>
                             {pct}%
                           </span>
                         </div>
@@ -915,7 +901,7 @@ export default function TaskManagerReceivedTasks() {
                           )}
                         </p>
                       </td>
-                      <td className="px-2 py-1.5 whitespace-nowrap">
+                      <td className="px-3 py-1.5 whitespace-nowrap">
                         <DeadlineCell t={t} status={t.baseStatus} />
                       </td>
                       <td className="pl-3 pr-2 py-1.5">
@@ -929,7 +915,7 @@ export default function TaskManagerReceivedTasks() {
                       </td>
                     </tr>
                     <tr style={accent} className={`bg-[#F7F5EF] dark:bg-[#25272E] ${open ? "border-b border-[#EFEDE6] dark:border-gray-800" : ""}`}>
-                      <td colSpan={8} className="p-0">
+                      <td colSpan={7} className="p-0">
                         <div
                           inert={!open}
                           className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none ${open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
@@ -1037,7 +1023,7 @@ export default function TaskManagerReceivedTasks() {
               })}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
+                  <td colSpan={7} className="px-4 py-12 text-center type-ui text-[#9A9CA3]">
                     {tasks.length ? "Không có nhiệm vụ nào khớp bộ lọc." : "Admin chưa giao nhiệm vụ nào cho bạn."}
                   </td>
                 </tr>
