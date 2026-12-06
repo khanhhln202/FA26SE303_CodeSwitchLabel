@@ -1,5 +1,5 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FileCheck2, Mic, UploadCloud, Check } from 'lucide-react';
 import { SPEAKER_ACCENT as ACCENT } from '../../constants/theme';
 
@@ -11,6 +11,10 @@ const STEPS = [
 
 export default function TaskStepper({ currentStep = 2 }) {
   const navigate = useNavigate();
+  // Giữ nguyên nhiệm vụ đang làm khi quay lại bước trước (không có taskId thì trang Duyệt văn bản tự chọn nhiệm vụ đầu tiên)
+  const [searchParams] = useSearchParams();
+  const taskId = searchParams.get('taskId');
+  const withTask = (path) => (taskId ? `${path}?taskId=${encodeURIComponent(taskId)}` : path);
 
   return (
     <div className="flex items-start mb-4 [@media(min-height:900px)]:mb-8 font-sans select-none">
@@ -23,7 +27,7 @@ export default function TaskStepper({ currentStep = 2 }) {
         return (
           <React.Fragment key={step.number}>
             <button
-              onClick={() => !isLocked && navigate(step.path)}
+              onClick={() => !isLocked && navigate(withTask(step.path))}
               disabled={isLocked}
               className={`flex flex-col items-center gap-1.5 [@media(min-height:900px)]:gap-2.5 shrink-0 ${
                 isLocked ? 'cursor-not-allowed' : 'cursor-pointer group'

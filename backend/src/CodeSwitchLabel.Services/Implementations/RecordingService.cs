@@ -220,17 +220,20 @@ public class RecordingService(
                 $"Cặp câu {script.ScriptId} đang có đề xuất chờ Reviewer xử lý nên tạm chưa thu âm được.");
         }
 
-        // QC thất bại chưa phải bản ghi được chấp nhận vào lịch sử nên cho phép thu lại.
-        // Bản đang chờ/đạt hoặc bị Reviewer từ chối đã là một lần thu của Speaker này;
-        // câu bị từ chối phải quay lại task cho Speaker khác.
+        // Chỉ chặn khi người này ĐANG có một bản sống cho biến thể — đúng phạm vi
+        // index uq_recording_active_variant (pending_review, approved).
+        //
+        // Bản bị từ chối và bản trượt QC KHÔNG chặn: cả hai đều phải thu lại, và chính
+        // người đọc thu lại. Mô hình dữ liệu dựng sẵn cho việc đó — mã bản ghi có hậu tố
+        // _t<lần thu>, NextTakeAsync đánh số lần kế tiếp và chặn ở mức recording.max_take.
+        // Chặn bản bị từ chối ở đây thì hàng đợi vẫn phát câu đó lại mà không nộp được:
+        // Speaker thu xong nhận 409, không có đường nào thoát khỏi câu.
         if (await recordings.HasActiveRecordingAsync(
-                command.ScriptId, command.SentenceVariant, command.SpeakerId, ct) ||
-            await recordings.GetRejectedTakeAsync(
-                command.ScriptId, command.SentenceVariant, command.SpeakerId, ct) is not null)
+                command.ScriptId, command.SentenceVariant, command.SpeakerId, ct))
         {
             throw new ConflictException(
                 "recording_already_attempted",
-                $"Bạn đã nộp biến thể {command.SentenceVariant} của cặp câu {command.ScriptId}; mỗi Speaker chỉ được thử một lần.");
+                $"Bạn đang có một bản {command.SentenceVariant} của cặp câu {command.ScriptId} chờ duyệt hoặc đã đạt.");
         }
 
         if (command.TaskId.HasValue)

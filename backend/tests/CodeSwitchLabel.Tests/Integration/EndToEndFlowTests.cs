@@ -180,6 +180,67 @@ public sealed class EndToEndFlowTests : ApiTestBase
         Assert.EndsWith("_t2", second.RecordingId);
     }
 
+    /// <summary>
+    /// Reviewer từ chối thì CHÍNH người đọc thu lại được. Đúng mô hình dữ liệu: index
+    /// uq_recording_active_variant chỉ chặn bản pending_review/approved, mã bản ghi có
+    /// hậu tố _t&lt;lần thu&gt;, và NextTakeAsync chặn ở mức recording.max_take (99).
+    ///
+    /// <para>
+    /// Ca này là ngõ cụt tìm thấy trên máy chủ ngày 06/12/2026: hàng đợi vẫn phát lại cặp
+    /// câu cho đúng người vừa bị từ chối, nhưng tầng ghi âm chặn bằng
+    /// recording_already_attempted, nên Speaker thu xong nhận 409 và không có đường nào
+    /// thoát khỏi câu. Bản bị từ chối phải nằm lại nguyên trạng để nghe so sánh, còn bản
+    /// mới vào hàng chờ duyệt — hai bản cùng tồn tại, index chỉ cho MỘT bản sống.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task RejectedTake_SameSpeakerRecordsAgain_AndBothTakesRemain()
+    {
+        var admin = await GetAdminTokenAsync();
+        var speaker = await GetSpeakerTokenAsync();
+        var reviewer1 = await GetReviewerTokenAsync();
+        var reviewer2 = await GetReviewer2TokenAsync();
+
+        var scriptId = await ImportOneScriptAsync(admin);
+
+        var (firstRecordingId, firstQcPassed) = await UploadAsync(speaker, scriptId, "CodeSwitching");
+
+        Assert.True(firstQcPassed);
+        Assert.DoesNotContain("_t", firstRecordingId);
+
+        // Cần 3 lượt nên HAI phiếu từ chối đã quá bán: bản ghi chốt Rejected ở lượt thứ hai.
+        foreach (var token in new[] { reviewer1, reviewer2 })
+        {
+            using var open = await ReadJsonAsync(
+                await GetAsync($"/api/reviewer/recordings/{firstRecordingId}", token));
+            var round = open.RootElement.GetProperty("round").GetInt32();
+
+            var submit = await PostAsync($"/api/recordings/{firstRecordingId}/reviews",
+                new
+                {
+                    decision = "Rejected",
+                    expectedRound = round,
+                    rejectionReasonCodes = new[] { "background_noise" }
+                },
+                token);
+
+            Assert.Equal(HttpStatusCode.Created, submit.StatusCode);
+        }
+
+        Assert.Equal("rejected", await ReadRecordingColumnAsync(firstRecordingId, "status::text"));
+
+        // Đây là phép kiểm thật: trước khi sửa, lần nộp này trả 409 recording_already_attempted
+        // và UploadAsync vỡ ở chỗ assert Created.
+        var secondTake = await UploadAsync(speaker, scriptId, "CodeSwitching");
+
+        Assert.True(secondTake.QcPassed);
+        Assert.EndsWith("_t2", secondTake.RecordingId);
+
+        // Bản cũ không bị ghi đè hay xoá: người đọc còn nghe lại được để so sánh.
+        Assert.Equal("rejected", await ReadRecordingColumnAsync(firstRecordingId, "status::text"));
+        Assert.Equal("pending_review", await ReadRecordingColumnAsync(secondTake.RecordingId, "status::text"));
+    }
+
     [Fact]
     public async Task TwoSpeakers_UploadSameScript_GetDistinctRecordingIds()
     {

@@ -41,45 +41,10 @@ const fakePlay = (e) => {
   toast.info("Chưa có bản thu âm cho câu này.");
 };
 
-function PersonCell({ s }) {
-  const muted = "block type-caption text-[#9A9CA3]";
-  switch (s.status) {
-    case "waiting":
-      return (
-        <span>
-          {[s.speaker, s.task].filter(Boolean).join(" · ") || "Đang trong nhiệm vụ"}
-        </span>
-      );
-    case "pendingReview":
-      return (
-        <span>
-          {s.speaker || "Speaker"} {s.task ? `· ${s.task}` : ""}
-          <span className={muted}>{s.attempt > 1 ? `ghi lại lần ${s.attempt}` : "ghi lần 1"}</span>
-        </span>
-      );
-    case "recorded":
-      return (
-        <span>
-          {s.speaker || "Đã thu âm"}
-          <span className={muted}>{s.reviewer ? `duyệt bởi ${s.reviewer}` : "đã duyệt đạt"}</span>
-        </span>
-      );
-    case "locked":
-      return (
-        <span>
-          Báo lỗi: {(s.reason || "không đạt").toLowerCase()}
-          <span className={muted}>chờ reviewer duyệt</span>
-        </span>
-      );
-    default:
-      return <span className="text-[#9A9CA3]">—</span>;
-  }
-}
-
 function Expanded({ s }) {
   const hasAudio = s.status === "recorded" || s.status === "pendingReview";
   return (
-    <div className="pl-[64px] pr-4 pb-4 pt-1 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="pl-[88px] pr-4 pb-4 pt-1 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="space-y-3">
         <div>
           <p className="type-caption font-label text-[#9A9CA3]">Tiếng Việt tương đương</p>
@@ -89,7 +54,7 @@ function Expanded({ s }) {
           <button
             type="button"
             onClick={fakePlay}
-            className="w-full max-w-[360px] flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] cursor-pointer hover:border-[#0052CC]"
+            className="w-full max-w-[360px] flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] cursor-pointer hover:border-[#15803D]"
           >
             <span className="w-7 h-7 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: ADMIN_ACCENT }}>
               <Play className="w-3.5 h-3.5 ml-0.5" />
@@ -110,6 +75,29 @@ function Expanded({ s }) {
             </li>
           ))}
         </ol>
+      </div>
+    </div>
+  );
+}
+
+// 2 dòng VI-EN / VI giống trang chi tiết đợt nhập (và Quản lý dữ liệu văn bản)
+function PairLines({ cs, vi }) {
+  return (
+    <div className="space-y-0.5">
+      <div className="flex items-start gap-2">
+        <span
+          style={{ background: `${ADMIN_ACCENT}1A`, color: ADMIN_ACCENT }}
+          className="w-11 shrink-0 rounded text-center text-caption leading-4 font-label mt-0.5"
+        >
+          VI-EN
+        </span>
+        <p className="break-words type-ui text-[#16171C] dark:text-gray-100 leading-snug">{cs}</p>
+      </div>
+      <div className="flex items-start gap-2">
+        <span className="w-11 shrink-0 rounded text-center text-caption leading-4 font-label mt-0.5 bg-[#F0EEE6] text-[#6E7078] dark:bg-[#25272E] dark:text-gray-400">
+          VI
+        </span>
+        <p className="break-words type-ui text-[#16171C] dark:text-gray-300 leading-snug">{vi}</p>
       </div>
     </div>
   );
@@ -228,6 +216,7 @@ export default function AdminRecordingBatchDetail() {
           id: scriptKey,
           tagged: item.csContent,
           vi: item.viPlain || item.viContent?.replace(/\[(vi|en)\]/g, "") || "",
+          viTagged: item.viContent || (item.viPlain ? `[vi]${item.viPlain}` : ""),
           status: viewStatus,
           task: effectiveTaskName,
           speaker: item.speakerName || primaryFallbackSpeaker || null,
@@ -347,7 +336,7 @@ export default function AdminRecordingBatchDetail() {
 
   const tabCls = (active) =>
     `h-8 px-3 rounded-lg inline-flex items-center gap-1.5 type-meta whitespace-nowrap cursor-pointer transition-colors ${
-      active ? "bg-[#0052CC]/[0.08] text-[#0B4FB3] dark:text-[#9DBDF2] font-label" : "text-[#6E7078] dark:text-gray-400 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
+      active ? "bg-[#15803D]/[0.08] text-[#15803D] dark:text-[#86EFAC] font-label" : "text-[#6E7078] dark:text-gray-400 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
     }`;
 
   return (
@@ -376,7 +365,7 @@ export default function AdminRecordingBatchDetail() {
               value={fillCount}
               onChange={(e) => setFillCount(e.target.value)}
               aria-label="Số câu lấy từ kho chung"
-              className="w-24 h-9 px-2.5 bg-white dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none focus:border-[#0052CC]"
+              className="w-24 h-9 px-2.5 bg-white dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none focus:border-[#15803D]"
             />
           </label>
           <button
@@ -436,24 +425,24 @@ export default function AdminRecordingBatchDetail() {
                 setPage(1);
               }}
               placeholder="Tìm câu, mã câu, speaker hoặc nhiệm vụ"
-              className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#0052CC] focus:shadow-[0_0_0_4px_rgba(0,82,204,0.1)]"
+              className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.1)]"
             />
           </label>
         </div>
 
         <div className="flex-1 min-h-0 overflow-auto">
-          <table className="w-full min-w-[860px] text-left border-collapse type-ui">
+          <table className="w-full min-w-[1080px] text-left border-collapse type-ui">
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
-                <th className="pl-4 pr-2 py-2 w-[64px] text-center">STT</th>
-                <th className="px-2 py-2">Nội dung câu</th>
-                <th className="px-2 py-2 w-[140px]">Trạng thái</th>
-                <th className="px-2 py-2 w-[200px]">Người / nhiệm vụ</th>
+                <th className="pl-4 pr-2 py-2 w-[88px]">Mã</th>
+                <th className="px-2 py-2 w-[35%]">Nội dung câu</th>
+                <th className="px-2 py-2 w-[35%]">Gắn nhãn [vi] [en]</th>
+                <th className="px-2 py-2 w-[110px]">Trạng thái</th>
                 <th className="pr-4 py-2 w-[48px]" aria-label="Thao tác" />
               </tr>
             </thead>
             <tbody>
-              {rows.map((s, index) => {
+              {rows.map((s) => {
                 const open = openId === s.id;
                 const playable = s.status === "recorded";
                 return (
@@ -465,11 +454,19 @@ export default function AdminRecordingBatchDetail() {
                         open ? "bg-[#F7F5EF] dark:bg-[#25272E] border-b-0" : "hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"
                       }`}
                     >
-                      <td className="pl-4 pr-2 py-2.5 text-center tabular-nums text-[#9A9CA3] type-meta">
-                        {(current - 1) * PAGE_SIZE + index + 1}
+                      <td className="pl-4 pr-2 py-2.5 tabular-nums text-[#9A9CA3] type-meta">
+                        #{s.id}
                       </td>
-                      <td className="px-2 py-2.5 text-[#16171C] dark:text-gray-100">
-                        <CodeSwitchText transcript={s.tagged} accent={ADMIN_ACCENT} />
+                      {/* Cặp câu dạng đọc (từ tiếng Anh tô màu) */}
+                      <td className="px-2 py-2.5 align-middle">
+                        <PairLines
+                          cs={<CodeSwitchText transcript={s.tagged} accent={ADMIN_ACCENT} />}
+                          vi={s.vi}
+                        />
+                      </td>
+                      {/* Cặp câu đầy đủ thẻ [vi] [en] */}
+                      <td className="px-2 py-2.5 align-middle">
+                        <PairLines cs={s.tagged} vi={s.viTagged} />
                       </td>
                       <td className="px-2 py-2.5">
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md type-caption font-label whitespace-nowrap ${CHIP[s.status]}`}>
@@ -477,16 +474,13 @@ export default function AdminRecordingBatchDetail() {
                           {SENTENCE_STATUS[s.status].label}
                         </span>
                       </td>
-                      <td className="px-2 py-2.5 type-meta text-[#4A4C53] dark:text-gray-300">
-                        <PersonCell s={s} />
-                      </td>
                       <td className="pr-4 py-2.5 text-right">
                         {playable && !open ? (
                           <button
                             type="button"
                             onClick={fakePlay}
                             aria-label="Nghe bản ghi"
-                            className="w-7 h-7 rounded-full border border-[#E5E2D8] dark:border-gray-700 inline-flex items-center justify-center text-[#6E7078] hover:border-[#0052CC] hover:text-[#0052CC] cursor-pointer"
+                            className="w-7 h-7 rounded-full border border-[#E5E2D8] dark:border-gray-700 inline-flex items-center justify-center text-[#6E7078] hover:border-[#15803D] hover:text-[#15803D] cursor-pointer"
                           >
                             <Play className="w-3 h-3 ml-0.5" />
                           </button>
