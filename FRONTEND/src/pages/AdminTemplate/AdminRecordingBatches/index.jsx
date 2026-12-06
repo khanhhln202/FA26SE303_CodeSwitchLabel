@@ -254,20 +254,28 @@ function ImportBatchModal({ topics, onClose, onImported }) {
   );
 }
 
-function MergeModal({ items, topics, onClose, onMerge }) {
+function MergeModal({ items, topics, managers, onClose, onMerge }) {
   const [name, setName] = useState("");
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const waveSources = items.filter((item) => item.type === "wave");
+  const sourceManagers = [...new Set(waveSources.map((item) => Number(item.assignedTo)).filter(Boolean))];
+  const defaultManagerId = sourceManagers.length === 1 && waveSources.every((item) => Number(item.assignedTo) === sourceManagers[0])
+    ? String(sourceManagers[0])
+    : "";
+  const needsManagerChoice = waveSources.length > 0 && !defaultManagerId;
+  const [managerId, setManagerId] = useState(defaultManagerId);
   const total = items.reduce((sum, item) => sum + item.counts.available, 0);
   const domain = items[0]?.domain;
   const nameError = !name.trim() ? "Đặt tên cho đợt mới." : "";
+  const managerError = needsManagerChoice && !managerId ? "Chọn Task Manager nhận đợt mới." : "";
 
   const submit = async () => {
     setTouched(true);
-    if (nameError || submitting) return;
+    if (nameError || managerError || submitting) return;
     setSubmitting(true);
     try {
-      await onMerge(name.trim());
+      await onMerge(name.trim(), managerId || defaultManagerId || null);
     } finally {
       setSubmitting(false);
     }
@@ -307,6 +315,16 @@ function MergeModal({ items, topics, onClose, onMerge }) {
         <Field label="Tên đợt mới" error={touched ? nameError : ""}>
           <input maxLength={200} autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Đợt ghi âm tháng 1/2027" className={INPUT} />
         </Field>
+        {needsManagerChoice && (
+          <Field label="Task Manager nhận đợt mới" error={touched ? managerError : ""}>
+            <select value={managerId} onChange={(e) => setManagerId(e.target.value)} className={`${INPUT} cursor-pointer`}>
+              <option value="">Chọn Task Manager</option>
+              {managers.map((manager) => (
+                <option key={manager.userId} value={manager.userId}>{manager.fullName}</option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="Chủ đề">
           <div className="h-10 flex items-center">
             <DomainChip domain={domain} topics={topics} />
@@ -393,6 +411,7 @@ function FreeBatchDetailModal({ item, onClose }) {
 export default function AdminRecordingBatches() {
   const [items, setItems] = useState([]);
   const [topics, setTopics] = useState([]);
+  const [managers, setManagers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(() => new Set());
   const [typeFilter, setTypeFilter] = useState("all");
@@ -413,15 +432,17 @@ export default function AdminRecordingBatches() {
       });
 
     try {
-      const [waveRows, batchRows, freeRows, topicRes] = await Promise.all([
+      const [waveRows, batchRows, freeRows, topicRes, managersRes] = await Promise.all([
         safe(loadAllPages((pageNumber) => taskService.getAdminRecordingBatches({ page: pageNumber, pageSize: 100 }))),
         safe(loadAllPages((pageNumber) => adminService.getImportBatches({ page: pageNumber, pageSize: 100 }))),
         safe(loadAllPages((pageNumber) => taskService.getFreeBatches({ page: pageNumber, pageSize: 100 }))),
         safe(adminService.getTopics()),
+        safe(adminService.getUsers({ role: "TaskManager", status: "Active", page: 1, pageSize: 100 })),
       ]);
 
       const activeTopics = (Array.isArray(topicRes) ? topicRes : topicRes?.items || []).filter((t) => t.isActive !== false);
       setTopics(activeTopics);
+      setManagers(managersRes?.items || managersRes || []);
 
       const mappedWaves = waveRows.map((wave) => {
         const counts = {
@@ -439,6 +460,7 @@ export default function AdminRecordingBatches() {
           domain: wave.domain,
           createdAt: wave.createdAt,
           rawStatus: wave.status,
+          assignedTo: wave.assignedTo,
           counts,
           subtitle: `${fmt(total)} câu trong đợt`,
         };
@@ -576,7 +598,7 @@ export default function AdminRecordingBatches() {
     else setFreeDetail(item);
   };
 
-  const handleMerge = async (waveName) => {
+  const handleMerge = async (waveName, assignedToUserId) => {
     const waveIds = selectedItems.filter((item) => item.type === "wave").map((item) => Number(item.id));
     const batchIds = selectedItems.filter((item) => item.type === "batch").map((item) => Number(item.id));
     const freeBatchIds = selectedItems.filter((item) => item.type === "free").map((item) => Number(item.id));
@@ -595,6 +617,7 @@ export default function AdminRecordingBatches() {
         waveIds,
         batchIds,
         freeBatchIds,
+        ...(assignedToUserId ? { assignedToUserId: Number(assignedToUserId) } : {}),
       });
       setSelected(new Set());
       setModal(null);
@@ -780,7 +803,7 @@ export default function AdminRecordingBatches() {
       </div>
 
       {modal === "import" && <ImportBatchModal topics={topics} onClose={() => setModal(null)} onImported={setActiveImportJob} />}
-      {modal === "merge" && <MergeModal items={selectedItems} topics={topics} onClose={() => setModal(null)} onMerge={handleMerge} />}
+      {modal === "merge" && <MergeModal items={selectedItems} topics={topics} managers={managers} onClose={() => setModal(null)} onMerge={handleMerge} />}
       {freeDetail && <FreeBatchDetailModal item={freeDetail} onClose={() => setFreeDetail(null)} />}
     </div>
   );

@@ -370,7 +370,10 @@ export default function ReviewContribution() {
   // chọn một nhiệm vụ thì hiện tiến độ và kết quả báo lỗi được tính vào chỉ tiêu nhiệm vụ đó
   const { data: progress } = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
   // Chỉ nhiệm vụ đóng góp (bỏ nhiệm vụ duyệt ghi âm / video)
-  const tasks = (progress?.activeTasks ?? []).filter((t) => t.taskType === 'Contribution');
+  const tasks = (progress?.activeTasks ?? []).filter((t) => {
+    const type = String(t.taskType || '').toLowerCase();
+    return type === 'contribution' || (!['report', 'proposal'].includes(type) && t.contributionTaskId != null);
+  });
   const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get('taskId')) ?? null;
   const taskId = selectedTask?.contributionTaskId ?? selectedTask?.taskId; // undefined = duyệt tự do
   const FREE_MODE = 'free';
