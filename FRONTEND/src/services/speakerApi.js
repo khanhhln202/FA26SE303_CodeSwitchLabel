@@ -29,7 +29,7 @@ export const updateSpeakerProfileApi = async (values) => {
 };
 
 // Tiến độ của chính mình: GET /api/speaker/progress
-// Trả về { totalSubmitted, totalApproved, activeTasks: [{ taskId, taskTitle, description, waveName, taskType, status, deadline,
+// Trả về { totalSubmitted, totalApproved, activeTasks: [{ taskId, domain, taskTitle, description, waveName, taskType, status, deadline,
 //   myProgress: { targetQty, done, percent, ... } (của mình), teamProgress: {...} (cả nhóm), assignees: [{ userId, fullName }] }] }
 export const getSpeakerProgressApi = async () => {
   try {

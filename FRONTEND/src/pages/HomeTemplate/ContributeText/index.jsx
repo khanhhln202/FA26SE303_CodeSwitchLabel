@@ -44,14 +44,15 @@ function RuleItem({ ok, touched, label }) {
 }
 
 /** Radio có viền quanh từng ô - single-select nên dùng ô tròn thay vì ô tick vuông. */
-function RadioOption({ selected, label, onClick }) {
+function RadioOption({ selected, label, onClick, disabled = false }) {
   return (
     <button
       type="button"
       role="radio"
       onClick={onClick}
+      disabled={disabled}
       aria-checked={selected}
-      className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all"
+      className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all ${disabled ? 'cursor-not-allowed' : ''}`}
       style={{
         background: selected ? `${ACCENT}0D` : '#FFFFFF',
         border: `1.5px solid ${selected ? ACCENT : BORDER_LIGHT}`,
@@ -71,13 +72,13 @@ function RadioOption({ selected, label, onClick }) {
 }
 
 /** Nhóm radio xếp dọc, sinh theo mảng options. */
-function RadioGroup({ label, options, value, onChange, renderLabel = (o) => o }) {
+function RadioGroup({ label, options, value, onChange, renderLabel = (o) => o, disabled = false }) {
   return (
     <div role="radiogroup" aria-label={label} className="min-w-0">
       <p className="type-label mb-1.5" style={{ color: TEXT_HEADING }}>{label}</p>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5">
         {options.map((o) => (
-          <RadioOption key={o} selected={value === o} label={renderLabel(o)} onClick={() => onChange(o)} />
+          <RadioOption key={o} selected={value === o} label={renderLabel(o)} onClick={() => onChange(o)} disabled={disabled} />
         ))}
       </div>
     </div>
@@ -204,9 +205,9 @@ export default function ContributeText() {
     staleTime: Infinity,
   });
   const topicName = (code) => topics.find((t) => t.code === code)?.name ?? code;
-  // Chưa chọn thì mặc định chủ đề đầu tiên trong danh sách
+  // Task đóng góp khóa chủ đề theo task; chế độ tự do giữ lựa chọn riêng.
   const [selectedTopic, setSelectedTopic] = useState(null);
-  const category = selectedTopic ?? topics[0]?.code;
+  const category = selectedTask?.domain ?? selectedTopic ?? topics[0]?.code;
   const [csTranscript, setCsTranscript] = useState('');
   const [viEquivalent, setViEquivalent] = useState('');
   const cs = useMemo(() => evaluateSentence(csTranscript), [csTranscript]);
@@ -318,10 +319,11 @@ export default function ContributeText() {
           ) : (
             <RadioGroup
               label="Chủ đề của câu"
-              options={topics.map((t) => t.code)}
+              options={selectedTask ? [selectedTask.domain] : topics.map((t) => t.code)}
               value={category}
               onChange={setSelectedTopic}
               renderLabel={topicName}
+              disabled={Boolean(selectedTask)}
             />
           )}
         </div>
