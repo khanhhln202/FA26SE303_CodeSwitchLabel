@@ -77,6 +77,8 @@ public class Review
     public ReviewDecision Decision { get; set; }
     public bool IsBlind { get; set; } = true;
     public string? Comment { get; set; }
+    public string? ChecklistVersion { get; set; }
+    public string? ChecklistResults { get; set; }
     public DateTimeOffset ReviewedAt { get; set; }
 
     public Recording Recording { get; set; } = null!;

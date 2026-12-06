@@ -728,7 +728,13 @@ CREATE TABLE review (
     decision     review_decision NOT NULL,
     is_blind     BOOLEAN NOT NULL DEFAULT TRUE,
     comment      TEXT,
+    checklist_version VARCHAR(32),
+    checklist_results JSONB,
     reviewed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_review_checklist_pair CHECK (
+        (checklist_version IS NULL AND checklist_results IS NULL) OR
+        (checklist_version IS NOT NULL AND checklist_results IS NOT NULL)
+    ),
     UNIQUE (recording_id, review_round),   -- one reviewer per slot
     UNIQUE (recording_id, reviewer_id)     -- same reviewer cannot review twice
 );
@@ -848,6 +854,7 @@ CREATE TABLE source_video (
 CREATE UNIQUE INDEX uq_source_video_youtube ON source_video (youtube_video_id)
     WHERE youtube_video_id IS NOT NULL;
 CREATE INDEX idx_source_video_status ON source_video (status, created_at);
+CREATE INDEX idx_source_video_submitter_status ON source_video (submitted_by, status);
 
 CREATE TABLE source_segment (
     source_segment_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
