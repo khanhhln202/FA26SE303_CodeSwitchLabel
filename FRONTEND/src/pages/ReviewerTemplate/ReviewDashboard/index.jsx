@@ -231,9 +231,12 @@ export default function ReviewDashboard() {
               const percent = Math.min(100, task.percent);
               const urgent = task === urgentTask;
               const title = task.description || `Nhiệm vụ #${task.taskId}`;
-              const taskPath = task.taskType === 'Contribution' || task.contributionTaskId != null
-                ? `/reviewer/contribution?taskId=${task.taskId}`
-                : task.taskType === 'Video'
+              const taskType = String(task.taskType || '').toLowerCase();
+              const taskPath = taskType === 'report' || taskType === 'proposal'
+                ? '/reviewer/contribution'
+                : taskType === 'contribution' || task.contributionTaskId != null
+                  ? `/reviewer/contribution?taskId=${task.taskId}`
+                  : taskType === 'video'
                   ? `/reviewer/source-video?taskId=${task.taskId}`
                   : `/reviewer/recording?taskId=${task.taskId}`;
               return (

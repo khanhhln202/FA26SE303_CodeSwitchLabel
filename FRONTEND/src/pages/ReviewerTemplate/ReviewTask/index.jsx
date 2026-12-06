@@ -26,10 +26,14 @@ function remainingText(hours) {
 // Loại nhiệm vụ theo taskType (+ stage với video) của GET /api/reviewer/tasks.
 // Task video: API trả 1 dòng/nhiệm vụ (stage null); có stage thì ghi thêm bước.
 function taskKind(task) {
-  if (task.taskType === 'Contribution' || task.contributionTaskId != null) {
-    return { label: 'Duyệt câu đóng góp', Icon: FileText, unit: 'câu', path: `/reviewer/contribution?taskId=${task.taskId}` };
+  const taskType = String(task.taskType || '').toLowerCase();
+  if (taskType === 'report' || taskType === 'proposal') {
+    return { label: 'Duyệt đề xuất câu', Icon: FileText, unit: 'câu', path: '/reviewer/contribution' };
   }
-  if (task.taskType === 'Video') {
+  if (taskType === 'contribution' || task.contributionTaskId != null) {
+    return { label: 'Duyệt đề xuất câu', Icon: FileText, unit: 'câu', path: `/reviewer/contribution?taskId=${task.taskId}` };
+  }
+  if (taskType === 'video') {
     const step = task.stage === 'Labels' ? ' · Bước 2: Duyệt nhãn' : task.stage === 'Transcript' ? ' · Bước 1: Sửa câu' : '';
     return {
       label: `Duyệt hội thoại${step}`,

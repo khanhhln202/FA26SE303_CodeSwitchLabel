@@ -962,7 +962,20 @@ CREATE OR REPLACE FUNCTION fn_validate_task_creator_assigned() RETURNS trigger A
 DECLARE
     v_assigned_to BIGINT;
     v_creator_role VARCHAR(32);
+    v_actor_role VARCHAR(32);
 BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.wave_id IS DISTINCT FROM OLD.wave_id THEN
+        SELECT r.role_name
+          INTO v_actor_role
+          FROM app_user u
+          JOIN role r ON r.role_id = u.role_id
+         WHERE u.user_id = NULLIF(current_setting('app.user_id', true), '')::BIGINT;
+
+        IF v_actor_role = 'admin' THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+
     -- Standalone task: no wave assignment rule applies.
     IF NEW.wave_id IS NULL THEN
         RETURN NEW;

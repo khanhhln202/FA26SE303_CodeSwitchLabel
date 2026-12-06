@@ -169,7 +169,6 @@ public class WaveService(
             waveIds.Length > 100 || batchIds.Length > 100 || freeBatchIds.Length > 100)
             throw new UnprocessableException("wave_merge_sources_invalid", "Chọn ít nhất hai nguồn Wave, batch nhập hoặc Free Batch để gộp.");
 
-        await RequireTaskManagerAsync(request.AssignedToUserId, ct);
         var domain = await domains.ResolveActiveAsync(request.Domain!, ct);
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -195,6 +194,25 @@ public class WaveService(
         var sourceWaves = await db.Waves.AsNoTracking().Where(w => waveIds.Contains(w.WaveId)).ToListAsync(ct);
         if (sourceWaves.Any(w => !w.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
             throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
+
+        var sourceTasks = await db.WorkTasks
+            .Where(t => t.WaveId.HasValue && waveIds.Contains(t.WaveId.Value))
+            .ToListAsync(ct);
+        var sourceManagerIds = sourceWaves
+            .Where(w => w.AssignedTo.HasValue)
+            .Select(w => w.AssignedTo!.Value)
+            .Distinct()
+            .ToArray();
+        var assignedTo = request.AssignedToUserId;
+        if (!assignedTo.HasValue && sourceManagerIds.Length == 1 &&
+            sourceWaves.All(w => w.AssignedTo == sourceManagerIds[0]))
+            assignedTo = sourceManagerIds[0];
+        if (!assignedTo.HasValue &&
+            (sourceManagerIds.Length > 1 || (sourceTasks.Count > 0 && sourceWaves.Any(w => !w.AssignedTo.HasValue))))
+            throw new UnprocessableException(
+                "wave_merge_manager_required",
+                "Chọn Task Manager nhận đợt mới khi các đợt nguồn có người quản lý khác nhau.");
+        await RequireTaskManagerAsync(assignedTo, ct);
 
         var batchDomains = await db.Scripts.AsNoTracking()
             .Where(s => s.ImportBatchId.HasValue && batchIds.Contains(s.ImportBatchId.Value))
@@ -249,14 +267,13 @@ public class WaveService(
             BufferQty = request.BufferQty ?? 0,
             Status = WaveStatus.Open,
             CreatedBy = createdById,
-            AssignedTo = request.AssignedToUserId,
+            AssignedTo = assignedTo,
             CreatedAt = clock.GetUtcNow(),
             ImportedQty = available.Count(s => s.ImportBatchId.HasValue && batchIds.Contains(s.ImportBatchId.Value))
         };
         waves.Add(wave);
         await waves.SaveChangesAsync(ct);
 
-        var sourceTasks = await db.WorkTasks.Where(t => t.WaveId.HasValue && waveIds.Contains(t.WaveId.Value)).ToListAsync(ct);
         foreach (var task in sourceTasks)
             task.WaveId = wave.WaveId;
 
@@ -270,6 +287,7 @@ public class WaveService(
             script.WaveId = wave.WaveId;
             script.UpdatedAt = wave.CreatedAt;
         }
+        db.AuditUserId = createdById;
         await waves.SaveChangesAsync(ct);
         foreach (var sourceWave in sourceWaves)
             await waves.RefreshStatusAsync(sourceWave.WaveId, ct);
