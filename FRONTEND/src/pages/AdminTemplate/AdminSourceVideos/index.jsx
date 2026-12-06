@@ -75,6 +75,21 @@ const problemMessage = (err, fallback) => {
   return data?.errors?.YoutubeUrl?.[0] || data?.detail || data?.title || data?.message || fallback;
 };
 
+const downloadResponse = (res, fallbackName) => {
+  const blob = new Blob([res.data], { type: "application/zip" });
+  const disposition = res.headers?.["content-disposition"] || "";
+  const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^;"']+)/i);
+  const fileName = match ? decodeURIComponent(match[1]) : fallbackName;
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(href);
+};
+
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
 
 function StatusChip({ status }) {
@@ -99,6 +114,7 @@ export default function AdminSourceVideos() {
   const [urlInput, setUrlInput] = useState("");
   const [expandedErrors, setExpandedErrors] = useState(() => new Set());
   const [isExporting, setIsExporting] = useState(false);
+  const [exportingVideoId, setExportingVideoId] = useState(null);
 
   const listQuery = useQuery({
     queryKey: [GET_ADMIN_SOURCE_VIDEOS_API],
@@ -170,23 +186,25 @@ export default function AdminSourceVideos() {
     try {
       setIsExporting(true);
       const res = await adminService.exportSourceCorpus();
-      const blob = new Blob([res.data], { type: "application/zip" });
-      const disposition = res.headers?.["content-disposition"] || "";
-      const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^;"']+)/i);
-      const fileName = match ? decodeURIComponent(match[1]) : `source-corpus-${Date.now()}.zip`;
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(href);
+      downloadResponse(res, `source-corpus-${Date.now()}.zip`);
       toast.success("Đã tải corpus về máy.");
     } catch {
       toast.error("Không tải được corpus. Có thể chưa có video nào được duyệt.");
     } finally {
       setIsExporting(false);
+    }
+  };
+
+  const handleExportVideo = async (id) => {
+    try {
+      setExportingVideoId(id);
+      const res = await adminService.exportSourceVideo(id);
+      downloadResponse(res, `source-video-${id}.zip`);
+      toast.success("Đã tải video về máy.");
+    } catch (err) {
+      toast.error(problemMessage(err, "Không tải được video. Vui lòng thử lại."));
+    } finally {
+      setExportingVideoId(null);
     }
   };
 
@@ -396,6 +414,23 @@ export default function AdminSourceVideos() {
                                 <RotateCcw className="w-3.5 h-3.5" />
                               )}
                               Thử lại
+                            </button>
+                          )}
+                          {info.key === "Approved" && (
+                            <button
+                              type="button"
+                              onClick={() => handleExportVideo(id)}
+                              disabled={isExporting || exportingVideoId !== null}
+                              aria-label={`Tải ZIP video ${v.title || id}`}
+                              className="px-2.5 py-1 rounded-lg border border-[#E5E2D8] dark:border-gray-700 type-meta font-label inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 hover:bg-[#15803D]/5"
+                              style={{ color: ADMIN_ACCENT }}
+                            >
+                              {exportingVideoId === id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              {exportingVideoId === id ? "Đang tải..." : "Tải ZIP"}
                             </button>
                           )}
                         </td>

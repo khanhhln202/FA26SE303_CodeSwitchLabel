@@ -243,5 +243,12 @@ export const adminService = {
       timeout: 300000
     });
     return res;
+  },
+  exportSourceVideo: async (id) => {
+    const res = await httpClient.get(`/api/admin/source-videos/${id}/export`, {
+      responseType: "blob",
+      timeout: 300000
+    });
+    return res;
   }
 };
