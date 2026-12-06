@@ -375,6 +375,8 @@ export default function ReviewContribution() {
     return type === 'contribution' || (!['report', 'proposal'].includes(type) && t.contributionTaskId != null);
   });
   const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get('taskId')) ?? null;
+  // Task duyệt ghép cặp (vd. #320) trả contributionTaskId = task đóng góp gốc (#319);
+  // API /api/reviewer/contributions chỉ nhận mã task đóng góp gốc, gửi mã task duyệt sẽ bị 403
   const taskId = selectedTask?.contributionTaskId ?? selectedTask?.taskId; // undefined = duyệt tự do
   const FREE_MODE = 'free';
 

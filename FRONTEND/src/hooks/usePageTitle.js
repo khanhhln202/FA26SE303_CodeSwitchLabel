@@ -37,8 +37,8 @@ export const PAGE_TITLES = {
   '/reviewer/change-password': 'Đổi mật khẩu',
 
   // --- TASK MANAGER ---
-  '/task-manager': 'Trang chủ',
-  '/task-manager/received-tasks': 'Nhiệm vụ được giao',
+  '/task-manager': 'Tổng quan',
+  '/task-manager/received-tasks': 'Điều phối nhiệm vụ',
   '/task-manager/profile': 'Hồ sơ cá nhân',
   '/task-manager/change-password': 'Đổi mật khẩu',
 

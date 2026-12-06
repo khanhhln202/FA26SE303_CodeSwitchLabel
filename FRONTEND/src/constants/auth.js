@@ -1,7 +1,7 @@
 // Trang chủ của từng vai sau khi đăng nhập (role lấy từ backend)
 export const ROLE_HOME_PATH = {
   Admin: '/admin',
-  TaskManager: '/task-manager',
+  TaskManager: '/task-manager/received-tasks', // vào thẳng Điều phối nhiệm vụ
   Reviewer: '/reviewer',
   Speaker: '/speaker',
 };

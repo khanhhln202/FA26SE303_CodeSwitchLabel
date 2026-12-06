@@ -123,9 +123,8 @@ export default function ReviewRecording() {
     queryKey: [GET_REVIEWER_PROGRESS_API],
     queryFn: getReviewerProgressApi,
   });
-  const tasks = (progress?.activeTasks ?? []).filter(
-    (task) => String(task.taskType || "").toLowerCase() === "review" && task.recordingTaskId != null,
-  );
+  // Chỉ nhiệm vụ duyệt ghi âm (bỏ nhiệm vụ duyệt câu đóng góp và duyệt hội thoại - đã có trang riêng)
+  const tasks = (progress?.activeTasks ?? []).filter((t) => t.taskType !== "Contribution" && t.taskType !== "Video");
   const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get("taskId")) ?? tasks[0];
   const taskId = selectedTask?.taskId;
 
@@ -293,9 +292,8 @@ export default function ReviewRecording() {
 
   if (isLoadingProgress) return <Loading />;
   if (isProgressError) return <ErrorState message={progressError.message} onRetry={refetchProgress} />;
-  if (!selectedTask) {
-    return <EmptyState title="Chưa có nhiệm vụ duyệt" description="Khi được giao nhiệm vụ duyệt ghi âm, bản ghi cần duyệt sẽ hiện ở đây." />;
-  }
+  // Chưa có nhiệm vụ duyệt ghi âm: vẫn giữ khung trang, chỉ báo trống trong từng ô
+  const noTask = !selectedTask;
 
   const currentDecision = current ? sessionDecisions[current.recordingId] : null;
   const canReviewCurrent = Boolean(current?.canReview && !currentDecision);
@@ -310,19 +308,22 @@ export default function ReviewRecording() {
           </div>
           <FolderKanban className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />
           <select
-            value={selectedTask.taskId}
+            value={selectedTask?.taskId ?? ""}
             onChange={(e) => changeTask(e.target.value)}
+            disabled={noTask}
             aria-label="Chọn nhiệm vụ"
-            className="type-label border border-[#E5E2D8] rounded-lg px-2 py-1 bg-white text-[#16171C] outline-none focus:border-[#16A34A]"
+            className="disabled:text-[#9A9CA3] disabled:cursor-not-allowed type-label border border-[#E5E2D8] rounded-lg px-2 py-1 bg-white text-[#16171C] outline-none focus:border-[#16A34A]"
           >
+            {noTask && <option value="">Chưa có nhiệm vụ duyệt ghi âm</option>}
             {tasks.map((t) => <option key={t.taskId} value={t.taskId}>{t.description || `Nhiệm vụ #${t.taskId}`}</option>)}
           </select>
           <Filter className="w-3.5 h-3.5 text-[#9A9CA3] shrink-0" />
           <select
             value={filterSpeaker}
             onChange={(e) => { setFilterSpeaker(e.target.value); setSelectedId(null); }}
+            disabled={noTask}
             aria-label="Lọc người đọc"
-            className="type-label border border-[#E5E2D8] rounded-lg px-2 py-1 bg-white text-[#16171C] outline-none focus:border-[#16A34A]"
+            className="disabled:text-[#9A9CA3] disabled:cursor-not-allowed type-label border border-[#E5E2D8] rounded-lg px-2 py-1 bg-white text-[#16171C] outline-none focus:border-[#16A34A]"
           >
             <option value="all">Tất cả người đọc</option>
             {speakerIds.map((id) => <option key={id} value={id}>{speakerLabel(id)}</option>)}
@@ -345,17 +346,19 @@ export default function ReviewRecording() {
             <div className="flex items-baseline justify-between">
               <p className="type-label text-[#6E7078]">Tiến độ</p>
               <p className="type-meta text-[#9A9CA3]">
-                <span className="font-emphasis text-[#16171C]">{selectedTask.done}</span>/{selectedTask.targetQty} đã xử lý
+                <span className="font-emphasis text-[#16171C]">{selectedTask?.done ?? 0}</span>/{selectedTask?.targetQty ?? 0} đã xử lý
               </p>
             </div>
             <div className="mt-2 h-1.5 bg-[#F0EEE6] rounded-full overflow-hidden">
-              <div className="h-full rounded-full transition-all duration-300" style={{ width: `${selectedTask.percent}%`, background: ACCENT }} />
+              <div className="h-full rounded-full transition-all duration-300" style={{ width: `${selectedTask?.percent ?? 0}%`, background: ACCENT }} />
             </div>
           </div>
 
           {/* Vùng danh sách chiếm phần còn lại, thanh phân trang luôn nằm cố định ở đáy khung */}
           <div className="flex-1 min-h-0 flex flex-col">
-          {isLoadingRecordings ? (
+          {noTask ? (
+            <EmptyState title="Chưa có nhiệm vụ duyệt ghi âm" description="Khi được giao nhiệm vụ duyệt ghi âm, bản ghi cần duyệt sẽ hiện ở đây." className="py-10" />
+          ) : isLoadingRecordings ? (
             <Loading className="py-10" />
           ) : isRecordingsError ? (
             <ErrorState message={recordingsError.message} onRetry={refetchRecordings} className="py-10" />
@@ -480,8 +483,17 @@ export default function ReviewRecording() {
           </section>
         ) : (
           <div className="bg-white rounded-2xl border border-[#E5E2D8] py-14 px-6 text-center flex flex-col items-center justify-center">
-            <p className="type-card-title text-[#16171C]">Tuyệt vời! Bạn đã xử lý hết hàng đợi chờ duyệt.</p>
-            <p className="type-meta text-[#9A9CA3] mt-1">Các bản ghi đã thao tác sẽ được ghi nhận tại mục Lịch sử kiểm duyệt.</p>
+            {noTask ? (
+              <>
+                <p className="type-card-title text-[#16171C]">Bạn chưa được giao nhiệm vụ duyệt ghi âm.</p>
+                <p className="type-meta text-[#9A9CA3] mt-1">Task Manager giao nhiệm vụ xong, bản ghi cần duyệt sẽ hiện ở đây.</p>
+              </>
+            ) : (
+              <>
+                <p className="type-card-title text-[#16171C]">Tuyệt vời! Bạn đã xử lý hết hàng đợi chờ duyệt.</p>
+                <p className="type-meta text-[#9A9CA3] mt-1">Các bản ghi đã thao tác sẽ được ghi nhận tại mục Lịch sử kiểm duyệt.</p>
+              </>
+            )}
           </div>
         )}
       </div>

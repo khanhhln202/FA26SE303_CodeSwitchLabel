@@ -26,8 +26,9 @@ const loginSchema = Yup.object({
 function getRedirectPath(user, from) {
   const defaultPath = getPostLoginPath(user);
   if (defaultPath === ONBOARDING_PATH) return defaultPath;
-  const roleHome = ROLE_HOME_PATH[user.role];
-  return from && roleHome && from.startsWith(roleHome) ? from : defaultPath;
+  // So theo phần đầu đường dẫn của vai (vd. /task-manager/...), vì trang mặc định có thể là trang con
+  const roleRoot = ROLE_HOME_PATH[user.role]?.split("/")[1];
+  return from && roleRoot && from.split("/")[1] === roleRoot ? from : defaultPath;
 }
 
 export default function Login({ onLoginSuccess }) {

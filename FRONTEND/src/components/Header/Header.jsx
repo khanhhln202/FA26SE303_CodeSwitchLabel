@@ -103,8 +103,8 @@ export default function Header({ role }) {
   };
 
   // Mọi trang chỉ 1 tiêu đề, cùng vị trí và độ đậm (luồng ghi âm đã có sidebar + TaskStepper chỉ bước)
-  // Trang Admin không hiện tiêu đề trên header.
-  const pageTitle = isAdmin ? null : PAGE_TITLES[pathname];
+  // Trang Admin và Task Manager không hiện tiêu đề trên header.
+  const pageTitle = isAdmin || isTaskManager ? null : PAGE_TITLES[pathname];
 
   return (
     <header
