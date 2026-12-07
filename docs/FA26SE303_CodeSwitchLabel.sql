@@ -46,10 +46,10 @@ CREATE TYPE proposal_status       AS ENUM ('pending','accepted','rejected','dele
 CREATE TYPE dataset_status        AS ENUM ('draft','released','archived');
 CREATE TYPE dataset_file_format   AS ENUM ('json','csv');
 
--- Video duyệt riêng ở bước transcript, sau đó ở bước nhãn V/N.
+-- Video hỗ trợ luồng cũ hai bước và luồng duyệt kết hợp.
 CREATE TYPE source_video_status   AS ENUM
     ('queued','processing','ready_for_transcript_review','transcript_in_review',
-     'ready_for_label_review','label_in_review','approved','failed');
+     'ready_for_label_review','label_in_review','combined_in_review','approved','failed');
 
 -- ============================================================
 -- 2. SEQUENCES
@@ -839,15 +839,21 @@ CREATE TABLE source_video (
     transcript_reviewed_at TIMESTAMPTZ,
     labels_reviewed_by BIGINT REFERENCES app_user(user_id),
     labels_reviewed_at TIMESTAMPTZ,
+    quality_checklist_version VARCHAR(32),
+    quality_checklist_results JSONB,
     approved_at      TIMESTAMPTZ,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT ck_source_video_approved CHECK (
         status <> 'approved'
         OR (approved_at IS NOT NULL AND audio_key IS NOT NULL)),
+    CONSTRAINT ck_source_video_quality_checklist_pair CHECK (
+        (quality_checklist_version IS NULL AND quality_checklist_results IS NULL) OR
+        (quality_checklist_version IS NOT NULL AND quality_checklist_results IS NOT NULL
+         AND jsonb_typeof(quality_checklist_results) = 'object')),
     CONSTRAINT ck_source_video_claim CHECK (
-        status NOT IN ('transcript_in_review','label_in_review')
-        OR (claimed_by IS NOT NULL AND claim_expires_at IS NOT NULL))
+        status NOT IN ('transcript_in_review','label_in_review','combined_in_review')
+        OR claimed_by IS NOT NULL)
 );
 
 -- Cùng một video có thể được dán bằng watch / youtu.be / shorts; cột id chặn trùng.
@@ -864,6 +870,8 @@ CREATE TABLE source_segment (
     end_sec           NUMERIC(10,3) NOT NULL CHECK (end_sec > start_sec),
     text              TEXT NOT NULL CHECK (btrim(text) <> ''),
     tagged_text       TEXT,
+    label_suggestion_source VARCHAR(32),
+    label_needs_review BOOLEAN NOT NULL DEFAULT TRUE,
     language          VARCHAR(8) CHECK (language IN ('vi','en')),  -- NULL = chưa gán nhãn
     clip_key          VARCHAR(1024),                               -- chỉ có sau khi duyệt
     UNIQUE (source_video_id, position)

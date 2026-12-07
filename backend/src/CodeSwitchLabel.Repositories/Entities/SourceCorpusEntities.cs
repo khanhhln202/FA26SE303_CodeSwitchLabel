@@ -31,6 +31,8 @@ public class SourceVideo
     public DateTimeOffset? TranscriptReviewedAt { get; set; }
     public long? LabelsReviewedBy { get; set; }
     public DateTimeOffset? LabelsReviewedAt { get; set; }
+    public string? QualityChecklistVersion { get; set; }
+    public string? QualityChecklistResults { get; set; }
     public DateTimeOffset? ApprovedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
@@ -54,6 +56,10 @@ public class SourceSegment
     public decimal EndSec { get; set; }
     public string Text { get; set; } = string.Empty;
     public string? TaggedText { get; set; }
+
+    /// <summary>llm, rules_fallback, or reviewer.</summary>
+    public string? LabelSuggestionSource { get; set; }
+    public bool LabelNeedsReview { get; set; } = true;
 
     /// <summary>Nhãn ngôn ngữ của câu: "vi", "en", hoặc null khi Reviewer chưa gán.</summary>
     public string? Language { get; set; }

@@ -13,6 +13,7 @@ using CodeSwitchLabel.Services.Audio;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.Options;
+using CodeSwitchLabel.Services.Reviews;
 using CodeSwitchLabel.Services.WorkTasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -203,6 +204,23 @@ public class SourceVideoService(
                 assignment.LabelsReviewerUserId = request.ReviewerId;
                 video.Status = SourceVideoStatus.ReadyForLabelReview;
                 break;
+            case SourceVideoReviewStage.Combined:
+                if (video.Status is not (SourceVideoStatus.ReadyForTranscriptReview
+                    or SourceVideoStatus.ReadyForLabelReview
+                    or SourceVideoStatus.CombinedInReview))
+                    throw new ConflictException(
+                        "source_video_stage_unavailable", "Video chưa sẵn sàng cho lượt duyệt kết hợp.");
+                if (video.ClaimedBy is not null)
+                    throw new ConflictException(
+                        "source_video_claim_active", "Không thể đổi Reviewer khi video còn đang được giữ.");
+                video.TranscriptAssignedTo = request.ReviewerId;
+                video.LabelsAssignedTo = request.ReviewerId;
+                assignment.TranscriptReviewerUserId = request.ReviewerId;
+                assignment.LabelsReviewerUserId = request.ReviewerId;
+                video.Status = video.Status == SourceVideoStatus.ReadyForLabelReview
+                    ? SourceVideoStatus.ReadyForLabelReview
+                    : SourceVideoStatus.ReadyForTranscriptReview;
+                break;
             default:
                 throw new UnprocessableException(
                     "source_review_stage_invalid", "Bước duyệt không hợp lệ.");
@@ -290,10 +308,37 @@ public class SourceVideoService(
 
             foreach (var reviewStage in stages)
             {
-                if (reviewStage is not (SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Labels))
+                if (reviewStage is not (SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Labels or SourceVideoReviewStage.Combined))
                     throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.");
 
-                var rows = reviewStage == SourceVideoReviewStage.Transcript
+                List<SourceVideo> rows;
+                if (reviewStage == SourceVideoReviewStage.Combined)
+                {
+                    rows = await db.SourceVideos.FromSqlInterpolated($"""
+                        SELECT * FROM source_video
+                        WHERE (status IN ('ready_for_transcript_review', 'ready_for_label_review')
+                               OR (status = 'combined_in_review' AND claimed_by = {reviewerId})
+                               OR (status IN ('transcript_in_review', 'label_in_review') AND claimed_by = {reviewerId}))
+                          AND (transcript_assigned_to = {reviewerId} OR labels_assigned_to = {reviewerId})
+                          AND (CAST({sourceVideoId} AS bigint) IS NULL OR source_video_id = {sourceVideoId})
+                          AND EXISTS (
+                              SELECT 1
+                              FROM task_video tv JOIN task t ON t.task_id = tv.task_id
+                              WHERE tv.source_video_id = source_video.source_video_id
+                                AND ({filterByTaskId} = false OR tv.task_id = {requestedTaskId})
+                                AND tv.reviewer_user_id = {reviewerId}
+                                AND tv.labels_reviewer_user_id = {reviewerId}
+                                AND tv.status IN ('queued', 'in_review')
+                                AND t.task_type = 'video'
+                                AND t.status = 'in_progress'
+                                AND (t.deadline IS NULL OR t.deadline > {now}
+                                     OR source_video.claimed_by = {reviewerId}))
+                        ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
+                        FOR UPDATE SKIP LOCKED
+                        LIMIT 1
+                        """).ToListAsync(ct);
+                }
+                else rows = reviewStage == SourceVideoReviewStage.Transcript
                     ? await db.SourceVideos.FromSqlInterpolated($"""
                         SELECT * FROM source_video
                         WHERE (status = 'ready_for_transcript_review'
@@ -344,9 +389,12 @@ public class SourceVideoService(
                 var video = rows.FirstOrDefault();
                 if (video is null) continue;
 
-                video.Status = reviewStage == SourceVideoReviewStage.Transcript
-                    ? SourceVideoStatus.TranscriptInReview
-                    : SourceVideoStatus.LabelInReview;
+                video.Status = reviewStage switch
+                {
+                    SourceVideoReviewStage.Transcript => SourceVideoStatus.TranscriptInReview,
+                    SourceVideoReviewStage.Labels => SourceVideoStatus.LabelInReview,
+                    _ => SourceVideoStatus.CombinedInReview
+                };
                 video.ClaimedBy = reviewerId;
                 video.ClaimExpiresAt = null;
                 video.UpdatedAt = now;
@@ -410,7 +458,13 @@ public class SourceVideoService(
                             segment.Text == text && segment.Language == language;
             segment.StartSec = start;
             segment.EndSec = end;
-            if (segment.Text != text) segment.TaggedText = null;
+            if (segment.Text != text)
+            {
+                segment.TaggedText = null;
+                segment.Language = null;
+                segment.LabelSuggestionSource = null;
+                segment.LabelNeedsReview = true;
+            }
             segment.Text = text;
             segment.Language = language;
             if (!unchanged)
@@ -431,7 +485,7 @@ public class SourceVideoService(
         long sourceVideoId, long segmentId, long reviewerId,
         SetSourceSegmentProgressRequest request, CancellationToken ct = default)
     {
-        if (request.Stage is not (SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Labels))
+        if (request.Stage is not (SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Labels or SourceVideoReviewStage.Combined))
             throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.");
 
         var video = await LoadClaimedAsync(sourceVideoId, reviewerId, request.Stage, ct);
@@ -440,19 +494,26 @@ public class SourceVideoService(
             ?? throw new NotFoundException(
                 "source_segment_not_found", $"Không tìm thấy câu #{segmentId} trong video #{sourceVideoId}.");
 
-        if (request.Stage == SourceVideoReviewStage.Transcript)
+        if (request.Stage is SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Combined)
         {
             if (request.Completed)
                 segment.TranscriptReviewedBy = reviewerId;
             else if (segment.TranscriptReviewedBy == reviewerId)
                 segment.TranscriptReviewedBy = null;
         }
-        else
+        if (request.Stage is SourceVideoReviewStage.Labels or SourceVideoReviewStage.Combined)
         {
             if (request.Completed)
+            {
                 segment.LabelsReviewedBy = reviewerId;
+                segment.LabelNeedsReview = false;
+            }
             else if (segment.LabelsReviewedBy == reviewerId)
+            {
                 segment.LabelsReviewedBy = null;
+                if (segment.LabelSuggestionSource is "llm" or "rules_fallback")
+                    segment.LabelNeedsReview = true;
+            }
         }
 
         video.UpdatedAt = clock.GetUtcNow();
@@ -485,37 +546,40 @@ public class SourceVideoService(
         }).ToList());
 
         var rules = segments.Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty)).ToArray();
-        var uncertain = Enumerable.Range(0, segments.Count)
-            .Where(i => rules[i].HasUncertainLanguage)
-            .ToArray();
         var suggestions = rules.Select(result => LanguageFromTags(result.CsTagged)).ToArray();
         var tagged = rules.Select(result => result.CsTagged).ToArray();
+        var sources = Enumerable.Repeat("rules_fallback", segments.Count).ToArray();
+        var needsReview = Enumerable.Repeat(true, segments.Count).ToArray();
+        var uncertain = rules.Select((result, index) => (result, index))
+            .Where(item => item.result.HasUncertainLanguage)
+            .ToArray();
 
         if (uncertain.Length > 0)
         {
             try
             {
-                var texts = uncertain.Select(i => segments[i].Text).ToArray();
-                var llmSuggestions = await labeling.SuggestLanguagesAsync(texts, ct);
-                var llmTagged = await labeling.TagVideoSegmentsAsync(texts, ct);
-                if (llmSuggestions.Count != uncertain.Length || llmTagged.Count != uncertain.Length)
+                var uncertainTexts = uncertain.Select(item => segments[item.index].Text).ToArray();
+                var llmLanguages = await labeling.SuggestLanguagesAsync(uncertainTexts, ct);
+                if (llmLanguages.Count != uncertain.Length || llmLanguages.Any(language => language is not ("vi" or "en")))
+                    throw new UnprocessableException("llm_parse_error", "LLM không trả đủ nhãn ngôn ngữ cho các segment.");
+                var llmTagged = await labeling.TagVideoSegmentsAsync(
+                    uncertainTexts, ct);
+                if (llmTagged.Count != uncertain.Length)
                     throw new UnprocessableException("llm_parse_error", "LLM không trả đủ nhãn cho các segment.");
 
                 for (var i = 0; i < uncertain.Length; i++)
                 {
-                    if (llmSuggestions[i] != LanguageFromTags(llmTagged[i]))
-                    {
-                        throw new UnprocessableException(
-                            "llm_parse_error",
-                            $"Nhãn ngôn ngữ chính không khớp với nhãn từ trong câu {uncertain[i] + 1}.");
-                    }
-
-                    suggestions[uncertain[i]] = llmSuggestions[i];
-                    tagged[uncertain[i]] = llmTagged[i];
+                    var index = uncertain[i].index;
+                    var taggedLanguage = ValidateTaggedSegment(segments[index].Text, llmTagged[i], segments[index].Position);
+                    if (taggedLanguage != llmLanguages[i])
+                        throw new UnprocessableException("llm_parse_error", "Gợi ý nhãn ngôn ngữ không khớp với transcript đã gắn nhãn.");
+                    suggestions[index] = llmLanguages[i];
+                    tagged[index] = llmTagged[i];
+                    sources[index] = "llm";
                 }
             }
             catch (UnprocessableException ex) when (
-                ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error")
+                ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
             {
                 logger.LogWarning(ex, "LLM unavailable while approving transcript for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
             }
@@ -528,6 +592,8 @@ public class SourceVideoService(
                     "source_segment_language_required",
                     $"AI không gợi ý được nhãn vi/en cho câu {segments[i].Position}.");
             segments[i].TaggedText = tagged[i];
+            segments[i].LabelSuggestionSource = sources[i];
+            segments[i].LabelNeedsReview = needsReview[i];
         }
 
         var now = clock.GetUtcNow();
@@ -578,6 +644,7 @@ public class SourceVideoService(
                     $"Thiếu nhãn cho segment {segment.Position}.");
             }
 
+            var labelEdited = false;
             if (input.StartSec is not null || input.EndSec is not null)
             {
                 if (input.StartSec is null || input.EndSec is null)
@@ -598,6 +665,9 @@ public class SourceVideoService(
                 transcriptChanged = true;
                 segment.Text = input.Text.Trim();
                 segment.TaggedText = null;
+                segment.Language = null;
+                segment.LabelSuggestionSource = null;
+                segment.LabelNeedsReview = true;
                 segment.TranscriptReviewedBy = null;
                 segment.LabelsReviewedBy = null;
             }
@@ -605,6 +675,7 @@ public class SourceVideoService(
             {
                 segment.TaggedText = input.TaggedText.Trim();
                 segment.LabelsReviewedBy = null;
+                labelEdited = true;
             }
 
             if (!string.IsNullOrWhiteSpace(input.Language))
@@ -613,8 +684,17 @@ public class SourceVideoService(
                     ?? throw new UnprocessableException(
                         "source_segment_language_required", $"Câu {segment.Position} chưa có nhãn vi/en.");
                 if (segment.Language != normalized)
+                {
                     segment.LabelsReviewedBy = null;
+                    labelEdited = true;
+                }
                 segment.Language = normalized;
+            }
+
+            if (labelEdited)
+            {
+                segment.LabelSuggestionSource = "reviewer";
+                segment.LabelNeedsReview = false;
             }
         }
 
@@ -633,7 +713,10 @@ public class SourceVideoService(
                 StartSec = Math.Round(input.StartSec.Value, 3),
                 EndSec = Math.Round(input.EndSec.Value, 3),
                 Text = input.Text.Trim(),
-                Language = language
+                Language = language,
+                TaggedText = input.TaggedText?.Trim(),
+                LabelSuggestionSource = input.TaggedText is not null || language is not null ? "reviewer" : null,
+                LabelNeedsReview = input.TaggedText is null && language is null
             });
         }
 
@@ -663,45 +746,196 @@ public class SourceVideoService(
         return await ToDtoAsync(video, ct);
     }
 
+    public async Task<SourceVideoDto> SaveCombinedReviewAsync(
+        long sourceVideoId, long reviewerId, SaveCombinedSourceVideoReviewRequest request,
+        CancellationToken ct = default)
+    {
+        var video = await LoadClaimedAsync(
+            sourceVideoId, reviewerId, SourceVideoReviewStage.Combined, ct);
+        if (request.Segments.Count > 5000 ||
+            request.Segments.Select(segment => segment.Position).Distinct().Count() != request.Segments.Count ||
+            !request.Segments.Select(segment => segment.Position)
+                .SequenceEqual(Enumerable.Range(1, request.Segments.Count)))
+        {
+            throw new UnprocessableException(
+                "source_segment_review_mismatch", "Phải gửi đủ các câu theo thứ tự, không trùng hoặc bỏ vị trí.");
+        }
+
+        SourceVideoQualityChecklist.ValidatePartial(request.ChecklistVersion, request.ChecklistResults);
+        var existing = await db.SourceSegments
+            .Where(segment => segment.SourceVideoId == sourceVideoId)
+            .OrderBy(segment => segment.Position)
+            .ToListAsync(ct);
+        var existingByPosition = existing.ToDictionary(segment => segment.Position);
+        var validationInputs = new List<SourceSegmentInput>(request.Segments.Count);
+        var changed = false;
+
+        foreach (var input in request.Segments)
+        {
+            var position = input.Position;
+            var segment = existingByPosition.GetValueOrDefault(position);
+            var text = input.Text.Trim();
+            var start = Math.Round(input.StartSec, 3);
+            var end = Math.Round(input.EndSec, 3);
+            var textChanged = segment is not null && segment.Text != text;
+            var taggedText = input.TaggedText?.Trim();
+            if (taggedText is null && !textChanged) taggedText = segment?.TaggedText;
+
+            string? language;
+            if (taggedText is not null)
+            {
+                var taggedLanguage = ValidateTaggedSegment(text, taggedText, position);
+                language = SourceCorpusRules.NormalizeLanguage(input.Language, position) ?? taggedLanguage;
+                if (language != taggedLanguage)
+                    throw new UnprocessableException(
+                        "source_segment_language_mismatch", $"Nhãn câu {position} không khớp với nhãn trong taggedText.");
+            }
+            else
+            {
+                language = textChanged
+                    ? null
+                    : SourceCorpusRules.NormalizeLanguage(input.Language, position) ?? segment?.Language;
+            }
+
+            validationInputs.Add(new SourceSegmentInput
+            {
+                StartSec = start,
+                EndSec = end,
+                Text = text,
+                Language = language
+            });
+
+            if (segment is null)
+            {
+                db.SourceSegments.Add(new SourceSegment
+                {
+                    SourceVideoId = sourceVideoId,
+                    Position = position,
+                    StartSec = start,
+                    EndSec = end,
+                    Text = text,
+                    Language = language,
+                    TaggedText = taggedText,
+                    LabelSuggestionSource = taggedText is null ? null : "reviewer",
+                    LabelNeedsReview = taggedText is null
+                });
+                changed = true;
+                continue;
+            }
+
+            var segmentChanged = segment.StartSec != start || segment.EndSec != end ||
+                                 segment.Text != text || segment.Language != language ||
+                                 segment.TaggedText != taggedText;
+            var labelsChanged = segment.Language != language || segment.TaggedText != taggedText;
+            if (segmentChanged)
+            {
+                segment.TranscriptReviewedBy = null;
+                segment.LabelsReviewedBy = null;
+                changed = true;
+            }
+
+            segment.StartSec = start;
+            segment.EndSec = end;
+            segment.Text = text;
+            segment.Language = language;
+            segment.TaggedText = taggedText;
+            if (taggedText is null)
+            {
+                segment.LabelSuggestionSource = null;
+                segment.LabelNeedsReview = true;
+            }
+            else if (labelsChanged)
+            {
+                segment.LabelSuggestionSource = "reviewer";
+                segment.LabelNeedsReview = false;
+            }
+        }
+
+        SourceCorpusRules.ValidateSegments(validationInputs);
+        db.SourceSegments.RemoveRange(existing.Where(segment => segment.Position > request.Segments.Count));
+        if (existing.Any(segment => segment.Position > request.Segments.Count)) changed = true;
+
+        video.Transcript = string.Join(" ", request.Segments.Select(segment => segment.Text.Trim()));
+        if (changed && request.ChecklistResults is null)
+        {
+            video.QualityChecklistVersion = null;
+            video.QualityChecklistResults = null;
+        }
+        if (request.ChecklistResults is not null)
+        {
+            video.QualityChecklistVersion = request.ChecklistVersion;
+            video.QualityChecklistResults = JsonSerializer.Serialize(request.ChecklistResults);
+        }
+
+        video.UpdatedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+        return await ToDtoAsync(video, ct);
+    }
+
+    private static string ValidateTaggedSegment(string text, string taggedText, int position)
+    {
+        try
+        {
+            if (!string.Equals(CodeSwitchText.Strip(taggedText), CollapseSpaces(text), StringComparison.Ordinal))
+                throw new FormatException("Bản có nhãn phải giữ nguyên nội dung transcript.");
+            return LanguageFromTags(taggedText);
+        }
+        catch (FormatException ex)
+        {
+            throw new UnprocessableException(
+                "source_segment_tagged_text_invalid", $"Câu {position} có nhãn không hợp lệ: {ex.Message}");
+        }
+    }
+
+    private static string CollapseSpaces(string value) =>
+        string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
     public async Task<SourceVideoDto> SuggestLabelsAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default)
     {
-        var video = await LoadClaimedAsync(
-            sourceVideoId, reviewerId, SourceVideoReviewStage.Labels, ct);
+        var video = await LoadClaimedForLabelsOrCombinedAsync(sourceVideoId, reviewerId, ct);
         var segments = await db.SourceSegments
             .Where(s => s.SourceVideoId == sourceVideoId)
             .OrderBy(s => s.Position)
             .ToListAsync(ct);
-        var pending = segments.Where(s => s.Language is null).ToList();
+        var pending = segments.Where(s => s.Language is null || s.TaggedText is null).ToList();
         if (pending.Count == 0) return await ToDtoAsync(video, ct);
 
         var rules = pending.Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty)).ToArray();
-        var uncertain = Enumerable.Range(0, pending.Count)
-            .Where(i => rules[i].HasUncertainLanguage)
-            .ToArray();
         var suggestions = rules.Select(result => LanguageFromTags(result.CsTagged)).ToArray();
+        var tagged = rules.Select(result => result.CsTagged).ToArray();
+        var sources = Enumerable.Repeat("rules_fallback", pending.Count).ToArray();
+        var needsReview = Enumerable.Repeat(true, pending.Count).ToArray();
 
-        if (uncertain.Length > 0)
+        try
         {
-            try
-            {
-                var llmSuggestions = await labeling.SuggestLanguagesAsync(
-                    uncertain.Select(i => pending[i].Text).ToArray(), ct);
-                if (llmSuggestions.Count != uncertain.Length)
-                    throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
+            var llmTagged = await labeling.TagVideoSegmentsAsync(
+                pending.Select(segment => segment.Text).ToArray(), ct);
+            if (llmTagged.Count != pending.Count)
+                throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
 
-                for (var i = 0; i < uncertain.Length; i++)
-                    suggestions[uncertain[i]] = llmSuggestions[i];
-            }
-            catch (UnprocessableException ex) when (
-                ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error")
+            var llmLanguages = pending.Select((segment, index) =>
+                ValidateTaggedSegment(segment.Text, llmTagged[index], segment.Position)).ToArray();
+            for (var i = 0; i < pending.Count; i++)
             {
-                logger.LogWarning(ex, "LLM language suggestion unavailable for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
+                suggestions[i] = llmLanguages[i];
+                tagged[i] = llmTagged[i];
+                sources[i] = "llm";
             }
+        }
+        catch (UnprocessableException ex) when (
+            ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
+        {
+            logger.LogWarning(ex, "LLM language suggestion unavailable for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
         }
 
         for (var i = 0; i < pending.Count; i++)
+        {
             pending[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], pending[i].Position);
+            pending[i].TaggedText = tagged[i];
+            pending[i].LabelSuggestionSource = sources[i];
+            pending[i].LabelNeedsReview = needsReview[i];
+        }
 
         video.UpdatedAt = clock.GetUtcNow();
         await db.SaveChangesAsync(ct);
@@ -784,6 +1018,7 @@ public class SourceVideoService(
                 await storage.UploadAsync(key, clipPath, "audio/wav", ct);
                 segment.ClipKey = key;
                 segment.LabelsReviewedBy = reviewerId;
+                segment.LabelNeedsReview = false;
             }
 
             video.Status = SourceVideoStatus.Approved;
@@ -795,6 +1030,103 @@ public class SourceVideoService(
             video.UpdatedAt = clock.GetUtcNow();
             await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Reviewed, ct);
 
+            await db.SaveChangesAsync(ct);
+        }
+        finally
+        {
+            TryDelete(tempDir);
+        }
+
+        foreach (var taskId in taskIds)
+            await taskProgress.RefreshStatusAsync(taskId, ct);
+
+        return await ToDtoAsync(video, ct);
+    }
+
+    public async Task<SourceVideoDto> ApproveCombinedAsync(
+        long sourceVideoId, long reviewerId, ApproveCombinedSourceVideoReviewRequest request,
+        CancellationToken ct = default)
+    {
+        var video = await LoadClaimedAsync(
+            sourceVideoId, reviewerId, SourceVideoReviewStage.Combined, ct);
+        SourceVideoQualityChecklist.ValidateForApproval(request.ChecklistVersion, request.ChecklistResults);
+
+        var segments = await db.SourceSegments
+            .Where(segment => segment.SourceVideoId == sourceVideoId)
+            .OrderBy(segment => segment.Position)
+            .ToListAsync(ct);
+        if (segments.Count == 0)
+            throw new ConflictException("source_segments_empty", "Chưa có câu nào nên không thể duyệt video.");
+
+        SourceCorpusRules.ValidateSegments(segments.Select(segment => new SourceSegmentInput
+        {
+            StartSec = segment.StartSec,
+            EndSec = segment.EndSec,
+            Text = segment.Text,
+            Language = segment.Language
+        }).ToList());
+
+        foreach (var segment in segments)
+        {
+            if (segment.Language is not ("vi" or "en"))
+                throw new UnprocessableException(
+                    "source_segment_language_required", $"Câu {segment.Position} chưa có nhãn vi/en.");
+            if (string.IsNullOrWhiteSpace(segment.TaggedText))
+                throw new UnprocessableException(
+                    "source_segment_tagged_text_required", $"Câu {segment.Position} chưa có taggedText.");
+
+            var taggedLanguage = ValidateTaggedSegment(segment.Text, segment.TaggedText, segment.Position);
+            if (taggedLanguage != segment.Language)
+                throw new UnprocessableException(
+                    "source_segment_language_mismatch", $"Nhãn câu {segment.Position} không khớp với taggedText.");
+        }
+
+        if (video.AudioKey is null)
+            throw new ConflictException("source_audio_missing", "Video chưa có file âm thanh nguồn để cắt clip.");
+
+        var tempDir = Directory.CreateTempSubdirectory("csl-clips-");
+        var taskIds = await db.TaskVideos
+            .Where(tv => tv.SourceVideoId == sourceVideoId &&
+                         tv.Status != TaskVideoStatus.Reassigned &&
+                         tv.Status != TaskVideoStatus.Cancelled)
+            .Select(tv => tv.TaskId)
+            .ToListAsync(ct);
+        var now = clock.GetUtcNow();
+
+        try
+        {
+            var sourcePath = Path.Combine(tempDir.FullName, "source.wav");
+            await using (var source = await storage.OpenReadAsync(video.AudioKey, ct))
+            await using (var target = File.Create(sourcePath))
+                await source.CopyToAsync(target, ct);
+
+            foreach (var segment in segments)
+            {
+                var clipPath = Path.Combine(
+                    tempDir.FullName, $"clip-{segment.Position.ToString("D4", CultureInfo.InvariantCulture)}.wav");
+                await audio.CutAsync(sourcePath, clipPath, segment.StartSec, segment.EndSec, ct);
+
+                var key = $"source-clips/{sourceVideoId}/{segment.Position.ToString("D4", CultureInfo.InvariantCulture)}.wav";
+                await storage.UploadAsync(key, clipPath, "audio/wav", ct);
+                segment.ClipKey = key;
+                segment.TranscriptReviewedBy = reviewerId;
+                segment.LabelsReviewedBy = reviewerId;
+                segment.LabelNeedsReview = false;
+            }
+
+            video.Transcript = string.Join(" ", segments.Select(segment => segment.Text.Trim()));
+            video.TranscriptReviewedBy = reviewerId;
+            video.TranscriptReviewedAt = now;
+            video.LabelsReviewedBy = reviewerId;
+            video.LabelsReviewedAt = now;
+            video.QualityChecklistVersion = request.ChecklistVersion;
+            video.QualityChecklistResults = JsonSerializer.Serialize(request.ChecklistResults);
+            video.Status = SourceVideoStatus.Approved;
+            video.ApprovedAt = now;
+            video.ClaimedBy = null;
+            video.ClaimExpiresAt = null;
+            video.UpdatedAt = now;
+            await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Reviewed, ct);
             await db.SaveChangesAsync(ct);
         }
         finally
@@ -1446,9 +1778,13 @@ public class SourceVideoService(
             ?? throw new NotFoundException(
                 "source_video_not_found", $"Không tìm thấy video nguồn #{sourceVideoId}.");
 
-        var expectedStatus = stage == SourceVideoReviewStage.Transcript
-            ? SourceVideoStatus.TranscriptInReview
-            : SourceVideoStatus.LabelInReview;
+        var expectedStatus = stage switch
+        {
+            SourceVideoReviewStage.Transcript => SourceVideoStatus.TranscriptInReview,
+            SourceVideoReviewStage.Labels => SourceVideoStatus.LabelInReview,
+            SourceVideoReviewStage.Combined => SourceVideoStatus.CombinedInReview,
+            _ => throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.")
+        };
 
         if (video.Status != expectedStatus)
         {
@@ -1485,6 +1821,22 @@ public class SourceVideoService(
         return video;
     }
 
+    private async Task<SourceVideo> LoadClaimedForLabelsOrCombinedAsync(
+        long sourceVideoId, long reviewerId, CancellationToken ct)
+    {
+        var status = await db.SourceVideos.AsNoTracking()
+            .Where(video => video.SourceVideoId == sourceVideoId)
+            .Select(video => (SourceVideoStatus?)video.Status)
+            .FirstOrDefaultAsync(ct)
+            ?? throw new NotFoundException(
+                "source_video_not_found", $"Không tìm thấy video nguồn #{sourceVideoId}.");
+
+        var stage = status == SourceVideoStatus.CombinedInReview
+            ? SourceVideoReviewStage.Combined
+            : SourceVideoReviewStage.Labels;
+        return await LoadClaimedAsync(sourceVideoId, reviewerId, stage, ct);
+    }
+
     private async Task<SourceVideoDto> ToDtoAsync(
         SourceVideo video, CancellationToken ct)
     {
@@ -1493,7 +1845,7 @@ public class SourceVideoService(
             .OrderBy(s => s.Position)
             .Select(s => new SourceSegmentDto(
                 s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
-                s.TranscriptReviewedBy, s.LabelsReviewedBy))
+                s.TranscriptReviewedBy, s.LabelsReviewedBy, s.LabelSuggestionSource, s.LabelNeedsReview))
             .ToListAsync(ct);
 
         string? audioUrl = null;
@@ -1535,7 +1887,16 @@ public class SourceVideoService(
             video.TranscriptReviewedAt,
             video.LabelsReviewedBy,
             video.LabelsReviewedAt,
-            SourceCorpusRules.FindUncoveredGaps(segments));
+            SourceCorpusRules.FindUncoveredGaps(segments),
+            video.QualityChecklistVersion,
+            DeserializeChecklist(video.QualityChecklistResults));
+    }
+
+    private static IReadOnlyDictionary<string, bool?>? DeserializeChecklist(string? value)
+    {
+        if (value is null) return null;
+        try { return JsonSerializer.Deserialize<Dictionary<string, bool?>>(value); }
+        catch (JsonException) { return null; }
     }
 
     private static void TryKill(Process process)

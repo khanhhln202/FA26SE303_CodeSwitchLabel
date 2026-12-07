@@ -37,7 +37,8 @@ public record SaveSourceSegmentsRequest
 public enum SourceVideoReviewStage
 {
     Transcript,
-    Labels
+    Labels,
+    Combined
 }
 
 public record SourceSegmentLabelInput
@@ -69,6 +70,48 @@ public record SaveSourceSegmentLabelsRequest
     public List<SourceSegmentLabelInput> Segments { get; init; } = [];
 }
 
+/// <summary>Toàn bộ nội dung duyệt một lượt: transcript và nhãn cho từng câu.</summary>
+public record CombinedSourceSegmentInput
+{
+    [Range(1, int.MaxValue)]
+    public int Position { get; init; }
+
+    [Range(0, 1_000_000)]
+    public decimal StartSec { get; init; }
+
+    [Range(0, 1_000_000)]
+    public decimal EndSec { get; init; }
+
+    [Required, StringLength(2000)]
+    public string Text { get; init; } = string.Empty;
+
+    [StringLength(8)]
+    public string? Language { get; init; }
+
+    [StringLength(2000)]
+    public string? TaggedText { get; init; }
+}
+
+public record SaveCombinedSourceVideoReviewRequest
+{
+    [Required]
+    public List<CombinedSourceSegmentInput> Segments { get; init; } = [];
+
+    [StringLength(32)]
+    public string? ChecklistVersion { get; init; }
+
+    public Dictionary<string, bool?>? ChecklistResults { get; init; }
+}
+
+public record ApproveCombinedSourceVideoReviewRequest
+{
+    [Required, StringLength(32)]
+    public string ChecklistVersion { get; init; } = string.Empty;
+
+    [Required]
+    public Dictionary<string, bool?> ChecklistResults { get; init; } = [];
+}
+
 public record SetSourceSegmentProgressRequest
 {
     public SourceVideoReviewStage Stage { get; init; }
@@ -84,7 +127,9 @@ public record SourceSegmentDto(
     string? Language,
     string? TaggedText = null,
     long? TranscriptReviewedBy = null,
-    long? LabelsReviewedBy = null)
+    long? LabelsReviewedBy = null,
+    string? LabelSuggestionSource = null,
+    bool LabelNeedsReview = true)
 {
     /// <summary>Segment đã được đánh dấu hoàn tất ở bước transcript bởi reviewer được phân công.</summary>
     public bool TranscriptCompleted => TranscriptReviewedBy is not null;
@@ -116,7 +161,46 @@ public record SourceVideoDto(
     DateTimeOffset? TranscriptReviewedAt,
     long? LabelsReviewedBy,
     DateTimeOffset? LabelsReviewedAt,
-    IReadOnlyList<SourceSegmentGapDto>? UncoveredGaps = null);
+    IReadOnlyList<SourceSegmentGapDto>? UncoveredGaps = null,
+    string? QualityChecklistVersion = null,
+    IReadOnlyDictionary<string, bool?>? QualityChecklistResults = null);
+
+public record SourceVideoQualityCriterionDto(
+    string Id, string Title, string Guidance);
+
+public record SourceVideoQualityChecklistDto(
+    string Version, IReadOnlyList<SourceVideoQualityCriterionDto> Items);
+
+public record SourceVideoQualityCriterionSummaryDto(
+    string Id, string Title, int Passed, int Failed, int Unanswered);
+
+public record SourceVideoQualitySummaryDto(
+    string ChecklistVersion, int VideosWithChecklist,
+    IReadOnlyList<SourceVideoQualityCriterionSummaryDto> Criteria);
+
+public record SourceVideoLabelEvaluationExample(
+    [property: Required, StringLength(2000)] string Text,
+    [property: Required, StringLength(8000)] string GoldTaggedText,
+    [property: Required, StringLength(8000)] string SecondReviewerTaggedText,
+    bool IsAmbiguous = false);
+
+public record SourceVideoLabelEvaluationRequest
+{
+    [Required, MinLength(1), MaxLength(200)]
+    public List<SourceVideoLabelEvaluationExample> Examples { get; init; } = [];
+}
+
+public record SourceVideoLabelLanguageMetric(
+    string Label, int Support, decimal Precision, decimal Recall, decimal F1);
+
+public record SourceVideoLabelGroupMetric(
+    string Group, int Segments, int Tokens, decimal MacroF1, decimal ExactSegmentMatchRate,
+    IReadOnlyList<SourceVideoLabelLanguageMetric> Languages);
+
+public record SourceVideoLabelEvaluationDto(
+    int Segments, int Tokens, decimal InterAnnotatorKappa,
+    SourceVideoLabelGroupMetric Llm, SourceVideoLabelGroupMetric RuleBaseline,
+    IReadOnlyList<SourceVideoLabelGroupMetric> ByGroup);
 
 public record AssignSourceVideoReviewerRequest
 {

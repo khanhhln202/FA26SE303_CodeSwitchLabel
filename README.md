@@ -76,7 +76,7 @@ FA26SE303_CodeSwitchLabel/
 │   ├── Requirement.txt           # yêu cầu 4 actor + mẫu input_text.json
 │   ├── diagrams/                 # sơ đồ kiến trúc, ERD, trạng thái, luồng nghiệp vụ (Mermaid)
 │   └── demo-test-api.html
-├── migrations/                   # V2..V64 (schema nâng cấp cho máy đang chạy; job import câu chạy nền)
+├── migrations/                   # V2..V65 (schema nâng cấp cho máy đang chạy; job import câu chạy nền)
 ├── deploy/                       # prod: docker-compose.prod.yml, Caddyfile, deploy.sh, .env.example, README.md
 ├── demo/                         # input_text_demo.json + wav/m4a mẫu + test-them/; demo-live-import.json (7 câu, 3 câu lỗi cố ý) do kịch bản demo tự sinh, .gitignore loại ra
 └── .github/workflows/            # backend.yml (CI), deploy.yml (triển khai)
@@ -203,7 +203,7 @@ Luồng chính (7 bước):
 - **Có thể giao người nhận ngay khi tạo task** bằng `assigneeUserIds` trong `POST /api/tasks`. Với task thu âm, backend lấy các cặp câu `Validated` theo chủ đề mà từng Speaker chưa có bản chờ duyệt/đạt, tối đa quota; kho ít hơn chỉ tiêu thì vẫn tạo task, mỗi người nhận tối đa số câu còn thu được. Nhiều Speaker có thể nhận cùng một cặp (mỗi người một dòng `task_script` và một bản ghi riêng); một Speaker không nhận trùng cặp trong cùng task. Task duyệt chỉ tạo phân công Reviewer.
 - **Chỉ tiêu trên trang chủ Speaker là của riêng người đọc.** `target` của `GET /api/speaker/rounds/current` và `targetQty` trong bảng xếp hạng là tổng quota các lượt giao trong đợt, **không phải** `wave.target_qty`; số đã nộp vẫn là số thật và có thể vượt mốc.
 - **Chỉ tiêu tụt thì task tự mở lại.** Bản ghi bị từ chối → mục câu lùi `Completed → Pending`, mục duyệt `Reviewed → Skipped`; `TaskStateMachine` tính lại và kéo task rời `Completed`. Trước đây chỉ tiêu không bao giờ tụt nên task treo ở "Hoàn thành" dù người nhận chưa làm đủ.
-- **Không dùng EF migration** - sửa lược đồ thì sửa `docs/FA26SE303_CodeSwitchLabel.sql` trước, rồi sửa `DbContext` cho khớp. Migration triển khai mới nhất là V59 (job import câu chạy nền); database cũ vẫn cần chạy các migration theo thứ tự. V58 chuyển ngày bắt đầu/kết thúc về task; V57 tách quota contribution; V51 thêm `source_segment.tagged_text`; V29 chuyển `script_domain` sang bảng `domain`; V24–V26 thêm bảng `ai_review`.
+- **Không dùng EF migration** - sửa lược đồ thì sửa `docs/FA26SE303_CodeSwitchLabel.sql` trước, rồi sửa `DbContext` cho khớp. Database đã chạy nhận nâng cấp qua migration SQL có thứ tự; V65 thêm lượt duyệt video kết hợp và checklist chất lượng. V58 chuyển ngày bắt đầu/kết thúc về task; V57 tách quota contribution; V51 thêm `source_segment.tagged_text`; V29 chuyển `script_domain` sang bảng `domain`; V24–V26 thêm bảng `ai_review`.
 
 ## Cấu hình (Configuration)
 

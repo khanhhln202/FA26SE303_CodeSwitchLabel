@@ -7,6 +7,7 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Eye,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -28,6 +29,13 @@ import {
 } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   GET_ADMIN_SOURCE_VIDEOS_API,
   RETRY_SOURCE_VIDEO_API,
   SUBMIT_SOURCE_VIDEO_API,
@@ -47,6 +55,7 @@ const STATUSES = [
 const statusInfo = (status) => {
   if (typeof status === "number") return STATUSES[status] || STATUSES[0];
   const raw = String(status ?? "").trim().toLowerCase();
+  if (["transcriptinreview", "labelinreview", "combinedinreview"].includes(raw)) return STATUSES[3];
   return STATUSES.find((s) => s.key.toLowerCase() === raw || s.aliases?.includes(raw)) || STATUSES[0];
 };
 
@@ -61,6 +70,28 @@ const formatDuration = (sec) => {
   const s = total % 60;
   const pad = (n) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+};
+
+const formatTimestamp = (sec) => {
+  if (sec == null || !Number.isFinite(Number(sec)) || Number(sec) < 0) return "–";
+  const totalMs = Math.round(Number(sec) * 1000);
+  const hours = Math.floor(totalMs / 3_600_000);
+  const minutes = Math.floor((totalMs % 3_600_000) / 60_000);
+  const seconds = Math.floor((totalMs % 60_000) / 1000);
+  const milliseconds = totalMs % 1000;
+  const pad = (n) => String(n).padStart(2, "0");
+  return (
+    (hours > 0 ? pad(hours) + ":" : "") +
+    pad(minutes) + ":" +
+    pad(seconds) + "." +
+    String(milliseconds).padStart(3, "0")
+  );
+};
+
+const languageLabel = (language) => {
+  if (language === "vi") return "Tiếng Việt";
+  if (language === "en") return "English";
+  return language || "Chưa gán nhãn";
 };
 
 const formatDateTime = (iso) => {
@@ -106,6 +137,137 @@ function StatusChip({ status }) {
   );
 }
 
+function SourceVideoDetailsDialog({ video, open, onOpenChange }) {
+  const detailQuery = useQuery({
+    queryKey: ["admin-source-video-detail", video?.sourceVideoId],
+    queryFn: () => adminService.getSourceVideo(video.sourceVideoId),
+    enabled: open && Boolean(video?.sourceVideoId),
+  });
+  const details = detailQuery.data;
+  const segments = details?.segments || [];
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-4xl max-h-[88vh] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0">
+        <DialogHeader className="px-5 pt-5 pb-3 pr-12">
+          <DialogTitle className="text-[#16171C] dark:text-gray-100">
+            {details?.title || video?.title || "(chưa có tiêu đề)"}
+          </DialogTitle>
+          <DialogDescription>
+            Chi tiết câu và dữ liệu của video hội thoại.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-h-0 overflow-y-auto px-5 pb-5 space-y-4">
+          <a
+            href={details?.youtubeUrl || video?.youtubeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 type-meta text-[#15803D] hover:underline"
+          >
+            Mở video trên YouTube
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+
+          {detailQuery.isPending ? (
+            <div className="py-10 text-center text-[#6E7078] dark:text-gray-300" role="status">
+              <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2" style={{ color: ADMIN_ACCENT }} />
+              <span className="type-meta">Đang tải dữ liệu video...</span>
+            </div>
+          ) : detailQuery.isError ? (
+            <div className="rounded-xl border border-[#F2C7C7] bg-[#FDECEC] dark:bg-red-950/30 dark:border-red-900 p-4 text-center">
+              <p className="type-meta" style={{ color: CHIP_DANGER_TEXT }}>
+                Không tải được chi tiết video.
+              </p>
+              <button
+                type="button"
+                onClick={() => detailQuery.refetch()}
+                disabled={detailQuery.isFetching}
+                className="mt-2 px-3 py-1.5 rounded-lg border type-meta font-label inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                style={{ borderColor: ADMIN_ACCENT + "40", color: ADMIN_ACCENT }}
+              >
+                {detailQuery.isFetching && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Thử tải lại
+              </button>
+            </div>
+          ) : details ? (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] p-3">
+                  <p className="type-caption text-[#9A9CA3]">Trạng thái</p>
+                  <div className="mt-1"><StatusChip status={details.status} /></div>
+                </div>
+                <div className="rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] p-3">
+                  <p className="type-caption text-[#9A9CA3]">Thời lượng</p>
+                  <p className="mt-1 type-meta font-label text-[#16171C] dark:text-gray-100">{formatDuration(details.durationSec)}</p>
+                </div>
+                <div className="rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] p-3">
+                  <p className="type-caption text-[#9A9CA3]">Số câu</p>
+                  <p className="mt-1 type-meta font-label text-[#16171C] dark:text-gray-100">{segments.length}</p>
+                </div>
+                <div className="rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] p-3">
+                  <p className="type-caption text-[#9A9CA3]">Ngày gửi</p>
+                  <p className="mt-1 type-meta text-[#16171C] dark:text-gray-100">{formatDateTime(details.createdAt)}</p>
+                </div>
+              </div>
+
+              {details.errorMessage && (
+                <div className="rounded-xl border border-[#F2C7C7] bg-[#FDECEC] dark:bg-red-950/30 dark:border-red-900 p-3">
+                  <p className="type-caption font-label mb-1" style={{ color: CHIP_DANGER_TEXT }}>Lỗi xử lý</p>
+                  <p className="type-meta break-words" style={{ color: CHIP_DANGER_TEXT }}>{details.errorMessage}</p>
+                </div>
+              )}
+
+              {segments.length > 0 ? (
+                <section>
+                  <h3 className="type-label font-label text-[#16171C] dark:text-gray-100 mb-2">Danh sách câu</h3>
+                  <ol className="rounded-xl border border-[#E5E2D8] dark:border-gray-700 divide-y divide-[#E5E2D8] dark:divide-gray-700">
+                    {segments.map((segment) => (
+                      <li key={segment.sourceSegmentId} className="px-3.5 py-3">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1.5">
+                          <span className="type-meta font-label text-[#16171C] dark:text-gray-100">
+                            Câu {segment.position}
+                          </span>
+                          <span className="type-caption tabular-nums text-[#6E7078] dark:text-gray-400">
+                            {formatTimestamp(segment.startSec)} – {formatTimestamp(segment.endSec)}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full type-caption bg-[#15803D]/10 text-[#15803D]">
+                            {languageLabel(segment.language)}
+                          </span>
+                        </div>
+                        <p className="type-ui text-[#16171C] dark:text-gray-100 whitespace-pre-wrap break-words">
+                          {segment.text}
+                        </p>
+                        {segment.taggedText && (
+                          <p className="mt-1.5 type-meta text-[#6E7078] dark:text-gray-400 whitespace-pre-wrap break-words">
+                            Có nhãn: {segment.taggedText}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              ) : details.transcript?.trim() ? (
+                <section className="rounded-xl border border-[#E5E2D8] dark:border-gray-700 p-3.5">
+                  <h3 className="type-label font-label text-[#16171C] dark:text-gray-100 mb-2">Transcript</h3>
+                  <p className="type-ui text-[#16171C] dark:text-gray-100 whitespace-pre-wrap break-words">
+                    {details.transcript}
+                  </p>
+                  <p className="mt-2 type-caption text-[#9A9CA3]">Chưa có dữ liệu tách câu.</p>
+                </section>
+              ) : (
+                <p className="rounded-xl border border-dashed border-[#E5E2D8] dark:border-gray-700 px-4 py-8 text-center type-meta text-[#6E7078] dark:text-gray-400">
+                  Chưa có dữ liệu câu cho video này.
+                </p>
+              )}
+            </>
+          ) : null}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function AdminSourceVideos() {
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState("");
@@ -115,6 +277,7 @@ export default function AdminSourceVideos() {
   const [expandedErrors, setExpandedErrors] = useState(() => new Set());
   const [isExporting, setIsExporting] = useState(false);
   const [exportingVideoId, setExportingVideoId] = useState(null);
+  const [selectedVideo, setSelectedVideo] = useState(null);
 
   const listQuery = useQuery({
     queryKey: [GET_ADMIN_SOURCE_VIDEOS_API],
@@ -306,7 +469,7 @@ export default function AdminSourceVideos() {
                 <th className="px-3 font-label text-center w-[70px] whitespace-nowrap">Số câu</th>
                 <th className="px-3 font-label w-[170px]">Trạng thái</th>
                 <th className="px-3 font-label w-[150px] whitespace-nowrap">Ngày gửi</th>
-                <th className="px-3 font-label text-center w-[110px]"></th>
+                <th className="px-3 font-label text-center w-[190px]">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0EEE6] dark:divide-gray-800">
@@ -400,6 +563,16 @@ export default function AdminSourceVideos() {
                           {formatDateTime(v.createdAt)}
                         </td>
                         <td className="px-3 text-center align-middle">
+                          <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedVideo(v)}
+                              className="px-2.5 py-1 rounded-lg border border-[#E5E2D8] dark:border-gray-700 type-meta font-label inline-flex items-center gap-1 transition-colors cursor-pointer hover:bg-[#15803D]/5"
+                              style={{ color: ADMIN_ACCENT }}
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Chi tiết
+                            </button>
                           {failed && (
                             <button
                               type="button"
@@ -433,6 +606,7 @@ export default function AdminSourceVideos() {
                               {exportingVideoId === id ? "Đang tải..." : "Tải ZIP"}
                             </button>
                           )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -464,6 +638,13 @@ export default function AdminSourceVideos() {
           />
         </div>
       </div>
+      <SourceVideoDetailsDialog
+        video={selectedVideo}
+        open={selectedVideo !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedVideo(null);
+        }}
+      />
     </div>
   );
 }

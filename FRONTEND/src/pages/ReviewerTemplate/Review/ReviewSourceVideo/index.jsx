@@ -1,5 +1,5 @@
 /**
- * Duyệt hội thoại (video YouTube): 2 bước Sửa câu -> Duyệt nhãn
+ * Duyệt video hội thoại theo hai bước hoặc một lượt kết hợp.
  * - Thẻ nhiệm vụ: nhiệm vụ video đang giao (GET /api/reviewer/progress, taskType "Video")
  * - Video của bạn: mọi video của nhiệm vụ (GET /api/tasks/{id}/videos), mỗi video API = 1 dòng
  * - Mở duyệt theo id: GET /api/reviewer/source-videos/next?taskId=&sourceVideoId= (không truyền stage),
@@ -20,7 +20,8 @@ import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT } from "../../../../constants/them
 import {
   getReviewerProgressApi, claimNextSourceVideoApi, saveSourceSegmentsApi,
   setSourceSegmentProgressApi, approveSourceTranscriptApi, getTaskVideosApi,
-  approveSourceVideoApi, saveSourceLabelsApi,
+  approveSourceVideoApi, saveSourceLabelsApi, getSourceVideoQualityChecklistApi,
+  saveCombinedSourceVideoReviewApi, approveCombinedSourceVideoApi, suggestSourceVideoLabelsApi,
 } from "../../../../services/reviewerApi";
 import Loading from "../../../../components/Loading/Loading";
 import ErrorState from "../../../../components/ErrorState/ErrorState";
@@ -95,6 +96,7 @@ const toRow = (seg) => ({
   end: formatTime(seg.endSec),
   text: seg.text ?? "",
   language: seg.language ?? null,
+  tagged: seg.taggedText ?? null,
   done: Boolean(seg.transcriptCompleted),
 });
 
@@ -104,6 +106,7 @@ const LABEL_STEP_STATUS = { label: "Chờ duyệt nhãn", bg: "#FFF4D6", text: "
 // Video API trả về đang ở bước nào (theo SourceVideoStatus)
 const stageOf = (dto) => {
   if (!dto) return null;
+  if (dto.status === "CombinedInReview") return "Combined";
   if (dto.status === "ReadyForTranscriptReview" || dto.status === "TranscriptInReview") return "Transcript";
   if (dto.status === "ReadyForLabelReview" || dto.status === "LabelInReview") return "Labels";
   return null;
@@ -175,8 +178,9 @@ function CheckDot({ done }) {
 export default function ReviewSourceVideo() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [opened, setOpened] = useState(null); // null | { stage: "Transcript" | "Labels", video }
+  const [opened, setOpened] = useState(null); // null | { stage: "Transcript" | "Labels" | "Combined", video }
   const [opening, setOpening] = useState(null); // id video đang mở
+  const [reviewMode, setReviewMode] = useState("two-step");
 
   // Call API lấy nhiệm vụ đang giao -> chỉ nhiệm vụ video. API tách mỗi nhiệm vụ video thành 2 dòng (bước Transcript / Labels)
   const progressQuery = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
@@ -193,11 +197,11 @@ export default function ReviewSourceVideo() {
   const task = tasks.find((t) => String(t.taskId) === searchParams.get("taskId")) ?? tasks[0];
   const taskId = task?.taskId;
 
-  // Call API lấy video bước 1 của nhiệm vụ (đang giữ thì trả lại đúng video đó; null = hết video)
+  // Hàng đợi hai bước; Combined có query riêng để không lấy nhầm video khỏi luồng cũ.
   const videoQuery = useQuery({
     queryKey: [CLAIM_SOURCE_VIDEO_API, taskId, "Transcript"],
     queryFn: () => claimNextSourceVideoApi({ taskId, stage: "Transcript" }),
-    enabled: Boolean(taskId),
+    enabled: Boolean(taskId) && reviewMode === "two-step",
     refetchOnWindowFocus: false,
   });
 
@@ -205,7 +209,14 @@ export default function ReviewSourceVideo() {
   const labelQuery = useQuery({
     queryKey: [CLAIM_SOURCE_VIDEO_API, taskId, "Labels"],
     queryFn: () => claimNextSourceVideoApi({ taskId, stage: "Labels" }),
-    enabled: Boolean(taskId),
+    enabled: Boolean(taskId) && reviewMode === "two-step",
+    refetchOnWindowFocus: false,
+  });
+
+  const combinedQuery = useQuery({
+    queryKey: [CLAIM_SOURCE_VIDEO_API, taskId, "Combined"],
+    queryFn: () => claimNextSourceVideoApi({ taskId, stage: "Combined" }),
+    enabled: Boolean(taskId) && reviewMode === "combined",
     refetchOnWindowFocus: false,
   });
 
@@ -220,7 +231,11 @@ export default function ReviewSourceVideo() {
   const openVideo = async (id) => {
     setOpening(id);
     try {
-      const dto = await claimNextSourceVideoApi({ taskId, sourceVideoId: id });
+      const dto = await claimNextSourceVideoApi({
+        taskId,
+        sourceVideoId: id,
+        stage: reviewMode === "combined" ? "Combined" : undefined,
+      });
       const stage = stageOf(dto);
       if (!dto || dto.sourceVideoId !== id || !stage) {
         toast.info("Video này chưa mở duyệt được.", { description: "Video có thể chưa có transcript hoặc đã duyệt xong." });
@@ -279,6 +294,25 @@ export default function ReviewSourceVideo() {
     <div className="max-w-6xl mx-auto flex flex-col gap-4 pb-4">
       <TaskCard tasks={tasks} task={task} onSelect={(id) => { setOpened(null); setSearchParams({ taskId: String(id) }); }} />
 
+      {!opened && (
+        <div className={`${card} flex flex-wrap items-center gap-2 px-4 py-3`}>
+          <span className="type-meta text-[#6E7078] mr-1">Cách duyệt</span>
+          <button type="button" aria-pressed={reviewMode === "two-step"}
+            onClick={() => setReviewMode("two-step")}
+            className={`h-9 px-3 rounded-lg border type-button cursor-pointer ${reviewMode === "two-step" ? "text-white border-transparent" : "text-[#16171C] border-[#E5E2D8]"}`}
+            style={reviewMode === "two-step" ? { background: ACCENT } : undefined}>
+            Hai bước
+          </button>
+          <button type="button" aria-pressed={reviewMode === "combined"}
+            onClick={() => setReviewMode("combined")}
+            className={`h-9 px-3 rounded-lg border type-button cursor-pointer ${reviewMode === "combined" ? "text-white border-transparent" : "text-[#16171C] border-[#E5E2D8]"}`}
+            style={reviewMode === "combined" ? { background: ACCENT } : undefined}>
+            Kết hợp
+          </button>
+          <span className="type-caption text-[#9A9CA3]">Kết hợp transcript, nhãn và checklist trong một lượt; video phải được giao cùng Reviewer cho cả hai phần.</span>
+        </div>
+      )}
+
       {opened?.stage === "Labels" ? (
         <LabelView
           key={`l${opened.video.sourceVideoId}`}
@@ -293,19 +327,28 @@ export default function ReviewSourceVideo() {
             backToList();
           }}
         />
-      ) : opened?.stage === "Transcript" ? (
+      ) : opened?.stage === "Transcript" || opened?.stage === "Combined" ? (
         <TranscriptView
-          key={`t${opened.video.sourceVideoId}`}
+          key={`${opened.stage === "Combined" ? "c" : "t"}${opened.video.sourceVideoId}`}
           video={opened.video}
+          combined={opened.stage === "Combined"}
           onBack={backToList}
           onLost={() => {
-            toast.error("Video không còn ở bước sửa câu của bạn.", { description: "Có thể quản lý đã đổi người làm." });
+            toast.error(opened.stage === "Combined" ? "Video không còn ở lượt duyệt kết hợp của bạn." : "Video không còn ở bước sửa câu của bạn.", { description: "Có thể quản lý đã đổi người làm." });
             backToList();
           }}
-          onApproved={() => goToLabels(opened.video.sourceVideoId)}
+          onApproved={() => {
+            if (opened.stage === "Combined") {
+              toast.success("Đã duyệt video kết hợp. Hệ thống đang cắt clip từng câu.");
+              backToList();
+            } else {
+              goToLabels(opened.video.sourceVideoId);
+            }
+          }}
         />
       ) : (
-        <VideoList listQuery={listQuery} claimQuery={videoQuery} labelQuery={labelQuery} opening={opening} onOpen={openVideo} />
+        <VideoList listQuery={listQuery} claimQuery={videoQuery} labelQuery={labelQuery}
+          combinedQuery={combinedQuery} reviewMode={reviewMode} opening={opening} onOpen={openVideo} />
       )}
     </div>
   );
@@ -382,10 +425,11 @@ function TaskCard({ tasks, task, onSelect }) {
 }
 
 // ===== Màn 1: video của bạn (GET /api/tasks/{id}/videos, mỗi video = 1 dòng) =====
-function VideoList({ listQuery, claimQuery, labelQuery, opening, onOpen }) {
+function VideoList({ listQuery, claimQuery, labelQuery, combinedQuery, reviewMode, opening, onOpen }) {
   const videos = listQuery.data ?? [];
-  const claimed = claimQuery.data ?? null; // video API đang giao ở bước sửa câu
+  const claimed = (reviewMode === "combined" ? combinedQuery : claimQuery).data ?? null;
   const labelClaimed = labelQuery.data ?? null; // video API đang giao ở bước duyệt nhãn
+  const combined = reviewMode === "combined";
   const doneCount = videos.filter((v) => v.status === "Reviewed").length;
 
   return (
@@ -407,11 +451,16 @@ function VideoList({ listQuery, claimQuery, labelQuery, opening, onOpen }) {
         <ul className="divide-y divide-[#F0EEE6]">
           {videos.map((v) => {
             const isLabel = labelClaimed?.sourceVideoId === v.sourceVideoId;
-            const isClaimed = !isLabel && claimed?.sourceVideoId === v.sourceVideoId;
+            const isClaimed = claimed?.sourceVideoId === v.sourceVideoId;
+            const isOpenable = isClaimed || v.status === "Queued" || v.status === "InReview";
             // Video còn của bạn mà chưa sang bước duyệt nhãn thì đang ở bước 1; đã xong / không còn của bạn thì không gắn nhãn
-            const s = isLabel ? LABEL_STEP_STATUS : isClaimed || v.status === "Queued" || v.status === "InReview" ? SENTENCE_STEP_STATUS : null;
+            const s = combined && isClaimed
+              ? { label: "Duyệt kết hợp", bg: "#EAF7EF", text: "#1F5C3F" }
+              : combined && isOpenable
+                ? { label: "Chờ duyệt kết hợp", bg: "#EAF7EF", text: "#1F5C3F" }
+                : isLabel ? LABEL_STEP_STATUS : isOpenable ? SENTENCE_STEP_STATUS : null;
             // Mở theo id: mọi video còn của bạn và chưa duyệt xong đều mở được
-            const openable = isLabel || isClaimed || v.status === "Queued" || v.status === "InReview";
+            const openable = combined ? isOpenable : isLabel || isOpenable;
             const busy = opening === v.sourceVideoId;
             return (
               <li key={v.sourceVideoId} className="px-4 py-3.5 flex flex-wrap items-center gap-x-5 gap-y-3">
@@ -457,9 +506,16 @@ function VideoList({ listQuery, claimQuery, labelQuery, opening, onOpen }) {
   );
 }
 
-// ===== Màn 2: Bước 1 - Nghe và sửa câu =====
-function TranscriptView({ video, onBack, onLost, onApproved }) {
+// ===== Màn 2: sửa câu, hoặc sửa câu + nhãn + checklist =====
+function TranscriptView({ video, onBack, onLost, onApproved, combined = false }) {
+  const checklistQuery = useQuery({
+    queryKey: ["source-video-quality-checklist"],
+    queryFn: getSourceVideoQualityChecklistApi,
+    enabled: combined,
+  });
   const [rows, setRows] = useState(() => sortedSegments(video).map(toRow));
+  const [checklistResults, setChecklistResults] = useState(() => video.qualityChecklistResults ?? {});
+  const [contentChanged, setContentChanged] = useState(false);
   const [version, setVersion] = useState(0); // tăng mỗi lần sửa -> kích hoạt tự lưu
   const [saved, setSaved] = useState({ status: "idle", at: null }); // idle | saving | saved | error
   const [savedVersion, setSavedVersion] = useState(0); // bản đã lưu lên server (hiện "chưa lưu")
@@ -467,6 +523,7 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
   const [confirmRemove, setConfirmRemove] = useState(null); // câu đang chờ xác nhận xoá
   const [playing, setPlaying] = useState(null);
   const [approving, setApproving] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
   const rowsRef = useRef(rows);
   const versionRef = useRef(version);
   const savedVersionRef = useRef(0);
@@ -474,6 +531,17 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
   const audioRef = useRef(null);
   const stopAtRef = useRef(null);
   const listRefs = useRef({});
+  const newRowId = useRef(0);
+
+  useEffect(() => {
+    if (!combined || !checklistQuery.data) return;
+    const stored = video.qualityChecklistVersion === checklistQuery.data.version
+      ? video.qualityChecklistResults
+      : null;
+    setChecklistResults((prev) => Object.fromEntries(checklistQuery.data.items.map((item) => [
+      item.id, (contentChanged ? prev : stored)?.[item.id] ?? null,
+    ])));
+  }, [combined, contentChanged, checklistQuery.data, video.qualityChecklistResults, video.qualityChecklistVersion]);
 
   useEffect(() => {
     rowsRef.current = rows;
@@ -485,13 +553,24 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
   const invalidCount = errors.filter((e) => e.length).length;
   const dirty = version !== savedVersion;
   const doneCount = rows.filter((r) => r.done).length;
+  const taggedCount = rows.filter((r) => Boolean(String(r.tagged ?? "").trim())).length;
   const percent = rows.length ? Math.round((doneCount / rows.length) * 100) : 0;
   const firstTodo = view.find((r) => !r.done);
+  const checklistItems = checklistQuery.data?.items ?? [];
+  const checklistPassed = checklistItems.length > 0 && checklistItems.every((item) => checklistResults[item.id] === true);
+  const checklistPassedCount = checklistItems.filter((item) => checklistResults[item.id] === true).length;
+  const missingTagRow = rows.find((r) => !String(r.tagged ?? "").trim());
 
   const fail = useCallback((error) => {
     if (isClaimLost(error)) onLost();
     else toast.error(error.message);
   }, [onLost]);
+
+  const resetChecklist = () => {
+    if (!combined) return;
+    setContentChanged(true);
+    setChecklistResults(Object.fromEntries((checklistQuery.data?.items ?? []).map((item) => [item.id, null])));
+  };
 
   // Cập nhật dấu ✓ theo video API trả về (khớp theo mã câu)
   const applyDone = (dto) => {
@@ -508,17 +587,29 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
       if (rowErrors(snapshot).some((e) => e.length)) return { ok: false };
       setSaved((s) => ({ ...s, status: "saving" }));
       try {
-        let dto = await saveSourceSegmentsApi({
-          sourceVideoId: video.sourceVideoId,
-          segments: snapshot.map((r) => ({
-            startSec: Number(parseTime(r.start).toFixed(3)),
-            endSec: Number(parseTime(r.end).toFixed(3)),
-            text: r.text.trim(),
-            language: r.language,
-          })),
-        });
+        const segments = snapshot.map((r, i) => ({
+          position: i + 1,
+          startSec: Number(parseTime(r.start).toFixed(3)),
+          endSec: Number(parseTime(r.end).toFixed(3)),
+          text: r.text.trim(),
+          language: combined ? null : r.language,
+          taggedText: r.tagged,
+        }));
+        let dto = combined
+          ? await saveCombinedSourceVideoReviewApi({
+            sourceVideoId: video.sourceVideoId,
+            segments,
+            ...(checklistQuery.data ? {
+              checklistVersion: checklistQuery.data.version,
+              checklistResults,
+            } : {}),
+          })
+          : await saveSourceSegmentsApi({
+            sourceVideoId: video.sourceVideoId,
+            segments: segments.map(({ startSec, endSec, text, language }) => ({ startSec, endSec, text, language })),
+          });
         let segs = sortedSegments(dto);
-        const lost = snapshot.map((r, i) => (r.done && segs[i] && !segs[i].transcriptCompleted ? segs[i].sourceSegmentId : null)).filter(Boolean);
+        const lost = combined ? [] : snapshot.map((r, i) => (r.done && segs[i] && !segs[i].transcriptCompleted ? segs[i].sourceSegmentId : null)).filter(Boolean);
         for (let i = 0; i < lost.length; i += 8) {
           const results = await Promise.all(lost.slice(i, i + 8).map((segmentId) =>
             setSourceSegmentProgressApi({ sourceVideoId: video.sourceVideoId, segmentId, completed: true })));
@@ -541,7 +632,7 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
       }
     });
     return savingRef.current;
-  }, [video.sourceVideoId, fail]);
+  }, [video.sourceVideoId, fail, combined, checklistQuery.data, checklistResults]);
 
   // Tự lưu 1,5 giây sau lần sửa cuối
   useEffect(() => {
@@ -560,8 +651,38 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
 
   const edit = (key, field, value) => {
     // Sửa câu đã ✓ -> backend bỏ dấu khi lưu, nên bỏ dấu luôn trên giao diện
-    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, [field]: value, done: false } : r)));
+    setRows((prev) => prev.map((r) => {
+      if (r.key !== key) return r;
+      return field === "text" && combined
+        ? { ...r, text: value, tagged: null, language: null, done: false }
+        : { ...r, [field]: value, done: false };
+    }));
+    resetChecklist();
     setVersion((v) => v + 1);
+  };
+
+  const editTagged = (key, value) => {
+    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, tagged: value, language: null, done: false } : r)));
+    resetChecklist();
+    setVersion((v) => v + 1);
+  };
+
+  const editChecklist = (id, value) => {
+    setChecklistResults((prev) => ({ ...prev, [id]: value }));
+    setVersion((v) => v + 1);
+  };
+
+  const addRow = () => {
+    const lastEnd = rowsRef.current.length ? parseTime(rowsRef.current.at(-1).end) : 0;
+    const start = Number.isFinite(lastEnd) ? lastEnd : 0;
+    const key = `new-${newRowId.current++}`;
+    setRows((prev) => [...prev, {
+      key, id: null, start: formatTime(start), end: formatTime(start + 1),
+      text: "", language: null, tagged: null, done: false,
+    }]);
+    resetChecklist();
+    setVersion((v) => v + 1);
+    setActive(key);
   };
 
   const openRow = (key) => {
@@ -620,6 +741,14 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
       toast.error(`Câu ${r.pos}: ${errors[r.pos - 1].join(" · ")}`);
       return;
     }
+    if (combined) {
+      const next = view.slice(r.pos).find((x) => !x.tagged);
+      if (next) {
+        openRow(next.key);
+        playRow(next);
+      } else setActive(null);
+      return;
+    }
     setDone(r, true);
     const next = view.slice(r.pos).find((x) => !x.done);
     if (next) {
@@ -631,6 +760,7 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
   const removeRow = (r) => {
     const next = view[r.pos]?.key ?? null;
     setRows((prev) => prev.filter((x) => x.key !== r.key));
+    resetChecklist();
     setVersion((v) => v + 1);
     setActive(next);
   };
@@ -645,11 +775,21 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
   const pauseAndBack = async () => {
     const result = await flush();
     if (!result.ok) return;
-    toast.success(firstTodo ? `Đã lưu. Lần sau tiếp tục từ câu ${firstTodo.pos}.` : "Đã lưu.");
+    toast.success(!combined && firstTodo ? `Đã lưu. Lần sau tiếp tục từ câu ${firstTodo.pos}.` : "Đã lưu.");
     onBack();
   };
 
   const approve = async () => {
+    if (combined) {
+      if (missingTagRow) {
+        toast.error(`Câu ${rows.indexOf(missingTagRow) + 1} chưa có nhãn từ [vi]/[en].`);
+        return;
+      }
+      if (!checklistQuery.data || !checklistPassed) {
+        toast.error("Hãy xác nhận đạt tất cả tiêu chí checklist trước khi duyệt.");
+        return;
+      }
+    }
     setApproving(true);
     const result = await flush();
     if (!result.ok) {
@@ -657,11 +797,38 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
       return;
     }
     try {
-      await approveSourceTranscriptApi(video.sourceVideoId);
+      if (combined) {
+        await approveCombinedSourceVideoApi({
+          sourceVideoId: video.sourceVideoId,
+          checklistVersion: checklistQuery.data.version,
+          checklistResults,
+        });
+      } else {
+        await approveSourceTranscriptApi(video.sourceVideoId);
+      }
       onApproved();
     } catch (error) {
       setApproving(false);
       fail(error);
+    }
+  };
+
+  const suggestLabels = async () => {
+    if (!(await flush()).ok) return;
+    setSuggesting(true);
+    try {
+      const dto = await suggestSourceVideoLabelsApi(video.sourceVideoId);
+      resetChecklist();
+      setVersion((v) => v + 1);
+      setRows(sortedSegments(dto).map((segment, i) => ({
+        ...toRow(segment),
+        key: rowsRef.current[i]?.key ?? `s${segment.sourceSegmentId}`,
+      })));
+      setSaved({ status: "saved", at: Date.now() });
+    } catch (error) {
+      fail(error);
+    } finally {
+      setSuggesting(false);
     }
   };
 
@@ -678,16 +845,27 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
           <button type="button" onClick={pauseAndBack} className="h-8 px-2.5 rounded-lg border border-[#E5E2D8] type-meta text-[#16171C] inline-flex items-center gap-1 cursor-pointer hover:bg-[#F7F5EF]">
             <ArrowLeft className="w-4 h-4" /> Danh sách video
           </button>
-          <Stepper status={status} />
+          {combined
+            ? <span className="h-8 px-2.5 rounded-lg bg-[#EAF7EF] type-meta text-[#1F5C3F] inline-flex items-center">Duyệt kết hợp</span>
+            : <Stepper status={status} />}
         </div>
         <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
           <div className="min-w-0">
-            <p className="type-caption text-[#9A9CA3]">Bước 1 · Nghe và sửa câu</p>
+            <p className="type-caption text-[#9A9CA3]">{combined ? "Transcript, nhãn và checklist" : "Bước 1 · Nghe và sửa câu"}</p>
             <p className="type-label text-[#16171C] break-words">{video.title || `Video #${video.sourceVideoId}`}</p>
           </div>
-          <a href={video.youtubeUrl} target="_blank" rel="noopener noreferrer" className="type-meta inline-flex items-center gap-1 hover:underline shrink-0" style={{ color: ACCENT }}>
-            Mở trên YouTube <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            {combined && (
+              <button type="button" onClick={suggestLabels} disabled={suggesting || approving || saved.status === "saving"}
+                className="h-9 px-3 rounded-lg border border-[#E5E2D8] type-meta text-[#16171C] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+                {suggesting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Gợi ý nhãn
+              </button>
+            )}
+            <a href={video.youtubeUrl} target="_blank" rel="noopener noreferrer" className="type-meta inline-flex items-center gap-1 hover:underline shrink-0" style={{ color: ACCENT }}>
+              Mở trên YouTube <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
         {video.audioUrl ? (
           <audio ref={audioRef} src={video.audioUrl} controls preload="metadata" onTimeUpdate={onTimeUpdate} onPause={() => setPlaying(null)} className="w-full h-11" />
@@ -696,19 +874,63 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
         )}
       </section>
 
+      {combined && (
+        <section className={`${card} p-4`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="type-label text-[#16171C]">Checklist chất lượng</h2>
+              <p className="type-caption text-[#9A9CA3]">Xác nhận từng tiêu chí trước khi duyệt video.</p>
+            </div>
+            <span className="type-meta text-[#6E7078]">{checklistPassedCount}/{checklistItems.length} đạt</span>
+          </div>
+          {checklistQuery.isPending ? (
+            <p className="type-meta text-[#6E7078] inline-flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Đang tải checklist...</p>
+          ) : checklistQuery.isError ? (
+            <div className="type-meta text-[#9F2D2D]">
+              Không tải được checklist. <button type="button" onClick={() => checklistQuery.refetch()} className="underline cursor-pointer">Thử lại</button>
+            </div>
+          ) : (
+            <ul className="divide-y divide-[#F0EEE6]">
+              {checklistItems.map((item) => (
+                <li key={item.id} className="flex flex-wrap items-center gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="min-w-[220px] flex-1">
+                    <p className="type-meta font-label text-[#16171C]">{item.title}</p>
+                    <p className="type-caption text-[#9A9CA3]">{item.guidance}</p>
+                  </div>
+                  <select value={checklistResults[item.id] === true ? "true" : checklistResults[item.id] === false ? "false" : ""}
+                    onChange={(e) => editChecklist(item.id, e.target.value === "" ? null : e.target.value === "true")}
+                    aria-label={`Checklist: ${item.title}`}
+                    className="h-9 min-w-[150px] rounded-lg border border-[#E5E2D8] bg-white px-2 type-meta text-[#16171C]">
+                    <option value="">Chưa đánh giá</option>
+                    <option value="true">Đạt</option>
+                    <option value="false">Không đạt</option>
+                  </select>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       <section className={card}>
         <div className="sticky -top-4 sm:-top-6 lg:-top-8 z-10 bg-white rounded-t-2xl border-b border-[#F0EEE6] px-4 pt-3 pb-2.5">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <p className="type-label text-[#16171C]">Danh sách câu</p>
-            <p className="type-meta text-[#6E7078] tabular-nums"><span className="font-emphasis text-[#16171C]">{doneCount}</span>/{rows.length} đã duyệt · {percent}%</p>
+            <p className="type-label text-[#16171C]">{combined ? "Transcript và nhãn" : "Danh sách câu"}</p>
+            <p className="type-meta text-[#6E7078] tabular-nums"><span className="font-emphasis text-[#16171C]">{combined ? taggedCount : doneCount}</span>/{rows.length} {combined ? "câu có nhãn" : `đã duyệt · ${percent}%`}</p>
             {invalidCount > 0 && <p className="type-meta text-[#C0392B]">{invalidCount} câu cần sửa</p>}
+            {combined && rows.length > taggedCount && <p className="type-meta text-[#C0392B]">{rows.length - taggedCount} câu chưa có nhãn từ</p>}
+            {combined && (
+              <button type="button" onClick={addRow} className="ml-auto h-8 px-3 rounded-lg border border-[#E5E2D8] type-meta text-[#16171C] cursor-pointer hover:bg-[#F7F5EF]">
+                Thêm câu
+              </button>
+            )}
           </div>
           {/* Thanh tiến độ: tỉ lệ câu đã duyệt (transcriptCompleted) */}
           <div className="mt-2 flex items-center gap-3">
-            <div className="flex-1 h-2 rounded-full bg-[#F0EEE6] overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={rows.length} aria-valuenow={doneCount} aria-label="Tiến độ duyệt câu">
-              <div className="h-full rounded-full transition-all duration-300" style={{ width: `${percent}%`, background: ACCENT }} />
+            <div className="flex-1 h-2 rounded-full bg-[#F0EEE6] overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={rows.length} aria-valuenow={combined ? taggedCount : doneCount} aria-label={combined ? "Câu đã có nhãn" : "Tiến độ duyệt câu"}>
+              <div className="h-full rounded-full transition-all duration-300" style={{ width: `${combined ? (rows.length ? Math.round(taggedCount / rows.length * 100) : 0) : percent}%`, background: ACCENT }} />
             </div>
-            {firstTodo && (
+            {!combined && firstTodo && (
               <button type="button" onClick={() => openRow(firstTodo.key)} className="shrink-0 h-8 px-3 rounded-lg text-white type-label inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90" style={{ background: ACCENT }}>
                 Tiếp tục từ câu {firstTodo.pos} <ArrowRight className="w-3.5 h-3.5" />
               </button>
@@ -726,9 +948,9 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
                 {r.key === active ? (
                   <div className="px-4 py-3 bg-[#FAF9F5] border-l-[3px]" style={{ borderLeftColor: ACCENT }}>
                     <div className="flex flex-wrap items-center gap-2 mb-2">
-                      <CheckDot done={r.done} />
+                      {!combined && <CheckDot done={r.done} />}
                       <p className="type-label text-[#16171C]">Câu {r.pos}</p>
-                      <p className="type-meta text-[#9A9CA3]">· {r.done ? "đã duyệt" : "đang duyệt"}</p>
+                      {!combined && <p className="type-meta text-[#9A9CA3]">· {r.done ? "đã duyệt" : "đang duyệt"}</p>}
                       <div className="ml-auto flex items-center gap-1.5">
                         <input value={r.start} onChange={(e) => edit(r.key, "start", e.target.value)} aria-label={`Bắt đầu câu ${r.pos}`} className={timeCls(r.start)} />
                         <span className="text-[#9A9CA3]">→</span>
@@ -739,44 +961,56 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
                         </button>
                       </div>
                     </div>
-                    <AutoTextarea autoFocus value={r.text} onChange={(e) => edit(r.key, "text", e.target.value)} aria-label={`Nội dung câu ${r.pos}`}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          markDone(r);
-                        }
-                      }}
-                      className={`block w-full px-3 py-2 rounded-lg border bg-white type-body leading-relaxed text-[#16171C] outline-none focus:border-[#9A9CA3] ${r.text.trim() ? "border-[#E5E2D8]" : "border-[#E8A5A5]"}`} />
+                    <div className={combined ? "grid gap-3 md:grid-cols-2" : ""}>
+                      <div>
+                        {combined && <label className="type-caption mb-1.5 block text-[#9A9CA3]">Transcript</label>}
+                        <AutoTextarea autoFocus value={r.text} onChange={(e) => edit(r.key, "text", e.target.value)} aria-label={`Nội dung câu ${r.pos}`}
+                          onKeyDown={(e) => {
+                            if (!combined && e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              markDone(r);
+                            }
+                          }}
+                          className={`block w-full px-3 py-2 rounded-lg border bg-white type-body leading-relaxed text-[#16171C] outline-none focus:border-[#9A9CA3] ${r.text.trim() ? "border-[#E5E2D8]" : "border-[#E8A5A5]"}`} />
+                      </div>
+                      {combined && (
+                        <div>
+                          <label className="type-caption mb-1.5 block text-[#9A9CA3]">Nhãn từng từ [vi] / [en]</label>
+                          <AutoTextarea value={r.tagged ?? ""} onChange={(e) => editTagged(r.key, e.target.value)} aria-label={`Nhãn từng từ câu ${r.pos}`}
+                            className={`block w-full px-3 py-2 rounded-lg border bg-white font-mono text-[13px] leading-relaxed text-[#16171C] outline-none focus:border-[#9A9CA3] ${String(r.tagged ?? "").trim() ? "border-[#E5E2D8]" : "border-[#E8A5A5]"}`} />
+                        </div>
+                      )}
+                    </div>
                     <div className="flex flex-wrap items-center gap-3 mt-2">
                       {bad
                         ? <p className="type-meta text-[#C0392B] inline-flex items-center gap-1"><AlertCircle className="w-4 h-4" /> {errs.join(" · ")}</p>
-                        : <p className="type-caption text-[#9A9CA3]"><kbd className="px-1 rounded border border-[#E5E2D8] bg-white">Enter</kbd> xong và sang câu sau</p>}
+                        : <p className="type-caption text-[#9A9CA3]">{combined ? "Tagged text phải giữ nguyên transcript." : <><kbd className="px-1 rounded border border-[#E5E2D8] bg-white">Enter</kbd> xong và sang câu sau</>}</p>}
                       <div className="ml-auto flex items-center gap-2">
                         <button type="button" onClick={() => setConfirmRemove(r)}
                           className="h-9 px-3 rounded-lg text-[#9A9CA3] hover:bg-[#FDEAEA] hover:text-[#C0392B] inline-flex items-center gap-1 type-meta cursor-pointer">
                           <Trash2 className="w-4 h-4" /> Xoá câu
                         </button>
-                        {r.done ? (
+                        {!combined && r.done ? (
                           <button type="button" onClick={() => setDone(r, false)}
                             className="h-9 px-3 rounded-lg border border-[#E5E2D8] bg-white type-button text-[#16171C] cursor-pointer hover:bg-[#F7F5EF]">
                             Bỏ đánh dấu
                           </button>
-                        ) : (
+                        ) : !combined ? (
                           <button type="button" onClick={() => markDone(r)} disabled={bad}
                             className="h-9 px-4 rounded-lg text-white type-button inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" style={{ background: ACCENT }}>
                             <Check className="w-4 h-4" /> Xong câu
                           </button>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </div>
                 ) : (
                   <button type="button" onClick={() => openRow(r.key)}
-                    className={`w-full grid grid-cols-[20px_36px_150px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-left hover:bg-[#FAF9F5] cursor-pointer group ${bad ? "bg-[#FDF5F5]" : ""}`}>
-                    <CheckDot done={r.done} />
+                    className={`w-full grid ${combined ? "grid-cols-[36px_150px_minmax(0,1fr)_auto]" : "grid-cols-[20px_36px_150px_minmax(0,1fr)_auto]"} items-center gap-3 px-4 py-2 text-left hover:bg-[#FAF9F5] cursor-pointer group ${bad ? "bg-[#FDF5F5]" : ""}`}>
+                    {!combined && <CheckDot done={r.done} />}
                     <span className="type-meta text-[#9A9CA3] tabular-nums">{r.pos}</span>
                     <span className="type-meta text-[#9A9CA3] tabular-nums">{r.start} → {r.end}</span>
-                    <span className={`type-meta truncate ${bad ? "text-[#C0392B]" : r.done ? "text-[#9A9CA3]" : "text-[#16171C]"}`}>{r.text || "(chưa có nội dung)"}</span>
+                    <span className={`type-meta truncate ${bad ? "text-[#C0392B]" : r.done ? "text-[#9A9CA3]" : "text-[#16171C]"}`}>{combined ? <TaggedText tagged={r.tagged} text={r.text} /> : r.text || "(chưa có nội dung)"}</span>
                     <span className="type-caption text-[#9A9CA3] opacity-0 group-hover:opacity-100">Sửa</span>
                   </button>
                 )}
@@ -793,16 +1027,21 @@ function TranscriptView({ video, onBack, onLost, onApproved }) {
             {saved.status === "saving" ? <Loader2 className="w-4 h-4 animate-spin" />
               : dirty || saved.status === "error" ? <span className="w-2 h-2 rounded-full bg-[#E0A100]" />
                 : <CheckCircle2 className="w-4 h-4" style={{ color: ACCENT }} />}
-            {invalidCount > 0 ? `${invalidCount} câu cần sửa trước khi lưu` : savedText}
+            {invalidCount > 0 ? `${invalidCount} câu cần sửa trước khi lưu`
+              : combined && missingTagRow ? `${rows.filter((r) => !String(r.tagged ?? "").trim()).length} câu chưa có nhãn từ`
+                : combined && checklistQuery.isError ? "Không tải được checklist"
+                  : combined && !checklistPassed ? `${checklistPassedCount}/${checklistItems.length} checklist đạt`
+                    : savedText}
           </p>
           <div className="flex items-center gap-2">
             <button type="button" onClick={pauseAndBack} disabled={approving}
               className="h-10 px-4 rounded-xl border border-[#E5E2D8] bg-white type-button text-[#16171C] cursor-pointer hover:bg-[#F7F5EF] disabled:opacity-50">
               Lưu & tạm dừng
             </button>
-            <button type="button" onClick={approve} disabled={approving || invalidCount > 0 || rows.length === 0}
+            <button type="button" onClick={approve} disabled={approving || invalidCount > 0 || rows.length === 0 || (combined && (!checklistPassed || Boolean(missingTagRow) || checklistQuery.isPending || checklistQuery.isError))}
               className="h-10 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 cursor-pointer tabular-nums disabled:opacity-50 disabled:cursor-not-allowed" style={{ background: ACCENT }}>
-              {approving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Duyệt video ({doneCount}/{rows.length})
+              {approving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              {combined ? "Duyệt kết hợp" : `Duyệt video (${doneCount}/${rows.length})`}
             </button>
           </div>
         </div>

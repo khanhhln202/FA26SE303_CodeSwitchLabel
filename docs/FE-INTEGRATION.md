@@ -1298,7 +1298,16 @@ Speaker/TaskManager/Admin: POST /api/source-videos { youtubeUrl }
   -> 201 Queued (trả về ngay, không chờ tải)
   -> worker nền: yt-dlp tải audio -> ffmpeg chuẩn hoá WAV 16 kHz mono
      -> ASR cục bộ verbose_json -> lưu các segment có timestamp
-TaskManager: gán từng video và Reviewer riêng cho transcript + nhãn vào task Video
+TaskManager: gán từng video cho một Reviewer bằng reviewerUserId
+Reviewer kết hợp: GET /api/reviewer/source-videos/next?stage=Combined
+  -> POST /api/reviewer/source-videos/{id}/suggest-labels (LLM hoặc luật dự phòng)
+  -> GET /api/reviewer/source-videos/checklist (tiêu chí + phiên bản checklist)
+  -> PUT /api/reviewer/source-videos/{id}/review (cùng lưu transcript + nhãn + checklist)
+  -> POST /api/reviewer/source-videos/{id}/approve-combined (kiểm tra checklist, cắt clip WAV)
+Admin: GET /api/admin/source-video-quality -> tổng hợp checklist
+  -> POST /api/admin/source-video-quality/evaluate -> đo LLM và luật trên tập chuẩn
+
+Các endpoint hai bước bên dưới vẫn được giữ để tương thích trong thời gian chuyển đổi:
 Reviewer transcript: GET /api/reviewer/source-videos/next?stage=Transcript
   -> nghe từng đoạn, sửa text / startSec / endSec, thêm/xóa segment
   -> kiểm tra các khoảng trống dương giữa segment liền kề (không tự tạo transcript)
@@ -1319,13 +1328,18 @@ Admin: GET /api/admin/source-corpus/export -> ZIP các video đã qua cả hai b
 | Method | Route | Vai | Ghi chú |
 |---|---|---|---|
 | POST | `/api/source-videos` | Speaker, TaskManager, Admin | Body `{ youtubeUrl }`. Chỉ một video; playlist bị từ chối `422 invalid_youtube_url`. Trùng video `409 source_video_exists`. Speaker tối đa 3 video đang `Queued`/`Processing`; quá giới hạn trả `409 source_video_queue_limit`. |
-| GET | `/api/source-videos/{id}` | người gửi, Admin | Tiến độ + lỗi + `audioUrl` (link tạm) + `segments`. |
-| GET | `/api/reviewer/source-videos/next?stage=Transcript|Labels` | Reviewer | Mặc định `Transcript`; `204` khi hàng đợi của bước rỗng. Claim chỉ lấy video được giao đúng bước. |
+| GET | `/api/source-videos/{id}` | người gửi, Admin | Tiến độ + lỗi + `youtubeUrl` + `audioUrl` (link tạm) + `segments`; mỗi segment có `labelSuggestionSource` và `labelNeedsReview`. |
+| GET | `/api/reviewer/source-videos/next?stage=Transcript|Labels|Combined` | Reviewer | `Combined` nhận video ở hàng chờ transcript hoặc nhãn và khóa một lượt duyệt. Các stage cũ còn dùng được. `204` nếu không có video. |
 | PUT | `/api/reviewer/source-videos/{id}/segments` | Reviewer transcript | Ghi đè toàn bộ danh sách. Body `{ segments: [{ startSec, endSec, text }] }`; timestamps phải hợp lệ, sắp thứ tự và không chồng lấn. |
 | POST | `/api/reviewer/source-videos/{id}/approve-transcript` | Reviewer transcript | Hoàn tất transcript, chuyển sang bước nhãn. |
-| POST | `/api/reviewer/source-videos/{id}/suggest-labels` | Reviewer nhãn | Gọi LLM hiện có cho các segment chưa gán nhãn; chỉ là gợi ý, Reviewer vẫn cần xác nhận/sửa. |
+| POST | `/api/reviewer/source-videos/{id}/suggest-labels` | Reviewer nhãn | Gọi LLM cho mọi segment chưa gán nhãn; nếu LLM không dùng được thì dùng luật dự phòng. Kết quả có `labelSuggestionSource` và `labelNeedsReview=true` cho tới khi Reviewer xác nhận. |
 | PUT | `/api/reviewer/source-videos/{id}/labels` | Reviewer nhãn | Ghi nhãn toàn bộ segment; `language` là tùy chọn, `taggedText` cập nhật inline tag `[vi]`/`[en]` của segment, `text` sửa transcript, `startSec`/`endSec` sửa thời gian. Sửa inline tag sẽ bỏ dấu hoàn tất nhãn của câu đó. Thêm câu mới ở position cuối cần `text`, `startSec`, `endSec`. |
 | POST | `/api/reviewer/source-videos/{id}/approve` | Reviewer nhãn | Mọi câu phải có nhãn `vi`/`en`, nếu không `422 source_segment_language_required`. |
+| PUT | `/api/reviewer/source-videos/{id}/review` | Reviewer combined | Body `{ segments: [{ position, startSec, endSec, text, language, taggedText }], checklistVersion?, checklistResults? }`; lưu đồng thời text và nhãn. Đổi transcript làm mất nhãn cũ nếu chúng không khớp text mới. |
+| POST | `/api/reviewer/source-videos/{id}/approve-combined` | Reviewer combined | Body `{ checklistVersion, checklistResults }`; yêu cầu đủ 5 tiêu chí checklist đạt, mọi câu có `language` và `taggedText` hợp lệ; sau đó cắt clip, đánh dấu cả hai phần đã duyệt và hoàn tất task video. |
+| GET | `/api/reviewer/source-videos/checklist` | Reviewer | Trả phiên bản và hướng dẫn cho 5 tiêu chí bắt buộc của lượt duyệt kết hợp. |
+| GET | `/api/admin/source-video-quality` | Admin | Tổng hợp đạt/trượt/chưa trả lời theo từng tiêu chí checklist đã lưu. |
+| POST | `/api/admin/source-video-quality/evaluate` | Admin | Body `{ examples: [{ text, goldTaggedText, secondReviewerTaggedText, isAmbiguous? }] }`, tối đa 200 câu. Chạy LLM và baseline luật, trả precision/recall/F1, exact match, Cohen’s kappa và kết quả theo nhóm. Cần cấu hình LLM; tập chuẩn do Admin gửi cho từng lần đánh giá, API không lưu các ví dụ này. |
 | GET | `/api/tasks/assignable-videos` | TaskManager, Admin | Video đã phiên âm và chưa thuộc task Video đang chạy. |
 | GET | `/api/tasks/{id}/videos` | TaskManager, Admin | Video trong task, trạng thái và hai Reviewer được giao. |
 | PUT | `/api/tasks/{id}/videos` | TaskManager, Admin | Body `{ videos: [{ sourceVideoId, transcriptReviewerUserId, labelsReviewerUserId }] }`; cập nhật phân công theo video. Chỉ video sẵn sàng cho transcript mới được thêm. |
@@ -1335,7 +1349,7 @@ Admin: GET /api/admin/source-corpus/export -> ZIP các video đã qua cả hai b
 
 ### 13.3 Trạng thái job
 
-`Queued` → `Processing` → `ReadyForTranscriptReview` → `TranscriptInReview` → `ReadyForLabelReview` → `LabelInReview` → `Approved`; lỗi quá số lần thử → `Failed`.
+`Queued` → `Processing` → `ReadyForTranscriptReview` → `TranscriptInReview` → `ReadyForLabelReview` → `LabelInReview` → `Approved`; luồng kết hợp thêm `CombinedInReview` trước `Approved`; lỗi quá số lần thử → `Failed`.
 Claim hết hạn (`SourceCorpus:ClaimMinutes`) tự quay lại hàng đợi tương ứng. Tiến độ task Video chỉ tính video `Reviewed`, tức đã duyệt transcript lẫn nhãn.
 Lỗi hay gặp: `source_video_unavailable` (video riêng tư/bị chặn/đã xoá, hoặc YouTube chặn IP máy chủ),
 `source_download_timeout`, `source_timed_transcript_missing`, `asr_not_configured`.
@@ -1343,7 +1357,7 @@ Lỗi hay gặp: `source_video_unavailable` (video riêng tư/bị chặn/đã x
 ### 13.4 Hợp đồng dữ liệu
 
 - `sourceVideoId`, `sourceSegmentId` là **số**; thời gian là **giây**, tối đa 3 chữ số thập phân.
-- Enum trả **PascalCase**: `"Queued"`, `"Processing"`, `"ReadyForTranscriptReview"`, `"TranscriptInReview"`, `"ReadyForLabelReview"`, `"LabelInReview"`, `"Approved"`, `"Failed"`.
+- Enum trả **PascalCase**: `"Queued"`, `"Processing"`, `"ReadyForTranscriptReview"`, `"TranscriptInReview"`, `"ReadyForLabelReview"`, `"LabelInReview"`, `"CombinedInReview"`, `"Approved"`, `"Failed"`.
 - `segments` trong `PUT` không có `position`; thứ tự mảng chính là thứ tự câu. Mốc thời gian không được chồng nhau. Gaps giữa hai segment là tín hiệu cần nghe lại, không phải transcript mặc định.
 - Nhãn backend tiếp tục dùng `vi`/`en`; giao diện hiển thị `V`/`N`.
 - `audioUrl` là link tạm hết hạn (mặc định 15 phút); hết hạn thì gọi lại `GET` để lấy link mới.

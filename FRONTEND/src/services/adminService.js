@@ -233,6 +233,10 @@ export const adminService = {
     const res = await httpClient.get("/api/admin/source-videos", { params });
     return res.data;
   },
+  getSourceVideo: async (id) => {
+    const res = await httpClient.get("/api/source-videos/" + id);
+    return res.data;
+  },
   retrySourceVideo: async (id) => {
     const res = await httpClient.post(`/api/admin/source-videos/${id}/retry`);
     return res.data;

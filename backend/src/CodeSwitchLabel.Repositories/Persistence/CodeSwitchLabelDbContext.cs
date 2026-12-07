@@ -608,6 +608,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.Property(x => x.YoutubeVideoId).HasMaxLength(32);
             e.Property(x => x.Title).HasMaxLength(500);
             e.Property(x => x.AudioKey).HasMaxLength(1024);
+            e.Property(x => x.QualityChecklistVersion).HasMaxLength(32);
+            e.Property(x => x.QualityChecklistResults).HasColumnType("jsonb");
             e.Property(x => x.DurationSec).HasPrecision(10, 2);
 
             e.HasIndex(x => x.YoutubeUrl).IsUnique();
@@ -635,6 +637,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasKey(x => x.SourceSegmentId);
             e.Property(x => x.Text).IsRequired();
             e.Property(x => x.TaggedText);
+            e.Property(x => x.LabelSuggestionSource).HasMaxLength(32);
             e.Property(x => x.Language).HasMaxLength(8);
             e.Property(x => x.ClipKey).HasMaxLength(1024);
             e.Property(x => x.StartSec).HasPrecision(10, 3);
