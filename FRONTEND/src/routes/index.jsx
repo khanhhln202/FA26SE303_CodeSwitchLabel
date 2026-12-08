@@ -257,6 +257,10 @@ const routes = [
       },
       {
         path: "source-videos-sample",
+        element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideoDetailSample/VideoList")),
+      },
+      {
+        path: "source-videos-sample/:videoId",
         element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideoDetailSample/index")),
       },
        {

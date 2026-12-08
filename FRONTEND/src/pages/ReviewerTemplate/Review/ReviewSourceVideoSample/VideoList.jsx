@@ -79,21 +79,19 @@ export default function ReviewSourceVideoSampleList() {
                 </div>
                 <MiniProgress label="Câu đã duyệt" value={v.transcriptDone} total={v.sentenceCount} />
                 <MiniProgress label="Nhãn đã duyệt" value={v.labelDone} total={v.sentenceCount} />
-                <div className="w-[130px] flex justify-end">
+                <div className="w-[100px] shrink-0">
                   {done ? (
-                    <Link
-                      to={`/reviewer/source-video-sample/${v.id}`}
-                      className="h-9 px-3.5 rounded-xl type-button whitespace-nowrap inline-flex items-center gap-1.5 border border-[#E5E2D8] text-[#15803D] hover:bg-[#15803D]/5"
-                    >
-                      <CheckCircle2 className="w-4 h-4" /> Xem lại
-                    </Link>
+                    // Duyệt xong thì không mở lại, chỉ hiện trạng thái
+                    <span className="w-full h-8 rounded-lg bg-[#15803D]/10 type-meta font-label whitespace-nowrap inline-flex items-center justify-center gap-1" style={{ color: ACCENT }}>
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Đã duyệt
+                    </span>
                   ) : (
                     <Link
                       to={`/reviewer/source-video-sample/${v.id}`}
-                      className="h-9 px-3.5 rounded-xl type-button whitespace-nowrap inline-flex items-center gap-1.5 text-white hover:opacity-90"
+                      className="w-full h-8 rounded-lg type-meta font-label whitespace-nowrap inline-flex items-center justify-center gap-1 text-white hover:opacity-90"
                       style={{ backgroundColor: ACCENT }}
                     >
-                      {started ? "Tiếp tục" : "Duyệt"} <ArrowRight className="w-4 h-4" />
+                      {started ? "Tiếp tục" : "Duyệt"} <ArrowRight className="w-3.5 h-3.5" />
                     </Link>
                   )}
                 </div>
