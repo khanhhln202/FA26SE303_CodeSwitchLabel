@@ -253,13 +253,14 @@ public class ScriptService(
 
         // Tuần tự từng cặp: endpoint local thường chịu tải kém khi bắn song song,
         // và cần biết chính xác cặp nào hỏng để báo lại.
+        var learnedWords = await LearnedWordStore.LoadDictionaryAsync(_db, ct);
         for (var i = 0; i < pairs.Count; i++)
         {
             var id = $"pair-{i + 1}";
 
             try
             {
-                var labeled = await labeling.AutoLabelAsync(pairs[i].Cs, pairs[i].Vi, ct);
+                var labeled = await labeling.AutoLabelAsync(pairs[i].Cs, pairs[i].Vi, ct, learnedWords);
 
                 items.Add(new ImportScriptItem
                 {
@@ -1151,7 +1152,9 @@ public class ScriptService(
 
             // shortcut: raw phải gán nhãn trước khi dedupe vì dedupe dùng câu đã gán nhãn;
             // câu trùng vẫn tốn một lần gọi LLM khi luật không đủ.
-            var labeled = await labeling.AutoLabelAsync(csRaw, viRaw, ct);
+            var learnedWords = await LearnedWordStore.LoadDictionaryAsync(_db, ct);
+            var labeled = await labeling.AutoLabelAsync(csRaw, viRaw, ct, learnedWords);
+
             cs = labeled.CsTagged;
             ve = CodeSwitchText.ViTag + viRaw;
             alignment = labeled.Alignment;

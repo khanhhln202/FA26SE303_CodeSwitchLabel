@@ -57,8 +57,10 @@ public class LabelingService(
         Tên riêng, chữ viết tắt, mã định danh và từ Việt không dấu có thể mơ hồ; giữ theo ngôn ngữ của đoạn xung quanh, không tự gán [en] chỉ vì hình thức của từ.
         Đặt [vi] hoặc [en] ngay trước từ đầu tiên của mỗi đoạn liên tiếp cùng ngôn ngữ. Câu trộn phải có cả hai nhãn.
         Trả JSON theo đúng thứ tự đầu vào:
-        {"tagged_segments":["[vi]Xin chào [en]team"]}
+        {"tagged_segments":[{"tagged":"[vi]Xin chào [en]team","alignment":[{"source":"team","target":"nhóm","relation":"semantic_equivalent"}]}]}
         Giữ nguyên toàn bộ từ, thứ tự và dấu câu; chỉ thêm nhãn.
+        alignment có đúng một mục cho mỗi từ tiếng Anh và mỗi tên riêng, theo thứ tự xuất hiện; không liệt kê từ tiếng Việt.
+        source giữ nguyên từ trong câu; target là nghĩa tiếng Việt (tên riêng thì bằng source); relation là "proper_noun" cho tên riêng, "semantic_equivalent" cho từ tiếng Anh.
         """;
 
     private LlmOptions Options => options.Value;
@@ -285,9 +287,11 @@ public class LabelingService(
         throw new InvalidOperationException("LLM message.content is not text.");
     }
 
-    public async Task<LabeledPair> AutoLabelAsync(string csRaw, string viRaw, CancellationToken ct = default)
+    public async Task<LabeledPair> AutoLabelAsync(
+        string csRaw, string viRaw, CancellationToken ct = default,
+        IReadOnlyDictionary<string, LearnedWordRole>? learnedWords = null)
     {
-        var rules = RuleBasedLabeler.Label(csRaw, viRaw);
+        var rules = RuleBasedLabeler.Label(csRaw, viRaw, learnedWords);
 
         // Luật chạy trước để cặp dễ không tốn lượt gọi LLM; chỉ gọi LLM khi thiếu nghĩa hoặc nghi lệch nghĩa.
         var needsLlm = rules.HasUncertainLanguage
@@ -365,18 +369,18 @@ public class LabelingService(
         return languages;
     }
 
-    public async Task<IReadOnlyList<string>> TagVideoSegmentsAsync(
+    public async Task<IReadOnlyList<VideoTaggedSegment>> TagVideoSegmentsAsync(
         IReadOnlyList<string> segments, CancellationToken ct = default)
     {
         if (!IsConfigured)
             throw new UnprocessableException("llm_not_configured", "Chưa cấu hình Llm:Endpoint và Llm:Model để gắn nhãn transcript video.");
 
-        var tagged = new List<string>(segments.Count);
+        var tagged = new List<VideoTaggedSegment>(segments.Count);
         foreach (var batch in segments.Chunk(100))
         {
             var payload = JsonSerializer.Serialize(new
             {
-                model = Options.Model, temperature = 0, max_tokens = Math.Max(128, batch.Length * 64),
+                model = Options.Model, temperature = 0, max_tokens = Math.Max(256, batch.Length * 96),
                 messages = new object[]
                 {
                     new { role = "system", content = VideoTaggingPrompt },
@@ -389,9 +393,20 @@ public class LabelingService(
                 using var document = JsonDocument.Parse(answer);
                 var content = ReadMessageContent(document.RootElement.GetProperty("choices")[0].GetProperty("message"));
                 var result = JsonSerializer.Deserialize<VideoTaggedResponse>(ExtractJson(content), JsonOptions)?.TaggedSegments;
-                if (result is null || result.Count != batch.Length || result.Where((text, i) => !HasValidTags(text, batch[i])).Any())
+                if (result is null || result.Count != batch.Length)
                     throw ParseError("LLM không trả transcript gắn nhãn hợp lệ cho từng câu.");
-                tagged.AddRange(result);
+
+                for (var i = 0; i < result.Count; i++)
+                {
+                    var item = result[i];
+                    if (item is null || string.IsNullOrWhiteSpace(item.Tagged) || !HasValidTags(item.Tagged, batch[i]))
+                        throw ParseError("LLM không trả transcript gắn nhãn hợp lệ cho từng câu.");
+                    tagged.Add(new VideoTaggedSegment
+                    {
+                        Tagged = item.Tagged,
+                        Alignment = item.Alignment ?? []
+                    });
+                }
             }
             catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
             {
@@ -446,6 +461,6 @@ public class LabelingService(
     private sealed record VideoTaggedResponse
     {
         [JsonPropertyName("tagged_segments")]
-        public List<string>? TaggedSegments { get; init; }
+        public List<VideoTaggedSegment>? TaggedSegments { get; init; }
     }
 }

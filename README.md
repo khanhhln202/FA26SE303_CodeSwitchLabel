@@ -45,8 +45,8 @@ FRONTEND (React SPA, Vercel)
 Caddy (TLS Let's Encrypt, prod) → API (ASP.NET Core, :5053 dev / :8080 container)
    │                                ├─→ PostgreSQL 16 (lược đồ docs/FA26SE303_CodeSwitchLabel.sql)
    │                                ├─→ MinIO/S3 (file WAV) + ffmpeg (chuẩn hoá & QC)
-   │                                ├─→ ASR self-host (tuỳ chọn: máy duyệt bản ghi khi hai phiếu đầu lệch nhau)
-   │                                └─→ LLM OpenAI-compatible (tuỳ chọn: sinh nghĩa từ khi nhập .txt; không có thì gán nhãn bằng luật)
+   │                                ├─→ ASR self-host (timestamp từng từ cho video nguồn; tuỳ chọn máy duyệt bản ghi khi hai phiếu đầu lệch nhau)
+   │                                └─→ LLM OpenAI-compatible (tuỳ chọn: gán nhãn/alignment segment video, sinh nghĩa từ khi nhập .txt; không có thì gán nhãn bằng luật)
 ```
 
 Phụ thuộc backend đi một chiều: **Api → Services → Repositories**.
@@ -76,7 +76,7 @@ FA26SE303_CodeSwitchLabel/
 │   ├── Requirement.txt           # yêu cầu 4 actor + mẫu input_text.json
 │   ├── diagrams/                 # sơ đồ kiến trúc, ERD, trạng thái, luồng nghiệp vụ (Mermaid)
 │   └── demo-test-api.html
-├── migrations/                   # V2..V65 (schema nâng cấp cho máy đang chạy; job import câu chạy nền)
+├── migrations/                   # V2..V66 (schema nâng cấp cho máy đang chạy; job import câu chạy nền)
 ├── deploy/                       # prod: docker-compose.prod.yml, Caddyfile, deploy.sh, .env.example, README.md
 ├── demo/                         # input_text_demo.json + wav/m4a mẫu + test-them/; demo-live-import.json (7 câu, 3 câu lỗi cố ý) do kịch bản demo tự sinh, .gitignore loại ra
 └── .github/workflows/            # backend.yml (CI), deploy.yml (triển khai)
@@ -99,7 +99,7 @@ Tài liệu chi tiết:
 | Infra | Docker + Docker Compose, Caddy 2 (auto HTTPS), Azure (trial), GitHub Actions |
 | Frontend | React 19 + Vite 8, react-router-dom 7, TanStack Query 5, axios, TailwindCSS 4 + shadcn, lucide-react, sonner, wavesurfer.js, formik + yup, Vercel |
 | Test | xunit.v3 + Moq + Testcontainers.PostgreSql + coverlet, E2E Node 18+ (`fetch`/`FormData`, không cần cài gói) |
-| AI (tuỳ chọn) | LLM OpenAI-compatible (`/chat/completions`) để gán nhãn `[vi]`/`[en]` và sinh nghĩa từ khi nhập `.txt`; ASR Whisper self-host (`/v1/audio/transcriptions`) cho máy duyệt bản ghi (WER). Cả hai đều tắt được |
+| AI (tuỳ chọn) | LLM OpenAI-compatible (`/chat/completions`) để gán nhãn `[vi]`/`[en]`, alignment từ-với-nghĩa cho segment video và sinh nghĩa từ khi nhập `.txt`; ASR Whisper self-host (`/v1/audio/transcriptions`) cung cấp timestamp từng từ cho video và có thể làm máy duyệt bản ghi (WER) |
 
 Quy ước API: JSON `camelCase` (trừ `alignment` giữ `snake_case`), enum dạng string, thời gian UTC ISO8601, phân trang `?page&pageSize` (max 100) kèm sắp xếp `?sort=<cột>&dir=asc|desc` (bỏ `sort` là thứ tự mặc định của endpoint, sai tên cột cũng vậy), `204` = hết việc, lỗi nghiệp vụ trả `code + title + traceId`.
 
@@ -203,7 +203,7 @@ Luồng chính (7 bước):
 - **Có thể giao người nhận ngay khi tạo task** bằng `assigneeUserIds` trong `POST /api/tasks`. Với task thu âm, backend lấy các cặp câu `Validated` theo chủ đề mà từng Speaker chưa có bản chờ duyệt/đạt, tối đa quota; kho ít hơn chỉ tiêu thì vẫn tạo task, mỗi người nhận tối đa số câu còn thu được. Nhiều Speaker có thể nhận cùng một cặp (mỗi người một dòng `task_script` và một bản ghi riêng); một Speaker không nhận trùng cặp trong cùng task. Task duyệt chỉ tạo phân công Reviewer.
 - **Chỉ tiêu trên trang chủ Speaker là của riêng người đọc.** `target` của `GET /api/speaker/rounds/current` và `targetQty` trong bảng xếp hạng là tổng quota các lượt giao trong đợt, **không phải** `wave.target_qty`; số đã nộp vẫn là số thật và có thể vượt mốc.
 - **Chỉ tiêu tụt thì task tự mở lại.** Bản ghi bị từ chối → mục câu lùi `Completed → Pending`, mục duyệt `Reviewed → Skipped`; `TaskStateMachine` tính lại và kéo task rời `Completed`. Trước đây chỉ tiêu không bao giờ tụt nên task treo ở "Hoàn thành" dù người nhận chưa làm đủ.
-- **Không dùng EF migration** - sửa lược đồ thì sửa `docs/FA26SE303_CodeSwitchLabel.sql` trước, rồi sửa `DbContext` cho khớp. Database đã chạy nhận nâng cấp qua migration SQL có thứ tự; V65 thêm lượt duyệt video kết hợp và checklist chất lượng. V58 chuyển ngày bắt đầu/kết thúc về task; V57 tách quota contribution; V51 thêm `source_segment.tagged_text`; V29 chuyển `script_domain` sang bảng `domain`; V24–V26 thêm bảng `ai_review`.
+- **Không dùng EF migration** - sửa lược đồ thì sửa `docs/FA26SE303_CodeSwitchLabel.sql` trước, rồi sửa `DbContext` cho khớp. Database đã chạy nhận nâng cấp qua migration SQL có thứ tự; V66 thêm alignment và dữ liệu học vai trò từ cho segment video; V65 thêm lượt duyệt video kết hợp và checklist chất lượng. V58 chuyển ngày bắt đầu/kết thúc về task; V57 tách quota contribution; V51 thêm `source_segment.tagged_text`; V29 chuyển `script_domain` sang bảng `domain`; V24–V26 thêm bảng `ai_review`.
 
 ## Cấu hình (Configuration)
 
@@ -254,7 +254,7 @@ docker compose -f deploy/docker-compose.prod.yml logs -f api
 
 - **Mặc định ba lượt duyệt là của người**, chốt ngay khi một bên đủ đa số (2/3). Khi bật **máy duyệt** (`ai_review.enabled` + `Asr:*`), máy làm **phiếu thứ ba** nếu hai phiếu đầu lệch nhau: chấm WER giữa bản ghi và câu phải đọc, chỉ kết luận `approved`/`rejected` và chỉ nêu được lý do `content_mismatch`. Auto-QC vẫn chạy lúc nộp; bản trượt `qc_failed` không tới vòng duyệt. `review.rounds_required` giữ bằng **3**.
 - **Ngưỡng thời lượng 1–30s là đề xuất của nhóm backend**, chưa được duyệt chính thức; hệ thống chưa đo khoảng lặng đầu/cuối.
-- **Nhập `.txt` không có LLM thì nghĩa từ là heuristic.** Backend gán nhãn `[vi]`/`[en]` bằng luật (từ ASCII là tiếng Việt khi là hư từ quen thuộc hoặc có trong từ điển âm tiết Việt không dấu và cũng xuất hiện trong câu thuần Việt), rồi đối chiếu các từ chung của hai câu để lấy đoạn nghĩa tương ứng — có thể nhiều từ (`email` → `thư điện tử`) và không làm lệch các từ phía sau. Đoạn không đối chiếu được thì lấy theo vị trí; hết từ thì nghĩa để trống cho người duyệt điền. Luật cũng đặt `semanticWarning` khi từ `[vi]` trong câu trộn không khớp câu thuần Việt. Có `Llm` thì luật chạy trước, chỉ gọi LLM cho cặp mà luật để trống nghĩa hoặc báo lệch nghĩa; LLM lỗi hoặc trả kết quả không đọc được thì giữ kết quả luật. Chỉ cặp mà luật cũng lỗi mới bị bỏ qua kèm mã `invalid_text_format`/`invalid_language_tags`.
+- **Nhập `.txt` không có LLM thì nghĩa từ là heuristic.** Backend gán nhãn `[vi]`/`[en]` bằng luật (từ ASCII là tiếng Việt khi là hư từ quen thuộc hoặc có trong từ điển âm tiết Việt không dấu và cũng xuất hiện trong câu thuần Việt), rồi đối chiếu các từ chung của hai câu để lấy đoạn nghĩa tương ứng — có thể nhiều từ (`email` → `thư điện tử`) và không làm lệch các từ phía sau. Đoạn không đối chiếu được thì lấy theo vị trí; hết từ thì nghĩa để trống cho người duyệt điền. Luật cũng đặt `semanticWarning` khi từ `[vi]` trong câu trộn không khớp câu thuần Việt. Vai trò từ đã học từ alignment video được dùng thêm khi gán nhãn. Có `Llm` thì luật chạy trước, chỉ gọi LLM cho cặp mà luật để trống nghĩa hoặc báo lệch nghĩa; LLM lỗi hoặc trả kết quả không đọc được thì giữ kết quả luật. Chỉ cặp mà luật cũng lỗi mới bị bỏ qua kèm mã `invalid_text_format`/`invalid_language_tags`.
 - **Xuất ZIP trực tiếp chỉ gồm cặp đã duyệt đủ cả cs và vi.** Chọn `recordingIds` mà thiếu một bản của cặp thì cặp đó bị bỏ; không còn cặp nào thì trả `422 export_no_approved_pairs`.
 - **Chưa có hệ thống nhắc nhở tự động** (ghi là "yêu cầu 3.3" nhưng `docs/Requirement.txt` không có mục này) — không có bảng `notification`, không có background service. Mọi số liệu để nhắc (`deadline`, `hoursRemaining`, `isOverdue`, `overdueTasks`) backend đã trả sẵn, nên khi nào thật sự cần thì làm bằng một endpoint + một con badge là đủ, không cần bảng riêng.
 - **Trạng thái task: máy tính, người chốt.** Trạng thái tự tính lại từ số liệu thật sau mỗi việc xảy ra (đạt chỉ tiêu → `Completed`, chưa đạt → `InProgress`), chỉ còn ba giá trị (`InProgress`/`Completed`/`Cancelled`). Task Manager đổi tay được qua `PATCH /api/tasks/{id}` với `status` — `InProgress` mở lại task đã xong, `Completed` chốt sớm, `Cancelled` dừng hẳn (y hệt nút Huỷ) — và giá trị bấm tay được giữ tới khi có việc thật (đổi chỉ tiêu, nộp bản ghi, duyệt). Trạng thái đợt thì **không bấm tay**: nó là hàm của task (`Open`/`InProgress`/`Completed`). Ghi là "yêu cầu 4.1" ở `README.md` cũ nhưng `Requirement.txt` cũng không có.

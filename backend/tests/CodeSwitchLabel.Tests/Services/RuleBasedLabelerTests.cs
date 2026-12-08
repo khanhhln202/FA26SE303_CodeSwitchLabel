@@ -270,4 +270,68 @@ public sealed class RuleBasedLabelerTests
             "Mình họp với Singapore ở phòng A501.",
             "[vi]Mình họp với [en]Singapore [vi]ở phòng [en]A501."));
     }
+
+    [Fact]
+    public void GanNhan_VietTatKhongDau_CanLLMKiemTra()
+    {
+        var result = RuleBasedLabeler.Label("Mình ko rảnh.", string.Empty);
+
+        Assert.Equal("[vi]Mình ko rảnh.", result.CsTagged);
+        Assert.True(result.HasUncertainLanguage);
+    }
+
+    [Fact]
+    public void GanNhan_TuDaHoc_KhongConChacChan()
+    {
+        var learned = new Dictionary<string, LearnedWordRole>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ko"] = LearnedWordRole.Vietnamese,
+            ["scan"] = LearnedWordRole.English
+        };
+
+        var result = RuleBasedLabeler.Label("Mình ko scan.", string.Empty, learned);
+
+        Assert.Equal("[vi]Mình ko [en]scan.", result.CsTagged);
+        Assert.False(result.HasUncertainLanguage);
+    }
+
+    [Fact]
+    public void GanNhan_TenRiengDauCauTrongCauViet_DuocDuaRaKiemTra()
+    {
+        Assert.True(RuleBasedLabeler.Label("My vừa đi học về.", string.Empty).HasUncertainLanguage);
+
+        var learned = new Dictionary<string, LearnedWordRole>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["my"] = LearnedWordRole.Name
+        };
+
+        Assert.False(RuleBasedLabeler.Label("My vừa đi học về.", string.Empty, learned)
+            .HasUncertainLanguage);
+    }
+
+    [Fact]
+    public void LlmWordVotes_TachDuocTiengVietTiengAnhVaTenRieng()
+    {
+        var votes = RuleBasedLabeler.LlmWordVotes(
+            "Mình ko scan My.",
+            "[vi]Mình [vi]ko [en]scan [vi]My.",
+            [
+                new AlignmentItem { Source = "scan", Target = "quét", Relation = "semantic_equivalent" },
+                new AlignmentItem { Source = "My", Target = "My", Relation = "proper_noun" }
+            ]);
+
+        Assert.Contains(votes, vote => vote.Word == "ko" && vote.Role == LearnedWordRole.Vietnamese);
+        Assert.Contains(votes, vote => vote.Word == "scan" && vote.Role == LearnedWordRole.English);
+        Assert.Contains(votes, vote =>
+            string.Equals(vote.Word, "my", StringComparison.OrdinalIgnoreCase) &&
+            vote.Role == LearnedWordRole.Name);
+        Assert.DoesNotContain(votes, vote => vote.Word == "Mình");
+    }
+
+    [Fact]
+    public void LlmWordVotes_BoQuaTuDienVaNhanMauThuan()
+    {
+        Assert.Empty(RuleBasedLabeler.LlmWordVotes("ban", "[en]ban", []));
+        Assert.Empty(RuleBasedLabeler.LlmWordVotes("ko ko", "[vi]ko [en]ko", []));
+    }
 }

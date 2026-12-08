@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -461,6 +462,7 @@ public class SourceVideoService(
             if (segment.Text != text)
             {
                 segment.TaggedText = null;
+                segment.Alignment = null;
                 segment.Language = null;
                 segment.LabelSuggestionSource = null;
                 segment.LabelNeedsReview = true;
@@ -545,9 +547,13 @@ public class SourceVideoService(
             Language = s.Language
         }).ToList());
 
-        var rules = segments.Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty)).ToArray();
+        var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
+        var rules = segments
+            .Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty, learned))
+            .ToArray();
         var suggestions = rules.Select(result => LanguageFromTags(result.CsTagged)).ToArray();
         var tagged = rules.Select(result => result.CsTagged).ToArray();
+        var alignments = new string?[segments.Count];
         var sources = Enumerable.Repeat("rules_fallback", segments.Count).ToArray();
         var needsReview = Enumerable.Repeat(true, segments.Count).ToArray();
         var uncertain = rules.Select((result, index) => (result, index))
@@ -570,11 +576,15 @@ public class SourceVideoService(
                 for (var i = 0; i < uncertain.Length; i++)
                 {
                     var index = uncertain[i].index;
-                    var taggedLanguage = ValidateTaggedSegment(segments[index].Text, llmTagged[i], segments[index].Position);
+                    var taggedLanguage = ValidateTaggedSegment(
+                        segments[index].Text, llmTagged[i].Tagged, segments[index].Position);
                     if (taggedLanguage != llmLanguages[i])
                         throw new UnprocessableException("llm_parse_error", "Gợi ý nhãn ngôn ngữ không khớp với transcript đã gắn nhãn.");
                     suggestions[index] = llmLanguages[i];
-                    tagged[index] = llmTagged[i];
+                    tagged[index] = llmTagged[i].Tagged;
+                    alignments[index] = llmTagged[i].Alignment.Count == 0
+                        ? null
+                        : JsonSerializer.Serialize(llmTagged[i].Alignment);
                     sources[index] = "llm";
                 }
             }
@@ -592,6 +602,7 @@ public class SourceVideoService(
                     "source_segment_language_required",
                     $"AI không gợi ý được nhãn vi/en cho câu {segments[i].Position}.");
             segments[i].TaggedText = tagged[i];
+            segments[i].Alignment = alignments[i];
             segments[i].LabelSuggestionSource = sources[i];
             segments[i].LabelNeedsReview = needsReview[i];
         }
@@ -665,6 +676,7 @@ public class SourceVideoService(
                 transcriptChanged = true;
                 segment.Text = input.Text.Trim();
                 segment.TaggedText = null;
+                segment.Alignment = null;
                 segment.Language = null;
                 segment.LabelSuggestionSource = null;
                 segment.LabelNeedsReview = true;
@@ -674,6 +686,7 @@ public class SourceVideoService(
             if (input.TaggedText is not null && segment.TaggedText != input.TaggedText.Trim())
             {
                 segment.TaggedText = input.TaggedText.Trim();
+                segment.Alignment = null;
                 segment.LabelsReviewedBy = null;
                 labelEdited = true;
             }
@@ -836,16 +849,19 @@ public class SourceVideoService(
 
             segment.StartSec = start;
             segment.EndSec = end;
+            if (segment.Text != text) segment.Alignment = null;
             segment.Text = text;
             segment.Language = language;
             segment.TaggedText = taggedText;
             if (taggedText is null)
             {
+                segment.Alignment = null;
                 segment.LabelSuggestionSource = null;
                 segment.LabelNeedsReview = true;
             }
             else if (labelsChanged)
             {
+                segment.Alignment = null;
                 segment.LabelSuggestionSource = "reviewer";
                 segment.LabelNeedsReview = false;
             }
@@ -901,38 +917,52 @@ public class SourceVideoService(
         var pending = segments.Where(s => s.Language is null || s.TaggedText is null).ToList();
         if (pending.Count == 0) return await ToDtoAsync(video, ct);
 
-        var rules = pending.Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty)).ToArray();
+        var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
+        var rules = pending
+            .Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty, learned))
+            .ToArray();
         var suggestions = rules.Select(result => LanguageFromTags(result.CsTagged)).ToArray();
         var tagged = rules.Select(result => result.CsTagged).ToArray();
+        var alignments = new string?[pending.Count];
         var sources = Enumerable.Repeat("rules_fallback", pending.Count).ToArray();
         var needsReview = Enumerable.Repeat(true, pending.Count).ToArray();
+        var uncertain = rules.Select((result, index) => (result, index))
+            .Where(item => item.result.HasUncertainLanguage)
+            .ToArray();
 
-        try
+        if (uncertain.Length > 0)
         {
-            var llmTagged = await labeling.TagVideoSegmentsAsync(
-                pending.Select(segment => segment.Text).ToArray(), ct);
-            if (llmTagged.Count != pending.Count)
-                throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
-
-            var llmLanguages = pending.Select((segment, index) =>
-                ValidateTaggedSegment(segment.Text, llmTagged[index], segment.Position)).ToArray();
-            for (var i = 0; i < pending.Count; i++)
+            try
             {
-                suggestions[i] = llmLanguages[i];
-                tagged[i] = llmTagged[i];
-                sources[i] = "llm";
+                var uncertainTexts = uncertain.Select(item => pending[item.index].Text).ToArray();
+                var llmTagged = await labeling.TagVideoSegmentsAsync(uncertainTexts, ct);
+                if (llmTagged.Count != uncertain.Length)
+                    throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
+
+                for (var i = 0; i < uncertain.Length; i++)
+                {
+                    var index = uncertain[i].index;
+                    suggestions[index] = ValidateTaggedSegment(
+                        pending[index].Text, llmTagged[i].Tagged, pending[index].Position);
+                    tagged[index] = llmTagged[i].Tagged;
+                    alignments[index] = llmTagged[i].Alignment.Count == 0
+                        ? null
+                        : JsonSerializer.Serialize(llmTagged[i].Alignment);
+                    sources[index] = "llm";
+                }
             }
-        }
-        catch (UnprocessableException ex) when (
-            ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
-        {
-            logger.LogWarning(ex, "LLM language suggestion unavailable for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
+            catch (UnprocessableException ex) when (
+                ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
+            {
+                logger.LogWarning(ex, "LLM language suggestion unavailable for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
+            }
         }
 
         for (var i = 0; i < pending.Count; i++)
         {
             pending[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], pending[i].Position);
             pending[i].TaggedText = tagged[i];
+            pending[i].Alignment = alignments[i];
             pending[i].LabelSuggestionSource = sources[i];
             pending[i].LabelNeedsReview = needsReview[i];
         }
@@ -950,6 +980,50 @@ public class SourceVideoService(
         var vietnamese = spans.Where(span => !span.IsEnglish)
             .Sum(span => CodeSwitchText.Tokenize(span.Text).Length);
         return english > vietnamese ? "en" : "vi";
+    }
+
+    /// <summary>
+    /// Ghi phiếu từ vựng khi Reviewer chốt nhãn: chỉ câu do LLM gợi ý và còn nguyên nhãn
+    /// (<c>LabelSuggestionSource == "llm"</c>). Câu Reviewer sửa hoặc do luật gán thì không học.
+    /// </summary>
+    private async Task RecordLearnedVotesAsync(
+        IReadOnlyList<SourceSegment> segments, long sourceVideoId, CancellationToken ct)
+    {
+        var votes = new List<(string Word, LearnedWordRole Role)>();
+
+        foreach (var segment in segments)
+        {
+            if (segment.LabelSuggestionSource != "llm" || segment.TaggedText is null) continue;
+
+            List<AlignmentItem> alignment = [];
+            if (segment.Alignment is not null)
+            {
+                try
+                {
+                    alignment = JsonSerializer.Deserialize<List<AlignmentItem>>(segment.Alignment) ?? [];
+                }
+                catch (JsonException)
+                {
+                    logger.LogWarning(
+                        "Bỏ qua alignment hỏng của segment #{SourceSegmentId}.", segment.SourceSegmentId);
+                    continue;
+                }
+            }
+
+            votes.AddRange(RuleBasedLabeler.LlmWordVotes(segment.Text, segment.TaggedText, alignment));
+        }
+
+        if (votes.Count == 0) return;
+
+        try
+        {
+            await LearnedWordStore.RecordAsync(db, votes, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Học từ vựng là việc phụ; video đã duyệt xong nên không trả lỗi cho Reviewer.
+            logger.LogWarning(ex, "Không ghi được phiếu từ vựng cho video #{SourceVideoId}.", sourceVideoId);
+        }
     }
 
     public async Task<SourceVideoDto> ApproveAsync(
@@ -1031,6 +1105,7 @@ public class SourceVideoService(
             await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Reviewed, ct);
 
             await db.SaveChangesAsync(ct);
+            await RecordLearnedVotesAsync(segments, sourceVideoId, ct);
         }
         finally
         {
@@ -1128,6 +1203,7 @@ public class SourceVideoService(
             video.UpdatedAt = now;
             await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Reviewed, ct);
             await db.SaveChangesAsync(ct);
+            await RecordLearnedVotesAsync(segments, sourceVideoId, ct);
         }
         finally
         {
@@ -1681,6 +1757,21 @@ public class SourceVideoService(
         }
     }
 
+    /// <summary>Dấu kết câu, kèm ngoặc kép/ngoặc đóng dính ngay sau dấu.</summary>
+    private static readonly Regex SentenceEnd =
+        new(@"[.!?…][""'”’)\]]*$", RegexOptions.Compiled);
+
+    /// <summary>Tách câu trong text ASR khi nhà cung cấp không trả mốc thời gian từng từ.</summary>
+    private static readonly Regex SentenceBreak =
+        new(@"(?<=[.!?…][""'”’)\]]*)\s+", RegexOptions.Compiled);
+
+    /// <summary>Viết tắt hay gặp trong hội thoại vi/en — dấu chấm ở đây không kết câu.</summary>
+    private static readonly HashSet<string> Abbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.",
+        "e.g.", "i.e.", "ts.", "ths.", "pgs.", "gs.", "ks.", "tp.", "q."
+    };
+
     internal static List<SourceSegment> BuildSegments(AsrTranscript transcript, decimal duration)
     {
         if (duration <= 0)
@@ -1731,32 +1822,149 @@ public class SourceVideoService(
                 "ASR không trả về segment có timestamp; không thể gán toàn bộ video thành một câu.");
         }
 
+        var words = transcript.Words ?? [];
+        if (words.Count > 0 && words.Any(word => EndsSentence(word.Text)))
+            return FromWords(words, duration);
+
+        return FromAsrSegments(asrSegments);
+    }
+
+    /// <summary>
+    /// Mỗi câu một segment. Mốc thời gian lấy từ mốc từng từ của ASR, nên câu có thể
+    /// vắt qua nhiều segment ASR mà vẫn cắt đúng chỗ.
+    /// </summary>
+    private static List<SourceSegment> FromWords(IReadOnlyList<AsrWord> words, decimal duration)
+    {
+        var ordered = words
+            .Select(word => new AsrWord(
+                Math.Round(Math.Max(0, word.StartSec), 3),
+                Math.Round(Math.Min(word.EndSec, duration), 3),
+                word.Text.Trim()))
+            .Where(word => word.Text.Length > 0 && word.EndSec > word.StartSec)
+            .OrderBy(word => word.StartSec)
+            .ThenBy(word => word.EndSec)
+            .ToList();
+
         var segments = new List<SourceSegment>();
-        var current = new List<SourceSegment>();
-        foreach (var segment in asrSegments)
+        var current = new List<AsrWord>();
+        decimal previousEnd = 0;
+
+        foreach (var word in ordered)
         {
-            current.Add(segment);
-            var elapsed = current[^1].EndSec - current[0].StartSec;
-            var sentenceEnded = System.Text.RegularExpressions.Regex.IsMatch(
-                segment.Text, "[.!?…\\u3002！？”’\"]\\s*$");
-            if (elapsed >= 15m && sentenceEnded)
-                AddSegment();
+            current.Add(word);
+            if (EndsSentence(word.Text)) AddSentence();
         }
 
-        if (current.Count > 0) AddSegment();
+        if (current.Count > 0) AddSentence();
         return segments;
 
-        void AddSegment()
+        void AddSentence()
         {
+            var start = Math.Max(current[0].StartSec, previousEnd);
+            var end = current[^1].EndSec;
+
+            if (end <= start)
+            {
+                end = Math.Min(start + 0.001m, duration);
+                if (end <= start)
+                {
+                    current.Clear();
+                    return;
+                }
+            }
+
             segments.Add(new SourceSegment
             {
                 Position = segments.Count + 1,
-                StartSec = current[0].StartSec,
-                EndSec = current[^1].EndSec,
-                Text = string.Join(" ", current.Select(segment => segment.Text))
+                StartSec = start,
+                EndSec = end,
+                Text = string.Join(" ", current.Select(word => word.Text))
             });
+            previousEnd = end;
             current.Clear();
         }
+    }
+
+    /// <summary>
+    /// Dự phòng khi ASR không trả mốc từng từ: tách text từng segment ASR theo dấu câu,
+    /// chia thời lượng theo số ký tự. Mốc là ước lượng, Reviewer chỉnh lại nếu cần.
+    /// </summary>
+    private static List<SourceSegment> FromAsrSegments(IReadOnlyList<SourceSegment> asrSegments)
+    {
+        var segments = new List<SourceSegment>();
+        var group = new List<SourceSegment>();
+
+        foreach (var asrSegment in asrSegments)
+        {
+            group.Add(asrSegment);
+            var elapsed = group[^1].EndSec - group[0].StartSec;
+            if (EndsSentence(group[^1].Text) || elapsed >= 15m)
+                AddGroup();
+        }
+
+        if (group.Count > 0) AddGroup();
+        return segments;
+
+        void AddGroup()
+        {
+            var sentences = SplitSentences(string.Join(" ", group.Select(segment => segment.Text.Trim())));
+            var totalChars = sentences.Sum(sentence => sentence.Length);
+            var consumed = 0;
+            var cursor = group[0].StartSec;
+
+            for (var i = 0; i < sentences.Count; i++)
+            {
+                consumed += sentences[i].Length;
+                var end = i == sentences.Count - 1
+                    ? group[^1].EndSec
+                    : Math.Round(
+                        group[0].StartSec +
+                        (group[^1].EndSec - group[0].StartSec) * consumed / totalChars, 3);
+
+                if (end <= cursor) end = Math.Min(cursor + 0.001m, group[^1].EndSec);
+                if (end <= cursor) continue;
+
+                segments.Add(new SourceSegment
+                {
+                    Position = segments.Count + 1,
+                    StartSec = cursor,
+                    EndSec = end,
+                    Text = sentences[i]
+                });
+                cursor = end;
+            }
+
+            group.Clear();
+        }
+    }
+
+    private static List<string> SplitSentences(string text)
+    {
+        var parts = SentenceBreak.Split(text)
+            .Select(part => part.Trim())
+            .Where(part => part.Length > 0)
+            .ToList();
+
+        // "Mr. Smith" bị regex cắt sau "Mr." — gộp lại khi từ cuối là viết tắt.
+        for (var i = parts.Count - 2; i >= 0; i--)
+        {
+            var lastWord = parts[i].Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            if (lastWord is null || !IsAbbreviation(lastWord)) continue;
+
+            parts[i] = parts[i] + " " + parts[i + 1];
+            parts.RemoveAt(i + 1);
+        }
+
+        return parts;
+    }
+
+    private static bool EndsSentence(string text) =>
+        SentenceEnd.IsMatch(text) && !IsAbbreviation(text);
+
+    private static bool IsAbbreviation(string text)
+    {
+        var word = text.Trim().TrimEnd('"', '\'', '”', '’', ')', ']', '}');
+        return word.EndsWith('.') && Abbreviations.Contains(word);
     }
 
     private async Task SetTaskVideoStatusAsync(

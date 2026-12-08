@@ -123,6 +123,25 @@ public sealed class LabelingServiceTests
     }
 
     [Fact]
+    public async Task AutoLabel_AppliesLearnedWordRole()
+    {
+        var handler = new StubHandler(() => Ok(ChatResponse(ValidContent)));
+        var service = CreateService(handler);
+        IReadOnlyDictionary<string, LearnedWordRole> learnedWords =
+            new Dictionary<string, LearnedWordRole>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ship"] = LearnedWordRole.Vietnamese
+            };
+
+        var result = await service.AutoLabelAsync(
+            "Mình cần ship hàng.", "Mình cần ship hàng.",
+            TestContext.Current.CancellationToken, learnedWords);
+
+        Assert.Equal("[vi]Mình cần ship hàng.", result.CsTagged);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
     public async Task AutoLabel_CoCauHinh_LuatDu_KhongGoiLlm()
     {
         var handler = new StubHandler(() => Ok(ChatResponse(ValidContent)));
@@ -262,19 +281,21 @@ public sealed class LabelingServiceTests
     {
         const string sentence = "Hãy record lại cho tôi bài thuyết trình này.";
         var service = CreateService(new StubHandler(
-            () => Ok(ChatResponse("""{"tagged_segments":["[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này."]}"""))));
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.","alignment":[{"source":"record","target":"ghi lại","relation":"semantic_equivalent"}]}]}"""))));
 
         var result = await service.TagVideoSegmentsAsync(
             [sentence], TestContext.Current.CancellationToken);
 
-        Assert.Equal("[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.", Assert.Single(result));
+        var segment = Assert.Single(result);
+        Assert.Equal("[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.", segment.Tagged);
+        Assert.Equal("record", Assert.Single(segment.Alignment).Source);
     }
 
     [Fact]
     public async Task TagVideoSegments_RejectsChangedWords()
     {
         var service = CreateService(new StubHandler(
-            () => Ok(ChatResponse("""{"tagged_segments":["[vi]Hãy [en]record [vi]lại cho bạn"]}"""))));
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Hãy [en]record [vi]lại cho bạn","alignment":[]}]}"""))));
 
         var ex = await Assert.ThrowsAsync<UnprocessableException>(() => service.TagVideoSegmentsAsync(
             ["Hãy record lại cho tôi bài thuyết trình này."], TestContext.Current.CancellationToken));

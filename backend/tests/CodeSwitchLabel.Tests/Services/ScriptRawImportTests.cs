@@ -1,12 +1,14 @@
 using System.Text;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.Implementations;
 using CodeSwitchLabel.Services.WorkTasks;
+using CodeSwitchLabel.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
@@ -14,18 +16,22 @@ using Microsoft.Extensions.Logging;
 namespace CodeSwitchLabel.Tests.Services;
 
 /// <summary>Import .txt: LLM gán nhãn từng cặp, cặp hỏng bị bỏ qua, phần còn lại vào đúng luồng import.</summary>
-[Trait("Category", "Unit")]
-public sealed class ScriptRawImportTests
+[Collection("Database")]
+[Trait("Category", "Integration")]
+public sealed class ScriptRawImportTests : IntegrationTestBase
 {
+    public ScriptRawImportTests(DatabaseFixture fixture) : base(fixture) { }
+
     [Fact]
     public async Task ImportRaw_HaiCapHopLe_NhapCaHai()
     {
-        var (service, repo, labeling) = CreateService();
+        var (service, repo, labeling) = CreateService(Db);
         var added = CaptureAdded(repo);
 
         labeling.Setup(l => l.AutoLabelAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string cs, string vi, CancellationToken _) => new LabeledPair(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
+            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? _) => new LabeledPair(
                 "[vi]" + cs.Replace("scan ", "[en]scan [vi]"),
                 [new AlignmentItem { Source = "scan", Target = "quét" }]));
 
@@ -50,9 +56,10 @@ public sealed class ScriptRawImportTests
     [Fact]
     public async Task ImportRaw_BaoTienDoTrongLucGanNhan()
     {
-        var (service, _, labeling) = CreateService();
+        var (service, _, labeling) = CreateService(Db);
         labeling.Setup(l => l.AutoLabelAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
             .ReturnsAsync(new LabeledPair(
                 "[vi]Em nên [en]scan [vi]tài liệu này.",
                 [new AlignmentItem { Source = "scan", Target = "quét" }]));
@@ -73,7 +80,7 @@ public sealed class ScriptRawImportTests
     [Fact]
     public async Task ImportJson_BaoTienDoTheoTungMuc()
     {
-        var (service, _, _) = CreateService();
+        var (service, _, _) = CreateService(Db);
         using var stream = Of("""
             [
               {"id":"1","domain":"IT/Technology","cs_transcript":"[vi]Em nên [en]scan [vi]tài liệu này.","vi_equivalent":"[vi]Em nên quét tài liệu này.","alignment":[{"source":"scan","target":"quét"}]},
@@ -97,11 +104,12 @@ public sealed class ScriptRawImportTests
     [Fact]
     public async Task ImportRaw_MotCapLoiLlm_VanNhapCapConLai()
     {
-        var (service, repo, labeling) = CreateService();
+        var (service, repo, labeling) = CreateService(Db);
         var added = CaptureAdded(repo);
 
         labeling.SetupSequence(l => l.AutoLabelAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
             .ThrowsAsync(new UnprocessableException("llm_parse_error", "LLM trả về sai."))
             .ReturnsAsync(new LabeledPair(
                 "[vi]Em nên [en]scan [vi]hợp đồng.",
@@ -129,13 +137,15 @@ public sealed class ScriptRawImportTests
     [Fact]
     public async Task ImportRaw_KhongCoLlm_TuGanNhanVaLayNghiaTheoViTri()
     {
-        var (service, repo, labeling) = CreateService(configured: false);
+        var (service, repo, labeling) = CreateService(Db, configured: false);
         var added = CaptureAdded(repo);
         var words = CaptureAddedWords(repo);
 
         labeling.Setup(l => l.AutoLabelAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string cs, string vi, CancellationToken _) => RuleBasedLabeler.Label(cs, vi));
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
+            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? learnedWords) =>
+                RuleBasedLabeler.Label(cs, vi, learnedWords));
 
         using var stream = Of("""
             Em nên scan tài liệu này.
@@ -157,7 +167,41 @@ public sealed class ScriptRawImportTests
         Assert.Equal("quét", word.ViWord);
 
         labeling.Verify(l => l.AutoLabelAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+            It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ImportRaw_AppliesLearnedWordRoles()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Db.LearnedWords.Add(new LearnedWord
+        {
+            Word = "ship",
+            ViVotes = 2,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await Db.SaveChangesAsync(ct);
+
+        var (service, repo, labeling) = CreateService(Db, configured: false);
+        var added = CaptureAdded(repo);
+        labeling.Setup(l => l.AutoLabelAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
+            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? learnedWords) =>
+                RuleBasedLabeler.Label(cs, vi, learnedWords));
+
+        using var stream = Of("Mình cần ship package.\nMình cần ship package.");
+        var result = await service.ImportRawAsync(
+            stream, "learned.txt", importedById: 1, domain: "IT/Technology", ct);
+
+        Assert.Equal(1, result.Imported);
+        Assert.Equal("[vi]Mình cần ship [en]package.", Assert.Single(added).CsContent);
+        labeling.Verify(l => l.AutoLabelAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+            It.Is<IReadOnlyDictionary<string, LearnedWordRole>?>(words =>
+                words != null && words.ContainsKey("ship") &&
+                words["ship"] == LearnedWordRole.Vietnamese)), Times.Once);
     }
 
     [Fact]
@@ -165,12 +209,13 @@ public sealed class ScriptRawImportTests
     {
         // LLM lỗi thì AutoLabelAsync rơi về luật; luật có thể để trống nghĩa tiếng Việt.
         // Trước đây IsConfigured vẫn true nên cặp này bị bỏ, dù đường luật vẫn cho qua.
-        var (service, repo, labeling) = CreateService(configured: true);
+        var (service, repo, labeling) = CreateService(Db, configured: true);
         var added = CaptureAdded(repo);
         var words = CaptureAddedWords(repo);
 
         labeling.Setup(l => l.AutoLabelAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
             .ReturnsAsync(new LabeledPair(
                 "[vi]Em nên [en]scan [vi]tài liệu này.",
                 [new AlignmentItem { Source = "scan", Target = "" }]));
@@ -196,7 +241,7 @@ public sealed class ScriptRawImportTests
     [Fact]
     public async Task ImportRaw_BulkSaveLoi_FallbackVanLuuScriptCount()
     {
-        var (service, repo, labeling) = CreateService();
+        var (service, repo, labeling) = CreateService(Db);
         CaptureAdded(repo);
 
         var updated = new List<ImportBatch>();
@@ -214,7 +259,8 @@ public sealed class ScriptRawImportTests
             });
 
         labeling.Setup(l => l.AutoLabelAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
             .ReturnsAsync(new LabeledPair(
                 "[vi]Em nên [en]scan [vi]tài liệu này.",
                 [new AlignmentItem { Source = "scan", Target = "quét" }]));
@@ -236,7 +282,7 @@ public sealed class ScriptRawImportTests
     [Fact]
     public async Task ImportRaw_ThieuChuDe_ThiBaoLoiTruocKhiGoiLlm()
     {
-        var (service, _, labeling) = CreateService();
+        var (service, _, labeling) = CreateService(Db);
 
         using var stream = Of("Em nên scan tài liệu này.\nEm nên quét tài liệu này.");
 
@@ -246,13 +292,15 @@ public sealed class ScriptRawImportTests
 
         Assert.Equal("domain_required", ex.Code);
         labeling.Verify(l => l.AutoLabelAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
+            It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()), Times.Never);
     }
 
     private static (
         ScriptService Service,
         Mock<IScriptRepository> Repository,
-        Mock<ILabelingService> Labeling) CreateService(bool configured = true)
+        Mock<ILabelingService> Labeling) CreateService(
+        CodeSwitchLabelDbContext db, bool configured = true)
     {
         var repo = new Mock<IScriptRepository>();
 
@@ -283,7 +331,7 @@ public sealed class ScriptRawImportTests
             .ReturnsAsync(100_000);
 
         var service = new ScriptService(
-            null!,
+            db,
             repo.Object,
             Mock.Of<IScriptQueueService>(),
             Mock.Of<IReasonRepository>(),

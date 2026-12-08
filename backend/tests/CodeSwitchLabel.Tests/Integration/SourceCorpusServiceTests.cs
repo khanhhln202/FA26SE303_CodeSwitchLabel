@@ -382,6 +382,172 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task Approve_RecordsLearnedWordVoteFromLlm()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("learnvote01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Mình ko rảnh." }]
+            }, ct);
+
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+
+        await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
+
+        var learned = await Db.LearnedWords.SingleAsync(word => word.Word == "ko", ct);
+        Assert.Equal(1, learned.ViVotes);
+    }
+
+    [Fact]
+    public async Task Approve_DoesNotRecordVoteForReviewerEditedLabel()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("learnedit01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Mình ko rảnh." }]
+            }, ct);
+
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+        await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentLabelsRequest
+            {
+                Segments =
+                [
+                    new SourceSegmentLabelInput
+                    {
+                        Position = 1,
+                        Language = "vi",
+                        TaggedText = "[vi]Mình [en]ko [vi]rảnh."
+                    }
+                ]
+            }, ct);
+
+        await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
+
+        Assert.Null(await Db.LearnedWords.FindAsync(["ko"], ct));
+    }
+
+    [Fact]
+    public async Task Approve_CountsOneVotePerWordPerVideo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("learncap01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments =
+                [
+                    new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Mình ko rảnh." },
+                    new SourceSegmentInput { StartSec = 2, EndSec = 4, Text = "Mình ko ib." }
+                ]
+            }, ct);
+
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+
+        await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
+
+        var learned = await Db.LearnedWords.SingleAsync(word => word.Word == "ko", ct);
+        Assert.Equal(1, learned.ViVotes);
+        var second = await Db.LearnedWords.SingleAsync(word => word.Word == "ib", ct);
+        Assert.Equal(1, second.ViVotes);
+    }
+
+    [Fact]
+    public async Task RecordLearnedWords_ConflictingRolesInOneRunAreSkipped()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        await LearnedWordStore.RecordAsync(Db,
+            [("ko", LearnedWordRole.Vietnamese), ("ko", LearnedWordRole.English)], ct);
+
+        Assert.Null(await Db.LearnedWords.FindAsync(["ko"], ct));
+    }
+
+    [Fact]
+    public async Task ApproveTranscript_SkipsLlmForLearnedWord()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Db.LearnedWords.Add(new LearnedWord
+        {
+            Word = "ko", ViVotes = 2, UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await Db.SaveChangesAsync(ct);
+
+        var video = await SeedReadyVideoAsync("learnskip01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Mình ko rảnh." }]
+            }, ct);
+
+        var transcript = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+
+        Assert.Null(_labeling.TaggedSegments);
+        Assert.Equal("[vi]Mình ko rảnh.", Assert.Single(transcript.Segments).TaggedText);
+        Assert.Equal("vi", Assert.Single(transcript.Segments).Language);
+    }
+
+    [Fact]
+    public async Task SuggestLabels_SendsOnlyUncertainPendingSegments()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("suggestonly1", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments =
+                [
+                    new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Tiếng Việt" },
+                    new SourceSegmentInput { StartSec = 2, EndSec = 4, Text = "Mình ko rảnh." }
+                ]
+            }, ct);
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+
+        var segments = await Db.SourceSegments
+            .Where(segment => segment.SourceVideoId == video.SourceVideoId)
+            .OrderBy(segment => segment.Position)
+            .ToListAsync(ct);
+        foreach (var segment in segments)
+        {
+            segment.Language = null;
+            segment.TaggedText = null;
+        }
+        await Db.SaveChangesAsync(ct);
+
+        var labeled = await _corpus.SuggestLabelsAsync(video.SourceVideoId, ReviewerUserId, ct);
+
+        Assert.Equal(["Mình ko rảnh."], _labeling.TaggedSegments);
+        Assert.Equal(["rules_fallback", "llm"],
+            labeled.Segments.Select(segment => segment.LabelSuggestionSource));
+        Assert.Equal(["vi", "vi"], labeled.Segments.Select(segment => segment.Language));
+        Assert.Equal(["[vi]Tiếng Việt", "[vi]Mình ko rảnh."],
+            labeled.Segments.Select(segment => segment.TaggedText));
+    }
+
+    [Fact]
     public async Task EditingTranscriptDuringLabelReviewReturnsVideoToTranscriptReview()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -695,7 +861,9 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         public Task<LabeledPair> LabelAsync(string csRaw, string viRaw, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
-        public Task<LabeledPair> AutoLabelAsync(string csRaw, string viRaw, CancellationToken ct = default) =>
+        public Task<LabeledPair> AutoLabelAsync(
+            string csRaw, string viRaw, CancellationToken ct = default,
+            IReadOnlyDictionary<string, LearnedWordRole>? learnedWords = null) =>
             throw new NotSupportedException();
 
         public Task<IReadOnlyList<string>> SuggestLanguagesAsync(
@@ -707,12 +875,15 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
                     .ToArray());
         }
 
-        public Task<IReadOnlyList<string>> TagVideoSegmentsAsync(
+        public Task<IReadOnlyList<VideoTaggedSegment>> TagVideoSegmentsAsync(
             IReadOnlyList<string> segments, CancellationToken ct = default)
         {
             TaggedSegments = segments.ToArray();
-            return Task.FromResult<IReadOnlyList<string>>(segments.Select(text =>
-                $"[{(text.Contains("hello", StringComparison.OrdinalIgnoreCase) ? "en" : "vi")}]" + text).ToArray());
+            return Task.FromResult<IReadOnlyList<VideoTaggedSegment>>(segments.Select(text =>
+                new VideoTaggedSegment
+                {
+                    Tagged = $"[{(text.Contains("hello", StringComparison.OrdinalIgnoreCase) ? "en" : "vi")}]" + text
+                }).ToArray());
         }
     }
 }
