@@ -364,7 +364,9 @@ public record TaskVideoDto(
     long? LabelsReviewerUserId = null,
     string? LabelsReviewerName = null,
     int DurationSec = 0,
-    int SentenceCount = 0);
+    int SentenceCount = 0,
+    int TranscriptDoneCount = 0,
+    int LabelsDoneCount = 0);
 
 /// <summary>Gán mỗi video cho một Reviewer chịu trách nhiệm cả transcript và nhãn.</summary>
 /// <remarks>

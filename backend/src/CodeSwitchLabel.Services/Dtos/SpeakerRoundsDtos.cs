@@ -157,8 +157,8 @@ public record HistoryReviewDto(
 /// </summary>
 public record SpeakerStatsDto(RecordingStats Recording, ContributionStats Contribution);
 
-/// <param name="Pending">Đã nộp nhưng chưa có kết quả duyệt, cộng cả bản trượt QC.</param>
-public record RecordingStats(int Total, int Approved, int Rejected, int Pending);
+/// <param name="Pending">Đã nộp nhưng chưa có kết quả duyệt.</param>
+public record RecordingStats(int Total, int Approved, int Rejected, int Pending, int QcFailed = 0);
 
 /// <param name="Validated">Câu đã qua bước duyệt nội dung và có thể giao đi thu âm.</param>
 /// <param name="Rejected">Câu bị từ chối, cộng cả câu đã bị ẩn.</param>

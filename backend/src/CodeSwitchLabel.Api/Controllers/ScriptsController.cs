@@ -245,7 +245,7 @@ public class ScriptsController(
     }
 
     [HttpPost("import/jobs")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(20 * 1024 * 1024)]
     [ProducesResponseType(typeof(ScriptImportJobDto), StatusCodes.Status202Accepted)]
@@ -288,13 +288,13 @@ public class ScriptsController(
     }
 
     [HttpGet("import/jobs")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(IReadOnlyList<ScriptImportJobDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<ScriptImportJobDto>>> ListImportJobs(CancellationToken ct) =>
         Ok(await importJobs.ListAsync(User.GetUserId(), ct));
 
     [HttpGet("import/jobs/{jobId:long}")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(ScriptImportJobDetailDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ScriptImportJobDetailDto>> GetImportJob(long jobId, CancellationToken ct) =>
         Ok(await importJobs.GetAsync(jobId, User.GetUserId(), ct));
@@ -302,7 +302,7 @@ public class ScriptsController(
     /// <summary>Danh sách batch đã nhập, mới nhất trước.</summary>
     /// <remarks>`?sort=` nhận `batchId`, `createdAt`, `fileName`, `scriptCount`.</remarks>
     [HttpGet("import/batches")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ImportBatchDto>>> ListBatches(
         [FromQuery] PageRequest request, CancellationToken ct)
@@ -314,7 +314,7 @@ public class ScriptsController(
     /// Trả 404 nếu batch không tồn tại. Chỉ Admin được xem.
     /// </remarks>
     [HttpGet("import/batches/{batchId:long}")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(ImportBatchDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ImportBatchDetailDto>> GetBatch(long batchId, CancellationToken ct)
@@ -322,7 +322,7 @@ public class ScriptsController(
 
     /// <summary>Danh sách câu trong một batch, kèm trạng thái kho và lịch sử xử lý.</summary>
     [HttpGet("import/batches/{batchId:long}/scripts")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> GetBatchScripts(

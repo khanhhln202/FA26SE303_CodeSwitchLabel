@@ -74,6 +74,7 @@ public class AdminRecordingService(
             var vi = takes.FirstOrDefault(r => r.SentenceVariant == SentenceVariant.PureVietnamese);
             var both = new[] { cs, vi }.OfType<Recording>().ToArray();
             var take = both[0];
+            var waveSource = both.FirstOrDefault(r => r.Task?.WaveId != null) ?? take;
 
             var csStatus = StatusOf(cs, roundsRequired);
             var viStatus = StatusOf(vi, roundsRequired);
@@ -90,8 +91,8 @@ public class AdminRecordingService(
                 DomainName(take.Script.Domain),
                 take.TaskId,
                 take.Task?.Description,
-                take.Task?.WaveId,
-                take.Task?.Wave?.WaveName,
+                waveSource.Task?.WaveId,
+                waveSource.Task?.Wave?.WaveName,
                 cs?.RecordingId,
                 vi?.RecordingId,
                 await SignAsync(cs, ct),

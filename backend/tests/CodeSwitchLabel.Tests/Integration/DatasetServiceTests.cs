@@ -43,11 +43,12 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         });
 
     /// <summary>Tạo một cặp câu đã duyệt với đủ hai bản ghi đã duyệt đạt.</summary>
-    private async Task<(string ScriptId, string CsRecordingId, string ViRecordingId)> CreateApprovedPairAsync()
+    private async Task<(string ScriptId, string CsRecordingId, string ViRecordingId)> CreateApprovedPairAsync(string? uniqueSuffix = null)
     {
+        var suffix = string.IsNullOrEmpty(uniqueSuffix) ? "" : $" ({uniqueSuffix})";
         var script = await CreateValidatedScriptAsync(
-            "[vi]Em nên [en]scan [vi]tài liệu này rồi gửi qua [en]email [vi]cho tôi.",
-            "[vi]Em nên quét tài liệu này rồi gửi qua thư điện tử cho tôi.",
+            $"[vi]Em nên [en]scan [vi]tài liệu này rồi gửi qua [en]email [vi]cho tôi{suffix}.",
+            $"[vi]Em nên quét tài liệu này rồi gửi qua thư điện tử cho tôi{suffix}.",
             "ItTechnology",
             AdminUserId,
             enWordCount: 2);
@@ -334,5 +335,104 @@ public sealed class DatasetServiceTests : IntegrationTestBase
             () => _datasets.DeleteAsync(dataset.DatasetId, TestContext.Current.CancellationToken));
 
         Assert.Equal("dataset_not_draft", loi.Code);
+    }
+
+    [Fact]
+    public async Task TaoDataset_WithoutBatch_ChiNhanBanKhongCoWave()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var (_, csNoWave, viNoWave) = await CreateApprovedPairAsync($"nb1-{uid}");
+        await MarkApprovedAsync(csNoWave);
+        await MarkApprovedAsync(viNoWave);
+
+        var taskInWave = new WorkTask
+        {
+            WaveId = WaveId,
+            TaskType = TaskType.Recording,
+            Domain = "ItTechnology",
+            Description = "Task trong wave",
+            TargetQty = 1,
+            Deadline = DateTimeOffset.UtcNow.AddDays(3),
+            CreatedBy = AdminUserId
+        };
+        Db.WorkTasks.Add(taskInWave);
+        await Db.SaveChangesAsync(ct);
+
+        var (_, csInWave, viInWave) = await CreateApprovedPairAsync($"nb2-{uid}");
+        await MarkApprovedAsync(csInWave);
+        await MarkApprovedAsync(viInWave);
+        await Db.Recordings
+            .Where(r => r.RecordingId == csInWave || r.RecordingId == viInWave)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.TaskId, taskInWave.TaskId), ct);
+
+        var result = await _datasets.CreateAsync(new CreateDatasetRequest
+        {
+            DatasetName = $"NoBatch {Guid.NewGuid():N}",
+            Version = "v1",
+            WithoutBatch = true
+        }, AdminUserId, ct);
+
+        var savedIds = await Db.DatasetRecordings.AsNoTracking()
+            .Where(dr => dr.DatasetId == result.Dataset.DatasetId)
+            .Select(dr => dr.RecordingId)
+            .ToListAsync(ct);
+
+        Assert.Contains(csNoWave, savedIds);
+        Assert.Contains(viNoWave, savedIds);
+        Assert.DoesNotContain(csInWave, savedIds);
+        Assert.DoesNotContain(viInWave, savedIds);
+    }
+
+    [Fact]
+    public async Task XuatDuLieu_LocTheoWaveVaWithoutBatch_DungPhamVi()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var (_, csNoWave, viNoWave) = await CreateApprovedPairAsync($"ex1-{uid}");
+        await MarkApprovedAsync(csNoWave);
+        await MarkApprovedAsync(viNoWave);
+
+        var taskInWave = new WorkTask
+        {
+            WaveId = WaveId,
+            TaskType = TaskType.Recording,
+            Domain = "ItTechnology",
+            Description = "Task trong wave export",
+            TargetQty = 1,
+            Deadline = DateTimeOffset.UtcNow.AddDays(3),
+            CreatedBy = AdminUserId
+        };
+        Db.WorkTasks.Add(taskInWave);
+        await Db.SaveChangesAsync(ct);
+
+        var (_, csInWave, viInWave) = await CreateApprovedPairAsync($"ex2-{uid}");
+        await MarkApprovedAsync(csInWave);
+        await MarkApprovedAsync(viInWave);
+        await Db.Recordings
+            .Where(r => r.RecordingId == csInWave || r.RecordingId == viInWave)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.TaskId, taskInWave.TaskId), ct);
+
+        var noBatchZip = await _datasets.ExportSpeakersAsync(
+            new ExportSpeakerDataRequest { WithoutBatch = true }, ct);
+        using (var archive = new ZipArchive(noBatchZip.Content, ZipArchiveMode.Read))
+        {
+            var metaEntry = archive.Entries.First(e => e.Name == "metadata.csv");
+            using var reader = new StreamReader(metaEntry.Open());
+            var csv = await reader.ReadToEndAsync(ct);
+            Assert.Contains(csNoWave, csv);
+            Assert.DoesNotContain(csInWave, csv);
+        }
+
+        var waveZip = await _datasets.ExportSpeakersAsync(
+            new ExportSpeakerDataRequest { WaveIds = [WaveId] }, ct);
+        using (var archive = new ZipArchive(waveZip.Content, ZipArchiveMode.Read))
+        {
+            var metaEntry = archive.Entries.First(e => e.Name == "metadata.csv");
+            using var reader = new StreamReader(metaEntry.Open());
+            var csv = await reader.ReadToEndAsync(ct);
+            Assert.Contains(csInWave, csv);
+            Assert.DoesNotContain(csNoWave, csv);
+        }
     }
 }

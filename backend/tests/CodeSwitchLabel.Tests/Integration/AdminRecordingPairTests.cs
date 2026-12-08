@@ -200,4 +200,31 @@ public sealed class AdminRecordingPairTests : IntegrationTestBase
         Assert.Equal(RecordingStatus.QcFailed, pair.CsStatus);
         Assert.Equal(RecordingStatus.QcFailed, pair.ViStatus);
     }
+
+    [Fact]
+    public async Task MotBanLoiQc_MotBanDat_CapLoiQc_ThuLaiBanLoi_CapChoDuyet()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var speaker = await CreateUserAsync(NewUniqueEmail("pair"), RoleName.Speaker);
+        var script = await CreatePairScriptAsync();
+        var other = await ApprovedReviewerAsync();
+
+        var cs = await CreateRecordingAsync(script.ScriptId, speaker.UserId, SentenceVariant.CodeSwitching);
+        var vi = await CreateRecordingAsync(script.ScriptId, speaker.UserId, SentenceVariant.PureVietnamese);
+        await AddReviewsAsync(cs, other.UserId, ReviewDecision.Approved, ct);
+        vi.Status = RecordingStatus.QcFailed;
+        vi.RecordedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        await Db.SaveChangesAsync(ct);
+
+        var pairBefore = await PairAsync(script.ScriptId, speaker.UserId, ct);
+        Assert.Equal(RecordingStatus.QcFailed, pairBefore.Status);
+
+        var viRetry = await CreateRecordingAsync(script.ScriptId, speaker.UserId, SentenceVariant.PureVietnamese);
+        viRetry.RecordedAt = DateTimeOffset.UtcNow;
+        await Db.SaveChangesAsync(ct);
+
+        var pairAfter = await PairAsync(script.ScriptId, speaker.UserId, ct);
+        Assert.Equal(RecordingStatus.PendingReview, pairAfter.Status);
+        Assert.Equal(viRetry.RecordingId, pairAfter.ViRecordingId);
+    }
 }

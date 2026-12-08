@@ -145,6 +145,20 @@ public class AiReviewRepository(CodeSwitchLabelDbContext db) : IAiReviewReposito
     private IQueryable<Recording> TiedRecordings(long aiReviewerId) =>
         db.Recordings
             .Where(r => r.Status == RecordingStatus.PendingReview)
+            .Where(r =>
+                !db.Recordings.Any(sibling =>
+                    sibling.ScriptId == r.ScriptId &&
+                    sibling.SpeakerId == r.SpeakerId &&
+                    sibling.SentenceVariant != r.SentenceVariant)
+                || db.Recordings
+                    .Where(sibling =>
+                        sibling.ScriptId == r.ScriptId &&
+                        sibling.SpeakerId == r.SpeakerId &&
+                        sibling.SentenceVariant != r.SentenceVariant)
+                    .OrderByDescending(sibling => sibling.RecordedAt)
+                    .ThenByDescending(sibling => sibling.RecordingId)
+                    .Select(sibling => sibling.Status)
+                    .FirstOrDefault() != RecordingStatus.QcFailed)
             .Where(r => r.SpeakerId != aiReviewerId)
             .Where(r => !db.AiReviews.Any(a => a.RecordingId == r.RecordingId))
             .Where(r => db.Reviews.Count(v => v.RecordingId == r.RecordingId) == 2)

@@ -995,13 +995,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .SingleAsync(ct);
         var query = db.Scripts
             .AsNoTracking()
-            .Where(s => s.Status == ScriptStatus.Validated);
+            .Where(s => s.Status == ScriptStatus.Validated && s.ContributionTaskId == null);
 
         if (waveId.HasValue)
             query = query.Where(s => s.WaveId == waveId || s.WaveId == null);
         else
             query = query.Where(s => s.WaveId == null);
-        query = query.Where(s => !s.FreeBatchMemberships.Any());
         query = query.Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending));
         if (domain is not null) query = query.Where(s => s.Domain == domain);
         if (excludedIds.Length > 0) query = query.Where(s => !excludedIds.Contains(s.ScriptId));
@@ -1096,7 +1095,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         string domain, long speakerId, int count, CancellationToken ct = default) =>
         db.Scripts
             .AsNoTracking()
-            .Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain)
+            .Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain && s.ContributionTaskId == null)
             // Speaker đã có bản đang chờ duyệt/đạt cho câu này thì không giao lại;
             // bản trượt QC hoặc bị từ chối vẫn thu lại được.
             .Where(s => !s.Recordings.Any(r =>

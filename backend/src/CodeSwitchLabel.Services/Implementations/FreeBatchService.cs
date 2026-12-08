@@ -182,15 +182,14 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         ContributionPoolQuery query, CancellationToken ct = default)
     {
         var domain = query.Domain!.Trim();
-        var scripts = db.Scripts.AsNoTracking()
-            .Where(s => s.Domain == domain && s.Status == ScriptStatus.Validated)
-            .Where(s => s.ContributionTaskId == null && s.Creator.Role.RoleName == RoleName.Speaker)
-            .Where(s => !s.Recordings.Any() && !s.FreeBatchMemberships.Any())
+        var scripts = FreeDomainPoolQuery(domain)
+            .Where(s => !s.Recordings.Any(r =>
+                r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
             .Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending))
             .Where(s => !s.TaskScripts.Any(ts =>
-                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported) &&
                 ts.Task.TaskType == TaskType.Recording &&
-                ts.Task.Status == WorkTaskStatus.InProgress));
+                ts.Task.Status != WorkTaskStatus.Cancelled));
 
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 1, 100);
@@ -203,6 +202,157 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
             .ToListAsync(ct);
         return new PagedResult<FreeBatchScriptDto>(
             items, page, pageSize, total);
+    }
+
+    public async Task<IReadOnlyList<DomainPoolDto>> GetDomainPoolsAsync(CancellationToken ct = default)
+    {
+        var domains = await db.Domains.AsNoTracking()
+            .Where(d => d.IsActive)
+            .OrderBy(d => d.Name)
+            .Select(d => new { d.Code, d.Name })
+            .ToListAsync(ct);
+
+        var rows = await FreeDomainPoolQuery(domain: null)
+            .Select(s => new
+            {
+                s.Domain,
+                s.Status,
+                HasFreeBatch = s.FreeBatchMemberships.Any(),
+                HasRecorded = s.Recordings.Any(r =>
+                    r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview),
+                HasReported = s.TaskScripts.Any(ts =>
+                    ts.Status == TaskScriptStatus.Reported && ts.Task.Status != WorkTaskStatus.Cancelled)
+                    || s.Proposals.Any(p => p.Status == ProposalStatus.Pending),
+                HasActiveTask = s.TaskScripts.Any(ts =>
+                    ts.Task.Status != WorkTaskStatus.Cancelled &&
+                    ts.Task.TaskType == TaskType.Recording &&
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))
+            })
+            .ToListAsync(ct);
+
+        var byDomain = rows.ToLookup(r => r.Domain);
+        return domains.Select(d =>
+        {
+            var group = byDomain[d.Code].ToList();
+            var recorded = group.Count(x => x.HasRecorded);
+            var locked = group.Count(x => !x.HasRecorded && (x.Status != ScriptStatus.Validated || x.HasReported));
+            var inTask = group.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && x.HasActiveTask);
+            var available = group.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && !x.HasActiveTask);
+            var migrated = group.Count(x => x.HasFreeBatch);
+            return new DomainPoolDto(d.Code, d.Name, group.Count, available, inTask, recorded, locked, migrated);
+        }).ToList();
+    }
+
+    public async Task<PagedResult<FreeBatchScriptDto>> GetDomainPoolScriptsAsync(
+        string domain, PageRequest request, CancellationToken ct = default)
+    {
+        var code = domain.Trim();
+        var query = FreeDomainPoolQuery(code).OrderBy(s => s.ScriptId);
+        var total = await query.CountAsync(ct);
+        var page = Math.Max(1, request.Page);
+        var pageSize = Math.Clamp(request.PageSize, 1, 100);
+        var items = await query
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(s => new FreeBatchScriptDto(
+                s.ScriptId, s.CsContent, s.ViContent, s.Domain, s.CreatedBy,
+                s.ImportBatchId, s.ContributionTaskId, s.WaveId, s.CreatedAt,
+                s.Status == ScriptStatus.Validated &&
+                !s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview) &&
+                !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
+                !s.TaskScripts.Any(ts =>
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported) &&
+                    ts.Task.TaskType == TaskType.Recording &&
+                    ts.Task.Status != WorkTaskStatus.Cancelled)))
+            .ToListAsync(ct);
+        return new PagedResult<FreeBatchScriptDto>(items, page, pageSize, total);
+    }
+
+    public async Task<IReadOnlyList<TaskPoolDto>> GetTaskPoolsAsync(
+        long? callerId, bool isAdmin, CancellationToken ct = default)
+    {
+        var taskQuery = db.WorkTasks.AsNoTracking()
+            .Where(t => t.TaskType == TaskType.Contribution);
+        if (!isAdmin && callerId.HasValue)
+            taskQuery = taskQuery.Where(t => t.AssignedManagerId == callerId.Value || t.CreatedBy == callerId.Value);
+
+        var tasks = await taskQuery
+            .OrderByDescending(t => t.CreatedAt)
+            .Select(t => new { t.TaskId, t.Description, t.Domain, t.Status, t.CreatedAt })
+            .ToListAsync(ct);
+
+        if (tasks.Count == 0) return [];
+        var taskIds = tasks.Select(t => t.TaskId).ToArray();
+
+        var scriptRows = await db.Scripts.AsNoTracking()
+            .Where(s => s.ContributionTaskId.HasValue && taskIds.Contains(s.ContributionTaskId.Value))
+            .Select(s => new
+            {
+                TaskId = s.ContributionTaskId!.Value,
+                s.Status,
+                HasRecorded = s.Recordings.Any(r =>
+                    r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview),
+                HasReported = s.TaskScripts.Any(ts =>
+                    ts.Status == TaskScriptStatus.Reported && ts.Task.Status != WorkTaskStatus.Cancelled)
+                    || s.Proposals.Any(p => p.Status == ProposalStatus.Pending),
+                HasActiveTask = s.TaskScripts.Any(ts =>
+                    ts.Task.Status != WorkTaskStatus.Cancelled &&
+                    ts.Task.TaskType == TaskType.Recording &&
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))
+            })
+            .ToListAsync(ct);
+
+        var byTask = scriptRows.ToLookup(r => r.TaskId);
+        return tasks.Select(t =>
+        {
+            var group = byTask[t.TaskId].ToList();
+            var recorded = group.Count(x => x.HasRecorded);
+            var locked = group.Count(x => !x.HasRecorded && (x.Status != ScriptStatus.Validated || x.HasReported));
+            var inTask = group.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && x.HasActiveTask);
+            var available = group.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && !x.HasActiveTask);
+            return new TaskPoolDto(
+                t.TaskId, t.Description, t.Domain, t.Status.ToString(), t.CreatedAt,
+                group.Count, available, inTask, recorded, locked);
+        }).ToList();
+    }
+
+    public async Task<PagedResult<FreeBatchScriptDto>> GetTaskPoolScriptsAsync(
+        long taskId, PageRequest request, CancellationToken ct = default)
+    {
+        if (!await db.WorkTasks.AsNoTracking().AnyAsync(t => t.TaskId == taskId && t.TaskType == TaskType.Contribution, ct))
+            throw new NotFoundException("task_not_found", $"Không tìm thấy task đóng góp #{taskId}.");
+
+        var query = db.Scripts.AsNoTracking()
+            .Where(s => s.ContributionTaskId == taskId)
+            .OrderBy(s => s.ScriptId);
+        var total = await query.CountAsync(ct);
+        var page = Math.Max(1, request.Page);
+        var pageSize = Math.Clamp(request.PageSize, 1, 100);
+        var items = await query
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(s => new FreeBatchScriptDto(
+                s.ScriptId, s.CsContent, s.ViContent, s.Domain, s.CreatedBy,
+                s.ImportBatchId, s.ContributionTaskId, s.WaveId, s.CreatedAt,
+                s.Status == ScriptStatus.Validated &&
+                !s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview) &&
+                !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
+                !s.TaskScripts.Any(ts =>
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported) &&
+                    ts.Task.TaskType == TaskType.Recording &&
+                    ts.Task.Status != WorkTaskStatus.Cancelled)))
+            .ToListAsync(ct);
+        return new PagedResult<FreeBatchScriptDto>(items, page, pageSize, total);
+    }
+
+    private IQueryable<Script> FreeDomainPoolQuery(string? domain)
+    {
+        var q = db.Scripts.AsNoTracking()
+            .Where(s => s.Status == ScriptStatus.Validated)
+            .Where(s => s.ContributionTaskId == null)
+            .Where(s => s.FreeBatchMemberships.Any() || (s.ImportBatchId == null && s.WaveId == null));
+        if (!string.IsNullOrWhiteSpace(domain)) q = q.Where(s => s.Domain == domain);
+        return q;
     }
 
     public async Task<FreeBatchDto> CreateAsync(

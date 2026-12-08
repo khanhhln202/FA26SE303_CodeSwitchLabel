@@ -289,6 +289,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using var waveMergeMigration = new NpgsqlCommand(
             await File.ReadAllTextAsync(waveMergeMigrationPath, TestContext.Current.CancellationToken), connection);
         await waveMergeMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+        var domainWarehouseMigrationPath = FindV67Migration();
+        await using var domainWarehouseMigration = new NpgsqlCommand(
+            await File.ReadAllTextAsync(domainWarehouseMigrationPath, TestContext.Current.CancellationToken), connection);
+        await domainWarehouseMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()
@@ -344,6 +349,17 @@ public sealed class DatabaseFixture : IAsyncLifetime
         }
 
         throw new FileNotFoundException("V62 migration file not found under the repository.");
+    }
+
+    private static string FindV67Migration()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "migrations", "V67__domain_free_warehouse_and_free_batch_migration.sql");
+            if (File.Exists(path)) return path;
+        }
+
+        throw new FileNotFoundException("V67 migration file not found under the repository.");
     }
 
 private async Task SeedTestDataAsync()

@@ -67,3 +67,25 @@ public record ContributionPoolQuery : PageRequest
     [Required, StringLength(100)]
     public string? Domain { get; init; }
 }
+
+public record DomainPoolDto(
+    string Domain,
+    string DomainName,
+    int TotalCount,
+    int AvailableCount,
+    int InTaskCount,
+    int RecordedCount,
+    int LockedCount,
+    int MigratedFreeBatchCount = 0);
+
+public record TaskPoolDto(
+    long TaskId,
+    string? Description,
+    string Domain,
+    string Status,
+    DateTimeOffset CreatedAt,
+    int TotalCount,
+    int AvailableCount,
+    int InTaskCount,
+    int RecordedCount,
+    int LockedCount);

@@ -32,6 +32,33 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         [FromQuery] ContributionPoolQuery query, CancellationToken ct)
         => Ok(await freeBatches.GetContributionPoolAsync(query, ct));
 
+    /// <summary>Danh sách kho câu tự do theo từng Domain (bao gồm câu đóng góp tự do đã duyệt và dữ liệu FreeBatch đã di trú).</summary>
+    [HttpGet("domain-pools")]
+    [ProducesResponseType(typeof(IReadOnlyList<DomainPoolDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<DomainPoolDto>>> DomainPools(CancellationToken ct)
+        => Ok(await freeBatches.GetDomainPoolsAsync(ct));
+
+    /// <summary>Danh sách câu trong kho tự do của một Domain.</summary>
+    [HttpGet("domain-pools/{domain}/scripts")]
+    [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> DomainPoolScripts(
+        string domain, [FromQuery] PageRequest request, CancellationToken ct)
+        => Ok(await freeBatches.GetDomainPoolScriptsAsync(domain, request, ct));
+
+    /// <summary>Danh sách kho câu theo từng Task đóng góp.</summary>
+    [HttpGet("task-pools")]
+    [ProducesResponseType(typeof(IReadOnlyList<TaskPoolDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<TaskPoolDto>>> TaskPools(CancellationToken ct)
+        => Ok(await freeBatches.GetTaskPoolsAsync(User.GetUserId(), User.IsInRole("Admin"), ct));
+
+    /// <summary>Danh sách câu thuộc kho của một Task đóng góp.</summary>
+    [HttpGet("task-pools/{taskId:long}/scripts")]
+    [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> TaskPoolScripts(
+        long taskId, [FromQuery] PageRequest request, CancellationToken ct)
+        => Ok(await freeBatches.GetTaskPoolScriptsAsync(taskId, request, ct));
+
     /// <summary>Chi tiết câu trong Free Batch, giữ mã và nguồn gốc của từng script.</summary>
     /// <remarks>Trả 404 nếu câu không tồn tại hoặc đã không còn sẵn sàng.</remarks>
     [HttpGet("{id:long}")]

@@ -54,6 +54,17 @@ public class DatasetService(
             wanted = [.. wanted.Union(fromWaves)];
         }
 
+        if (request.WithoutBatch)
+        {
+            var withoutBatch = await db.Recordings.AsNoTracking()
+                .Where(r => r.Status == RecordingStatus.Approved)
+                .Where(r => r.Task == null || !r.Task.WaveId.HasValue)
+                .Select(r => r.RecordingId)
+                .ToListAsync(ct);
+
+            wanted = [.. wanted.Union(withoutBatch)];
+        }
+
         var skipped = new List<SkippedItemDto>();
         var accepted = new List<string>();
 
@@ -394,8 +405,10 @@ public class DatasetService(
                 .Distinct()
                 .ToList();
 
+        var withoutBatch = !scopedToRecordings && request.WithoutBatch;
+
         if (recordingIds.Count == 0 && speakerIds.Count == 0 && waveIds.Count == 0 &&
-            !filteredByDate && string.IsNullOrEmpty(domain))
+            !withoutBatch && !filteredByDate && string.IsNullOrEmpty(domain))
         {
             throw new UnprocessableException(
                 "export_scope_required",
@@ -409,7 +422,10 @@ public class DatasetService(
             .Where(r => r.Status == RecordingStatus.Approved)
             .Where(r => recordingIds.Count == 0 || recordingIds.Contains(r.RecordingId))
             .Where(r => speakerIds.Count == 0 || speakerIds.Contains(r.SpeakerId))
-            .Where(r => waveIds.Count == 0 || (r.Task != null && r.Task.WaveId.HasValue && waveIds.Contains(r.Task.WaveId.Value)))
+            .Where(r =>
+                (waveIds.Count == 0 && !withoutBatch) ||
+                (waveIds.Count > 0 && r.Task != null && r.Task.WaveId.HasValue && waveIds.Contains(r.Task.WaveId.Value)) ||
+                (withoutBatch && (r.Task == null || !r.Task.WaveId.HasValue)))
             .Where(r => string.IsNullOrEmpty(domain) || r.Script.Domain == domain);
 
         if (filteredByDate) query = query.Include(r => r.Reviews);
