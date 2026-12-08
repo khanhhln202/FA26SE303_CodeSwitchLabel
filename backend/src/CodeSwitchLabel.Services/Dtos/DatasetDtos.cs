@@ -65,6 +65,7 @@ public record ExportSpeakerDataRequest
     public List<string> RecordingIds { get; init; } = [];
     public List<long> SpeakerIds { get; init; } = [];
     public long? WaveId { get; init; }
+    public List<long> WaveIds { get; init; } = [];
 
     /// <summary>Ngày bắt đầu (giờ Việt Nam), tính theo mốc duyệt muộn nhất của cặp.</summary>
     public DateOnly? DateFrom { get; init; }

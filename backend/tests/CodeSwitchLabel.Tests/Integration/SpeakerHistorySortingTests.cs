@@ -106,4 +106,32 @@ public sealed class SpeakerHistorySortingTests : IntegrationTestBase
 
         Assert.Equal(macDinh.Items.Select(i => i.ScriptId), sai.Items.Select(i => i.ScriptId));
     }
+
+    [Fact]
+    public async Task BanLoiQc_VanXuatHienTrongLichSuVaHienThiDungTrangThaiCap()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var speaker = await CreateUserAsync(NewUniqueEmail("qc-history"), RoleName.Speaker);
+        var script = await CreateScriptAsync(
+            "[vi]Mở [en]dashboard [vi]giúp mình.", "[vi]Mở bảng điều khiển giúp mình.",
+            "ItTechnology", AdminUserId);
+        var failed = await CreateRecordingAsync(
+            script.ScriptId, speaker.UserId, SentenceVariant.CodeSwitching);
+        var pending = await CreateRecordingAsync(
+            script.ScriptId, speaker.UserId, SentenceVariant.PureVietnamese);
+        const string qcMetrics = """{"passed":false,"issues":[{"code":"too_quiet","message":"Âm lượng quá nhỏ."}]}""";
+        failed.Status = RecordingStatus.QcFailed;
+        failed.QcMetrics = qcMetrics;
+        await Db.SaveChangesAsync(ct);
+
+        var page = await _rounds.GetRecordingHistoryAsync(
+            speaker.UserId, new SpeakerHistoryQuery { PageSize = 50 }, ct);
+        var item = Assert.Single(page.Items);
+
+        Assert.Equal(RecordingStatus.QcFailed, item.Status);
+        Assert.Equal(RecordingStatus.QcFailed, item.CsStatus);
+        Assert.Equal(RecordingStatus.PendingReview, item.ViStatus);
+        Assert.Contains("\"message\": \"Âm lượng quá nhỏ.\"", item.CsQcMetrics);
+        Assert.Equal(pending.RecordingId, item.ViRecordingId);
+    }
 }

@@ -262,10 +262,7 @@ public class SpeakerRoundsService(
             .Include(r => r.Script)
             .Include(r => r.Task)
             .Include(r => r.Reviews).ThenInclude(v => v.RejectionReasons).ThenInclude(rr => rr.Reason)
-            .Where(r => r.SpeakerId == speakerId)
-            // Bản ghi trượt kiểm tra tự động (qc_failed) không được tính vào lịch sử thu âm
-            // của người đọc — tránh để rác dữ liệu khi nộp bị lỗi/bị hệ thống chặn.
-            .Where(r => r.Status != RecordingStatus.QcFailed);
+            .Where(r => r.SpeakerId == speakerId);
 
         // Cùng tham số mà ReviewService và trigger trg_review_majority đọc, nên "x/3" ở đây
         // không thể lệch với số vòng thật.
@@ -373,7 +370,9 @@ public class SpeakerRoundsService(
                 // mà bản vi chưa ai duyệt thì cả dòng hiện "đang chờ" — hai trường này để màn
                 // hình nói đúng "VI-EN: Đạt · VI: Chờ duyệt".
                 cs?.Status,
-                vi?.Status));
+                vi?.Status,
+                cs?.QcMetrics,
+                vi?.QcMetrics));
         }
 
         return new PagedResult<SpeakerRecordingHistoryDto>(items, query.Page, query.PageSize, total);

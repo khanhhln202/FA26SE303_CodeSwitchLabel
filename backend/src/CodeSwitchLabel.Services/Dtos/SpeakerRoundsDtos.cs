@@ -134,7 +134,9 @@ public record SpeakerRecordingHistoryDto(
     int ReviewedRounds,
     int RoundsRequired,
     RecordingStatus? CsStatus,
-    RecordingStatus? ViStatus);
+    RecordingStatus? ViStatus,
+    string? CsQcMetrics = null,
+    string? ViQcMetrics = null);
 
 /// <param name="Reason">
 /// Bình luận của người duyệt; lượt từ chối không kèm bình luận thì là mô tả các lý do đã chọn.

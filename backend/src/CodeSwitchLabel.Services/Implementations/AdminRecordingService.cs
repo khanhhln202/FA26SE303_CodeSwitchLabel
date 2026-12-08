@@ -51,7 +51,7 @@ public class AdminRecordingService(
         var rows = await db.Recordings.AsNoTracking()
             .Include(r => r.Script)
             .Include(r => r.Speaker)
-            .Include(r => r.Task)
+            .Include(r => r.Task).ThenInclude(t => t!.Wave)
             .Include(r => r.Reviews).ThenInclude(v => v.Reviewer)
             .Include(r => r.Reviews).ThenInclude(v => v.RejectionReasons).ThenInclude(rr => rr.Reason)
             .Where(r => pageScripts.Contains(r.ScriptId) && pageSpeakers.Contains(r.SpeakerId))
@@ -90,6 +90,8 @@ public class AdminRecordingService(
                 DomainName(take.Script.Domain),
                 take.TaskId,
                 take.Task?.Description,
+                take.Task?.WaveId,
+                take.Task?.Wave?.WaveName,
                 cs?.RecordingId,
                 vi?.RecordingId,
                 await SignAsync(cs, ct),

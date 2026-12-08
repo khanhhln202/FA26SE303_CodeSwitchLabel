@@ -271,6 +271,20 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
             .AsNoTracking()
             .Include(r => r.Script)
             .Where(r => r.Status == RecordingStatus.PendingReview)
+            .Where(r =>
+                !db.Recordings.Any(sibling =>
+                    sibling.ScriptId == r.ScriptId &&
+                    sibling.SpeakerId == r.SpeakerId &&
+                    sibling.SentenceVariant != r.SentenceVariant)
+                || db.Recordings
+                    .Where(sibling =>
+                        sibling.ScriptId == r.ScriptId &&
+                        sibling.SpeakerId == r.SpeakerId &&
+                        sibling.SentenceVariant != r.SentenceVariant)
+                    .OrderByDescending(sibling => sibling.RecordedAt)
+                    .ThenByDescending(sibling => sibling.RecordingId)
+                    .Select(sibling => sibling.Status)
+                    .FirstOrDefault() != RecordingStatus.QcFailed)
             .Where(r => r.SpeakerId != reviewerId)                        // không tự duyệt bản của mình
             .Where(r => !r.Reviews.Any(v => v.ReviewerId == reviewerId))  // mỗi người chỉ duyệt một lần
             .Where(r => r.Reviews.Count < roundsRequired);
@@ -364,6 +378,20 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
         // Giống hệt bộ lọc của GetNextForReviewerAsync, để danh sách và GET next không nói khác nhau.
         query = query
             .Where(tr => tr.Recording.Status == RecordingStatus.PendingReview)
+            .Where(tr =>
+                !db.Recordings.Any(sibling =>
+                    sibling.ScriptId == tr.Recording.ScriptId &&
+                    sibling.SpeakerId == tr.Recording.SpeakerId &&
+                    sibling.SentenceVariant != tr.Recording.SentenceVariant)
+                || db.Recordings
+                    .Where(sibling =>
+                        sibling.ScriptId == tr.Recording.ScriptId &&
+                        sibling.SpeakerId == tr.Recording.SpeakerId &&
+                        sibling.SentenceVariant != tr.Recording.SentenceVariant)
+                    .OrderByDescending(sibling => sibling.RecordedAt)
+                    .ThenByDescending(sibling => sibling.RecordingId)
+                    .Select(sibling => sibling.Status)
+                    .FirstOrDefault() != RecordingStatus.QcFailed)
             .Where(tr => tr.Recording.SpeakerId != reviewerId)
             .Where(tr => !tr.Recording.Reviews.Any(v => v.ReviewerId == reviewerId))
             .Where(tr => tr.Recording.Reviews.Count < roundsRequired);

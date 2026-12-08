@@ -259,6 +259,7 @@ public class DatasetService(
 
         var rows = await db.DatasetRecordings.AsNoTracking()
             .Include(dr => dr.Recording).ThenInclude(r => r.Script)
+            .Include(dr => dr.Recording).ThenInclude(r => r.Task).ThenInclude(t => t!.Wave)
             .Where(dr => dr.DatasetId == datasetId)
             .OrderBy(dr => dr.Recording.ScriptId).ThenBy(dr => dr.Recording.RecordingId)
             .ToListAsync(ct);
@@ -274,7 +275,7 @@ public class DatasetService(
             // vào audio/ để bản tải về dùng được ngay, không phụ thuộc link hết hạn sau 15 phút.
             var manifest = new List<object>();
             var csv = new StringBuilder();
-            csv.AppendLine("recording_id,script_id,variant,speaker_id,duration_sec,audio_file,audio_url");
+            csv.AppendLine("recording_id,script_id,variant,speaker_id,duration_sec,batch_id,batch_name,audio_file,audio_url");
 
             foreach (var dr in rows)
             {
@@ -301,11 +302,22 @@ public class DatasetService(
                     csContent = r.Script.CsContent,
                     viContent = r.Script.ViContent,
                     durationSec = r.DurationSec,
+                    batchId = r.Task?.WaveId,
+                    batchName = r.Task?.Wave?.WaveName,
                     audioFile,
                     audioUrl = url
                 });
 
-                csv.AppendLine($"{r.RecordingId},{r.ScriptId},{r.SentenceVariant},{r.SpeakerId},{r.DurationSec},{audioFile},{url}");
+                csv.AppendLine(string.Join(",", new[]
+                {
+                    r.RecordingId, r.ScriptId, r.SentenceVariant.ToString(),
+                    r.SpeakerId.ToString(CultureInfo.InvariantCulture),
+                    r.DurationSec.ToString(CultureInfo.InvariantCulture),
+                    r.Task?.WaveId?.ToString(CultureInfo.InvariantCulture) ?? "",
+                    CsvEscape(r.Task?.Wave?.WaveName),
+                    CsvEscape(audioFile),
+                    CsvEscape(url)
+                }));
             }
 
             var manifestEntry = zip.CreateEntry("manifest.json");
@@ -374,9 +386,15 @@ public class DatasetService(
         var speakerIds = scopedToRecordings
             ? new List<long>()
             : request.SpeakerIds.Where(id => id > 0).Distinct().ToList();
-        var waveId = scopedToRecordings ? null : request.WaveId;
+        var waveIds = scopedToRecordings
+            ? []
+            : request.WaveIds
+                .Concat(request.WaveId is { } waveId ? [waveId] : [])
+                .Where(id => id > 0)
+                .Distinct()
+                .ToList();
 
-        if (recordingIds.Count == 0 && speakerIds.Count == 0 && waveId is null &&
+        if (recordingIds.Count == 0 && speakerIds.Count == 0 && waveIds.Count == 0 &&
             !filteredByDate && string.IsNullOrEmpty(domain))
         {
             throw new UnprocessableException(
@@ -387,10 +405,11 @@ public class DatasetService(
         var query = db.Recordings.AsNoTracking()
             .Include(r => r.Script).ThenInclude(s => s.Words)
             .Include(r => r.Speaker)
+            .Include(r => r.Task).ThenInclude(t => t!.Wave)
             .Where(r => r.Status == RecordingStatus.Approved)
             .Where(r => recordingIds.Count == 0 || recordingIds.Contains(r.RecordingId))
             .Where(r => speakerIds.Count == 0 || speakerIds.Contains(r.SpeakerId))
-            .Where(r => waveId == null || (r.Task != null && r.Task.WaveId == waveId))
+            .Where(r => waveIds.Count == 0 || (r.Task != null && r.Task.WaveId.HasValue && waveIds.Contains(r.Task.WaveId.Value)))
             .Where(r => string.IsNullOrEmpty(domain) || r.Script.Domain == domain);
 
         if (filteredByDate) query = query.Include(r => r.Reviews);
@@ -437,6 +456,7 @@ public class DatasetService(
         {
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
             {
+                var metadataByFolder = new Dictionary<string, StringBuilder>();
                 foreach (var pair in pairs)
                 {
                     var csAudio = await TryReadAudioAsync(pair.Cs!, ct);
@@ -452,6 +472,11 @@ public class DatasetService(
 
                     // Chỉ mã Speaker trong tên thư mục: dữ liệu bàn giao không mang danh tính.
                     var folder = $"speaker_{pair.Speaker.UserId}_{date}";
+                    if (!metadataByFolder.TryGetValue(folder, out var metadata))
+                    {
+                        metadata = new StringBuilder("recording_id,script_id,variant,speaker_id,batch_id,batch_name\r\n");
+                        metadataByFolder.Add(folder, metadata);
+                    }
                     var scriptId = pair.Script.ScriptId;
 
                     // Dùng lại đúng DTO của bộ nhập để file JSON luôn khớp schema hiện hành.
@@ -471,7 +496,21 @@ public class DatasetService(
                     await AddZipEntryAsync(zip, $"{folder}/text/{numericId}.json", json, ct);
                     await AddZipEntryAsync(zip, $"{folder}/audio/{numericId}-cs.wav", csAudio, ct);
                     await AddZipEntryAsync(zip, $"{folder}/audio/{numericId}-vi.wav", viAudio, ct);
+                    foreach (var recording in new[] { pair.Cs!, pair.Vi! })
+                    {
+                        metadata.AppendLine(string.Join(",", new[]
+                        {
+                            CsvEscape(recording.RecordingId),
+                            CsvEscape(recording.ScriptId),
+                            recording.SentenceVariant.ToString(),
+                            recording.SpeakerId.ToString(CultureInfo.InvariantCulture),
+                            recording.Task?.WaveId?.ToString(CultureInfo.InvariantCulture) ?? "",
+                            CsvEscape(recording.Task?.Wave?.WaveName)
+                        }));
+                    }
                 }
+                foreach (var (folder, metadata) in metadataByFolder)
+                    await AddZipEntryAsync(zip, $"{folder}/metadata.csv", Encoding.UTF8.GetBytes(metadata.ToString()), ct);
             }
         }
         catch
@@ -482,8 +521,8 @@ public class DatasetService(
 
         var fileName = recordingIds.Count > 0
             ? $"recordings-{date}.zip"
-            : speakerIds.Count == 0
-                ? $"wave-{waveId}-{date}.zip"
+            : waveIds.Count > 0
+                ? $"wave-{string.Join("-", waveIds)}-{date}.zip"
                 : $"speakers-{date}.zip";
 
         stream.Position = 0;
@@ -498,6 +537,9 @@ public class DatasetService(
         WriteIndented = true,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
+
+    private static string CsvEscape(string? value) =>
+        $"\"{(value ?? "").Replace("\"", "\"\"")}\"";
 
     /// <summary>Mốc chốt cặp = lần duyệt muộn nhất của hai bản; bản chưa có lượt duyệt thì không tính.</summary>
     private static DateTimeOffset? PairApprovedAt(Recording cs, Recording vi)

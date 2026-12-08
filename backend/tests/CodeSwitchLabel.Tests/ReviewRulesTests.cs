@@ -161,8 +161,8 @@ public class ReviewRulesTests
     [InlineData(RecordingStatus.QcFailed, RecordingStatus.QcFailed, RecordingStatus.QcFailed)]
     [InlineData(RecordingStatus.QcFailed, null, RecordingStatus.QcFailed)]
     [InlineData(null, RecordingStatus.QcFailed, RecordingStatus.QcFailed)]
-    [InlineData(RecordingStatus.QcFailed, RecordingStatus.PendingReview, RecordingStatus.PendingReview)]
-    [InlineData(RecordingStatus.QcFailed, RecordingStatus.Approved, RecordingStatus.PendingReview)]
+    [InlineData(RecordingStatus.QcFailed, RecordingStatus.PendingReview, RecordingStatus.QcFailed)]
+    [InlineData(RecordingStatus.QcFailed, RecordingStatus.Approved, RecordingStatus.QcFailed)]
     [InlineData(null, null, RecordingStatus.PendingReview)]
     public void TrangThaiCap_TheoHaiBan(
         RecordingStatus? cs, RecordingStatus? vi, RecordingStatus mongDoi)
@@ -172,6 +172,62 @@ public class ReviewRulesTests
 
         // Assert
         Assert.Equal(mongDoi, pair);
+    }
+
+    // ----------------------------------------------- trạng thái cặp với QC lỗi (hồi quy)
+
+    [Theory]
+    [InlineData(RecordingStatus.QcFailed, RecordingStatus.PendingReview, RecordingStatus.QcFailed)]
+    [InlineData(RecordingStatus.PendingReview, RecordingStatus.QcFailed, RecordingStatus.QcFailed)]
+    [InlineData(RecordingStatus.QcFailed, RecordingStatus.Approved, RecordingStatus.QcFailed)]
+    [InlineData(RecordingStatus.Approved, RecordingStatus.QcFailed, RecordingStatus.QcFailed)]
+    [InlineData(RecordingStatus.QcFailed, RecordingStatus.Rejected, RecordingStatus.Rejected)]
+    [InlineData(RecordingStatus.Rejected, RecordingStatus.QcFailed, RecordingStatus.Rejected)]
+    [InlineData(RecordingStatus.QcFailed, RecordingStatus.QcFailed, RecordingStatus.QcFailed)]
+    public void CapMotBanLoiQc_CapLuonLoiQc(
+        RecordingStatus? cs, RecordingStatus? vi, RecordingStatus mongDoi)
+    {
+        // Arrange + Act
+        var pair = ReviewRules.PairOutcome(cs, vi);
+
+        // Assert
+        Assert.Equal(mongDoi, pair);
+    }
+
+    [Fact]
+    public void MotBanLoiQc_MotBanChoDuyet_ChanDuyetBanCon()
+    {
+        // Bản còn chờ duyệt mà bản anh em của nó lỗi QC → phải bị chặn (PairQcFailed)
+        var blocker = ReviewRules.BlockerFor(
+            isOwnRecording: false, reviewedByMe: false,
+            status: RecordingStatus.PendingReview, reviewCount: 0,
+            roundsRequired: Required, siblingQcFailed: true);
+
+        Assert.Equal(ReviewBlocker.PairQcFailed, blocker);
+    }
+
+    [Fact]
+    public void MotBanLoiQc_MotBanDaDuyet_ConLuonBiChan()
+    {
+        // Bản đã duyệt đạt nhưng bản anh em lỗi QC → vẫn chặn duyệt cặp
+        var blocker = ReviewRules.BlockerFor(
+            isOwnRecording: false, reviewedByMe: false,
+            status: RecordingStatus.PendingReview, reviewCount: 0,
+            roundsRequired: Required, siblingQcFailed: true);
+
+        Assert.Equal(ReviewBlocker.PairQcFailed, blocker);
+    }
+
+    [Fact]
+    public void KhongBanLoiQc_KhongChanDuyet()
+    {
+        // Cả hai bản đều khỏe → không chặn vì lý do QC của anh em
+        var blocker = ReviewRules.BlockerFor(
+            isOwnRecording: false, reviewedByMe: false,
+            status: RecordingStatus.PendingReview, reviewCount: 0,
+            roundsRequired: Required, siblingQcFailed: false);
+
+        Assert.Equal(ReviewBlocker.None, blocker);
     }
 
     // ----------------------------------------------- vì sao chưa duyệt được
@@ -186,6 +242,17 @@ public class ReviewRulesTests
 
         // Assert
         Assert.Equal(ReviewBlocker.None, blocker);
+    }
+
+    [Fact]
+    public void BanConLaiLoiQc_ChanDuyetBanDangCho()
+    {
+        var blocker = ReviewRules.BlockerFor(
+            isOwnRecording: false, reviewedByMe: false,
+            status: RecordingStatus.PendingReview, reviewCount: 0,
+            roundsRequired: Required, siblingQcFailed: true);
+
+        Assert.Equal(ReviewBlocker.PairQcFailed, blocker);
     }
 
     [Fact]
