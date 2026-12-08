@@ -239,6 +239,10 @@ const routes = [
         path: "source-videos",
         element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideos/index")),
       },
+      {
+        path: "source-videos/:videoId",
+        element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideoDetail/index")),
+      },
        {
         path: "recording-batches-sample",
         element: lazy(() => import("../pages/AdminTemplate/AdminRecordingBatchesSample/index")),
