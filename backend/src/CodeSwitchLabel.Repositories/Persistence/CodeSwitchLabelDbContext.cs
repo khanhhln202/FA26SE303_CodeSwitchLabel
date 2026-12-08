@@ -281,6 +281,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.ToTable("free_batch");
             e.HasKey(x => x.FreeBatchId);
             e.Property(x => x.Name).HasMaxLength(200);
+            e.Property(x => x.Domain).HasMaxLength(64);
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy);
         });
 

@@ -51,7 +51,7 @@ public class AdminRecordingService(
         var rows = await db.Recordings.AsNoTracking()
             .Include(r => r.Script)
             .Include(r => r.Speaker)
-            .Include(r => r.Task)
+            .Include(r => r.Task).ThenInclude(t => t!.Wave)
             .Include(r => r.Reviews).ThenInclude(v => v.Reviewer)
             .Include(r => r.Reviews).ThenInclude(v => v.RejectionReasons).ThenInclude(rr => rr.Reason)
             .Where(r => pageScripts.Contains(r.ScriptId) && pageSpeakers.Contains(r.SpeakerId))
@@ -74,6 +74,7 @@ public class AdminRecordingService(
             var vi = takes.FirstOrDefault(r => r.SentenceVariant == SentenceVariant.PureVietnamese);
             var both = new[] { cs, vi }.OfType<Recording>().ToArray();
             var take = both[0];
+            var waveSource = both.FirstOrDefault(r => r.Task?.WaveId != null) ?? take;
 
             var csStatus = StatusOf(cs, roundsRequired);
             var viStatus = StatusOf(vi, roundsRequired);
@@ -90,6 +91,8 @@ public class AdminRecordingService(
                 DomainName(take.Script.Domain),
                 take.TaskId,
                 take.Task?.Description,
+                waveSource.Task?.WaveId,
+                waveSource.Task?.Wave?.WaveName,
                 cs?.RecordingId,
                 vi?.RecordingId,
                 await SignAsync(cs, ct),

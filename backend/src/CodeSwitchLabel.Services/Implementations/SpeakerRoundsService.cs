@@ -262,17 +262,13 @@ public class SpeakerRoundsService(
             .Include(r => r.Script)
             .Include(r => r.Task)
             .Include(r => r.Reviews).ThenInclude(v => v.RejectionReasons).ThenInclude(rr => rr.Reason)
-            .Where(r => r.SpeakerId == speakerId)
-            // Bản ghi trượt kiểm tra tự động (qc_failed) không được tính vào lịch sử thu âm
-            // của người đọc — tránh để rác dữ liệu khi nộp bị lỗi/bị hệ thống chặn.
-            .Where(r => r.Status != RecordingStatus.QcFailed);
+            .Where(r => r.SpeakerId == speakerId);
 
         // Cùng tham số mà ReviewService và trigger trg_review_majority đọc, nên "x/3" ở đây
         // không thể lệch với số vòng thật.
         var soVongCan = await config.GetIntAsync(
             ConfigKeys.ReviewRoundsRequired, ReviewRules.DefaultRoundsRequired, ct);
 
-        if (query.Status.HasValue) q = q.Where(r => r.Status == query.Status.Value);
         if (query.TaskId.HasValue) q = q.Where(r => r.TaskId == query.TaskId.Value);
 
         if (!string.IsNullOrWhiteSpace(query.Search))
@@ -281,6 +277,43 @@ public class SpeakerRoundsService(
             q = q.Where(r => r.RecordingId.Contains(needle)
                 || r.Script.CsContent.Contains(needle)
                 || r.Script.ViContent.Contains(needle));
+        }
+
+        if (query.Status.HasValue)
+        {
+            var wanted = query.Status.Value;
+            q = q.Where(r => db.Recordings
+                .Where(x => x.SpeakerId == speakerId && x.ScriptId == r.ScriptId)
+                .Select(x => x.ScriptId)
+                .Any());
+
+            // Lọc theo trạng thái CẶP dựa trên lần thu mới nhất của từng biến thể để không làm rơi bản anh em.
+            var matchingScriptIds = db.Recordings.AsNoTracking()
+                .Where(r => r.SpeakerId == speakerId)
+                .GroupBy(r => new { r.ScriptId, r.SentenceVariant })
+                .Select(g => new
+                {
+                    g.Key.ScriptId,
+                    g.Key.SentenceVariant,
+                    Status = g.OrderByDescending(x => x.RecordedAt).ThenByDescending(x => x.RecordingId)
+                        .Select(x => x.Status).FirstOrDefault()
+                });
+
+            q = wanted switch
+            {
+                RecordingStatus.Rejected => q.Where(r =>
+                    matchingScriptIds.Any(m => m.ScriptId == r.ScriptId && m.Status == RecordingStatus.Rejected)),
+                RecordingStatus.QcFailed => q.Where(r =>
+                    !matchingScriptIds.Any(m => m.ScriptId == r.ScriptId && m.Status == RecordingStatus.Rejected) &&
+                    matchingScriptIds.Any(m => m.ScriptId == r.ScriptId && m.Status == RecordingStatus.QcFailed)),
+                RecordingStatus.Approved => q.Where(r =>
+                    matchingScriptIds.Any(m => m.ScriptId == r.ScriptId && m.SentenceVariant == SentenceVariant.CodeSwitching && m.Status == RecordingStatus.Approved) &&
+                    matchingScriptIds.Any(m => m.ScriptId == r.ScriptId && m.SentenceVariant == SentenceVariant.PureVietnamese && m.Status == RecordingStatus.Approved)),
+                _ => q.Where(r =>
+                    !matchingScriptIds.Any(m => m.ScriptId == r.ScriptId && (m.Status == RecordingStatus.Rejected || m.Status == RecordingStatus.QcFailed)) &&
+                    !(matchingScriptIds.Any(m => m.ScriptId == r.ScriptId && m.SentenceVariant == SentenceVariant.CodeSwitching && m.Status == RecordingStatus.Approved) &&
+                      matchingScriptIds.Any(m => m.ScriptId == r.ScriptId && m.SentenceVariant == SentenceVariant.PureVietnamese && m.Status == RecordingStatus.Approved)))
+            };
         }
 
         // Một dòng là MỘT CẶP bản ghi, nên phân trang theo cặp chứ không theo bản ghi:
@@ -333,9 +366,9 @@ public class SpeakerRoundsService(
         {
             var pair = rowsByScript[scriptId];
             var cs = pair.Where(r => r.SentenceVariant == SentenceVariant.CodeSwitching)
-                .OrderByDescending(r => r.RecordedAt).FirstOrDefault();
+                .OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId).FirstOrDefault();
             var vi = pair.Where(r => r.SentenceVariant == SentenceVariant.PureVietnamese)
-                .OrderByDescending(r => r.RecordedAt).FirstOrDefault();
+                .OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId).FirstOrDefault();
 
             var takes = new[] { cs, vi }.OfType<Recording>().ToArray();
 
@@ -373,7 +406,9 @@ public class SpeakerRoundsService(
                 // mà bản vi chưa ai duyệt thì cả dòng hiện "đang chờ" — hai trường này để màn
                 // hình nói đúng "VI-EN: Đạt · VI: Chờ duyệt".
                 cs?.Status,
-                vi?.Status));
+                vi?.Status,
+                cs?.QcMetrics,
+                vi?.QcMetrics));
         }
 
         return new PagedResult<SpeakerRecordingHistoryDto>(items, query.Page, query.PageSize, total);
@@ -483,6 +518,7 @@ public class SpeakerRoundsService(
         var approved = byRecordingStatus.GetValueOrDefault(RecordingStatus.Approved);
         var rejected = byRecordingStatus.GetValueOrDefault(RecordingStatus.Rejected);
         var pending = byRecordingStatus.GetValueOrDefault(RecordingStatus.PendingReview);
+        var qcFailed = byRecordingStatus.GetValueOrDefault(RecordingStatus.QcFailed);
 
         // Câu do chính người đọc nộp: cùng cách gom theo trạng thái như bản ghi.
         var scripts = await db.Scripts.AsNoTracking()
@@ -498,7 +534,7 @@ public class SpeakerRoundsService(
         var scriptsPending = byScriptStatus.GetValueOrDefault(ScriptStatus.PendingValidation);
 
         return new SpeakerStatsDto(
-            new RecordingStats(approved + rejected + pending, approved, rejected, pending),
+            new RecordingStats(approved + rejected + pending + qcFailed, approved, rejected, pending, qcFailed),
             new ContributionStats(
                 validated + scriptsRejected + scriptsPending, validated, scriptsRejected, scriptsPending));
     }

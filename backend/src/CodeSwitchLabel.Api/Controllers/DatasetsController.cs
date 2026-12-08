@@ -10,8 +10,8 @@ namespace CodeSwitchLabel.Api.Controllers;
 [ApiController]
 [Route("api/datasets")]
 [Tags(ApiTags.Statistics)]
-[Authorize(Roles = "Admin")]
-public class DatasetsController(IDatasetService datasets) : ControllerBase
+[Authorize]
+public class DatasetsController(IDatasetService datasets, IWaveService waves) : ControllerBase
 {
     /// <summary>Tạo dataset nháp từ bản duyệt đạt (chọn tay và/hoặc theo đợt).</summary>
     /// <remarks>
@@ -19,6 +19,7 @@ public class DatasetsController(IDatasetService datasets) : ControllerBase
     /// Trả 409 nếu tên dataset đã tồn tại, 422 nếu không có bản duyệt đạt nào phù hợp.
     /// </remarks>
     [HttpPost]
+    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(CreateDatasetResult), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
@@ -35,6 +36,7 @@ public class DatasetsController(IDatasetService datasets) : ControllerBase
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra mới nhất trước.
     /// </remarks>
     [HttpGet]
+    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<DatasetDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<DatasetDto>>> Search(
         [FromQuery] PageRequest request, CancellationToken ct)
@@ -45,6 +47,7 @@ public class DatasetsController(IDatasetService datasets) : ControllerBase
     /// Dùng để Reviewer/Admin biết còn thiếu bản ghi nào để hoàn tất dataset. Trả 404 nếu dataset không tồn tại.
     /// </remarks>
     [HttpGet("{id:long}")]
+    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(DatasetDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<DatasetDetailDto>> Get(long id, CancellationToken ct)
@@ -56,6 +59,7 @@ public class DatasetsController(IDatasetService datasets) : ControllerBase
     /// hoặc dataset không ở trạng thái nháp.
     /// </remarks>
     [HttpPost("{id:long}/release")]
+    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(DatasetDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -70,6 +74,7 @@ public class DatasetsController(IDatasetService datasets) : ControllerBase
     /// biến khỏi danh sách đang dùng.
     /// </remarks>
     [HttpPost("{id:long}/archive")]
+    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(DatasetDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<DatasetDto>> Archive(long id, CancellationToken ct)
@@ -80,6 +85,7 @@ public class DatasetsController(IDatasetService datasets) : ControllerBase
     /// Trả 409 nếu dataset đã phát hành hoặc đã lưu trữ. Việc xoá không khôi phục được.
     /// </remarks>
     [HttpDelete("{id:long}")]
+    [Authorize(Roles = "Admin")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -97,11 +103,33 @@ public class DatasetsController(IDatasetService datasets) : ControllerBase
     /// và `audio/{scriptId}-cs.wav`, `audio/{scriptId}-vi.wav`. Cặp thiếu một bản hoặc thiếu audio bị bỏ.
     /// </remarks>
     [HttpPost("export")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<IActionResult> ExportSpeakers(
         [FromBody] ExportSpeakerDataRequest request, CancellationToken ct)
     {
+        if (!User.IsInRole("Admin"))
+        {
+            var waveIds = request.WaveIds
+                .Concat(request.WaveId is { } legacyWaveId ? [legacyWaveId] : [])
+                .Where(id => id > 0)
+                .Distinct()
+                .ToArray();
+            if (waveIds.Length == 0 || request.WithoutBatch || request.RecordingIds.Count > 0 ||
+                request.SpeakerIds.Count > 0 || request.Domain is not null ||
+                request.DateFrom is not null || request.DateTo is not null ||
+                request.From is not null || request.To is not null)
+            {
+                return Forbid();
+            }
+
+            foreach (var scopedWaveId in waveIds)
+                await waves.GetAsync(scopedWaveId, User.GetUserId(), isAdmin: false, ct);
+
+            request = request with { WaveIds = waveIds.ToList(), WaveId = null };
+        }
+
         var file = await datasets.ExportSpeakersAsync(request, ct);
         return File(file.Content, file.ContentType, file.FileName);
     }
@@ -112,6 +140,7 @@ public class DatasetsController(IDatasetService datasets) : ControllerBase
     /// `?includeAudio=false`: chỉ lấy metadata kèm link nghe tạm 15 phút.
     /// </remarks>
     [HttpGet("{id:long}/download")]
+    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]

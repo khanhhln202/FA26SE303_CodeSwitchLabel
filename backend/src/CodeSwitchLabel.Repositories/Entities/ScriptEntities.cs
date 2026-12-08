@@ -47,8 +47,10 @@ public class FreeBatch
 {
     public long FreeBatchId { get; set; }
     public string Name { get; set; } = string.Empty;
+    public string? Domain { get; set; }
     public long CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? MigratedAt { get; set; }
 
     public AppUser Creator { get; set; } = null!;
     public ICollection<FreeBatchScript> Scripts { get; set; } = [];

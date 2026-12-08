@@ -210,7 +210,9 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
                 tv.LabelsReviewerUserId,
                 tv.LabelsReviewer != null ? tv.LabelsReviewer.FullName : null,
                 (int)(tv.Video.DurationSec ?? 0),
-                tv.Video.Segments.Count))
+                tv.Video.Segments.Count,
+                tv.Video.Segments.Count(s => s.TranscriptReviewedBy != null),
+                tv.Video.Segments.Count(s => s.LabelsReviewedBy != null)))
             .ToListAsync(ct);
     }
 }

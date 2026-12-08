@@ -375,9 +375,9 @@ export default function TaskManagerHome() {
         </section>
 
         <section className={`${CARD} px-4 py-3 flex flex-col`}>
-          <CardTitle Icon={Layers}>Đợt phụ trách</CardTitle>
+          <CardTitle Icon={Layers}>Kho phụ trách</CardTitle>
           {wavesWithTasks.length === 0 ? (
-            <p className={`py-3 type-meta ${MUTED}`}>Chưa đợt nào được chia thành nhiệm vụ.</p>
+            <p className={`py-3 type-meta ${MUTED}`}>Chưa kho nào được chia thành nhiệm vụ.</p>
           ) : (
             <ul className="space-y-2">
               {wavesWithTasks.slice(0, MAX_WAVES).map((w) => (
@@ -399,11 +399,11 @@ export default function TaskManagerHome() {
             </ul>
           )}
           {wavesWithTasks.length > MAX_WAVES && (
-            <p className={`mt-1 type-caption ${MUTED}`}>và {wavesWithTasks.length - MAX_WAVES} đợt khác đang chạy</p>
+            <p className={`mt-1 type-caption ${MUTED}`}>và {wavesWithTasks.length - MAX_WAVES} kho khác đang chạy</p>
           )}
           {emptyWaves > 0 && (
             <div className="mt-auto pt-2.5 flex items-center justify-between gap-2 border-t border-[#F0EEE6] dark:border-gray-800">
-              <span className={`type-meta ${MUTED}`}>{emptyWaves} đợt chưa chia câu</span>
+              <span className={`type-meta ${MUTED}`}>{emptyWaves} kho chưa chia câu</span>
               <LinkBtn onClick={() => goTasks("needsSplit")}>Chia việc</LinkBtn>
             </div>
           )}

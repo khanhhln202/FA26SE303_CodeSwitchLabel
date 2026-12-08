@@ -108,6 +108,7 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
                 WHERE s.status = 'validated'
                   AND s.domain = {domain}
                   AND s.wave_id IS NULL
+                  AND s.contribution_task_id IS NULL
                   AND NOT EXISTS (
                       SELECT 1 FROM task_script ts
                       JOIN task t ON t.task_id = ts.task_id
@@ -124,10 +125,6 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
                       SELECT 1 FROM script_proposal p
                       WHERE p.script_id = s.script_id
                         AND p.status = 'pending'
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM free_batch_script fbs
-                      WHERE fbs.script_id = s.script_id
                   )
                 ORDER BY s.created_at, s.script_id
                 LIMIT {count}
@@ -155,6 +152,7 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
         db.Scripts.AsNoTracking().CountAsync(s =>
             s.Domain == domain &&
             s.Status == ScriptStatus.Validated &&
+            s.ContributionTaskId == null &&
             s.WaveId == null &&
             !s.TaskScripts.Any(ts =>
                 (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer ||
@@ -162,7 +160,6 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
                 ts.Task.Status != WorkTaskStatus.Cancelled) &&
             !s.Recordings.Any(r =>
                 r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved) &&
-            !s.FreeBatchMemberships.Any() &&
             !s.Proposals.Any(p => p.Status == ProposalStatus.Pending), ct);
 
     public async Task<(IReadOnlyList<Wave> Items, int Total)> SearchAsync(

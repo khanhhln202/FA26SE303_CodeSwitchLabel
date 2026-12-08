@@ -133,7 +133,7 @@ export const SIDEBAR_CONFIG = {
     isThemeable: true,
     items: [
       { name: "Nhập dữ liệu", to: "/task-manager/data-intake", icon: Upload },
-      { name: "Quản lý đợt và task", to: "/task-manager/management", icon: FolderKanban },
+      { name: "Quản lý kho và task", to: "/task-manager/management", icon: FolderKanban },
       { name: "Điều phối nhiệm vụ", to: "/task-manager/received-tasks", icon: Inbox },
       { name: "Tổng quan", to: "/task-manager", icon: LayoutDashboard, end: true },
     ],
@@ -163,7 +163,7 @@ export const SIDEBAR_CONFIG = {
       { name: "Quản lý video hội thoại", to: "/admin/source-videos", icon: Clapperboard },
       // Trang mẫu (dữ liệu minh hoạ, không gọi API): chi tiết video có xem alignment
       { name: "Video hội thoại (mẫu)", to: "/admin/source-videos-sample", icon: Clapperboard },
-      { name: "Kho câu & đợt ghi âm", to: "/admin/recording-batches", icon: Boxes },
+      { name: "Kho câu", to: "/admin/recording-batches", icon: Boxes },
       { name: "Giao nhiệm vụ", to: "/admin/assign-tasks", icon: ClipboardList },
       {
         name: "Thiết lập cấu hình",

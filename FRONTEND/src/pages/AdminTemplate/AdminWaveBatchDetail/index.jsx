@@ -279,15 +279,15 @@ export default function AdminRecordingBatchDetail() {
   }, [sentences, group, query]);
 
   if (loading) {
-    return <div className="p-6 type-ui text-[#6E7078]">Đang tải dữ liệu đợt...</div>;
+    return <div className="p-6 type-ui text-[#6E7078]">Đang tải dữ liệu kho...</div>;
   }
 
   if (!batch) {
     return (
       <div className="p-6 type-ui text-[#6E7078]">
-        Không tìm thấy đợt này.{" "}
+        Không tìm thấy kho này.{" "}
         <Link to="/admin/recording-batches" className="underline" style={{ color: ADMIN_ACCENT }}>
-          Về kho câu &amp; đợt
+          Về kho câu
         </Link>
       </div>
     );
@@ -325,10 +325,10 @@ export default function AdminRecordingBatchDetail() {
     setFilling(true);
     try {
       const result = await taskService.fillAdminRecordingBatch(batchId, count);
-      toast.success(`Đã nạp ${fmt(result.added)} câu vào đợt.`);
+      toast.success(`Đã nạp ${fmt(result.added)} câu vào kho.`);
       await loadBatchDetail();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không nạp được câu vào đợt.");
+      toast.error(err?.response?.data?.detail || err?.response?.data?.title || "Không nạp được câu vào kho.");
     } finally {
       setFilling(false);
     }
@@ -344,14 +344,14 @@ export default function AdminRecordingBatchDetail() {
       <div className="shrink-0 flex flex-wrap items-end justify-between gap-3 px-1">
         <div className="min-w-0">
           <Link to="/admin/recording-batches" className="inline-flex items-center gap-1 type-meta text-[#6E7078] dark:text-gray-400 hover:underline">
-            <ArrowLeft className="w-3.5 h-3.5" /> Kho câu &amp; đợt
+            <ArrowLeft className="w-3.5 h-3.5" /> Kho câu
           </Link>
           <div className="mt-1 flex items-center gap-2 flex-wrap">
             <h1 className="type-section text-[#16171C] dark:text-gray-100">{batch.batchName}</h1>
             <span className={`px-2 py-0.5 rounded-md type-caption font-label ${status.cls}`}>{status.label}</span>
           </div>
           <p className="mt-0.5 type-caption text-[#9A9CA3]">
-            Đợt {batch.waveNumber} · {fmt(batch.scriptCount)} câu trong đợt · {topicName(batch.domain, topics)} · nhập {batch.createdAt.slice(0, 10).split("-").reverse().join("/")}
+            Kho {batch.waveNumber} · {fmt(batch.scriptCount)} câu trong kho · {topicName(batch.domain, topics)} · nhập {batch.createdAt.slice(0, 10).split("-").reverse().join("/")}
           </p>
         </div>
         <div className="flex items-center gap-2">

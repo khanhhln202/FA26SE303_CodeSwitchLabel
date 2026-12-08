@@ -490,7 +490,7 @@ public class SourceVideoService(
         if (request.Stage is not (SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Labels or SourceVideoReviewStage.Combined))
             throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.");
 
-        var video = await LoadClaimedAsync(sourceVideoId, reviewerId, request.Stage, ct);
+        var video = await LoadClaimedForProgressAsync(sourceVideoId, reviewerId, request.Stage, ct);
         var segment = await db.SourceSegments.SingleOrDefaultAsync(
             s => s.SourceVideoId == sourceVideoId && s.SourceSegmentId == segmentId, ct)
             ?? throw new NotFoundException(
@@ -499,9 +499,24 @@ public class SourceVideoService(
         if (request.Stage is SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Combined)
         {
             if (request.Completed)
+            {
                 segment.TranscriptReviewedBy = reviewerId;
-            else if (segment.TranscriptReviewedBy == reviewerId)
+                if (string.IsNullOrWhiteSpace(segment.TaggedText))
+                {
+                    var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
+                    var rule = RuleBasedLabeler.Label(segment.Text, string.Empty, learned);
+                    segment.Language = SourceCorpusRules.NormalizeLanguage(LanguageFromTags(rule.CsTagged), segment.Position);
+                    segment.TaggedText = rule.CsTagged;
+                    segment.Alignment = rule.Alignment.Count == 0 ? null : JsonSerializer.Serialize(rule.Alignment);
+                    segment.LabelSuggestionSource = "rules_fallback";
+                    segment.LabelNeedsReview = rule.HasUncertainLanguage;
+                }
+            }
+            else if (segment.TranscriptReviewedBy == reviewerId || video.Status == SourceVideoStatus.CombinedInReview)
+            {
                 segment.TranscriptReviewedBy = null;
+                segment.LabelsReviewedBy = null;
+            }
         }
         if (request.Stage is SourceVideoReviewStage.Labels or SourceVideoReviewStage.Combined)
         {
@@ -510,7 +525,7 @@ public class SourceVideoService(
                 segment.LabelsReviewedBy = reviewerId;
                 segment.LabelNeedsReview = false;
             }
-            else if (segment.LabelsReviewedBy == reviewerId)
+            else if (segment.LabelsReviewedBy == reviewerId || video.Status == SourceVideoStatus.CombinedInReview)
             {
                 segment.LabelsReviewedBy = null;
                 if (segment.LabelSuggestionSource is "llm" or "rules_fallback")
@@ -686,9 +701,19 @@ public class SourceVideoService(
             if (input.TaggedText is not null && segment.TaggedText != input.TaggedText.Trim())
             {
                 segment.TaggedText = input.TaggedText.Trim();
-                segment.Alignment = null;
+                if (input.Alignment is null) segment.Alignment = null;
                 segment.LabelsReviewedBy = null;
                 labelEdited = true;
+            }
+            if (input.Alignment is not null)
+            {
+                var serializedAlignment = SerializeAlignment(input.Alignment);
+                if (segment.Alignment != serializedAlignment)
+                {
+                    segment.Alignment = serializedAlignment;
+                    segment.LabelsReviewedBy = null;
+                    labelEdited = true;
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(input.Language))
@@ -818,6 +843,10 @@ public class SourceVideoService(
                 Language = language
             });
 
+            var serializedAlignment = input.Alignment is not null
+                ? SerializeAlignment(input.Alignment)
+                : (!textChanged ? segment?.Alignment : null);
+
             if (segment is null)
             {
                 db.SourceSegments.Add(new SourceSegment
@@ -829,6 +858,7 @@ public class SourceVideoService(
                     Text = text,
                     Language = language,
                     TaggedText = taggedText,
+                    Alignment = serializedAlignment,
                     LabelSuggestionSource = taggedText is null ? null : "reviewer",
                     LabelNeedsReview = taggedText is null
                 });
@@ -836,20 +866,21 @@ public class SourceVideoService(
                 continue;
             }
 
+            var labelsChanged = segment.Language != language || segment.TaggedText != taggedText ||
+                                (input.Alignment is not null && segment.Alignment != serializedAlignment);
             var segmentChanged = segment.StartSec != start || segment.EndSec != end ||
-                                 segment.Text != text || segment.Language != language ||
-                                 segment.TaggedText != taggedText;
-            var labelsChanged = segment.Language != language || segment.TaggedText != taggedText;
+                                 segment.Text != text || labelsChanged;
             if (segmentChanged)
             {
-                segment.TranscriptReviewedBy = null;
+                if (segment.StartSec != start || segment.EndSec != end || segment.Text != text)
+                    segment.TranscriptReviewedBy = null;
                 segment.LabelsReviewedBy = null;
                 changed = true;
             }
 
             segment.StartSec = start;
             segment.EndSec = end;
-            if (segment.Text != text) segment.Alignment = null;
+            if (segment.Text != text && input.Alignment is null) segment.Alignment = null;
             segment.Text = text;
             segment.Language = language;
             segment.TaggedText = taggedText;
@@ -861,7 +892,7 @@ public class SourceVideoService(
             }
             else if (labelsChanged)
             {
-                segment.Alignment = null;
+                segment.Alignment = serializedAlignment;
                 segment.LabelSuggestionSource = "reviewer";
                 segment.LabelNeedsReview = false;
             }
@@ -2029,6 +2060,22 @@ public class SourceVideoService(
         return video;
     }
 
+    private async Task<SourceVideo> LoadClaimedForProgressAsync(
+        long sourceVideoId, long reviewerId, SourceVideoReviewStage requestedStage, CancellationToken ct)
+    {
+        var status = await db.SourceVideos.AsNoTracking()
+            .Where(video => video.SourceVideoId == sourceVideoId)
+            .Select(video => (SourceVideoStatus?)video.Status)
+            .FirstOrDefaultAsync(ct)
+            ?? throw new NotFoundException(
+                "source_video_not_found", $"Không tìm thấy video nguồn #{sourceVideoId}.");
+
+        var stage = status == SourceVideoStatus.CombinedInReview
+            ? SourceVideoReviewStage.Combined
+            : requestedStage;
+        return await LoadClaimedAsync(sourceVideoId, reviewerId, stage, ct);
+    }
+
     private async Task<SourceVideo> LoadClaimedForLabelsOrCombinedAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct)
     {
@@ -2048,13 +2095,17 @@ public class SourceVideoService(
     private async Task<SourceVideoDto> ToDtoAsync(
         SourceVideo video, CancellationToken ct)
     {
-        var segments = await db.SourceSegments.AsNoTracking()
+        var rawSegments = await db.SourceSegments.AsNoTracking()
             .Where(s => s.SourceVideoId == video.SourceVideoId)
             .OrderBy(s => s.Position)
+            .ToListAsync(ct);
+
+        var segments = rawSegments
             .Select(s => new SourceSegmentDto(
                 s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
-                s.TranscriptReviewedBy, s.LabelsReviewedBy, s.LabelSuggestionSource, s.LabelNeedsReview))
-            .ToListAsync(ct);
+                s.TranscriptReviewedBy, s.LabelsReviewedBy, s.LabelSuggestionSource, s.LabelNeedsReview,
+                DeserializeAlignment(s.Alignment)))
+            .ToList();
 
         string? audioUrl = null;
         DateTimeOffset? expiresAt = null;
@@ -2098,6 +2149,19 @@ public class SourceVideoService(
             SourceCorpusRules.FindUncoveredGaps(segments),
             video.QualityChecklistVersion,
             DeserializeChecklist(video.QualityChecklistResults));
+    }
+
+    private static string? SerializeAlignment(IReadOnlyList<AlignmentItem>? alignment)
+    {
+        if (alignment is null || alignment.Count == 0) return null;
+        return JsonSerializer.Serialize(alignment);
+    }
+
+    private static IReadOnlyList<AlignmentItem>? DeserializeAlignment(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        try { return JsonSerializer.Deserialize<List<AlignmentItem>>(value); }
+        catch (JsonException) { return null; }
     }
 
     private static IReadOnlyDictionary<string, bool?>? DeserializeChecklist(string? value)

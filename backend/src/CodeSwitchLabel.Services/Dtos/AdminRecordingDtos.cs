@@ -36,6 +36,8 @@ public record AdminRecordingPairDto(
     string Topic,
     long? TaskId,
     string? TaskTitle,
+    long? WaveId,
+    string? WaveName,
     string? CsRecordingId,
     string? ViRecordingId,
     string? CsAudioUrl,

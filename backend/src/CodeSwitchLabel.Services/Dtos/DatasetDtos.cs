@@ -21,6 +21,9 @@ public record CreateDatasetRequest
 
     /// <summary>Gom toàn bộ bản đã duyệt đạt trong các chiến dịch này.</summary>
     public List<long> WaveIds { get; init; } = [];
+
+    /// <summary>Gom thêm các bản đã duyệt đạt không thuộc chiến dịch/Batch nào.</summary>
+    public bool WithoutBatch { get; init; } = false;
 }
 
 public record ReleaseDatasetRequest
@@ -65,6 +68,8 @@ public record ExportSpeakerDataRequest
     public List<string> RecordingIds { get; init; } = [];
     public List<long> SpeakerIds { get; init; } = [];
     public long? WaveId { get; init; }
+    public List<long> WaveIds { get; init; } = [];
+    public bool WithoutBatch { get; init; } = false;
 
     /// <summary>Ngày bắt đầu (giờ Việt Nam), tính theo mốc duyệt muộn nhất của cặp.</summary>
     public DateOnly? DateFrom { get; init; }

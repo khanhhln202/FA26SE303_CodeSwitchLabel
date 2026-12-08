@@ -167,6 +167,12 @@ public interface IFreeBatchService
     Task<PagedResult<FreeBatchScriptDto>> GetScriptsAsync(long batchId, PageRequest request, CancellationToken ct = default);
     Task<PagedResult<FreeBatchScriptDto>> GetContributionPoolAsync(
         ContributionPoolQuery query, CancellationToken ct = default);
+    Task<IReadOnlyList<DomainPoolDto>> GetDomainPoolsAsync(CancellationToken ct = default);
+    Task<PagedResult<FreeBatchScriptDto>> GetDomainPoolScriptsAsync(
+        string domain, PageRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<TaskPoolDto>> GetTaskPoolsAsync(long? callerId, bool isAdmin, CancellationToken ct = default);
+    Task<PagedResult<FreeBatchScriptDto>> GetTaskPoolScriptsAsync(
+        long taskId, PageRequest request, long? callerId = null, bool isAdmin = true, CancellationToken ct = default);
     Task<FreeBatchDto> CreateAsync(CreateFreeBatchRequest request, long createdBy, CancellationToken ct = default);
     Task<FreeBatchDto> MergeAsync(MergeFreeBatchesRequest request, long createdBy, CancellationToken ct = default);
 }

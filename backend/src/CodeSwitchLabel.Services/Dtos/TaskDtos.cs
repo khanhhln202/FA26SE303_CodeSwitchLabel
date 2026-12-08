@@ -46,6 +46,13 @@ public record CreateTaskRequest
     [Range(1, long.MaxValue, ErrorMessage = "Đợt nhập không hợp lệ.")]
     public long? BatchId { get; init; }
 
+    /// <summary>Task thu âm: chỉ lấy câu sẵn sàng từ Kho tự do theo Domain.</summary>
+    public bool FreePoolOnly { get; init; }
+
+    /// <summary>Task thu âm: lấy câu sẵn sàng từ Kho đóng góp của một Task Đóng góp.</summary>
+    [Range(1, long.MaxValue, ErrorMessage = "Task đóng góp nguồn không hợp lệ.")]
+    public long? SourceContributionTaskId { get; init; }
+
     /// <summary>Task Video: danh sách mã video ưu tiên đưa vào task.</summary>
     public List<long>? VideoIds { get; init; }
 
@@ -364,7 +371,9 @@ public record TaskVideoDto(
     long? LabelsReviewerUserId = null,
     string? LabelsReviewerName = null,
     int DurationSec = 0,
-    int SentenceCount = 0);
+    int SentenceCount = 0,
+    int TranscriptDoneCount = 0,
+    int LabelsDoneCount = 0);
 
 /// <summary>Gán mỗi video cho một Reviewer chịu trách nhiệm cả transcript và nhãn.</summary>
 /// <remarks>

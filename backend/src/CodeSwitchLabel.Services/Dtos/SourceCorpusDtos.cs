@@ -62,6 +62,8 @@ public record SourceSegmentLabelInput
 
     [Range(0, 1_000_000)]
     public decimal? EndSec { get; init; }
+
+    public List<AlignmentItem>? Alignment { get; init; }
 }
 
 public record SaveSourceSegmentLabelsRequest
@@ -90,6 +92,8 @@ public record CombinedSourceSegmentInput
 
     [StringLength(2000)]
     public string? TaggedText { get; init; }
+
+    public List<AlignmentItem>? Alignment { get; init; }
 }
 
 public record SaveCombinedSourceVideoReviewRequest
@@ -129,7 +133,8 @@ public record SourceSegmentDto(
     long? TranscriptReviewedBy = null,
     long? LabelsReviewedBy = null,
     string? LabelSuggestionSource = null,
-    bool LabelNeedsReview = true)
+    bool LabelNeedsReview = true,
+    IReadOnlyList<AlignmentItem>? Alignment = null)
 {
     /// <summary>Segment đã được đánh dấu hoàn tất ở bước transcript bởi reviewer được phân công.</summary>
     public bool TranscriptCompleted => TranscriptReviewedBy is not null;

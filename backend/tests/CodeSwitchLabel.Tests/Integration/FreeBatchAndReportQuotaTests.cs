@@ -277,7 +277,8 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
         Assert.DoesNotContain(page.Items, s => s.ScriptId == pending.ScriptId);
         Assert.DoesNotContain(page.Items, s => s.ScriptId == tasked.ScriptId);
         Assert.DoesNotContain(page.Items, s => s.ScriptId == recorded.ScriptId);
-        Assert.DoesNotContain(page.Items, s => s.ScriptId == batched.ScriptId);
+        // FreeBatch scripts are migrated into the Domain free pool rather than hidden from it.
+        Assert.Contains(page.Items, s => s.ScriptId == batched.ScriptId);
         Assert.DoesNotContain(page.Items, s => s.ScriptId == otherDomain.ScriptId);
     }
 

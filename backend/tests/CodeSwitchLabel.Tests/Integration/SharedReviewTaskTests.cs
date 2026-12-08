@@ -101,6 +101,35 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
             ChecklistResults = Checklist(quyetDinh)
         }, ct);
 
+    [Fact]
+    public async Task BanConLaiLoiQc_ReviewerKhongTheDuyetBanDangCho()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var speaker = await CreateUserAsync(NewUniqueEmail("pair-qc"), RoleName.Speaker);
+        var reviewer = await CreateUserAsync(NewUniqueEmail("pair-qc-rv"), RoleName.Reviewer);
+        var script = await CreateValidatedScriptAsync(
+            "[vi]Mở [en]dashboard [vi]giúp mình.", "[vi]Mở bảng điều khiển giúp mình.",
+            "ItTechnology", speaker.UserId);
+        var cs = await CreateRecordingAsync(
+            script.ScriptId, speaker.UserId, SentenceVariant.CodeSwitching);
+        var vi = await CreateRecordingAsync(
+            script.ScriptId, speaker.UserId, SentenceVariant.PureVietnamese);
+        vi.Status = RecordingStatus.QcFailed;
+        await Db.SaveChangesAsync(ct);
+
+        var error = await Assert.ThrowsAsync<ConflictException>(() =>
+            ReviewService.SubmitAsync(cs.RecordingId, reviewer.UserId, new SubmitReviewRequest
+            {
+                Decision = ReviewDecision.Approved,
+                ExpectedRound = 1,
+                ChecklistVersion = ReviewChecklist.CurrentVersion,
+                ChecklistResults = Checklist(ReviewDecision.Approved)
+            }, ct));
+
+        Assert.Equal("pair_qc_failed", error.Code);
+        Assert.Empty(await Db.Reviews.Where(r => r.RecordingId == cs.RecordingId).ToListAsync(ct));
+    }
+
     /// <summary>
     /// Ba Reviewer cùng một lô duyệt đủ ba vòng cho một bản ghi. Đây chính là tình huống đội
     /// frontend gặp: 0/3 thì ai duyệt cũng được, 1/3 thì những người còn lại bị báo lỗi.

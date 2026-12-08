@@ -148,6 +148,9 @@ public class ReviewService(
                 var other = x.SentenceVariant == SentenceVariant.CodeSwitching
                     ? SentenceVariant.PureVietnamese
                     : SentenceVariant.CodeSwitching;
+                var hasQcFailedSibling = pairs.TryGetValue((x.SpeakerId, x.ScriptId), out var pair)
+                    && pair.TryGetValue(other, out var sibling)
+                    && sibling.Status == RecordingStatus.QcFailed;
 
                 return new TaskReviewItemDto(
                     x.RecordingId,
@@ -162,9 +165,9 @@ public class ReviewService(
                     roundsRequired,
                     x.MyReviewDone,
                     ReviewRules.BlockerFor(
-                        x.SpeakerId == reviewerId, x.MyReviewDone, x.Status, x.ReviewsDone, roundsRequired),
-                    pairs.TryGetValue((x.SpeakerId, x.ScriptId), out var pair)
-                        && pair.TryGetValue(other, out var sibling)
+                        x.SpeakerId == reviewerId, x.MyReviewDone, x.Status, x.ReviewsDone,
+                        roundsRequired, hasQcFailedSibling),
+                    pair is not null && pair.TryGetValue(other, out sibling)
                         ? new ReviewSiblingDto(
                             sibling.RecordingId, sibling.SentenceVariant,
                             CodeSwitchText.Strip(sibling.ScriptTagged),
@@ -172,7 +175,8 @@ public class ReviewService(
                             sibling.MyReviewDone,
                             ReviewRules.BlockerFor(
                                 x.SpeakerId == reviewerId, sibling.MyReviewDone,
-                                sibling.Status, sibling.ReviewsDone, roundsRequired))
+                                sibling.Status, sibling.ReviewsDone, roundsRequired,
+                                x.Status == RecordingStatus.QcFailed))
                         : null);
             })
             .ToList();
@@ -200,13 +204,17 @@ public class ReviewService(
 
         var existing = await reviews.GetReviewsAsync(recordingId, ct);
         var roundsRequired = await RoundsRequiredAsync(ct);
+        var siblingQcFailed = HasQcFailedSibling(
+            recording,
+            await reviews.GetByScriptAsync(recording.ScriptId, recording.SpeakerId, ct));
 
         var blocker = ReviewRules.BlockerFor(
             recording.SpeakerId == reviewerId,
             existing.Any(v => v.ReviewerId == reviewerId),
             recording.Status,
             existing.Count,
-            roundsRequired);
+            roundsRequired,
+            siblingQcFailed);
 
         // Tách mã lỗi theo từng lý do, trùng với mã mà POST reviews trả về, để FE xử lý một kiểu
         // cho cả hai chỗ: 403 là không có quyền, 409 là người khác đã làm trước.
@@ -229,6 +237,11 @@ public class ReviewService(
             case ReviewBlocker.RoundsFull:
                 throw new ConflictException(
                     "no_more_rounds", $"Bản ghi {recordingId} đã đủ {roundsRequired} lượt duyệt.");
+
+            case ReviewBlocker.PairQcFailed:
+                throw new ConflictException(
+                    "pair_qc_failed",
+                    "Bản còn lại của cặp bị lỗi chất lượng; cần thu lại bản lỗi trước khi duyệt cặp câu.");
         }
 
         return await BuildPayloadAsync(recording, existing.Count, roundsRequired, reviewerId, ct);
@@ -296,6 +309,14 @@ public class ReviewService(
                 $"Bản ghi {recordingId} đang ở trạng thái {recording.Status}, không còn chờ duyệt.");
         }
 
+        var pairRecordings = await reviews.GetByScriptAsync(recording.ScriptId, recording.SpeakerId, ct);
+        if (HasQcFailedSibling(recording, pairRecordings))
+        {
+            throw new ConflictException(
+                "pair_qc_failed",
+                "Bản còn lại của cặp bị lỗi chất lượng; cần thu lại bản lỗi trước khi duyệt cặp câu.");
+        }
+
         // Kiểm ở đây để trả lỗi rõ ràng. Trigger trg_review_no_self dưới database là lưới chắn cuối.
         if (recording.SpeakerId == reviewerId)
         {
@@ -303,7 +324,6 @@ public class ReviewService(
         }
 
         var previous = await reviews.GetReviewsAsync(recordingId, ct);
-
         if (previous.Any(v => v.ReviewerId == reviewerId))
         {
             throw new ConflictException(
@@ -791,6 +811,13 @@ public class ReviewService(
     /// <summary>Câu của bản ghi này, tuỳ biến thể: cs đọc câu chen, vi đọc câu thuần Việt.</summary>
     private static string TextOf(Recording r) =>
         r.SentenceVariant == SentenceVariant.CodeSwitching ? r.Script.CsContent : r.Script.ViContent;
+
+    private static bool HasQcFailedSibling(Recording recording, IEnumerable<Recording> pairRecordings) =>
+        pairRecordings
+            .Where(r => r.SentenceVariant != recording.SentenceVariant)
+            .OrderByDescending(r => r.RecordedAt)
+            .ThenByDescending(r => r.RecordingId)
+            .FirstOrDefault()?.Status == RecordingStatus.QcFailed;
 
     /// <summary>
     /// Số lượt duyệt cần có, đọc từ `system_config` — cùng tham số mà trigger

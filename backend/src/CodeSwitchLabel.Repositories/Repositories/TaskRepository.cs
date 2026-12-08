@@ -275,6 +275,12 @@ public interface ITaskRepository
     Task<List<string>> GetRecordableScriptIdsByDomainAsync(
         string domain, long speakerId, int count, CancellationToken ct = default);
 
+    Task<List<string>> GetAvailableScriptIdsInFreeDomainPoolAsync(
+        string domain, int count, CancellationToken ct = default);
+
+    Task<List<string>> GetAvailableScriptIdsInContributionTaskAsync(
+        long contributionTaskId, string domain, int count, CancellationToken ct = default);
+
     /// <summary>
     /// Mục còn chờ trong task mà người này KHÔNG làm được nữa. Với task thu âm trả
     /// task_script_id; với task duyệt trả recording_id.
@@ -995,13 +1001,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .SingleAsync(ct);
         var query = db.Scripts
             .AsNoTracking()
-            .Where(s => s.Status == ScriptStatus.Validated);
+            .Where(s => s.Status == ScriptStatus.Validated && s.ContributionTaskId == null);
 
         if (waveId.HasValue)
             query = query.Where(s => s.WaveId == waveId || s.WaveId == null);
         else
             query = query.Where(s => s.WaveId == null);
-        query = query.Where(s => !s.FreeBatchMemberships.Any());
         query = query.Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending));
         if (domain is not null) query = query.Where(s => s.Domain == domain);
         if (excludedIds.Length > 0) query = query.Where(s => !excludedIds.Contains(s.ScriptId));
@@ -1096,7 +1101,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         string domain, long speakerId, int count, CancellationToken ct = default) =>
         db.Scripts
             .AsNoTracking()
-            .Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain)
+            .Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain && s.ContributionTaskId == null)
             // Speaker đã có bản đang chờ duyệt/đạt cho câu này thì không giao lại;
             // bản trượt QC hoặc bị từ chối vẫn thu lại được.
             .Where(s => !s.Recordings.Any(r =>
@@ -1433,6 +1438,84 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                 (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported)))
             .OrderBy(s => s.ScriptId)
             .Take(count)
+            .Select(s => s.ScriptId)
+            .ToListAsync(ct);
+    }
+
+    public Task<List<string>> GetAvailableScriptIdsInFreeDomainPoolAsync(
+        string domain, int count, CancellationToken ct = default)
+    {
+        if (count <= 0) return Task.FromResult(new List<string>());
+        return db.Scripts.FromSqlInterpolated($"""
+            SELECT s.*
+            FROM script s
+            WHERE s.status = 'validated'
+              AND s.domain = {domain}
+              AND s.contribution_task_id IS NULL
+              AND (
+                  EXISTS (SELECT 1 FROM free_batch_script fbs WHERE fbs.script_id = s.script_id)
+                  OR (s.import_batch_id IS NULL AND s.wave_id IS NULL)
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM recording r
+                  WHERE r.script_id = s.script_id
+                    AND r.status IN ('approved', 'pending_review')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM script_proposal p
+                  WHERE p.script_id = s.script_id
+                    AND p.status = 'pending'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM task_script ts
+                  JOIN task t ON t.task_id = ts.task_id
+                  WHERE ts.script_id = s.script_id
+                    AND t.status <> 'cancelled'
+                    AND t.task_type = 'recording'
+                    AND ts.status IN ('pending', 'buffer', 'reported')
+              )
+            ORDER BY s.script_id
+            LIMIT {count}
+            FOR UPDATE OF s SKIP LOCKED
+            """)
+            .AsNoTracking()
+            .Select(s => s.ScriptId)
+            .ToListAsync(ct);
+    }
+
+    public Task<List<string>> GetAvailableScriptIdsInContributionTaskAsync(
+        long contributionTaskId, string domain, int count, CancellationToken ct = default)
+    {
+        if (count <= 0) return Task.FromResult(new List<string>());
+        return db.Scripts.FromSqlInterpolated($"""
+            SELECT s.*
+            FROM script s
+            WHERE s.status = 'validated'
+              AND s.domain = {domain}
+              AND s.contribution_task_id = {contributionTaskId}
+              AND NOT EXISTS (
+                  SELECT 1 FROM recording r
+                  WHERE r.script_id = s.script_id
+                    AND r.status IN ('approved', 'pending_review')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM script_proposal p
+                  WHERE p.script_id = s.script_id
+                    AND p.status = 'pending'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM task_script ts
+                  JOIN task t ON t.task_id = ts.task_id
+                  WHERE ts.script_id = s.script_id
+                    AND t.status <> 'cancelled'
+                    AND t.task_type = 'recording'
+                    AND ts.status IN ('pending', 'buffer', 'reported')
+              )
+            ORDER BY s.script_id
+            LIMIT {count}
+            FOR UPDATE OF s SKIP LOCKED
+            """)
+            .AsNoTracking()
             .Select(s => s.ScriptId)
             .ToListAsync(ct);
     }

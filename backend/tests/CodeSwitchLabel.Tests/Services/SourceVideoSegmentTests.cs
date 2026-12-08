@@ -168,4 +168,32 @@ public sealed class SourceVideoSegmentTests
 
         Assert.Equal(["Mr. Smith left.", "Bye."], segments.Select(s => s.Text));
     }
+
+    [Fact]
+    public void SourceSegmentDto_SupportsAlignmentItems()
+    {
+        var dto = new CodeSwitchLabel.Services.Dtos.CombinedSourceSegmentInput
+        {
+            Position = 1,
+            StartSec = 0m,
+            EndSec = 2m,
+            Text = "Tôi build app.",
+            TaggedText = "[vi]Tôi [en]build [vi]app.",
+            Alignment =
+            [
+                new CodeSwitchLabel.Services.Dtos.AlignmentItem
+                {
+                    Source = "build",
+                    SourceLang = "en",
+                    Target = "xây dựng",
+                    TargetLang = "vi",
+                    Relation = "semantic_equivalent"
+                }
+            ]
+        };
+
+        var item = Assert.Single(dto.Alignment!);
+        Assert.Equal("build", item.Source);
+        Assert.Equal("xây dựng", item.Target);
+    }
 }
