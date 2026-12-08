@@ -53,7 +53,7 @@ public sealed class SourceVideoQualityService(
             request.Examples.Select(example => example.Text).ToArray(), ct);
         var rows = validated.Select((example, index) => example with
         {
-            Llm = ParseTagged(request.Examples[index].Text, llmTags[index], "llm"),
+            Llm = ParseTagged(request.Examples[index].Text, llmTags[index].Tagged, "llm"),
             Rules = ParseTagged(
                 request.Examples[index].Text,
                 RuleBasedLabeler.Label(request.Examples[index].Text, string.Empty).CsTagged,

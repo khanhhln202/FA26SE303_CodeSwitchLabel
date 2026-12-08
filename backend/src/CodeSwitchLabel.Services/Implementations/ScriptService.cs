@@ -261,6 +261,12 @@ public class ScriptService(
             {
                 var labeled = await labeling.AutoLabelAsync(pairs[i].Cs, pairs[i].Vi, ct);
 
+                if (labeled.FromLlm)
+                {
+                    await LearnedWordStore.RecordAsync(
+                        _db, RuleBasedLabeler.LlmWordVotes(pairs[i].Cs, labeled.CsTagged, labeled.Alignment), ct);
+                }
+
                 items.Add(new ImportScriptItem
                 {
                     Id = id,
@@ -1152,6 +1158,12 @@ public class ScriptService(
             // shortcut: raw phải gán nhãn trước khi dedupe vì dedupe dùng câu đã gán nhãn;
             // câu trùng vẫn tốn một lần gọi LLM khi luật không đủ.
             var labeled = await labeling.AutoLabelAsync(csRaw, viRaw, ct);
+            if (labeled.FromLlm)
+            {
+                await LearnedWordStore.RecordAsync(
+                    _db, RuleBasedLabeler.LlmWordVotes(csRaw, labeled.CsTagged, labeled.Alignment), ct);
+            }
+
             cs = labeled.CsTagged;
             ve = CodeSwitchText.ViTag + viRaw;
             alignment = labeled.Alignment;

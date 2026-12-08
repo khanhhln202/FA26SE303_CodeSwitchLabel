@@ -67,6 +67,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
     public DbSet<SourceVideo> SourceVideos => Set<SourceVideo>();
     public DbSet<SourceSegment> SourceSegments => Set<SourceSegment>();
+    public DbSet<LearnedWord> LearnedWords => Set<LearnedWord>();
 
     public DbSet<DashboardSummary> DashboardSummary => Set<DashboardSummary>();
     public DbSet<SpeakerPerformance> SpeakerPerformance => Set<SpeakerPerformance>();
@@ -637,6 +638,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
             e.HasKey(x => x.SourceSegmentId);
             e.Property(x => x.Text).IsRequired();
             e.Property(x => x.TaggedText);
+            e.Property(x => x.Alignment).HasColumnType("jsonb");
             e.Property(x => x.LabelSuggestionSource).HasMaxLength(32);
             e.Property(x => x.Language).HasMaxLength(8);
             e.Property(x => x.ClipKey).HasMaxLength(1024);
@@ -648,6 +650,13 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
                 .OnDelete(DeleteBehavior.SetNull);
 
             e.HasIndex(x => new { x.SourceVideoId, x.Position }).IsUnique();
+        });
+
+        modelBuilder.Entity<LearnedWord>(e =>
+        {
+            e.ToTable("learned_word");
+            e.HasKey(x => x.Word);
+            e.Property(x => x.Word).HasMaxLength(64);
         });
     }
 

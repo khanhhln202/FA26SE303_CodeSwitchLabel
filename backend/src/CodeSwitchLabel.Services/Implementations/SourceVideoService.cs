@@ -461,6 +461,7 @@ public class SourceVideoService(
             if (segment.Text != text)
             {
                 segment.TaggedText = null;
+                segment.Alignment = null;
                 segment.Language = null;
                 segment.LabelSuggestionSource = null;
                 segment.LabelNeedsReview = true;
@@ -545,14 +546,19 @@ public class SourceVideoService(
             Language = s.Language
         }).ToList());
 
-        var rules = segments.Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty)).ToArray();
+        var learned = await LoadLearnedWordsAsync(ct);
+        var rules = segments
+            .Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty, learned))
+            .ToArray();
         var suggestions = rules.Select(result => LanguageFromTags(result.CsTagged)).ToArray();
         var tagged = rules.Select(result => result.CsTagged).ToArray();
+        var alignments = new string?[segments.Count];
         var sources = Enumerable.Repeat("rules_fallback", segments.Count).ToArray();
         var needsReview = Enumerable.Repeat(true, segments.Count).ToArray();
         var uncertain = rules.Select((result, index) => (result, index))
             .Where(item => item.result.HasUncertainLanguage)
             .ToArray();
+        var votes = new List<(string Word, LearnedWordRole Role)>();
 
         if (uncertain.Length > 0)
         {
@@ -570,18 +576,25 @@ public class SourceVideoService(
                 for (var i = 0; i < uncertain.Length; i++)
                 {
                     var index = uncertain[i].index;
-                    var taggedLanguage = ValidateTaggedSegment(segments[index].Text, llmTagged[i], segments[index].Position);
+                    var taggedLanguage = ValidateTaggedSegment(
+                        segments[index].Text, llmTagged[i].Tagged, segments[index].Position);
                     if (taggedLanguage != llmLanguages[i])
                         throw new UnprocessableException("llm_parse_error", "Gợi ý nhãn ngôn ngữ không khớp với transcript đã gắn nhãn.");
                     suggestions[index] = llmLanguages[i];
-                    tagged[index] = llmTagged[i];
+                    tagged[index] = llmTagged[i].Tagged;
+                    alignments[index] = llmTagged[i].Alignment.Count == 0
+                        ? null
+                        : JsonSerializer.Serialize(llmTagged[i].Alignment);
                     sources[index] = "llm";
+                    votes.AddRange(RuleBasedLabeler.LlmWordVotes(
+                        segments[index].Text, llmTagged[i].Tagged, llmTagged[i].Alignment));
                 }
             }
             catch (UnprocessableException ex) when (
                 ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
             {
                 logger.LogWarning(ex, "LLM unavailable while approving transcript for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
+                votes.Clear();
             }
         }
 
@@ -592,6 +605,7 @@ public class SourceVideoService(
                     "source_segment_language_required",
                     $"AI không gợi ý được nhãn vi/en cho câu {segments[i].Position}.");
             segments[i].TaggedText = tagged[i];
+            segments[i].Alignment = alignments[i];
             segments[i].LabelSuggestionSource = sources[i];
             segments[i].LabelNeedsReview = needsReview[i];
         }
@@ -608,6 +622,7 @@ public class SourceVideoService(
         video.UpdatedAt = now;
         await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Queued, ct);
         await db.SaveChangesAsync(ct);
+        await LearnedWordStore.RecordAsync(db, votes, ct);
 
         return await ToDtoAsync(video, ct);
     }
@@ -665,6 +680,7 @@ public class SourceVideoService(
                 transcriptChanged = true;
                 segment.Text = input.Text.Trim();
                 segment.TaggedText = null;
+                segment.Alignment = null;
                 segment.Language = null;
                 segment.LabelSuggestionSource = null;
                 segment.LabelNeedsReview = true;
@@ -836,6 +852,7 @@ public class SourceVideoService(
 
             segment.StartSec = start;
             segment.EndSec = end;
+            if (segment.Text != text) segment.Alignment = null;
             segment.Text = text;
             segment.Language = language;
             segment.TaggedText = taggedText;
@@ -901,44 +918,63 @@ public class SourceVideoService(
         var pending = segments.Where(s => s.Language is null || s.TaggedText is null).ToList();
         if (pending.Count == 0) return await ToDtoAsync(video, ct);
 
-        var rules = pending.Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty)).ToArray();
+        var learned = await LoadLearnedWordsAsync(ct);
+        var rules = pending
+            .Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty, learned))
+            .ToArray();
         var suggestions = rules.Select(result => LanguageFromTags(result.CsTagged)).ToArray();
         var tagged = rules.Select(result => result.CsTagged).ToArray();
+        var alignments = new string?[pending.Count];
         var sources = Enumerable.Repeat("rules_fallback", pending.Count).ToArray();
         var needsReview = Enumerable.Repeat(true, pending.Count).ToArray();
+        var uncertain = rules.Select((result, index) => (result, index))
+            .Where(item => item.result.HasUncertainLanguage)
+            .ToArray();
+        var votes = new List<(string Word, LearnedWordRole Role)>();
 
-        try
+        if (uncertain.Length > 0)
         {
-            var llmTagged = await labeling.TagVideoSegmentsAsync(
-                pending.Select(segment => segment.Text).ToArray(), ct);
-            if (llmTagged.Count != pending.Count)
-                throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
-
-            var llmLanguages = pending.Select((segment, index) =>
-                ValidateTaggedSegment(segment.Text, llmTagged[index], segment.Position)).ToArray();
-            for (var i = 0; i < pending.Count; i++)
+            try
             {
-                suggestions[i] = llmLanguages[i];
-                tagged[i] = llmTagged[i];
-                sources[i] = "llm";
+                var uncertainTexts = uncertain.Select(item => pending[item.index].Text).ToArray();
+                var llmTagged = await labeling.TagVideoSegmentsAsync(uncertainTexts, ct);
+                if (llmTagged.Count != uncertain.Length)
+                    throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
+
+                for (var i = 0; i < uncertain.Length; i++)
+                {
+                    var index = uncertain[i].index;
+                    suggestions[index] = ValidateTaggedSegment(
+                        pending[index].Text, llmTagged[i].Tagged, pending[index].Position);
+                    tagged[index] = llmTagged[i].Tagged;
+                    alignments[index] = llmTagged[i].Alignment.Count == 0
+                        ? null
+                        : JsonSerializer.Serialize(llmTagged[i].Alignment);
+                    sources[index] = "llm";
+                    votes.AddRange(RuleBasedLabeler.LlmWordVotes(
+                        pending[index].Text, llmTagged[i].Tagged, llmTagged[i].Alignment));
+                }
             }
-        }
-        catch (UnprocessableException ex) when (
-            ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
-        {
-            logger.LogWarning(ex, "LLM language suggestion unavailable for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
+            catch (UnprocessableException ex) when (
+                ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
+            {
+                logger.LogWarning(ex, "LLM language suggestion unavailable for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
+                votes.Clear();
+            }
         }
 
         for (var i = 0; i < pending.Count; i++)
         {
             pending[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], pending[i].Position);
             pending[i].TaggedText = tagged[i];
+            pending[i].Alignment = alignments[i];
             pending[i].LabelSuggestionSource = sources[i];
             pending[i].LabelNeedsReview = needsReview[i];
         }
 
         video.UpdatedAt = clock.GetUtcNow();
         await db.SaveChangesAsync(ct);
+        await LearnedWordStore.RecordAsync(db, votes, ct);
         return await ToDtoAsync(video, ct);
     }
 
@@ -950,6 +986,28 @@ public class SourceVideoService(
         var vietnamese = spans.Where(span => !span.IsEnglish)
             .Sum(span => CodeSwitchText.Tokenize(span.Text).Length);
         return english > vietnamese ? "en" : "vi";
+    }
+
+    private async Task<IReadOnlyDictionary<string, LearnedWordRole>> LoadLearnedWordsAsync(
+        CancellationToken ct)
+    {
+        var rows = await db.LearnedWords.AsNoTracking()
+            .Where(word => word.ViVotes >= 2 || word.EnVotes >= 2 || word.NameVotes >= 2)
+            .ToListAsync(ct);
+
+        var learned = new Dictionary<string, LearnedWordRole>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        {
+            var total = row.ViVotes + row.EnVotes + row.NameVotes;
+            if (row.ViVotes >= 2 && row.ViVotes * 2 > total)
+                learned[row.Word] = LearnedWordRole.Vietnamese;
+            else if (row.EnVotes >= 2 && row.EnVotes * 2 > total)
+                learned[row.Word] = LearnedWordRole.English;
+            else if (row.NameVotes >= 2 && row.NameVotes * 2 > total)
+                learned[row.Word] = LearnedWordRole.Name;
+        }
+
+        return learned;
     }
 
     public async Task<SourceVideoDto> ApproveAsync(

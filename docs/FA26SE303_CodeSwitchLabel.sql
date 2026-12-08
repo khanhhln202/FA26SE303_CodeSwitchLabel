@@ -870,11 +870,20 @@ CREATE TABLE source_segment (
     end_sec           NUMERIC(10,3) NOT NULL CHECK (end_sec > start_sec),
     text              TEXT NOT NULL CHECK (btrim(text) <> ''),
     tagged_text       TEXT,
+    alignment         JSONB,                                    -- alignment từng từ do LLM trả, nội bộ
     label_suggestion_source VARCHAR(32),
     label_needs_review BOOLEAN NOT NULL DEFAULT TRUE,
     language          VARCHAR(8) CHECK (language IN ('vi','en')),  -- NULL = chưa gán nhãn
     clip_key          VARCHAR(1024),                               -- chỉ có sau khi duyệt
     UNIQUE (source_video_id, position)
+);
+
+CREATE TABLE learned_word (
+    word        VARCHAR(64) PRIMARY KEY,
+    vi_votes    INT NOT NULL DEFAULT 0 CHECK (vi_votes >= 0),
+    en_votes    INT NOT NULL DEFAULT 0 CHECK (en_votes >= 0),
+    name_votes  INT NOT NULL DEFAULT 0 CHECK (name_votes >= 0),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE task_video (

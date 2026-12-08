@@ -134,6 +134,7 @@ public sealed class LabelingServiceTests
 
         Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này.", result.CsTagged);
         Assert.Equal("quét", Assert.Single(result.Alignment).Target);
+        Assert.False(result.FromLlm);
         Assert.Equal(0, handler.Calls);
     }
 
@@ -150,6 +151,7 @@ public sealed class LabelingServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[vi]Em ban cần [en]update.", result.CsTagged);
+        Assert.True(result.FromLlm);
         Assert.Equal(1, handler.Calls);
     }
 
@@ -262,19 +264,21 @@ public sealed class LabelingServiceTests
     {
         const string sentence = "Hãy record lại cho tôi bài thuyết trình này.";
         var service = CreateService(new StubHandler(
-            () => Ok(ChatResponse("""{"tagged_segments":["[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này."]}"""))));
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.","alignment":[{"source":"record","target":"ghi lại","relation":"semantic_equivalent"}]}]}"""))));
 
         var result = await service.TagVideoSegmentsAsync(
             [sentence], TestContext.Current.CancellationToken);
 
-        Assert.Equal("[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.", Assert.Single(result));
+        var segment = Assert.Single(result);
+        Assert.Equal("[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.", segment.Tagged);
+        Assert.Equal("record", Assert.Single(segment.Alignment).Source);
     }
 
     [Fact]
     public async Task TagVideoSegments_RejectsChangedWords()
     {
         var service = CreateService(new StubHandler(
-            () => Ok(ChatResponse("""{"tagged_segments":["[vi]Hãy [en]record [vi]lại cho bạn"]}"""))));
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Hãy [en]record [vi]lại cho bạn","alignment":[]}]}"""))));
 
         var ex = await Assert.ThrowsAsync<UnprocessableException>(() => service.TagVideoSegmentsAsync(
             ["Hãy record lại cho tôi bài thuyết trình này."], TestContext.Current.CancellationToken));

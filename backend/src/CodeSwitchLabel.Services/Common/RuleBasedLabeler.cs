@@ -7,6 +7,9 @@ using CodeSwitchLabel.Services.Dtos;
 
 namespace CodeSwitchLabel.Services.Common;
 
+/// <summary>Vai trò của một từ đã được LLM xác nhận và lưu lại để luật dùng cho các câu sau.</summary>
+internal enum LearnedWordRole { Vietnamese, English, Name }
+
 /// <summary>
 /// Gán nhãn [vi]/[en] bằng luật, không gọi LLM. Từ có ký tự ngoài ASCII là tiếng Việt;
 /// từ ASCII là tiếng Việt khi là hư từ quen thuộc, hoặc có trong từ điển âm tiết Việt
@@ -44,6 +47,14 @@ internal static class RuleBasedLabeler
         "hello", "the", "this", "to", "we", "what", "when", "where", "who", "will", "you"
     };
 
+    // Viết tắt tiếng Việt không dấu hay gặp trong chat/transcript. Đây chỉ là hạt giống:
+    // learned_word bổ sung dần những từ LLM đã xác nhận.
+    private static readonly HashSet<string> UnaccentedVietnameseAbbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ko", "k", "hok", "dc", "j", "z", "r", "vs", "ntn", "ib", "rep", "mik", "mk",
+        "bn", "ae", "cx", "cug", "trc", "mn", "bth", "thik", "bik", "hoy"
+    };
+
     // Từ không dấu trong từ điển chỉ được nhận khi câu thuần Việt cũng dùng đúng âm tiết
     // đó (có dấu hay không đều được); câu Việt đổi hẳn từ đồng nghĩa vẫn có thể bị gắn [en].
     private static readonly HashSet<string> VietnameseSyllables = LoadSyllables();
@@ -68,14 +79,17 @@ internal static class RuleBasedLabeler
     /// <summary>
     /// Trả câu đã chèn nhãn và một alignment cho mỗi từ tiếng Anh. Nghĩa tiếng Việt là đoạn
     /// giữa hai từ chung của hai câu; hết chữ Việt tương ứng thì nghĩa để trống.
+    /// <paramref name="learned"/> là vai trò từ LLM đã xác nhận ở các video trước.
     /// </summary>
-    public static LabeledPair Label(string csRaw, string viRaw)
+    public static LabeledPair Label(
+        string csRaw, string viRaw,
+        IReadOnlyDictionary<string, LearnedWordRole>? learned = null)
     {
         var viWords = CodeSwitchText.Tokenize(viRaw);
         var viFolded = viWords
             .Select(TranscriptComparison.FoldDiacritics)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var tagged = Tag(csRaw, viFolded, out var hasUncertainLanguage);
+        var tagged = Tag(csRaw, viFolded, learned, out var hasUncertainLanguage);
         var englishWords = EnglishWords(tagged);
         var csWords = CodeSwitchText.Tokenize(csRaw);
 
@@ -250,7 +264,10 @@ internal static class RuleBasedLabeler
         }
     }
 
-    private static string Tag(string raw, HashSet<string> viFolded, out bool hasUncertainLanguage)
+    private static string Tag(
+        string raw, HashSet<string> viFolded,
+        IReadOnlyDictionary<string, LearnedWordRole>? learned,
+        out bool hasUncertainLanguage)
     {
         if (raw.Contains(CodeSwitchText.ViTag) || raw.Contains(CodeSwitchText.EnTag))
         {
@@ -264,13 +281,15 @@ internal static class RuleBasedLabeler
         bool? currentIsEnglish = null;
         hasUncertainLanguage = false;
         var firstToken = true;
+        var hasVietnameseLetters = raw.Any(ch => char.IsLetter(ch) && ch > 127);
 
         foreach (Match match in TokenPattern.Matches(raw))
         {
             builder.Append(raw, last, match.Index - last);
 
-            var tokenLanguage = IsEnglishToken(match.Value, viFolded, firstToken);
-            hasUncertainLanguage |= IsUncertainToken(match.Value, viFolded, firstToken);
+            var tokenLanguage = IsEnglishToken(match.Value, viFolded, learned, firstToken);
+            hasUncertainLanguage |= IsUncertainToken(
+                match.Value, viFolded, learned, firstToken, hasVietnameseLetters);
             var isEnglish = tokenLanguage ?? currentIsEnglish ?? false;
             firstToken = false;
 
@@ -289,20 +308,33 @@ internal static class RuleBasedLabeler
         return builder.ToString().Trim();
     }
 
-    private static bool IsUncertainToken(string token, HashSet<string> viFolded, bool isSentenceStarter)
+    private static bool IsUncertainToken(
+        string token, HashSet<string> viFolded,
+        IReadOnlyDictionary<string, LearnedWordRole>? learned,
+        bool isSentenceStarter, bool hasVietnameseLetters)
     {
         var letters = new string(token.Where(char.IsLetter).ToArray());
         if (letters.Length == 0 || letters.Any(ch => ch > 127)) return false;
+        if (learned?.ContainsKey(letters) == true) return false;
+        if (UnaccentedVietnameseAbbreviations.Contains(letters)) return true;
+
         var isNameOrCode = IsNameOrCode(token, letters);
-        if ((isNameOrCode && viFolded.Contains(letters)) ||
-            (isSentenceStarter && EnglishSentenceStarters.Contains(letters) && !viFolded.Contains(letters))) return false;
+        if (isNameOrCode && viFolded.Contains(letters)) return false;
+
+        // Câu tiếng Anh thuần bắt đầu bằng "The/This..." không cần LLM. Nhưng khi câu có
+        // chữ Việt, một từ viết hoa như "My" có thể là tên riêng nên phải đưa ra kiểm tra.
+        if (isSentenceStarter && EnglishSentenceStarters.Contains(letters) && !viFolded.Contains(letters))
+            return hasVietnameseLetters && char.IsUpper(letters[0]);
 
         return isNameOrCode
             || (VietnameseSyllables.Contains(letters) && !viFolded.Contains(letters));
     }
 
     /// <summary>null = dấu câu/số, giữ nguyên ngôn ngữ của đoạn đang chạy.</summary>
-    private static bool? IsEnglishToken(string token, HashSet<string> viFolded, bool isSentenceStarter)
+    private static bool? IsEnglishToken(
+        string token, HashSet<string> viFolded,
+        IReadOnlyDictionary<string, LearnedWordRole>? learned,
+        bool isSentenceStarter)
     {
         var letters = new StringBuilder(token.Length);
 
@@ -320,6 +352,19 @@ internal static class RuleBasedLabeler
             if (ch > 127) return false;
         }
 
+        if (learned?.TryGetValue(word, out var learnedRole) == true)
+        {
+            return learnedRole switch
+            {
+                LearnedWordRole.English => true,
+                LearnedWordRole.Vietnamese => false,
+                _ => null
+            };
+        }
+
+        // Viết tắt Việt không dấu: để nó theo ngôn ngữ xung quanh thay vì mặc định tiếng Anh.
+        if (UnaccentedVietnameseAbbreviations.Contains(word)) return null;
+
         // Latin spelling alone is not evidence of English. Names, acronyms, IDs and
         // Vietnamese homographs inherit the current span and stay visible for review.
         var isNameOrCode = IsNameOrCode(token, word);
@@ -335,6 +380,87 @@ internal static class RuleBasedLabeler
         return !(VietnameseStopWords.Contains(word)
             || (VietnameseSyllables.Contains(word) && viFolded.Contains(word)));
     }
+
+    /// <summary>
+    /// Rút lá phiếu từ kết quả LLM cho một segment: mỗi từ chỉ một phiếu, bỏ qua tên mã,
+    /// từ điển và trường hợp LLM tự mâu thuẫn. Alignment chỉ là tín hiệu phụ — sai thì
+    /// bỏ qua chứ không làm hỏng lần duyệt.
+    /// </summary>
+    public static IReadOnlyList<(string Word, LearnedWordRole Role)> LlmWordVotes(
+        string raw, string tagged, IReadOnlyList<AlignmentItem> alignment)
+    {
+        var rawTokens = TokenPattern.Matches(raw).Select(match => match.Value).ToArray();
+        var taggedTokens = ParseTagged(tagged)
+            .SelectMany(span => TokenPattern.Matches(span.Text)
+                .Select(match => (Word: match.Value, span.IsEnglish)))
+            .ToArray();
+        if (rawTokens.Length != taggedTokens.Length) return [];
+
+        var tags = new Dictionary<string, (bool HasEn, bool HasVi)>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+
+        for (var index = 0; index < rawTokens.Length; index++)
+        {
+            var word = LettersOnly(rawTokens[index]);
+            if (word.Length is 0 or > 64) continue;
+            if (rawTokens[index].Any(char.IsDigit) || word.Any(ch => ch > 127)) continue;
+
+            if (!tags.TryGetValue(word, out var seen))
+            {
+                tags[word] = (taggedTokens[index].IsEnglish, !taggedTokens[index].IsEnglish);
+                order.Add(word);
+            }
+            else
+            {
+                tags[word] = (seen.HasEn || taggedTokens[index].IsEnglish,
+                    seen.HasVi || !taggedTokens[index].IsEnglish);
+            }
+        }
+
+        var relations = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in alignment)
+        {
+            if (item is null || (item.Source?.Any(char.IsDigit) ?? false)) continue;
+            var word = LettersOnly(item.Source ?? string.Empty);
+            if (word.Length is 0 or > 64 || word.Any(ch => ch > 127)) continue;
+            if (!relations.TryGetValue(word, out var set))
+                relations[word] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            set.Add(item.Relation ?? string.Empty);
+        }
+
+        var votes = new List<(string, LearnedWordRole)>(order.Count);
+        foreach (var word in order)
+        {
+            var (hasEn, hasVi) = tags[word];
+            relations.TryGetValue(word, out var wordRelations);
+
+            if (wordRelations is { Count: 1 } && wordRelations.Contains("proper_noun"))
+            {
+                votes.Add((word, LearnedWordRole.Name));
+                continue;
+            }
+
+            if (wordRelations is { Count: 1 } && wordRelations.Contains("semantic_equivalent"))
+            {
+                if (hasEn && !hasVi && !IsKnownWord(word))
+                    votes.Add((word, LearnedWordRole.English));
+                continue;
+            }
+
+            if (wordRelations is null && hasVi && !hasEn && !IsKnownWord(word))
+                votes.Add((word, LearnedWordRole.Vietnamese));
+        }
+
+        return votes;
+    }
+
+    private static string LettersOnly(string value) =>
+        new(value.Where(char.IsLetter).ToArray());
+
+    private static bool IsKnownWord(string word) =>
+        VietnameseStopWords.Contains(word)
+        || VietnameseSyllables.Contains(word)
+        || EnglishSentenceStarters.Contains(word);
 
     public static bool LlmRespectsLanguagePolicy(string csRaw, string viRaw, string csTagged)
     {
