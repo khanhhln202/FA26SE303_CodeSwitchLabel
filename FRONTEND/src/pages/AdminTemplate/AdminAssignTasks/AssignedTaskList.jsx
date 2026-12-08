@@ -33,10 +33,14 @@ export function DeadlineCell({ t, status }) {
     sub = `trễ ${-diff} ngày`;
     color = "#B42318";
   } else if (status !== "cancelled") sub = diff === 0 ? "hạn hôm nay" : `còn ${diff} ngày`;
+  // Ngày bắt đầu chỉ hiện ngày/tháng để cả khoảng thời gian nằm trên 1 dòng (giữ hàng thấp, đủ 10 hàng 1 màn)
+  const range = t.startDate ? `${dmy(t.startDate)} → ${dmy(t.deadline)}` : dmy(t.deadline);
   return (
     <span className="tabular-nums" style={color ? { color } : undefined}>
-      {t.startDate && <span className="text-[#9A9CA3]">{dmy(t.startDate)} → </span>}
-      {dmy(t.deadline)}
+      <span className="block whitespace-nowrap" title={range}>
+        {t.startDate && <span className="text-[#9A9CA3]">{dmy(t.startDate).slice(0, 5)} → </span>}
+        {dmy(t.deadline)}
+      </span>
       {sub && (
         <span className="block type-caption" style={{ color: color || "#9A9CA3" }}>
           {sub}
