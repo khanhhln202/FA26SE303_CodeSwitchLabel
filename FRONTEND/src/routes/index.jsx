@@ -127,6 +127,18 @@ const routes = [
           () => import("../pages/ReviewerTemplate/Review/ReviewSourceVideo/index"),
         ),
       },
+      {
+        path: "source-video-sample",
+        element: lazy(
+          () => import("../pages/ReviewerTemplate/Review/ReviewSourceVideoSample/VideoList"),
+        ),
+      },
+      {
+        path: "source-video-sample/:videoId",
+        element: lazy(
+          () => import("../pages/ReviewerTemplate/Review/ReviewSourceVideoSample/index"),
+        ),
+      },
       // Lịch sử kiểm duyệt
       {
         path: "history-recording",
@@ -242,6 +254,10 @@ const routes = [
       {
         path: "source-videos/:videoId",
         element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideoDetail/index")),
+      },
+      {
+        path: "source-videos-sample",
+        element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideoDetailSample/index")),
       },
        {
         path: "recording-batches-sample",

@@ -101,6 +101,8 @@ export const SIDEBAR_CONFIG = {
           { name: 'Duyệt đề xuất câu', to: '/reviewer/contribution', icon: FileText },
           // Corpus hội thoại từ YouTube: nhận video đã phiên âm, sửa câu, gắn nhãn vi/en rồi duyệt
           { name: 'Duyệt hội thoại', to: '/reviewer/source-video', icon: Clapperboard },
+          // Trang mẫu (dữ liệu minh hoạ, không gọi API) để xem thử thiết kế duyệt hội thoại mới
+          { name: 'Duyệt hội thoại (mẫu)', to: '/reviewer/source-video-sample', icon: Clapperboard },
         ],
       },
       {
@@ -159,6 +161,8 @@ export const SIDEBAR_CONFIG = {
       { name: "Quản lý dữ liệu văn bản", to: "/admin/text-data", icon: FileText },
       { name: "Quản lý bản thu và bộ dữ liệu", to: "/admin/recordings", icon: Headphones },
       { name: "Quản lý video hội thoại", to: "/admin/source-videos", icon: Clapperboard },
+      // Trang mẫu (dữ liệu minh hoạ, không gọi API): chi tiết video có xem alignment
+      { name: "Video hội thoại (mẫu)", to: "/admin/source-videos-sample", icon: Clapperboard },
       { name: "Kho câu & đợt ghi âm", to: "/admin/recording-batches", icon: Boxes },
       { name: "Giao nhiệm vụ", to: "/admin/assign-tasks", icon: ClipboardList },
       {
