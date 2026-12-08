@@ -16,13 +16,18 @@ export const MOCK_VIDEO = {
 };
 
 // Danh sách video của nhiệm vụ (giống GET /api/tasks/{id}/videos, mỗi video = 1 dòng).
-// Trang mẫu: video nào mở ra cũng dùng chung MOCK_SEGMENTS bên dưới, chỉ khác tiêu đề.
+// Câu của từng video lấy từ segmentsForVideo() ở cuối file.
 export const MOCK_VIDEOS = [
   { id: 1, title: MOCK_VIDEO.title, durationSec: 1326, sentenceCount: 7, transcriptDone: 3, labelDone: 1, status: "InReview" },
   { id: 2, title: "Làm việc remote - Tự do hay áp lực?", durationSec: 954, sentenceCount: 42, transcriptDone: 0, labelDone: 0, status: "Queued" },
   { id: 3, title: "Startup công nghệ ở Việt Nam năm 2026", durationSec: 1810, sentenceCount: 65, transcriptDone: 65, labelDone: 20, status: "InReview" },
   { id: 4, title: "Học tiếng Anh qua podcast mỗi ngày", durationSec: 742, sentenceCount: 28, transcriptDone: 28, labelDone: 28, status: "Reviewed" },
 ];
+
+// Link YouTube mẫu: chưa có video thật nên trỏ tới trang tìm kiếm YouTube theo tiêu đề
+MOCK_VIDEOS.forEach((v) => {
+  v.youtubeUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(v.title)}`;
+});
 
 export const MOCK_SEGMENTS = [
   {
@@ -117,3 +122,42 @@ export const MOCK_SEGMENTS = [
     labelApproved: false,
   },
 ];
+
+/**
+ * Câu mẫu cho từng video trong MOCK_VIDEOS.
+ * Video 1 dùng đúng 7 câu ở trên. Video khác lấy lần lượt nội dung 7 câu đó cho đủ số câu,
+ * giờ bắt đầu - kết thúc nối tiếp nhau, và trạng thái khớp với tiến độ ở danh sách video
+ * (labelDone câu đầu đã duyệt xong, tới transcriptDone câu đã duyệt câu, còn lại chưa duyệt).
+ */
+export function segmentsForVideo(video) {
+  if (!video || video.id === 1) return MOCK_SEGMENTS;
+  let cursor = 0.4;
+  return Array.from({ length: video.sentenceCount }, (_, i) => {
+    const base = MOCK_SEGMENTS[i % MOCK_SEGMENTS.length];
+    const length = base.endSec - base.startSec;
+    const startSec = cursor;
+    cursor += length + 1.2;
+    const transcriptApproved = i < video.transcriptDone;
+    const labelApproved = i < video.labelDone;
+    // Câu đã duyệt nhãn thì cụm [en] nào cũng phải có nghĩa (tên riêng giữ nguyên chữ)
+    const alignment = [...(base.alignment || [])];
+    if (labelApproved) {
+      for (const m of base.taggedText.matchAll(/\[en\]([^[]+)/g)) {
+        const source = m[1].trim().replace(/[^\p{L}\p{N}\s]+$/u, "");
+        if (source && !alignment.some((a) => a.source.toLowerCase() === source.toLowerCase())) {
+          alignment.push({ source, target: source, relation: "proper_noun" });
+        }
+      }
+    }
+    return {
+      ...base,
+      alignment,
+      id: i + 1,
+      startSec,
+      endSec: startSec + length,
+      transcriptApproved,
+      labelApproved,
+      labelNeedsReview: labelApproved ? false : base.labelNeedsReview,
+    };
+  });
+}

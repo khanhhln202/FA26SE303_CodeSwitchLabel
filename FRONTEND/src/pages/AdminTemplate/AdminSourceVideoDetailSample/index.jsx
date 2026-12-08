@@ -10,10 +10,10 @@
  * - Bàn phím: ↑/↓ chọn câu, Space nghe / dừng.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, Check, Copy, Lock, Pause, Play, Search } from "lucide-react";
-import { MOCK_SEGMENTS, MOCK_VIDEO } from "../../ReviewerTemplate/Review/ReviewSourceVideoSample/mockData";
+import { AlertTriangle, ArrowLeft, Check, Copy, ExternalLink, Lock, Pause, Play } from "lucide-react";
+import { MOCK_VIDEOS, segmentsForVideo } from "../../ReviewerTemplate/Review/ReviewSourceVideoSample/mockData";
 import { CARD, formatDuration } from "../AdminSourceVideos/sourceVideoHelpers";
 
 const ACCENT = "#15803D";
@@ -34,7 +34,6 @@ const stageOf = (s) => (!s.transcriptApproved ? "transcript" : !s.labelApproved 
 
 // Câu gốc chưa duyệt thì chưa có câu gắn nhãn / nghĩa từ để xem
 const alignmentOf = (s) => (s.transcriptApproved ? s.alignment || [] : []);
-const hasEnglish = (s) => /\[en\]/.test(s.taggedText || "");
 
 // Nghĩa từ luôn nằm trong khung; từ 2 cặp xếp 2 cột, cặp lẻ cuối chiếm cả hàng
 const TWO_COLUMNS_FROM = 2;
@@ -135,10 +134,11 @@ function LabelWithMeanings({ segment }) {
 }
 
 export default function AdminSourceVideoDetailSample() {
-  const segments = MOCK_SEGMENTS;
-  const [keyword, setKeyword] = useState("");
+  // Mở từ danh sách mẫu: /admin/source-videos-sample/:videoId
+  const { videoId } = useParams();
+  const video = MOCK_VIDEOS.find((v) => String(v.id) === videoId) ?? MOCK_VIDEOS[0];
+  const segments = useMemo(() => segmentsForVideo(video), [video]);
   const [filter, setFilter] = useState("all");
-  const [englishOnly, setEnglishOnly] = useState(false);
   const [activeId, setActiveId] = useState(segments[0]?.id);
   // Trang mẫu không có file âm thanh nên chỉ GIẢ LẬP phát (chạy thời gian từ startSec tới endSec).
   // Trang thật sẽ phát đoạn âm thanh của câu (backend trả link đoạn, hoặc YouTube với start/end).
@@ -185,15 +185,10 @@ export default function AdminSourceVideoDetailSample() {
   }, [segments]);
   const alignedPairs = segments.reduce((n, s) => n + alignmentOf(s).length, 0);
 
-  const visible = useMemo(() => {
-    const q = keyword.trim().toLowerCase();
-    return segments.filter((s) => {
-      if (filter !== "all" && stageOf(s) !== filter) return false;
-      if (englishOnly && !hasEnglish(s)) return false;
-      if (!q) return true;
-      return s.text.toLowerCase().includes(q) || (s.transcriptApproved && (s.taggedText || "").toLowerCase().includes(q)) || alignmentOf(s).some((a) => `${a.source} ${a.target}`.toLowerCase().includes(q));
-    });
-  }, [segments, keyword, filter, englishOnly]);
+  const visible = useMemo(
+    () => (filter === "all" ? segments : segments.filter((s) => stageOf(s) === filter)),
+    [segments, filter]
+  );
 
   const select = useCallback((id) => {
     setActiveId(id);
@@ -228,16 +223,25 @@ export default function AdminSourceVideoDetailSample() {
       >
         <div className={`${CARD} px-5 py-3 flex flex-wrap items-center gap-x-6 gap-y-2 shadow-[0_4px_12px_rgba(16,17,20,0.06)]`}>
           <div className="min-w-0 flex-1">
-            <Link to="/admin/source-videos" className="inline-flex items-center gap-1 type-caption text-[#6E7078] hover:text-[#15803D] transition-colors">
-              <ArrowLeft className="w-3.5 h-3.5" /> Quản lý video hội thoại
+            <Link to="/admin/source-videos-sample" className="inline-flex items-center gap-1 type-caption text-[#6E7078] hover:text-[#15803D] transition-colors">
+              <ArrowLeft className="w-3.5 h-3.5" /> Video hội thoại (mẫu)
             </Link>
-            <h1 className="type-card-title text-[#16171C] dark:text-gray-100 truncate" title={MOCK_VIDEO.title}>{MOCK_VIDEO.title}</h1>
+            <h1 className="type-card-title text-[#16171C] dark:text-gray-100 truncate" title={video.title}>{video.title}</h1>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 type-caption text-[#6E7078] dark:text-gray-400">
-              <span className="tabular-nums">{formatDuration(MOCK_VIDEO.durationSec)}</span>
+              <span className="tabular-nums">{formatDuration(video.durationSec)}</span>
               {dot}
               <span>{segments.length} câu</span>
               {dot}
               <span>{alignedPairs} nghĩa từ</span>
+              {dot}
+              <a
+                href={video.youtubeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[#15803D] hover:underline"
+              >
+                YouTube <ExternalLink className="w-3.5 h-3.5" />
+              </a>
               <span className="ml-1 px-2 rounded-full bg-[#FFF8E6] text-[#8A6100]">Dữ liệu mẫu</span>
             </div>
           </div>
@@ -272,19 +276,8 @@ export default function AdminSourceVideoDetailSample() {
       </div>
 
       <div className={CARD}>
-        {/* Thanh công cụ: tìm + lọc theo trạng thái + chỉ câu có tiếng Anh */}
+        {/* Thanh công cụ: lọc theo trạng thái */}
         <div className="px-4 py-2.5 flex flex-wrap items-center gap-2 border-b border-[#E5E2D8] dark:border-gray-800">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#9A9CA3]" aria-hidden="true" />
-            <input
-              type="search"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="Tìm trong câu hoặc nghĩa từ"
-              aria-label="Tìm trong câu hoặc nghĩa từ"
-              className="h-8 w-60 pl-8 pr-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] type-meta text-[#16171C] dark:text-gray-100 outline-none focus:border-[#15803D]"
-            />
-          </div>
           <div role="tablist" aria-label="Lọc theo trạng thái" className="inline-flex flex-wrap gap-0.5 p-0.5 rounded-lg bg-[#F7F5EF] dark:bg-[#25272E]">
             {tabs.map((t) => {
               const active = filter === t.key;
@@ -306,11 +299,6 @@ export default function AdminSourceVideoDetailSample() {
               );
             })}
           </div>
-          <label className="inline-flex items-center gap-2 type-meta text-[#6E7078] cursor-pointer select-none">
-            <input type="checkbox" checked={englishOnly} onChange={(e) => setEnglishOnly(e.target.checked)} className="peer sr-only" />
-            <span className="w-8 h-[18px] rounded-full bg-[#E5E2D8] peer-checked:bg-[#15803D] relative transition-colors after:absolute after:top-0.5 after:left-0.5 after:w-3.5 after:h-3.5 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-3.5 peer-focus-visible:ring-2 peer-focus-visible:ring-[#15803D]/40" />
-            Chỉ câu có tiếng Anh
-          </label>
         </div>
 
         <div role="table" aria-label="Danh sách câu">

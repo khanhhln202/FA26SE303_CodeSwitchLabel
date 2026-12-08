@@ -12,9 +12,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Lock, Play, Plus, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ExternalLink, Lock, Play, Plus, X } from "lucide-react";
 import { parseCodeSwitch, stripTags } from "../../../../utils/codeSwitch";
-import { MOCK_SEGMENTS, MOCK_TASK, MOCK_VIDEOS } from "./mockData";
+import { MOCK_TASK, MOCK_VIDEOS, segmentsForVideo } from "./mockData";
 
 const ACCENT = "#15803D";
 const CARD = "bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)]";
@@ -67,8 +67,8 @@ const toTaggedText = (tokens) =>
 
 const sameWords = (a, b) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
 
-const initialSegments = () =>
-  MOCK_SEGMENTS.map((s) => ({
+const initialSegments = (video) =>
+  segmentsForVideo(video).map((s) => ({
     ...s,
     tokens: tokensFromTagged(s.taggedText),
     meanings: Object.fromEntries((s.alignment || []).map((a) => [a.source.toLowerCase(), a.target])),
@@ -377,11 +377,11 @@ function LabelEditor({ segment, approved, suggestions, onChange, onApprove }) {
 }
 
 export default function ReviewSourceVideoSample() {
-  // Mở từ danh sách video: /reviewer/source-video-sample/:videoId (mẫu: video nào cũng dùng chung câu mẫu)
+  // Mở từ danh sách video: /reviewer/source-video-sample/:videoId (mỗi video có bộ câu mẫu riêng, khớp tiến độ ở danh sách)
   const { videoId } = useParams();
   const video = MOCK_VIDEOS.find((v) => String(v.id) === videoId) ?? MOCK_VIDEOS[0];
-  const [segments, setSegments] = useState(initialSegments);
-  const [activeId, setActiveId] = useState(() => MOCK_SEGMENTS.find((s) => !s.labelApproved)?.id ?? 1);
+  const [segments, setSegments] = useState(() => initialSegments(video));
+  const [activeId, setActiveId] = useState(() => segments.find((s) => !s.labelApproved)?.id ?? 1);
   const [filter, setFilter] = useState("all");
   // Đo thanh trên cùng (đang dính) để đầu bảng dính ngay bên dưới nó khi cuộn
   const stickyRef = useRef(null);
@@ -486,7 +486,18 @@ export default function ReviewSourceVideoSample() {
           <Link to="/reviewer/source-video-sample" className="inline-flex items-center gap-1 type-caption text-[#6E7078] hover:text-[#15803D]">
             <ArrowLeft className="w-3.5 h-3.5" /> {MOCK_TASK.name}
           </Link>
-          <h1 className="type-card-title text-[#16171C] dark:text-gray-100 truncate">{video.title}</h1>
+          {/* Tên video + link YouTube (mở tab mới) để xem lại video gốc khi duyệt */}
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="type-card-title text-[#16171C] dark:text-gray-100 truncate" title={video.title}>{video.title}</h1>
+            <a
+              href={video.youtubeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 inline-flex items-center gap-1 type-caption text-[#15803D] hover:underline"
+            >
+              YouTube <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
         {[
           { label: "Câu đã duyệt", value: transcriptDone },
@@ -575,7 +586,6 @@ export default function ReviewSourceVideoSample() {
                 {/* Số câu dính cùng câu gốc khi cuộn trong hàng dài (không bị trôi mất số) */}
                 <div className="px-4 pt-4 flex md:flex-col items-center gap-1.5 md:sticky md:self-start" style={{ top: columnTop + headRowH }}>
                   <span className="type-label text-[#16171C] dark:text-gray-100 tabular-nums">{s.id}</span>
-                  {stage === "done" && <CheckCircle2 className="w-4 h-4" style={{ color: ACCENT }} aria-label="Đã duyệt xong" />}
                   {s.labelNeedsReview && stage !== "done" && (
                     <AlertTriangle className="w-4 h-4 text-[#C27C0E]" aria-label="Cần xem lại" />
                   )}
