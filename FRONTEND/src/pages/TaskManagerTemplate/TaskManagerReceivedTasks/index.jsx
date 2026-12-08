@@ -838,7 +838,7 @@ export default function TaskManagerReceivedTasks() {
             <input
               value={query}
               onChange={(e) => filterBy(setQuery)(e.target.value)}
-              placeholder="Tìm nhiệm vụ hoặc đợt"
+              placeholder="Tìm nhiệm vụ hoặc kho"
               className="w-full h-9 pl-9 pr-3 bg-[#F7F5EF] dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl type-ui text-[#16171C] dark:text-white outline-none placeholder:text-[#9A9CA3] focus:border-[#15803D] focus:shadow-[0_0_0_4px_rgba(22,163,74,0.12)]"
             />
           </label>

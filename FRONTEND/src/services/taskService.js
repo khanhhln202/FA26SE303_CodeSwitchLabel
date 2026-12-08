@@ -147,6 +147,16 @@ export const taskService = {
     return res.data;
   },
 
+  getDomainPools: async () => {
+    const res = await apiClient.get('/api/free-batches/domain-pools');
+    return res.data;
+  },
+
+  getDomainPoolScripts: async (domain, params) => {
+    const res = await apiClient.get(`/api/free-batches/domain-pools/${encodeURIComponent(domain)}/scripts`, { params });
+    return res.data;
+  },
+
   // Tasks
   getTasks: async (params) => {
     const res = await apiClient.get('/api/tasks', { params });

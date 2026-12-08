@@ -124,7 +124,7 @@ export default function TaskManagerDataIntake() {
       <section className="rounded-2xl border border-[#E5E2D8] bg-white p-5 sm:p-6">
         <h2 className="type-card-title text-[#16171C]">Nhập lô câu</h2>
         <form onSubmit={importTexts} className="mt-4 grid gap-4 md:grid-cols-2">
-          <label className="text-sm text-[#4A4C53]">Tên đợt
+          <label className="text-sm text-[#4A4C53]">Tên kho
             <input className={`${fieldClass} mt-1`} required value={waveName} onChange={(e) => setWaveName(e.target.value)} placeholder="Ví dụ: Bộ dữ liệu hội thoại tháng 12" />
           </label>
           <label className="text-sm text-[#4A4C53]">Chủ đề
@@ -140,9 +140,9 @@ export default function TaskManagerDataIntake() {
           </label>
           <div className="md:col-span-2 flex flex-wrap items-center gap-3">
             <button disabled={busy === "texts" || !topics.length} className="rounded-xl bg-[#2F855A] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
-              {busy === "texts" ? "Đang gửi…" : "Nhập file và tạo đợt"}
+              {busy === "texts" ? "Đang gửi…" : "Nhập file và tạo kho"}
             </button>
-            {lastImport && <span className="text-sm text-[#4A4C53]">Đợt #{lastImport.wave?.waveId}; job #{lastImport.importJob?.jobId}</span>}
+            {lastImport && <span className="text-sm text-[#4A4C53]">Kho #{lastImport.wave?.waveId}; job #{lastImport.importJob?.jobId}</span>}
           </div>
         </form>
       </section>

@@ -983,6 +983,10 @@ public class ScriptService(
 
         if (action is ScriptReviewAction.Accepted or ScriptReviewAction.Edited)
         {
+            if (script.ContributionTaskId is { } contribTaskId)
+            {
+                await AssignContributionScriptToWaveAsync(script, contribTaskId, now, ct);
+            }
             script.Status = ScriptStatus.Validated;
         }
 
@@ -1003,6 +1007,21 @@ public class ScriptService(
         if (transaction is not null) await transaction.CommitAsync(ct);
 
         return detail;
+    }
+
+    private async Task AssignContributionScriptToWaveAsync(
+        Script script, long contributionTaskId, DateTimeOffset now, CancellationToken ct)
+    {
+        var existingWaveId = await _db.WorkTasks.AsNoTracking()
+            .Where(t => t.TaskId == contributionTaskId)
+            .Select(t => t.WaveId)
+            .FirstOrDefaultAsync(ct);
+        if (existingWaveId.HasValue)
+        {
+            script.WaveId = existingWaveId.Value;
+        }
+        // Nếu Task đóng góp chưa gắn Kho Đợt (WaveId == null), giữ script.WaveId = null
+        // để câu đã duyệt đi vào Kho tự do theo Domain.
     }
 
     // ----------------------------------------------------------------- nội bộ

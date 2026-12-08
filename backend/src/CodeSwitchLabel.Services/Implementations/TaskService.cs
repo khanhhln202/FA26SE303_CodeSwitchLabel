@@ -272,9 +272,33 @@ public class TaskService(
             batchDomain = bDomain;
         }
 
+        string? sourceContribDomain = null;
+        if (request.SourceContributionTaskId.HasValue)
+        {
+            if (request.TaskType != TaskType.Recording)
+                throw new UnprocessableException("source_pool_only_for_recording", "Chỉ task Ghi âm mới lấy câu từ kho đóng góp theo task.");
+            if (request.BatchId.HasValue || request.FreePoolOnly)
+                throw new UnprocessableException("conflicting_script_sources", "Chỉ chọn một nguồn câu cho task Ghi âm.");
+            var contribTask = await tasks.GetForUpdateAsync(request.SourceContributionTaskId.Value, ct)
+                ?? throw new NotFoundException("task_not_found", $"Không tìm thấy task đóng góp #{request.SourceContributionTaskId.Value}.");
+            if (contribTask.TaskType != TaskType.Contribution)
+                throw new UnprocessableException("source_task_not_contribution", $"Task #{contribTask.TaskId} không phải task đóng góp.");
+            if (!string.IsNullOrWhiteSpace(requestedDomain) &&
+                !requestedDomain.Equals(contribTask.Domain, StringComparison.OrdinalIgnoreCase))
+                throw new UnprocessableException(
+                    "task_domain_mismatch_contribution_pool",
+                    $"Chủ đề nhiệm vụ ({requestedDomain}) không khớp chủ đề của task đóng góp #{contribTask.TaskId} ({contribTask.Domain}).");
+            sourceContribDomain = contribTask.Domain;
+        }
+        else if (request.FreePoolOnly && request.BatchId.HasValue)
+        {
+            throw new UnprocessableException("conflicting_script_sources", "Chỉ chọn một nguồn câu cho task Ghi âm.");
+        }
+
         // Không gửi domain cũng phải kiểm tra active: không tạo task mới trên chủ đề đã xóa.
         var taskDomain = requestedDomain
             ?? (batchDomain is not null ? await domains.ResolveActiveAsync(batchDomain, ct) : null)
+            ?? (sourceContribDomain is not null ? await domains.ResolveActiveAsync(sourceContribDomain, ct) : null)
             ?? await domains.ResolveActiveAsync(wave?.Domain ?? "ItTechnology", ct);
         if (sourceTask is not null && sourceTask.Domain != taskDomain)
             throw new UnprocessableException("review_source_domain_mismatch", "Task Review và task nguồn phải cùng chủ đề.");
@@ -329,6 +353,31 @@ public class TaskService(
                     recordingScriptsByUser = SplitScripts(batchScripts, assignmentQuotas!);
                 else
                     unassignedRecordingScripts = batchScripts;
+            }
+            else if (request.SourceContributionTaskId.HasValue)
+            {
+                var poolScripts = await tasks.GetAvailableScriptIdsInContributionTaskAsync(
+                    request.SourceContributionTaskId.Value, taskDomain, targetQty, ct);
+                if (poolScripts.Count < targetQty)
+                    throw new UnprocessableException(
+                        "task_pool_insufficient_scripts",
+                        $"Kho đóng góp của task #{request.SourceContributionTaskId.Value} chỉ còn {poolScripts.Count} câu sẵn sàng (cần {targetQty}).");
+                if (assigneeUserIds.Count > 0)
+                    recordingScriptsByUser = SplitScripts(poolScripts, assignmentQuotas!);
+                else
+                    unassignedRecordingScripts = poolScripts;
+            }
+            else if (request.FreePoolOnly)
+            {
+                var freeScripts = await tasks.GetAvailableScriptIdsInFreeDomainPoolAsync(taskDomain, targetQty, ct);
+                if (freeScripts.Count < targetQty)
+                    throw new UnprocessableException(
+                        "free_pool_insufficient_scripts",
+                        $"Kho tự do chủ đề {taskDomain} chỉ còn {freeScripts.Count} câu sẵn sàng (cần {targetQty}).");
+                if (assigneeUserIds.Count > 0)
+                    recordingScriptsByUser = SplitScripts(freeScripts, assignmentQuotas!);
+                else
+                    unassignedRecordingScripts = freeScripts;
             }
             else if (assigneeUserIds.Count > 0)
             {

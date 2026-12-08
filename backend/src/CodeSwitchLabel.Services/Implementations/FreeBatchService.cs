@@ -349,7 +349,6 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
     {
         var q = db.Scripts.AsNoTracking()
             .Where(s => s.Status == ScriptStatus.Validated)
-            .Where(s => s.ContributionTaskId == null)
             .Where(s => s.FreeBatchMemberships.Any() || (s.ImportBatchId == null && s.WaveId == null));
         if (!string.IsNullOrWhiteSpace(domain)) q = q.Where(s => s.Domain == domain);
         return q;

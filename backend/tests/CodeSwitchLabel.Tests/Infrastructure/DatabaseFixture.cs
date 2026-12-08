@@ -294,6 +294,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using var domainWarehouseMigration = new NpgsqlCommand(
             await File.ReadAllTextAsync(domainWarehouseMigrationPath, TestContext.Current.CancellationToken), connection);
         await domainWarehouseMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+        var contribWaveMigrationPath = FindV68Migration();
+        await using var contribWaveMigration = new NpgsqlCommand(
+            await File.ReadAllTextAsync(contribWaveMigrationPath, TestContext.Current.CancellationToken), connection);
+        await contribWaveMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()
@@ -360,6 +365,17 @@ public sealed class DatabaseFixture : IAsyncLifetime
         }
 
         throw new FileNotFoundException("V67 migration file not found under the repository.");
+    }
+
+    private static string FindV68Migration()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "migrations", "V68__contribution_task_scripts_to_wave.sql");
+            if (File.Exists(path)) return path;
+        }
+
+        throw new FileNotFoundException("V68 migration file not found under the repository.");
     }
 
 private async Task SeedTestDataAsync()

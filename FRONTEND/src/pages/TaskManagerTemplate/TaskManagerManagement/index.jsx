@@ -1006,7 +1006,7 @@ export default function TaskManagerManagement() {
 
               <div>
                 <label className="block type-label text-[#2B2C31] dark:text-gray-200 mb-1.5">
-                  Chọn đợt
+                  Chọn kho
                 </label>
                 <div className="relative flex items-center">
                   <select
@@ -1016,7 +1016,7 @@ export default function TaskManagerManagement() {
                   >
                     {batches.map((b, idx) => (
                       <option key={b.id} value={b.id} className="bg-white text-[#16171C] dark:bg-[#1C1D22] dark:text-white">
-                        Đợt {idx + 1} - {b.waveName || b.name}
+                        Kho {idx + 1} - {b.waveName || b.name}
                       </option>
                     ))}
                   </select>
@@ -1486,14 +1486,14 @@ export default function TaskManagerManagement() {
           <div className="flex items-center justify-between px-1 pb-1.5 border-b border-[#E5E2D8] dark:border-gray-800">
             <h3 className="type-card-title text-[#16171C] dark:text-white flex items-center gap-1.5 uppercase">
               <Layers style={{ color: TASK_MANAGER_ACCENT }} className="w-4 h-4" />
-              DANH SÁCH ĐỢT
+              DANH SÁCH KHO
             </h3>
           </div>
 
           <div className="flex flex-col gap-2.5 overflow-y-auto flex-1 h-0 pr-1">
             {batches.length === 0 ? (
               <div className="p-4 text-center type-ui text-[#9A9CA3] dark:text-gray-500">
-                Chưa có đợt nào được Admin giao cho bạn.
+                Chưa có kho nào được Admin giao cho bạn.
               </div>
             ) : (
               batches.map((batch, index) => {
@@ -1540,7 +1540,7 @@ export default function TaskManagerManagement() {
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <span className="type-ui font-bold text-[#16171C] dark:text-white truncate">
-                          Đợt {index + 1}
+                          Kho {index + 1}
                         </span>
 
                         <span
@@ -1564,7 +1564,7 @@ export default function TaskManagerManagement() {
                     <div className="type-caption space-y-1 text-[#6E7078] dark:text-gray-400 border-t border-[#E5E2D8] dark:border-gray-800/60 pt-2">
                       <div className="flex items-center gap-1 font-medium text-[#16171C] dark:text-gray-300">
                         <FolderKanban className="w-3 h-3 text-indigo-500 shrink-0" />
-                        <span className="truncate">Tên đợt: <strong className="text-[#16171C] dark:text-white font-bold">{batch.waveName || batch.name}</strong></span>
+                        <span className="truncate">Tên kho: <strong className="text-[#16171C] dark:text-white font-bold">{batch.waveName || batch.name}</strong></span>
                       </div>
 
                       <div className="flex items-center gap-1 font-medium text-[#16171C] dark:text-gray-300">

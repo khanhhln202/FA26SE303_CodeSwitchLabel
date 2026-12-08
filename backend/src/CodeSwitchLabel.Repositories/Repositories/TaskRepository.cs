@@ -275,6 +275,12 @@ public interface ITaskRepository
     Task<List<string>> GetRecordableScriptIdsByDomainAsync(
         string domain, long speakerId, int count, CancellationToken ct = default);
 
+    Task<List<string>> GetAvailableScriptIdsInFreeDomainPoolAsync(
+        string domain, int count, CancellationToken ct = default);
+
+    Task<List<string>> GetAvailableScriptIdsInContributionTaskAsync(
+        long contributionTaskId, string domain, int count, CancellationToken ct = default);
+
     /// <summary>
     /// Mục còn chờ trong task mà người này KHÔNG làm được nữa. Với task thu âm trả
     /// task_script_id; với task duyệt trả recording_id.
@@ -1435,6 +1441,39 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .Select(s => s.ScriptId)
             .ToListAsync(ct);
     }
+
+    public Task<List<string>> GetAvailableScriptIdsInFreeDomainPoolAsync(
+        string domain, int count, CancellationToken ct = default) =>
+        AvailableScriptsQuery(
+            db.Scripts.AsNoTracking()
+                .Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain)
+                .Where(s => s.FreeBatchMemberships.Any() || (s.ImportBatchId == null && s.WaveId == null)),
+            count,
+            ct);
+
+    public Task<List<string>> GetAvailableScriptIdsInContributionTaskAsync(
+        long contributionTaskId, string domain, int count, CancellationToken ct = default) =>
+        AvailableScriptsQuery(
+            db.Scripts.AsNoTracking()
+                .Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain)
+                .Where(s => s.ContributionTaskId == contributionTaskId),
+            count,
+            ct);
+
+    private Task<List<string>> AvailableScriptsQuery(
+        IQueryable<Script> baseQuery, int count, CancellationToken ct) =>
+        baseQuery
+            .Where(s => !s.Recordings.Any(r =>
+                r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
+            .Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending))
+            .Where(s => !s.TaskScripts.Any(ts =>
+                ts.Task.Status != WorkTaskStatus.Cancelled &&
+                ts.Task.TaskType == TaskType.Recording &&
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported)))
+            .OrderBy(s => s.ScriptId)
+            .Take(count)
+            .Select(s => s.ScriptId)
+            .ToListAsync(ct);
 
     public Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default) =>
         db.SourceVideos
