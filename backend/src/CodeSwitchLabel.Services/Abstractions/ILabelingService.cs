@@ -1,4 +1,4 @@
-using System.Text.Json.Serialization;
+using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 
 namespace CodeSwitchLabel.Services.Abstractions;
@@ -20,9 +20,12 @@ public interface ILabelingService
     /// Gán nhãn tự động: chạy luật trước; chỉ gọi LLM (nếu đã cấu hình) khi luật để trống
     /// nghĩa tiếng Việt, có từ ASCII có thể là tiếng Việt nhưng câu đối chiếu không xác nhận,
     /// hoặc báo hai câu lệch nghĩa. LLM lỗi hoặc trả kết quả không đọc
-    /// được thì giữ kết quả luật.
+    /// được thì giữ kết quả luật. Vai trò đã học từ các nhãn Reviewer duyệt được áp dụng
+    /// trước khi quyết định có cần gọi LLM hay không.
     /// </summary>
-    Task<LabeledPair> AutoLabelAsync(string csRaw, string viRaw, CancellationToken ct = default);
+    Task<LabeledPair> AutoLabelAsync(
+        string csRaw, string viRaw, CancellationToken ct = default,
+        IReadOnlyDictionary<string, LearnedWordRole>? learnedWords = null);
 
     /// <summary>Gợi ý vi/en cho từng segment video bằng LLM.</summary>
     Task<IReadOnlyList<string>> SuggestLanguagesAsync(
@@ -44,9 +47,4 @@ public record VideoTaggedSegment
 
 /// <summary>Câu đã gán nhãn và alignment tương ứng, sẵn sàng đưa vào luồng import hiện có.</summary>
 /// <param name="SemanticWarning">Cảnh báo lệch nghĩa: LLM trả khi hai câu lệch nghĩa; luật trả khi từ [vi] của câu trộn không khớp câu thuần Việt. Null khi khớp.</param>
-public record LabeledPair(string CsTagged, List<AlignmentItem> Alignment, string? SemanticWarning = null, bool HasUncertainLanguage = false)
-{
-    /// <summary>True khi <see cref="ILabelingService.AutoLabelAsync"/> dùng kết quả LLM, false khi rơi về luật.</summary>
-    [JsonIgnore]
-    public bool FromLlm { get; init; }
-}
+public record LabeledPair(string CsTagged, List<AlignmentItem> Alignment, string? SemanticWarning = null, bool HasUncertainLanguage = false);

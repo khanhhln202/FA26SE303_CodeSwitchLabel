@@ -287,9 +287,11 @@ public class LabelingService(
         throw new InvalidOperationException("LLM message.content is not text.");
     }
 
-    public async Task<LabeledPair> AutoLabelAsync(string csRaw, string viRaw, CancellationToken ct = default)
+    public async Task<LabeledPair> AutoLabelAsync(
+        string csRaw, string viRaw, CancellationToken ct = default,
+        IReadOnlyDictionary<string, LearnedWordRole>? learnedWords = null)
     {
-        var rules = RuleBasedLabeler.Label(csRaw, viRaw);
+        var rules = RuleBasedLabeler.Label(csRaw, viRaw, learnedWords);
 
         // Luật chạy trước để cặp dễ không tốn lượt gọi LLM; chỉ gọi LLM khi thiếu nghĩa hoặc nghi lệch nghĩa.
         var needsLlm = rules.HasUncertainLanguage
@@ -307,7 +309,7 @@ public class LabelingService(
                 return rules;
             }
 
-            return assisted with { FromLlm = true };
+            return assisted;
         }
         catch (UnprocessableException ex) when (ex.Code is "llm_failed" or "llm_parse_error")
         {

@@ -7,8 +7,8 @@ using CodeSwitchLabel.Services.Dtos;
 
 namespace CodeSwitchLabel.Services.Common;
 
-/// <summary>Vai trò của một từ đã được LLM xác nhận và lưu lại để luật dùng cho các câu sau.</summary>
-internal enum LearnedWordRole { Vietnamese, English, Name }
+/// <summary>Vai trò học được từ nhãn đã được Reviewer duyệt.</summary>
+public enum LearnedWordRole { Vietnamese, English, Name }
 
 /// <summary>
 /// Gán nhãn [vi]/[en] bằng luật, không gọi LLM. Từ có ký tự ngoài ASCII là tiếng Việt;
@@ -48,7 +48,7 @@ internal static class RuleBasedLabeler
     };
 
     // Viết tắt tiếng Việt không dấu hay gặp trong chat/transcript. Đây chỉ là hạt giống:
-    // learned_word bổ sung dần những từ LLM đã xác nhận.
+    // learned_word bổ sung dần những từ Reviewer đã duyệt.
     private static readonly HashSet<string> UnaccentedVietnameseAbbreviations = new(StringComparer.OrdinalIgnoreCase)
     {
         "ko", "k", "hok", "dc", "j", "z", "r", "vs", "ntn", "ib", "rep", "mik", "mk",

@@ -382,7 +382,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task ApproveTranscript_RecordsLearnedWordVoteFromLlm()
+    public async Task Approve_RecordsLearnedWordVoteFromLlm()
     {
         var ct = TestContext.Current.CancellationToken;
         var video = await SeedReadyVideoAsync("learnvote01", ct);
@@ -396,13 +396,51 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             }, ct);
 
         await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+
+        await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
 
         var learned = await Db.LearnedWords.SingleAsync(word => word.Word == "ko", ct);
         Assert.Equal(1, learned.ViVotes);
     }
 
     [Fact]
-    public async Task ApproveTranscript_CountsOneVotePerWordPerVideo()
+    public async Task Approve_DoesNotRecordVoteForReviewerEditedLabel()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("learnedit01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Mình ko rảnh." }]
+            }, ct);
+
+        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+        await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentLabelsRequest
+            {
+                Segments =
+                [
+                    new SourceSegmentLabelInput
+                    {
+                        Position = 1,
+                        Language = "vi",
+                        TaggedText = "[vi]Mình [en]ko [vi]rảnh."
+                    }
+                ]
+            }, ct);
+
+        await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
+
+        Assert.Null(await Db.LearnedWords.FindAsync(["ko"], ct));
+    }
+
+    [Fact]
+    public async Task Approve_CountsOneVotePerWordPerVideo()
     {
         var ct = TestContext.Current.CancellationToken;
         var video = await SeedReadyVideoAsync("learncap01", ct);
@@ -415,14 +453,19 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
                 Segments =
                 [
                     new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Mình ko rảnh." },
-                    new SourceSegmentInput { StartSec = 2, EndSec = 4, Text = "Mình ko buồn." }
+                    new SourceSegmentInput { StartSec = 2, EndSec = 4, Text = "Mình ko ib." }
                 ]
             }, ct);
 
         await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+
+        await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
 
         var learned = await Db.LearnedWords.SingleAsync(word => word.Word == "ko", ct);
         Assert.Equal(1, learned.ViVotes);
+        var second = await Db.LearnedWords.SingleAsync(word => word.Word == "ib", ct);
+        Assert.Equal(1, second.ViVotes);
     }
 
     [Fact]
@@ -818,7 +861,9 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         public Task<LabeledPair> LabelAsync(string csRaw, string viRaw, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
-        public Task<LabeledPair> AutoLabelAsync(string csRaw, string viRaw, CancellationToken ct = default) =>
+        public Task<LabeledPair> AutoLabelAsync(
+            string csRaw, string viRaw, CancellationToken ct = default,
+            IReadOnlyDictionary<string, LearnedWordRole>? learnedWords = null) =>
             throw new NotSupportedException();
 
         public Task<IReadOnlyList<string>> SuggestLanguagesAsync(

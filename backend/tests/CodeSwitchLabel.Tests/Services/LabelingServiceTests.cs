@@ -123,6 +123,25 @@ public sealed class LabelingServiceTests
     }
 
     [Fact]
+    public async Task AutoLabel_AppliesLearnedWordRole()
+    {
+        var handler = new StubHandler(() => Ok(ChatResponse(ValidContent)));
+        var service = CreateService(handler);
+        IReadOnlyDictionary<string, LearnedWordRole> learnedWords =
+            new Dictionary<string, LearnedWordRole>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ship"] = LearnedWordRole.Vietnamese
+            };
+
+        var result = await service.AutoLabelAsync(
+            "Mình cần ship hàng.", "Mình cần ship hàng.",
+            TestContext.Current.CancellationToken, learnedWords);
+
+        Assert.Equal("[vi]Mình cần ship hàng.", result.CsTagged);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
     public async Task AutoLabel_CoCauHinh_LuatDu_KhongGoiLlm()
     {
         var handler = new StubHandler(() => Ok(ChatResponse(ValidContent)));
@@ -134,7 +153,6 @@ public sealed class LabelingServiceTests
 
         Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này.", result.CsTagged);
         Assert.Equal("quét", Assert.Single(result.Alignment).Target);
-        Assert.False(result.FromLlm);
         Assert.Equal(0, handler.Calls);
     }
 
@@ -151,7 +169,6 @@ public sealed class LabelingServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[vi]Em ban cần [en]update.", result.CsTagged);
-        Assert.True(result.FromLlm);
         Assert.Equal(1, handler.Calls);
     }
 

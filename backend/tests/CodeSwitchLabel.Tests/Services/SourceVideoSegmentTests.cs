@@ -44,20 +44,34 @@ public sealed class SourceVideoSegmentTests
     }
 
     [Fact]
-    public void BuildSegments_WithoutWordsOrPunctuation_KeepsOneSegmentPerAsrSegment()
+    public void BuildSegments_WithoutWords_JoinsSentenceAcrossCues()
     {
         var segments = SourceVideoService.BuildSegments(
-            new AsrTranscript("hello world", "whisper",
+            new AsrTranscript("I think we should go now.", "whisper",
             [
-                new AsrSegment(2, 3, "world"),
-                new AsrSegment(0, 1, "hello")
+                new AsrSegment(2, 4, "go now."),
+                new AsrSegment(0, 2, "I think we should")
             ]),
-            duration: 4);
+            duration: 5);
 
-        Assert.Equal(["hello", "world"], segments.Select(s => s.Text));
-        Assert.Equal([1, 2], segments.Select(s => s.Position));
-        Assert.Equal([0m, 2m], segments.Select(s => s.StartSec));
-        Assert.Equal([1m, 3m], segments.Select(s => s.EndSec));
+        var segment = Assert.Single(segments);
+        Assert.Equal("I think we should go now.", segment.Text);
+        Assert.Equal(0m, segment.StartSec);
+        Assert.Equal(4m, segment.EndSec);
+    }
+
+    [Fact]
+    public void BuildSegments_WithoutWords_CapsCueGroupAtFifteenSeconds()
+    {
+        var segments = SourceVideoService.BuildSegments(
+            new AsrTranscript("first second", "whisper",
+            [
+                new AsrSegment(0, 15, "first"),
+                new AsrSegment(15, 20, "second")
+            ]),
+            duration: 21);
+
+        Assert.Equal(["first", "second"], segments.Select(s => s.Text));
     }
 
     [Fact]
