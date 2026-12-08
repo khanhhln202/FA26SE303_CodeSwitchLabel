@@ -162,6 +162,7 @@ public static class ServiceRegistration
         services.AddScoped<IFreeBatchService, FreeBatchService>();
         services.AddScoped<IDatasetService, DatasetService>();
         services.AddScoped<ISourceVideoService, SourceVideoService>();
+        services.AddScoped<ISourceVideoQualityService, SourceVideoQualityService>();
 
         return services;
     }

@@ -7,17 +7,25 @@ using Microsoft.AspNetCore.Mvc;
 namespace CodeSwitchLabel.Api.Controllers;
 
 /// <summary>
-/// Hàng chờ Reviewer cho corpus hội thoại, tách theo bước transcript và nhãn.
+/// Hàng chờ Reviewer cho corpus hội thoại, hỗ trợ cả duyệt hai bước và duyệt kết hợp.
 /// </summary>
 /// <remarks>Chỉ Reviewer được gọi. Reviewer có thể giữ nhiều video trong mỗi bước cùng lúc.</remarks>
 [ApiController]
 [Route("api/reviewer/source-videos")]
 [Tags(ApiTags.SourceCorpus)]
 [Authorize(Roles = "Reviewer")]
-public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : ControllerBase
+public class ReviewerSourceVideosController(
+    ISourceVideoService sourceVideos,
+    ISourceVideoQualityService quality) : ControllerBase
 {
-    /// <summary>Nhận video kế tiếp của task Video ở bước transcript hoặc labels. 204 nếu hàng bước đó rỗng.</summary>
+    /// <summary>Tiêu chí và phiên bản checklist cần xác nhận khi duyệt video kết hợp.</summary>
+    [HttpGet("checklist")]
+    [ProducesResponseType(typeof(SourceVideoQualityChecklistDto), StatusCodes.Status200OK)]
+    public SourceVideoQualityChecklistDto GetChecklist() => quality.GetChecklist();
+
+    /// <summary>Nhận video kế tiếp ở bước transcript, labels hoặc kết hợp. 204 nếu hàng chờ rỗng.</summary>
     /// <remarks>
+    /// `stage=Combined` nhận cả video chờ transcript hoặc nhãn cho cùng một lượt duyệt.
     /// `taskId` là tuỳ chọn; bỏ trống để nhận video từ mọi task được giao. `stage` cũng tuỳ chọn:
     /// nếu bỏ trống, hệ thống ưu tiên video đang chờ duyệt nhãn rồi mới nhận transcript.
     /// Có thể truyền `sourceVideoId` để mở/nhận một video cụ thể đã được giao.
@@ -82,6 +90,15 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
         long id, [FromBody] SaveSourceSegmentLabelsRequest request, CancellationToken ct)
         => await sourceVideos.SaveLabelsAsync(id, User.GetUserId(), request, ct);
 
+    /// <summary>Lưu đồng thời transcript và nhãn trong lượt duyệt kết hợp.</summary>
+    [HttpPut("{id:long}/review")]
+    [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<SourceVideoDto> SaveCombinedReview(
+        long id, [FromBody] SaveCombinedSourceVideoReviewRequest request, CancellationToken ct)
+        => await sourceVideos.SaveCombinedReviewAsync(id, User.GetUserId(), request, ct);
+
     /// <summary>Dùng LLM hiện có để đề xuất vi/en cho các segment chưa gán nhãn.</summary>
     [HttpPost("{id:long}/suggest-labels")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
@@ -103,4 +120,13 @@ public class ReviewerSourceVideosController(ISourceVideoService sourceVideos) : 
     {
         return await sourceVideos.ApproveAsync(id, User.GetUserId(), ct);
     }
+
+    /// <summary>Hoàn tất transcript, nhãn và checklist trong một lượt duyệt.</summary>
+    [HttpPost("{id:long}/approve-combined")]
+    [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<SourceVideoDto> ApproveCombined(
+        long id, [FromBody] ApproveCombinedSourceVideoReviewRequest request, CancellationToken ct)
+        => await sourceVideos.ApproveCombinedAsync(id, User.GetUserId(), request, ct);
 }

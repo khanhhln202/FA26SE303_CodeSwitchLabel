@@ -284,6 +284,24 @@ export const claimNextSourceVideoApi = async ({ taskId, stage, sourceVideoId }) 
   }
 };
 
+export const getSourceVideoQualityChecklistApi = async () => {
+  try {
+    const response = await httpClient.get("/api/reviewer/source-videos/checklist");
+    return response.data;
+  } catch (error) {
+    throw sourceCorpusError(error, "Không lấy được checklist chất lượng video!");
+  }
+};
+
+export const suggestSourceVideoLabelsApi = async (sourceVideoId) => {
+  try {
+    const response = await httpClient.post(`/api/reviewer/source-videos/${sourceVideoId}/suggest-labels`);
+    return response.data;
+  } catch (error) {
+    throw sourceCorpusError(error, "Không gợi ý được nhãn cho video!");
+  }
+};
+
 // Ghi đè toàn bộ câu của video đang giữ: PUT /api/reviewer/source-videos/{id}/segments
 // segments: [{ startSec, endSec, text, language }] - thứ tự mảng là thứ tự trong video; câu không gửi sẽ bị xoá
 export const saveSourceSegmentsApi = async ({ sourceVideoId, segments }) => {
@@ -292,6 +310,17 @@ export const saveSourceSegmentsApi = async ({ sourceVideoId, segments }) => {
     return response.data;
   } catch (error) {
     throw sourceCorpusError(error, "Lưu danh sách câu thất bại!");
+  }
+};
+
+export const saveCombinedSourceVideoReviewApi = async ({ sourceVideoId, segments, checklistVersion, checklistResults }) => {
+  try {
+    const response = await httpClient.put(`/api/reviewer/source-videos/${sourceVideoId}/review`, {
+      segments, checklistVersion, checklistResults,
+    });
+    return response.data;
+  } catch (error) {
+    throw sourceCorpusError(error, "Lưu transcript, nhãn và checklist thất bại!");
   }
 };
 
@@ -337,5 +366,16 @@ export const approveSourceVideoApi = async (sourceVideoId) => {
     return response.data;
   } catch (error) {
     throw sourceCorpusError(error, "Duyệt video thất bại!");
+  }
+};
+
+export const approveCombinedSourceVideoApi = async ({ sourceVideoId, checklistVersion, checklistResults }) => {
+  try {
+    const response = await httpClient.post(`/api/reviewer/source-videos/${sourceVideoId}/approve-combined`, {
+      checklistVersion, checklistResults,
+    });
+    return response.data;
+  } catch (error) {
+    throw sourceCorpusError(error, "Duyệt video kết hợp thất bại!");
   }
 };

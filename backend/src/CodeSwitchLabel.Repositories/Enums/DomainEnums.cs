@@ -137,6 +137,7 @@ public enum SourceVideoStatus
     TranscriptInReview,
     ReadyForLabelReview,
     LabelInReview,
+    CombinedInReview,
     Approved,
     Failed
 }

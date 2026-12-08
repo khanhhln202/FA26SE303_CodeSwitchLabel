@@ -12,8 +12,24 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Route("api/admin")]
 [Tags(ApiTags.SourceCorpus)]
 [Authorize(Roles = "Admin")]
-public class AdminSourceCorpusController(ISourceVideoService sourceVideos) : ControllerBase
+public class AdminSourceCorpusController(
+    ISourceVideoService sourceVideos,
+    ISourceVideoQualityService quality) : ControllerBase
 {
+    /// <summary>Tổng hợp kết quả checklist chất lượng của video đã được đánh giá.</summary>
+    [HttpGet("source-video-quality")]
+    [ProducesResponseType(typeof(SourceVideoQualitySummaryDto), StatusCodes.Status200OK)]
+    public Task<SourceVideoQualitySummaryDto> QualitySummary(CancellationToken ct)
+        => quality.GetSummaryAsync(ct);
+
+    /// <summary>So sánh nhãn LLM và luật với tập chuẩn do hai Reviewer gán độc lập.</summary>
+    [HttpPost("source-video-quality/evaluate")]
+    [ProducesResponseType(typeof(SourceVideoLabelEvaluationDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public Task<SourceVideoLabelEvaluationDto> EvaluateQuality(
+        [FromBody] SourceVideoLabelEvaluationRequest request, CancellationToken ct)
+        => quality.EvaluateAsync(request, ct);
+
     /// <summary>Danh sách video nguồn, có lọc theo trạng thái và phân trang.</summary>
     /// <remarks>
     /// Chỉ Admin và Reviewer mới xem được. `?sort=` nhận `sourceVideoId`, `url`, `status`, `createdAt`;
