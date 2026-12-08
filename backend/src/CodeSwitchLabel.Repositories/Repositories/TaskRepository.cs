@@ -1443,37 +1443,82 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
     }
 
     public Task<List<string>> GetAvailableScriptIdsInFreeDomainPoolAsync(
-        string domain, int count, CancellationToken ct = default) =>
-        AvailableScriptsQuery(
-            db.Scripts.AsNoTracking()
-                .Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain)
-                .Where(s => s.FreeBatchMemberships.Any() || (s.ImportBatchId == null && s.WaveId == null)),
-            count,
-            ct);
-
-    public Task<List<string>> GetAvailableScriptIdsInContributionTaskAsync(
-        long contributionTaskId, string domain, int count, CancellationToken ct = default) =>
-        AvailableScriptsQuery(
-            db.Scripts.AsNoTracking()
-                .Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain)
-                .Where(s => s.ContributionTaskId == contributionTaskId),
-            count,
-            ct);
-
-    private Task<List<string>> AvailableScriptsQuery(
-        IQueryable<Script> baseQuery, int count, CancellationToken ct) =>
-        baseQuery
-            .Where(s => !s.Recordings.Any(r =>
-                r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
-            .Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending))
-            .Where(s => !s.TaskScripts.Any(ts =>
-                ts.Task.Status != WorkTaskStatus.Cancelled &&
-                ts.Task.TaskType == TaskType.Recording &&
-                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported)))
-            .OrderBy(s => s.ScriptId)
-            .Take(count)
+        string domain, int count, CancellationToken ct = default)
+    {
+        if (count <= 0) return Task.FromResult(new List<string>());
+        return db.Scripts.FromSqlInterpolated($"""
+            SELECT s.*
+            FROM script s
+            WHERE s.status = 'validated'
+              AND s.domain = {domain}
+              AND s.contribution_task_id IS NULL
+              AND (
+                  EXISTS (SELECT 1 FROM free_batch_script fbs WHERE fbs.script_id = s.script_id)
+                  OR (s.import_batch_id IS NULL AND s.wave_id IS NULL)
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM recording r
+                  WHERE r.script_id = s.script_id
+                    AND r.status IN ('approved', 'pending_review')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM script_proposal p
+                  WHERE p.script_id = s.script_id
+                    AND p.status = 'pending'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM task_script ts
+                  JOIN task t ON t.task_id = ts.task_id
+                  WHERE ts.script_id = s.script_id
+                    AND t.status <> 'cancelled'
+                    AND t.task_type = 'recording'
+                    AND ts.status IN ('pending', 'buffer', 'reported')
+              )
+            ORDER BY s.script_id
+            LIMIT {count}
+            FOR UPDATE OF s SKIP LOCKED
+            """)
+            .AsNoTracking()
             .Select(s => s.ScriptId)
             .ToListAsync(ct);
+    }
+
+    public Task<List<string>> GetAvailableScriptIdsInContributionTaskAsync(
+        long contributionTaskId, string domain, int count, CancellationToken ct = default)
+    {
+        if (count <= 0) return Task.FromResult(new List<string>());
+        return db.Scripts.FromSqlInterpolated($"""
+            SELECT s.*
+            FROM script s
+            WHERE s.status = 'validated'
+              AND s.domain = {domain}
+              AND s.contribution_task_id = {contributionTaskId}
+              AND NOT EXISTS (
+                  SELECT 1 FROM recording r
+                  WHERE r.script_id = s.script_id
+                    AND r.status IN ('approved', 'pending_review')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM script_proposal p
+                  WHERE p.script_id = s.script_id
+                    AND p.status = 'pending'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM task_script ts
+                  JOIN task t ON t.task_id = ts.task_id
+                  WHERE ts.script_id = s.script_id
+                    AND t.status <> 'cancelled'
+                    AND t.task_type = 'recording'
+                    AND ts.status IN ('pending', 'buffer', 'reported')
+              )
+            ORDER BY s.script_id
+            LIMIT {count}
+            FOR UPDATE OF s SKIP LOCKED
+            """)
+            .AsNoTracking()
+            .Select(s => s.ScriptId)
+            .ToListAsync(ct);
+    }
 
     public Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default) =>
         db.SourceVideos

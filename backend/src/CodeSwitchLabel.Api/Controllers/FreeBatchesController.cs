@@ -57,7 +57,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> TaskPoolScripts(
         long taskId, [FromQuery] PageRequest request, CancellationToken ct)
-        => Ok(await freeBatches.GetTaskPoolScriptsAsync(taskId, request, ct));
+        => Ok(await freeBatches.GetTaskPoolScriptsAsync(taskId, request, User.GetUserId(), User.IsInRole("Admin"), ct));
 
     /// <summary>Chi tiết câu trong Free Batch, giữ mã và nguồn gốc của từng script.</summary>
     /// <remarks>Trả 404 nếu câu không tồn tại hoặc đã không còn sẵn sàng.</remarks>

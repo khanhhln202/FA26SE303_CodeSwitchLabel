@@ -207,15 +207,15 @@ public class ReviewRulesTests
     }
 
     [Fact]
-    public void MotBanLoiQc_MotBanDaDuyet_ConLuonBiChan()
+    public void MotBanLoiQc_MotBanDaDuyet_TraVeKhongConChoDuyet()
     {
-        // Bản đã duyệt đạt nhưng bản anh em lỗi QC → vẫn chặn duyệt cặp
+        // Bản đã duyệt đạt thì không còn ở trạng thái chờ duyệt nên trả về NotPendingReview trước PairQcFailed
         var blocker = ReviewRules.BlockerFor(
             isOwnRecording: false, reviewedByMe: false,
-            status: RecordingStatus.PendingReview, reviewCount: 0,
+            status: RecordingStatus.Approved, reviewCount: 2,
             roundsRequired: Required, siblingQcFailed: true);
 
-        Assert.Equal(ReviewBlocker.PairQcFailed, blocker);
+        Assert.Equal(ReviewBlocker.NotPendingReview, blocker);
     }
 
     [Fact]

@@ -555,7 +555,7 @@ function VideoReviewWorkspace({ task, initialVideo, onBack, onLost, onApproved }
   const [filter, setFilter] = useState("all");
   const [version, setVersion] = useState(0);
   const [savedVersion, setSavedVersion] = useState(0);
-  const [saveState, setSaveState] = useState({ status: "idle", at: null }); // idle | saving | saved | error
+  const [saveState, setSaveState] = useState({ status: "idle" }); // idle | saving | saved | error
   const [busySegId, setBusySegId] = useState(null);
   const [playingId, setPlayingId] = useState(null);
   const [checklistOpen, setChecklistOpen] = useState(false);
@@ -633,7 +633,7 @@ function VideoReviewWorkspace({ task, initialVideo, onBack, onLost, onApproved }
         });
         savedVersionRef.current = snapVersion;
         setSavedVersion(snapVersion);
-        setSaveState({ status: "saved", at: Date.now() });
+        setSaveState({ status: "saved" });
         return { ok: true };
       } catch (error) {
         setSaveState((s) => ({ ...s, status: "error" }));
@@ -825,6 +825,10 @@ function VideoReviewWorkspace({ task, initialVideo, onBack, onLost, onApproved }
     if (checklistQuery.isError) {
       toast.error("Không tải được checklist chất lượng. Vui lòng thử lại.");
       checklistQuery.refetch();
+      return;
+    }
+    if (checklistQuery.isPending || !checklistQuery.data) {
+      toast.info("Đang tải checklist chất lượng, vui lòng thử lại.");
       return;
     }
     setChecklistOpen(true);

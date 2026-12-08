@@ -16,7 +16,8 @@ UPDATE free_batch fb
              WHERE fbs.free_batch_id = fb.free_batch_id
              ORDER BY fbs.added_at, s.script_id
              LIMIT 1)),
-       migrated_at = COALESCE(fb.migrated_at, now());
+       migrated_at = COALESCE(fb.migrated_at, now())
+ WHERE fb.domain IS NULL OR fb.migrated_at IS NULL;
 
 COMMIT;
 

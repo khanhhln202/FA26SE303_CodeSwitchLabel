@@ -109,14 +109,14 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     public async Task<IActionResult> ExportSpeakers(
         [FromBody] ExportSpeakerDataRequest request, CancellationToken ct)
     {
-        if (User.IsInRole("TaskManager"))
+        if (!User.IsInRole("Admin"))
         {
             var waveIds = request.WaveIds
                 .Concat(request.WaveId is { } legacyWaveId ? [legacyWaveId] : [])
                 .Where(id => id > 0)
                 .Distinct()
                 .ToArray();
-            if (waveIds.Length == 0 || request.RecordingIds.Count > 0 ||
+            if (waveIds.Length == 0 || request.WithoutBatch || request.RecordingIds.Count > 0 ||
                 request.SpeakerIds.Count > 0 || request.Domain is not null ||
                 request.DateFrom is not null || request.DateTo is not null ||
                 request.From is not null || request.To is not null)

@@ -36,6 +36,11 @@ const sourceStatus = (item) => {
     if (item.rawStatus === "Completed") return { label: "Đã ghi âm xong", bg: "#F0EEE6", color: "#6E7078" };
     return { label: "Chưa giao", bg: "#E8F5EE", color: "#1F5C3F" };
   }
+  if (item.type === "freeDomain") {
+    if (isRecording(item)) return { label: "Đang ghi âm", bg: "#0052CC14", color: ADMIN_ACCENT };
+    if (item.counts.available > 0) return { label: "Sẵn sàng", bg: "#E8F5EE", color: "#1F5C3F" };
+    return { label: "Đã ghi âm xong", bg: "#F0EEE6", color: "#6E7078" };
+  }
   if (item.mergedInto) return { label: "Đã gộp", bg: "#F0EEE6", color: "#6E7078" };
   if (isRecording(item)) return { label: "Đang ghi âm", bg: "#0052CC14", color: ADMIN_ACCENT };
   if (item.counts.recorded === 0) return { label: "Sẵn sàng", bg: "#E8F5EE", color: "#1F5C3F" };

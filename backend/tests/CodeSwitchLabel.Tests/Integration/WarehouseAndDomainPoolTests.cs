@@ -72,11 +72,11 @@ public sealed class WarehouseAndDomainPoolTests(DatabaseFixture fixture) : Integ
             "ItTechnology", new PageRequest { Page = 1, PageSize = 100 }, ct);
         var taskPools = await freeService.GetTaskPoolsAsync(AdminUserId, isAdmin: true, ct);
         var taskPoolScripts = await freeService.GetTaskPoolScriptsAsync(
-            contributionTask.TaskId, new PageRequest { Page = 1, PageSize = 100 }, ct);
+            contributionTask.TaskId, new PageRequest { Page = 1, PageSize = 100 }, AdminUserId, isAdmin: true, ct);
 
         Assert.Contains(domainScripts.Items, s => s.ScriptId == freeScript.ScriptId);
         Assert.Contains(domainScripts.Items, s => s.ScriptId == migratedScript.ScriptId);
-        Assert.Contains(domainScripts.Items, s => s.ScriptId == taskScript.ScriptId);
+        Assert.DoesNotContain(domainScripts.Items, s => s.ScriptId == taskScript.ScriptId);
 
         Assert.Contains(taskPools, p => p.TaskId == contributionTask.TaskId);
         Assert.Contains(taskPoolScripts.Items, s => s.ScriptId == taskScript.ScriptId);
@@ -155,7 +155,9 @@ public sealed class WarehouseAndDomainPoolTests(DatabaseFixture fixture) : Integ
         Assert.NotNull(pickedFreeScript);
         Assert.Null(pickedFreeScript!.WaveId);
         Assert.Null(pickedFreeScript.ImportBatchId);
+        Assert.Null(pickedFreeScript.ContributionTaskId);
         Assert.DoesNotContain(toDeactivate.ScriptId, freeTaskScriptIds);
+        Assert.DoesNotContain(taskScript.ScriptId, freeTaskScriptIds);
 
         // Tạo task ghi âm từ Kho đóng góp theo Task
         var contribRecordingTask = await taskService.CreateAsync(new CreateTaskRequest
@@ -304,7 +306,10 @@ public sealed class WarehouseAndDomainPoolTests(DatabaseFixture fixture) : Integ
         Assert.Null(updatedTask!.WaveId);
         var itDomainPool = await freeService.GetDomainPoolScriptsAsync(
             "ItTechnology", new PageRequest { Page = 1, PageSize = 100 }, ct);
-        Assert.Contains(itDomainPool.Items, x => x.ScriptId == s2.ScriptId);
+        Assert.DoesNotContain(itDomainPool.Items, x => x.ScriptId == s2.ScriptId);
+        var contribPool = await freeService.GetTaskPoolScriptsAsync(
+            contribNoWave.Summary.TaskId, new PageRequest { Page = 1, PageSize = 100 }, AdminUserId, isAdmin: true, ct);
+        Assert.Contains(contribPool.Items, x => x.ScriptId == s2.ScriptId);
 
         // 3. Đóng góp tự do (không task) -> duyệt xong vào Kho tự do theo Domain, WaveId == null
         var freeContrib = await scriptService.ContributeAsync(new CreateScriptRequest

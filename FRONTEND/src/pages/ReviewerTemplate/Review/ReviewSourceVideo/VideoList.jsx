@@ -21,7 +21,7 @@ const statusOf = (v) => {
   if (v.status === "Reassigned" || v.status === "Cancelled") {
     return { label: "Không còn của bạn", cls: "bg-[#F0EEE6] text-[#9A9CA3]" };
   }
-  if ((v.transcriptReviewedCount ?? 0) === 0 && v.status !== "InReview") {
+  if ((v.transcriptDoneCount ?? 0) === 0 && v.status !== "InReview") {
     return { label: "Chưa bắt đầu", cls: "bg-[#F0EEE6] text-[#6E7078]" };
   }
   return { label: "Đang duyệt", cls: "bg-[#2F6FDB]/10 text-[#2357B5]" };
@@ -115,7 +115,7 @@ export default function VideoList({
               const st = statusOf(v);
               const done = v.status === "Reviewed";
               const openable = v.status === "Queued" || v.status === "InReview";
-              const started = (v.transcriptReviewedCount ?? 0) > 0 || v.status === "InReview";
+              const started = (v.transcriptDoneCount ?? 0) > 0 || v.status === "InReview";
               const busy = opening === v.sourceVideoId;
               const total = v.sentenceCount ?? 0;
 
@@ -153,8 +153,8 @@ export default function VideoList({
                     </p>
                   </div>
 
-                  <MiniProgress label="Câu đã duyệt" value={v.transcriptReviewedCount ?? 0} total={total} />
-                  <MiniProgress label="Nhãn đã duyệt" value={v.labelsReviewedCount ?? 0} total={total} />
+                  <MiniProgress label="Câu đã duyệt" value={v.transcriptDoneCount ?? 0} total={total} />
+                  <MiniProgress label="Nhãn đã duyệt" value={v.labelsDoneCount ?? 0} total={total} />
 
                   <div className="w-[110px] shrink-0 flex justify-end">
                     {done ? (

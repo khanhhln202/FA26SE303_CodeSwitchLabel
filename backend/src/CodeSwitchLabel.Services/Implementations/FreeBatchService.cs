@@ -216,7 +216,6 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
             .Select(s => new
             {
                 s.Domain,
-                s.Status,
                 HasFreeBatch = s.FreeBatchMemberships.Any(),
                 HasRecorded = s.Recordings.Any(r =>
                     r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview),
@@ -234,10 +233,8 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         return domains.Select(d =>
         {
             var group = byDomain[d.Code].ToList();
-            var recorded = group.Count(x => x.HasRecorded);
-            var locked = group.Count(x => !x.HasRecorded && (x.Status != ScriptStatus.Validated || x.HasReported));
-            var inTask = group.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && x.HasActiveTask);
-            var available = group.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && !x.HasActiveTask);
+            var (available, inTask, recorded, locked) = CountPoolStates(
+                group, _ => true, x => x.HasRecorded, x => x.HasReported, x => x.HasActiveTask);
             var migrated = group.Count(x => x.HasFreeBatch);
             return new DomainPoolDto(d.Code, d.Name, group.Count, available, inTask, recorded, locked, migrated);
         }).ToList();
@@ -306,10 +303,8 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         return tasks.Select(t =>
         {
             var group = byTask[t.TaskId].ToList();
-            var recorded = group.Count(x => x.HasRecorded);
-            var locked = group.Count(x => !x.HasRecorded && (x.Status != ScriptStatus.Validated || x.HasReported));
-            var inTask = group.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && x.HasActiveTask);
-            var available = group.Count(x => !x.HasRecorded && x.Status == ScriptStatus.Validated && !x.HasReported && !x.HasActiveTask);
+            var (available, inTask, recorded, locked) = CountPoolStates(
+                group, x => x.Status == ScriptStatus.Validated, x => x.HasRecorded, x => x.HasReported, x => x.HasActiveTask);
             return new TaskPoolDto(
                 t.TaskId, t.Description, t.Domain, t.Status.ToString(), t.CreatedAt,
                 group.Count, available, inTask, recorded, locked);
@@ -317,9 +312,14 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
     }
 
     public async Task<PagedResult<FreeBatchScriptDto>> GetTaskPoolScriptsAsync(
-        long taskId, PageRequest request, CancellationToken ct = default)
+        long taskId, PageRequest request, long? callerId = null, bool isAdmin = true, CancellationToken ct = default)
     {
-        if (!await db.WorkTasks.AsNoTracking().AnyAsync(t => t.TaskId == taskId && t.TaskType == TaskType.Contribution, ct))
+        var taskQuery = db.WorkTasks.AsNoTracking()
+            .Where(t => t.TaskId == taskId && t.TaskType == TaskType.Contribution);
+        if (!isAdmin)
+            taskQuery = taskQuery.Where(t => callerId.HasValue && (t.AssignedManagerId == callerId.Value || t.CreatedBy == callerId.Value));
+
+        if (!await taskQuery.AnyAsync(ct))
             throw new NotFoundException("task_not_found", $"Không tìm thấy task đóng góp #{taskId}.");
 
         var query = db.Scripts.AsNoTracking()
@@ -345,10 +345,28 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         return new PagedResult<FreeBatchScriptDto>(items, page, pageSize, total);
     }
 
+    private static (int Available, int InTask, int Recorded, int Locked) CountPoolStates<T>(
+        IReadOnlyList<T> items,
+        Func<T, bool> isValidated,
+        Func<T, bool> hasRecorded,
+        Func<T, bool> hasReported,
+        Func<T, bool> hasActiveTask)
+    {
+        int available = 0, inTask = 0, recorded = 0, locked = 0;
+        foreach (var item in items)
+        {
+            if (hasRecorded(item)) recorded++;
+            else if (!isValidated(item) || hasReported(item)) locked++;
+            else if (hasActiveTask(item)) inTask++;
+            else available++;
+        }
+        return (available, inTask, recorded, locked);
+    }
+
     private IQueryable<Script> FreeDomainPoolQuery(string? domain)
     {
         var q = db.Scripts.AsNoTracking()
-            .Where(s => s.Status == ScriptStatus.Validated)
+            .Where(s => s.Status == ScriptStatus.Validated && s.ContributionTaskId == null)
             .Where(s => s.FreeBatchMemberships.Any() || (s.ImportBatchId == null && s.WaveId == null));
         if (!string.IsNullOrWhiteSpace(domain)) q = q.Where(s => s.Domain == domain);
         return q;

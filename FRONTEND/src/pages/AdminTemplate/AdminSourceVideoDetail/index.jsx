@@ -22,9 +22,9 @@ const formatTime = (sec) => {
 
 // 3 trạng thái của 1 câu - dùng chung cho chấm ở hàng, tab lọc và thanh tiến độ
 const STAGES = {
-  transcript: { label: "Chờ duyệt câu", color: "#A8AAB0", soft: "bg-[#F0EEE6] text-[#6E7078]" },
-  label: { label: "Chờ duyệt nhãn", color: "#2F6FDB", soft: "bg-[#2F6FDB]/10 text-[#2357B5]" },
-  done: { label: "Đã duyệt", color: ADMIN_ACCENT, soft: "bg-[#15803D]/10 text-[#15803D]" },
+  transcript: { label: "Chờ duyệt câu", color: "#A8AAB0" },
+  label: { label: "Chờ duyệt nhãn", color: "#2F6FDB" },
+  done: { label: "Đã duyệt", color: ADMIN_ACCENT },
 };
 const STAGE_ORDER = ["done", "label", "transcript"];
 
