@@ -13,8 +13,15 @@ public record AsrResult(string Text, string Model);
 
 public record AsrSegment(decimal StartSec, decimal EndSec, string Text);
 
-/// <summary>Transcript kèm mốc thời gian. Segments rỗng khi nhà cung cấp chỉ trả text.</summary>
-public record AsrTranscript(string Text, string Model, IReadOnlyList<AsrSegment> Segments);
+public record AsrWord(decimal StartSec, decimal EndSec, string Text);
+
+/// <summary>
+/// Transcript kèm mốc thời gian. Segments rỗng khi nhà cung cấp chỉ trả text; Words rỗng
+/// khi nhà cung cấp không trả mốc thời gian từng từ.
+/// </summary>
+public record AsrTranscript(
+    string Text, string Model, IReadOnlyList<AsrSegment> Segments,
+    IReadOnlyList<AsrWord>? Words = null);
 
 /// <summary>
 /// Chuyển một file âm thanh thành chữ. Tầng nghiệp vụ chỉ biết interface này, nên đổi
@@ -109,7 +116,8 @@ public class WhisperAsrClient(
             Path.GetFileName(filePath),
             contentType,
             "verbose_json",
-            ct);
+            ct,
+            wordTimestamps: true);
 
         return ReadTranscript(body);
     }
@@ -133,7 +141,7 @@ public class WhisperAsrClient(
     /// <summary>Một lần thử lại cho lỗi mạng, quá hạn và 5xx; 4xx là lỗi cấu hình hoặc dữ liệu, không thử.</summary>
     private async Task<string> RequestAsync(
         string url, Func<HttpContent> createAudio, string fileName, string contentType, string responseFormat,
-        CancellationToken ct)
+        CancellationToken ct, bool wordTimestamps = false)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -149,6 +157,11 @@ public class WhisperAsrClient(
                 AddPart(form, file, "file", fileName);
                 AddPart(form, new StringContent(Options.Model), "model");
                 AddPart(form, new StringContent(responseFormat), "response_format");
+
+                if (wordTimestamps)
+                {
+                    AddPart(form, new StringContent("word"), "timestamp_granularities[]");
+                }
 
                 if (!string.IsNullOrWhiteSpace(Options.Language))
                 {
@@ -300,8 +313,9 @@ public class WhisperAsrClient(
     }
 
     /// <summary>
-    /// Phản hồi verbose_json: {"text":"...","segments":[{"start":0.0,"end":1.2,"text":"..."}]}.
-    /// Nhà cung cấp không trả segments thì để danh sách rỗng — tầng trên tự quyết định.
+    /// Phản hồi verbose_json: {"text":"...","segments":[{"start":0.0,"end":1.2,"text":"..."}],
+    /// "words":[{"start":0.0,"end":0.4,"word":"..."}]}. Nhà cung cấp không trả segments/words
+    /// thì để danh sách rỗng — tầng trên tự quyết định.
     /// </summary>
     private AsrTranscript ReadTranscript(string body)
     {
@@ -331,7 +345,24 @@ public class WhisperAsrClient(
                 }
             }
 
-            return new AsrTranscript(text, Options.Model, segments);
+            var words = new List<AsrWord>();
+            if (root.TryGetProperty("words", out var wordArray)
+                && wordArray.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in wordArray.EnumerateArray())
+                {
+                    var start = ReadNumber(item, "start");
+                    var end = ReadNumber(item, "end");
+                    var content = item.TryGetProperty("word", out var w) ? w.GetString()?.Trim() : null;
+
+                    if (start is null || end is null || end <= start || string.IsNullOrEmpty(content))
+                        continue;
+
+                    words.Add(new AsrWord(start.Value, end.Value, content));
+                }
+            }
+
+            return new AsrTranscript(text, Options.Model, segments, words);
         }
         catch (JsonException)
         {

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -1739,6 +1740,21 @@ public class SourceVideoService(
         }
     }
 
+    /// <summary>Dấu kết câu, kèm ngoặc kép/ngoặc đóng dính ngay sau dấu.</summary>
+    private static readonly Regex SentenceEnd =
+        new(@"[.!?…][""'”’)\]]*$", RegexOptions.Compiled);
+
+    /// <summary>Tách câu trong text ASR khi nhà cung cấp không trả mốc thời gian từng từ.</summary>
+    private static readonly Regex SentenceBreak =
+        new(@"(?<=[.!?…][""'”’)\]]*)\s+", RegexOptions.Compiled);
+
+    /// <summary>Viết tắt hay gặp trong hội thoại vi/en — dấu chấm ở đây không kết câu.</summary>
+    private static readonly HashSet<string> Abbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.",
+        "e.g.", "i.e.", "ts.", "ths.", "pgs.", "gs.", "ks.", "tp.", "q."
+    };
+
     internal static List<SourceSegment> BuildSegments(AsrTranscript transcript, decimal duration)
     {
         if (duration <= 0)
@@ -1789,32 +1805,137 @@ public class SourceVideoService(
                 "ASR không trả về segment có timestamp; không thể gán toàn bộ video thành một câu.");
         }
 
+        var words = transcript.Words ?? [];
+        if (words.Count > 0 && words.Any(word => EndsSentence(word.Text)))
+            return FromWords(words, duration);
+
+        return FromAsrSegments(asrSegments);
+    }
+
+    /// <summary>
+    /// Mỗi câu một segment. Mốc thời gian lấy từ mốc từng từ của ASR, nên câu có thể
+    /// vắt qua nhiều segment ASR mà vẫn cắt đúng chỗ.
+    /// </summary>
+    private static List<SourceSegment> FromWords(IReadOnlyList<AsrWord> words, decimal duration)
+    {
+        var ordered = words
+            .Select(word => new AsrWord(
+                Math.Round(Math.Max(0, word.StartSec), 3),
+                Math.Round(Math.Min(word.EndSec, duration), 3),
+                word.Text.Trim()))
+            .Where(word => word.Text.Length > 0 && word.EndSec > word.StartSec)
+            .OrderBy(word => word.StartSec)
+            .ThenBy(word => word.EndSec)
+            .ToList();
+
         var segments = new List<SourceSegment>();
-        var current = new List<SourceSegment>();
-        foreach (var segment in asrSegments)
+        var current = new List<AsrWord>();
+        decimal previousEnd = 0;
+
+        foreach (var word in ordered)
         {
-            current.Add(segment);
-            var elapsed = current[^1].EndSec - current[0].StartSec;
-            var sentenceEnded = System.Text.RegularExpressions.Regex.IsMatch(
-                segment.Text, "[.!?…\\u3002！？”’\"]\\s*$");
-            if (elapsed >= 15m && sentenceEnded)
-                AddSegment();
+            current.Add(word);
+            if (EndsSentence(word.Text)) AddSentence();
         }
 
-        if (current.Count > 0) AddSegment();
+        if (current.Count > 0) AddSentence();
         return segments;
 
-        void AddSegment()
+        void AddSentence()
         {
+            var start = Math.Max(current[0].StartSec, previousEnd);
+            var end = current[^1].EndSec;
+
+            if (end <= start)
+            {
+                end = Math.Min(start + 0.001m, duration);
+                if (end <= start)
+                {
+                    current.Clear();
+                    return;
+                }
+            }
+
             segments.Add(new SourceSegment
             {
                 Position = segments.Count + 1,
-                StartSec = current[0].StartSec,
-                EndSec = current[^1].EndSec,
-                Text = string.Join(" ", current.Select(segment => segment.Text))
+                StartSec = start,
+                EndSec = end,
+                Text = string.Join(" ", current.Select(word => word.Text))
             });
+            previousEnd = end;
             current.Clear();
         }
+    }
+
+    /// <summary>
+    /// Dự phòng khi ASR không trả mốc từng từ: tách text từng segment ASR theo dấu câu,
+    /// chia thời lượng theo số ký tự. Mốc là ước lượng, Reviewer chỉnh lại nếu cần.
+    /// </summary>
+    private static List<SourceSegment> FromAsrSegments(IReadOnlyList<SourceSegment> asrSegments)
+    {
+        var segments = new List<SourceSegment>();
+
+        foreach (var asrSegment in asrSegments)
+        {
+            var sentences = SplitSentences(asrSegment.Text);
+            var totalChars = sentences.Sum(sentence => sentence.Length);
+            var consumed = 0;
+            var cursor = asrSegment.StartSec;
+
+            for (var i = 0; i < sentences.Count; i++)
+            {
+                consumed += sentences[i].Length;
+                var end = i == sentences.Count - 1
+                    ? asrSegment.EndSec
+                    : Math.Round(
+                        asrSegment.StartSec +
+                        (asrSegment.EndSec - asrSegment.StartSec) * consumed / totalChars, 3);
+
+                if (end <= cursor) end = Math.Min(cursor + 0.001m, asrSegment.EndSec);
+                if (end <= cursor) continue;
+
+                segments.Add(new SourceSegment
+                {
+                    Position = segments.Count + 1,
+                    StartSec = cursor,
+                    EndSec = end,
+                    Text = sentences[i]
+                });
+                cursor = end;
+            }
+        }
+
+        return segments;
+    }
+
+    private static List<string> SplitSentences(string text)
+    {
+        var parts = SentenceBreak.Split(text)
+            .Select(part => part.Trim())
+            .Where(part => part.Length > 0)
+            .ToList();
+
+        // "Mr. Smith" bị regex cắt sau "Mr." — gộp lại khi từ cuối là viết tắt.
+        for (var i = parts.Count - 2; i >= 0; i--)
+        {
+            var lastWord = parts[i].Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            if (lastWord is null || !IsAbbreviation(lastWord)) continue;
+
+            parts[i] = parts[i] + " " + parts[i + 1];
+            parts.RemoveAt(i + 1);
+        }
+
+        return parts;
+    }
+
+    private static bool EndsSentence(string text) =>
+        SentenceEnd.IsMatch(text) && !IsAbbreviation(text);
+
+    private static bool IsAbbreviation(string text)
+    {
+        var word = text.Trim().TrimEnd('"', '\'', '”', '’', ')', ']', '}');
+        return word.EndsWith('.') && Abbreviations.Contains(word);
     }
 
     private async Task SetTaskVideoStatusAsync(

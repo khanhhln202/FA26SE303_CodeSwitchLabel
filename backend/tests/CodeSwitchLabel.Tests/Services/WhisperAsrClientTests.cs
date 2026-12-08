@@ -69,6 +69,9 @@ public sealed class WhisperAsrClientTests
         Assert.Contains("whisper-1", handler.LastBody);
         Assert.Contains("r_cs_9.wav", handler.LastBody);
         Assert.Contains("response_format", handler.LastBody);
+
+        // Bản ghi chỉ cần text, không cần mốc từng từ.
+        Assert.DoesNotContain("timestamp_granularities", handler.LastBody);
     }
 
     [Fact]
@@ -171,6 +174,12 @@ public sealed class WhisperAsrClientTests
               {"start":0.0,"end":1.25,"text":" Xin chào "},
               {"start":1.25,"end":2.5,"text":"hello"},
               {"start":3.0,"end":2.0,"text":"đoạn hỏng"}
+            ],"words":[
+              {"start":0.0,"end":0.5,"word":" Xin"},
+              {"start":0.5,"end":1.25,"word":" chào"},
+              {"start":1.25,"end":2.5,"word":"hello"},
+              {"start":3.0,"end":2.0,"word":"hỏng"},
+              {"start":2.5,"end":2.5,"word":"rỗng"}
             ]}
             """));
 
@@ -187,8 +196,16 @@ public sealed class WhisperAsrClientTests
             Assert.Equal("Xin chào", result.Segments[0].Text);
             Assert.Equal(0.0m, result.Segments[0].StartSec);
             Assert.Equal(2.5m, result.Segments[1].EndSec);
+
+            Assert.NotNull(result.Words);
+            Assert.Equal(3, result.Words!.Count);
+            Assert.Equal("Xin", result.Words[0].Text);
+            Assert.Equal(2.5m, result.Words[2].EndSec);
+
             Assert.Contains("name=\"response_format\"", handler.LastBody);
             Assert.Contains("verbose_json", handler.LastBody);
+            Assert.Contains("name=\"timestamp_granularities[]\"", handler.LastBody);
+            Assert.Contains("word", handler.LastBody);
         }
         finally
         {
