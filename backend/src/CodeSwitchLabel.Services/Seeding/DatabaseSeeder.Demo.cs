@@ -180,27 +180,49 @@ public static partial class DatabaseSeeder
 
         await db.SaveChangesAsync(ct);
 
-        await SeedDemoRecordingTaskItemsAsync(db, recordingTask.TaskId, ct);
+        await SeedDemoRecordingTaskItemsAsync(db, recordingTask, logger, ct);
     }
 
     /// <summary>
-    /// Tám mục cho task thu âm: các cặp câu đã qua duyệt nội dung, chưa ai thu.
+    /// Mục cho task thu âm: các cặp câu đã qua duyệt nội dung và CÙNG chủ đề với task.
+    ///
+    /// Lọc theo chủ đề là điều kiện bắt buộc, không phải cho gọn: trigger
+    /// trg_task_script_validation chặn mọi dòng task_script có script.domain khác
+    /// task.domain. Cả mẻ đi trong một SaveChanges nên chỉ một câu lệch chủ đề là đổ
+    /// toàn bộ, và task mẫu ra KHÔNG mục nào. Program.cs bắt ngoại lệ đó rồi chỉ ghi một
+    /// dòng cảnh báo lúc khởi động, nên hỏng kiểu này lọt rất êm: API vẫn lên, demo vẫn
+    /// vào được, chỉ Speaker là không có câu nào để thu.
     /// </summary>
-    private static async Task SeedDemoRecordingTaskItemsAsync(
-        CodeSwitchLabelDbContext db, long taskId, CancellationToken ct)
+    /// <remarks>
+    /// internal chứ không private để DemoSeedTaskItemsTests gọi được CHÍNH hàm này thay vì
+    /// chép lại câu truy vấn — bản chép lại thì sửa một bên vẫn xanh.
+    /// </remarks>
+    internal static async Task SeedDemoRecordingTaskItemsAsync(
+        CodeSwitchLabelDbContext db, WorkTask task, ILogger? logger, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
 
         var scriptIds = await db.Scripts
-            .Where(s => s.Status == ScriptStatus.Validated)
+            .Where(s => s.Status == ScriptStatus.Validated && s.Domain == task.Domain)
             .OrderBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
             .Select(s => s.ScriptId)
-            .Take(8)
+            .Take(task.TargetQty)
             .ToListAsync(ct);
+
+        // Thiếu câu thì vẫn giao task với số mục có được: task mẫu ít mục vẫn demo được,
+        // còn im lặng thì người dựng máy không biết vì sao tiến độ không bao giờ đủ.
+        if (scriptIds.Count < task.TargetQty)
+        {
+            logger?.LogWarning(
+                "Task thu âm mẫu {TaskId} chỉ nhận {Found}/{Target} mục: chủ đề {Domain} chưa có " +
+                "đủ cặp câu đã duyệt nội dung. Nhập thêm câu cùng chủ đề rồi bổ sung mục trên " +
+                "màn hình Task Manager là đủ chỉ tiêu.",
+                task.TaskId, scriptIds.Count, task.TargetQty, task.Domain);
+        }
 
         db.TaskScripts.AddRange(scriptIds.Select(scriptId => new TaskScript
         {
-            TaskId = taskId,
+            TaskId = task.TaskId,
             ScriptId = scriptId,
             Status = TaskScriptStatus.Pending,
             IncludedAt = now
