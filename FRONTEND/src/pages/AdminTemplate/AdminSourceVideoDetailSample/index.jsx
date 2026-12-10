@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { AlertTriangle, ArrowLeft, Check, Copy, ExternalLink, Lock, Pause, Play } from "lucide-react";
+import useSampleBase from "../../../hooks/useSampleBase";
 import { MOCK_VIDEOS, segmentsForVideo } from "../../ReviewerTemplate/Review/ReviewSourceVideoSample/mockData";
 import { CARD, formatDuration } from "../AdminSourceVideos/sourceVideoHelpers";
 
@@ -136,6 +137,7 @@ function LabelWithMeanings({ segment }) {
 export default function AdminSourceVideoDetailSample() {
   // Mở từ danh sách mẫu: /admin/source-videos-sample/:videoId
   const { videoId } = useParams();
+  const base = useSampleBase();
   const video = MOCK_VIDEOS.find((v) => String(v.id) === videoId) ?? MOCK_VIDEOS[0];
   const segments = useMemo(() => segmentsForVideo(video), [video]);
   const [filter, setFilter] = useState("all");
@@ -219,11 +221,13 @@ export default function AdminSourceVideoDetailSample() {
       {/* Thanh trên cùng dính khi cuộn; lớp ngoài phủ phần đệm vùng cuộn (cùng màu nền trang) */}
       <div
         ref={stickyRef}
-        className="sticky -top-4 sm:-top-6 lg:-top-8 z-20 -mt-4 sm:-mt-6 lg:-mt-8 pt-4 sm:pt-6 lg:pt-8 bg-[#f8f7f0] dark:bg-[#0F172A]"
+        className={`sticky -top-4 sm:-top-6 lg:-top-8 z-20 -mt-4 sm:-mt-6 lg:-mt-8 pt-4 sm:pt-6 lg:pt-8 ${
+          base === "/task-manager" ? "bg-[#F7F5EF] dark:bg-[#16171C]" : "bg-[#f8f7f0] dark:bg-[#0F172A]"
+        }`}
       >
         <div className={`${CARD} px-5 py-3 flex flex-wrap items-center gap-x-6 gap-y-2 shadow-[0_4px_12px_rgba(16,17,20,0.06)]`}>
           <div className="min-w-0 flex-1">
-            <Link to="/admin/source-videos-sample" className="inline-flex items-center gap-1 type-caption text-[#6E7078] hover:text-[#15803D] transition-colors">
+            <Link to={`${base}/source-videos-sample`} className="inline-flex items-center gap-1 type-caption text-[#6E7078] hover:text-[#15803D] transition-colors">
               <ArrowLeft className="w-3.5 h-3.5" /> Video hội thoại (mẫu)
             </Link>
             <h1 className="type-card-title text-[#16171C] dark:text-gray-100 truncate" title={video.title}>{video.title}</h1>

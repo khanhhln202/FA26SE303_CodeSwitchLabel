@@ -6,6 +6,7 @@ import { topicName } from "../AdminRecordingBatchesSample/mockData";
 import ExtendDeadlineDialog from "./ExtendDeadlineDialog";
 import { DONE, REVIEW, STATUS, SUBMITTED, daysBetween, startOfToday, statusOf } from "../AdminAssignTasks/taskShared";
 import { SAMPLE_TYPE_ICON as TYPE_ICON, SAMPLE_TYPE_LABEL as TYPE_LABEL, VIDEO_STATUS, mmss, taskTitle } from "./mockVideos";
+import useSampleBase from "../../../hooks/useSampleBase";
 import Pagination from "../../../components/Pagination/Pagination";
 import { applyExtension, extensionOf, useExtensions } from "../AdminAssignTasks/extensionRequests";
 
@@ -209,6 +210,7 @@ export const POP_CSS = `@keyframes dropdownPop{from{opacity:0;transform:translat
 @media (prefers-reduced-motion:reduce){.dropdown-pop{animation:none}}`;
 
 export default function AssignedTaskList({ tasks, onCreate, onExtend }) {
+  const base = useSampleBase();
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [query, setQuery] = useState("");
@@ -397,7 +399,7 @@ export default function AssignedTaskList({ tasks, onCreate, onExtend }) {
                           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 type-meta">
                             {t.batchId && (
                               <Link
-                                to={`/admin/recording-batches-sample/${t.batchId}`}
+                                to={`${base}/recording-batches-sample/${t.batchId}`}
                                 onClick={(e) => e.stopPropagation()}
                                 className="inline-flex items-center gap-1 hover:underline"
                                 style={{ color: ADMIN_ACCENT }}

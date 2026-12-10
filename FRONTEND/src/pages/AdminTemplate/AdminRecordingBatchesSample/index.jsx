@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { ChevronRight, Combine, FileUp, Info, Lock, Upload, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { MOCK_BATCHES, MOCK_TOPICS, isRecording, topicName } from "./mockData";
+import useSampleBase from "../../../hooks/useSampleBase";
 import Pagination from "../../../components/Pagination/Pagination";
 
 /**
@@ -240,6 +241,7 @@ function MergeModal({ batches, onClose, onMerge }) {
 }
 
 export default function AdminRecordingBatches() {
+  const base = useSampleBase();
   // Giữ trong state để gộp thử thấy kết quả ngay; tải lại trang thì về dữ liệu minh hoạ ban đầu
   const [batches, setBatches] = useState(MOCK_BATCHES);
   const [selected, setSelected] = useState(() => new Set());
@@ -370,7 +372,7 @@ export default function AdminRecordingBatches() {
                 return (
                   <tr
                     key={b.batchId}
-                    onClick={openable ? () => navigate(`/admin/recording-batches-sample/${b.batchId}`) : undefined}
+                    onClick={openable ? () => navigate(`${base}/recording-batches-sample/${b.batchId}`) : undefined}
                     title={openable ? "Xem các câu của đợt" : undefined}
                     className={`group transition-colors ${openable ? "cursor-pointer" : ""} ${selected.has(b.batchId) ? "bg-[#15803D]/[0.04]" : "hover:bg-[#F7F5EF]/70 dark:hover:bg-[#25272E]/50"}`}
                   >

@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, CheckSquare, Headphones,
   History, PlusCircle, Mic, FileText, FileSearch, FolderKanban, Users, Sliders,
-  ListTodo, Trophy, Clapperboard, Boxes, ClipboardList, Inbox, Upload
+  ListTodo, Trophy, Clapperboard, Boxes, ClipboardList, Inbox
 } from 'lucide-react';
 import {
   SIDEBAR_BG_SPEAKER,
@@ -50,6 +50,9 @@ export const SIDEBAR_CONFIG = {
             name: 'Câu chờ ghi âm', to: '/speaker/review-text', icon: CheckSquare,
             activeOn: ['/speaker/record-speech', '/speaker/submit-task'],
           },
+          // Trang mẫu (dữ liệu minh hoạ, không gọi API)
+          { name: 'Câu chờ ghi âm (mẫu)', to: '/speaker/review-text-sample', icon: CheckSquare },
+          { name: 'Câu chờ ghi âm (mẫu 2)', to: '/speaker/review-text-sample-2', icon: CheckSquare },
           { name: 'Đóng góp văn bản', to: '/speaker/contribute', icon: PlusCircle },
           { name: 'Nhiệm vụ', to: '/speaker/task', icon: ListTodo },
           { name: 'Bảng xếp hạng', to: '/speaker/leaderboard', icon: Trophy },
@@ -132,10 +135,12 @@ export const SIDEBAR_CONFIG = {
     logoVariant: 'dark',
     isThemeable: true,
     items: [
-      { name: "Nhập dữ liệu", to: "/task-manager/data-intake", icon: Upload },
-      { name: "Quản lý kho và task", to: "/task-manager/management", icon: FolderKanban },
       { name: "Điều phối nhiệm vụ", to: "/task-manager/received-tasks", icon: Inbox },
       { name: "Tổng quan", to: "/task-manager", icon: LayoutDashboard, end: true },
+      // Trang mẫu (dữ liệu minh hoạ, không gọi API), dùng chung giao diện với Admin
+      { name: "Video hội thoại (mẫu)", to: "/task-manager/source-videos-sample", icon: Clapperboard },
+      { name: "Kho câu (mẫu)", to: "/task-manager/recording-batches-sample", icon: Boxes },
+      { name: "Giao nhiệm vụ (mẫu)", to: "/task-manager/assign-tasks-sample", icon: ClipboardList },
     ],
     promo: null,
   },

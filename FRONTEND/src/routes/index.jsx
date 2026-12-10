@@ -51,6 +51,15 @@ const routes = [
         path: "review-text",
         element: lazy(() => import("../pages/HomeTemplate/ReviewText/index")),
       },
+      // Trang mẫu (dữ liệu minh hoạ, không gọi API)
+      {
+        path: "review-text-sample",
+        element: lazy(() => import("../pages/HomeTemplate/ReviewTextSample/index")),
+      },
+      {
+        path: "review-text-sample-2",
+        element: lazy(() => import("../pages/HomeTemplate/ReviewTextSample2/index")),
+      },
       {
         path: "record-speech",
         element: lazy(() => import("../pages/HomeTemplate/RecordSpeech/index")),
@@ -198,6 +207,27 @@ const routes = [
         path: "received-tasks",
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerReceivedTasks/index")),
       },     
+      // Trang mẫu (dữ liệu minh hoạ) dùng chung giao diện với Admin
+      {
+        path: "source-videos-sample",
+        element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideoDetailSample/VideoList")),
+      },
+      {
+        path: "source-videos-sample/:videoId",
+        element: lazy(() => import("../pages/AdminTemplate/AdminSourceVideoDetailSample/index")),
+      },
+      {
+        path: "recording-batches-sample",
+        element: lazy(() => import("../pages/AdminTemplate/AdminRecordingBatchesSample/index")),
+      },
+      {
+        path: "recording-batches-sample/:batchId",
+        element: lazy(() => import("../pages/AdminTemplate/AdminBatchDetailSample/index")),
+      },
+      {
+        path: "assign-tasks-sample",
+        element: lazy(() => import("../pages/AdminTemplate/AdminAssignTasksSample/index")),
+      },
       {
         path: "change-password",
         element: lazy(() => import("../pages/HomeTemplate/ChangePassword/index")),
