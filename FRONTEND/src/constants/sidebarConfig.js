@@ -52,7 +52,6 @@ export const SIDEBAR_CONFIG = {
           },
           // Trang mẫu (dữ liệu minh hoạ, không gọi API)
           { name: 'Câu chờ ghi âm (mẫu)', to: '/speaker/review-text-sample', icon: CheckSquare },
-          { name: 'Câu chờ ghi âm (mẫu 2)', to: '/speaker/review-text-sample-2', icon: CheckSquare },
           { name: 'Đóng góp văn bản', to: '/speaker/contribute', icon: PlusCircle },
           { name: 'Nhiệm vụ', to: '/speaker/task', icon: ListTodo },
           { name: 'Bảng xếp hạng', to: '/speaker/leaderboard', icon: Trophy },

@@ -57,10 +57,6 @@ const routes = [
         element: lazy(() => import("../pages/HomeTemplate/ReviewTextSample/index")),
       },
       {
-        path: "review-text-sample-2",
-        element: lazy(() => import("../pages/HomeTemplate/ReviewTextSample2/index")),
-      },
-      {
         path: "record-speech",
         element: lazy(() => import("../pages/HomeTemplate/RecordSpeech/index")),
       },

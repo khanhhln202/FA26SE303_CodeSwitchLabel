@@ -1,20 +1,20 @@
 import { useEffect, useRef } from "react";
-import { Search } from "lucide-react";
-import { SPEAKER_ACCENT as ACCENT, BORDER_LIGHT, SURFACE_PAGE, TEXT_BODY, TEXT_FAINT, TEXT_HEADING } from "../../../constants/theme";
+import { SPEAKER_ACCENT as ACCENT, BORDER_LIGHT, TEXT_BODY, TEXT_FAINT, TEXT_HEADING } from "../../../constants/theme";
 import { STATUS, stripTags } from "./sentenceStatus";
 
 const FILTERS = [
+  { key: "all", label: "Tất cả" },
   { key: "pending", label: "Chưa ghi" },
   { key: "recorded", label: "Đã ghi" },
   { key: "reported", label: "Báo lỗi" },
-  { key: "all", label: "Tất cả" },
 ];
 
 /**
  * Danh sách câu luôn hiện bên cạnh: đọc được nội dung, thấy trạng thái, bấm là mở.
+ * header = thông tin nhiệm vụ nằm trên cùng.
  * items = các câu đã qua bộ lọc (kèm vị trí i trong nhiệm vụ); disabled khi đang ghi âm để không mất bản đang ghi.
  */
-export default function SentenceList({ scripts, items, index, drafts, filter, onFilter, query, onQuery, onSelect, disabled, className = "" }) {
+export default function SentenceList({ header, scripts, items, index, drafts, filter, onFilter, onSelect, disabled, className = "" }) {
   const scrollRef = useRef(null);
   const activeRef = useRef(null);
 
@@ -26,7 +26,7 @@ export default function SentenceList({ scripts, items, index, drafts, filter, on
     const top = row.offsetTop;
     const outside = top < box.scrollTop || top + row.offsetHeight > box.scrollTop + box.clientHeight;
     if (outside) box.scrollTop = top - box.clientHeight / 3;
-  }, [index, filter, query, scripts]);
+  }, [index, filter, scripts]);
 
   const countOf = (key) => (key === "all" ? scripts.length : scripts.filter((s) => s.status === key).length);
 
@@ -37,23 +37,8 @@ export default function SentenceList({ scripts, items, index, drafts, filter, on
       style={{ border: `1px solid ${BORDER_LIGHT}` }}
       inert={disabled}
     >
-      <div className="shrink-0 p-3 pb-2 space-y-2 border-b" style={{ borderColor: BORDER_LIGHT }}>
-        <label className="h-9 px-3 rounded-xl flex items-center gap-2" style={{ background: SURFACE_PAGE, border: `1px solid ${BORDER_LIGHT}` }}>
-          <Search className="w-4 h-4 shrink-0" style={{ color: TEXT_FAINT }} />
-          <input
-            value={query}
-            onChange={(e) => onQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter" || items.length === 0) return;
-              e.preventDefault(); // mở câu sẽ chuyển con trỏ sang nút ghi, không chặn thì Enter bấm luôn nút đó
-              onSelect(items[0].i);
-            }}
-            placeholder="Tìm số câu hoặc nội dung"
-            aria-label="Tìm câu"
-            className="flex-1 min-w-0 bg-transparent outline-none text-ui"
-            style={{ color: TEXT_HEADING }}
-          />
-        </label>
+      {header}
+      <div className="shrink-0 px-3 py-2 border-b" style={{ borderColor: BORDER_LIGHT }}>
         <div className="flex gap-0.5">
           {FILTERS.map((f) => {
             const active = filter === f.key;
