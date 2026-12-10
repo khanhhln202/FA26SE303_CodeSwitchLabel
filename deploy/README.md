@@ -118,8 +118,9 @@ Nhà đăng ký phổ biến: iNET, Nhân Hoà, Tenten, Mắt Bão. Cái nào c�
 # 1. Cài Docker trên máy chủ
 curl -fsSL https://get.docker.com | sh
 
-# 2. Lấy mã nguồn
-git clone git@github.com:khanhhln202/FA26SE303_CodeSwitchLabel.git
+# 2. Lấy mã nguồn — HTTPS, vì máy chủ vừa dựng chưa có khoá SSH đăng ký với
+#    GitHub. Repo công khai nên clone và `git pull` không cần đăng nhập.
+git clone https://github.com/khanhhln202/FA26SE303_CodeSwitchLabel.git
 cd FA26SE303_CodeSwitchLabel
 
 # 3. Điền cấu hình
