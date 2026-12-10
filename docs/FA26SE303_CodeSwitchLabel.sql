@@ -2,6 +2,13 @@
 -- CodeSwitchLabel — Speech Data Collection & QC System
 -- PostgreSQL schema (v11+, 13+ recommended)
 -- Run: psql -d codeswitchlabel -f FA26SE303_CodeSwitchLabel.sql
+--
+-- Lược đồ hợp nhất: file này đã gộp mọi migration trong migrations/ tới mốc ở
+-- dòng BASELINE bên dưới. deploy/deploy.sh đọc đúng dòng đó để ghi sổ
+-- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
+-- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
+-- file này thì PHẢI sửa số ở dòng đó.
+-- BASELINE: V68
 -- ============================================================
 
 BEGIN;
@@ -483,6 +490,12 @@ CREATE TABLE task (
 
 CREATE INDEX idx_task_wave ON task (wave_id);
 CREATE INDEX idx_task_domain   ON task (domain);
+-- Màn hình của Manager lọc task theo người được Admin giao (V47).
+CREATE INDEX idx_task_assigned_manager
+    ON task (assigned_manager_id) WHERE assigned_manager_id IS NOT NULL;
+-- Một task thu âm chỉ được ghép với MỘT task duyệt, và ngược lại (V52, V68).
+CREATE UNIQUE INDEX uq_task_review_recording_pair
+    ON task (recording_task_id) WHERE recording_task_id IS NOT NULL AND task_type = 'review';
 CREATE UNIQUE INDEX uq_task_review_contribution_pair
     ON task (contribution_task_id) WHERE contribution_task_id IS NOT NULL;
 
