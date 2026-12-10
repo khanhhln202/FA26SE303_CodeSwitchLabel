@@ -25,6 +25,10 @@ cd "$ROOT"
 
 COMPOSE=(docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env)
 MIGRATIONS_DIR="migrations"
+# Lược đồ hợp nhất mà postgres nạp khi volume còn rỗng (xem
+# docker-compose.prod.yml). Dòng "-- BASELINE: V<số>" trong file đó nói nó đã gộp
+# migration tới đâu.
+SCHEMA_DUMP="docs/FA26SE303_CodeSwitchLabel.sql"
 # Cho phep chinh: may B2s dung yeu co the can lau hon khi vua build xong.
 #   HEALTH_MAX_TRIES=120 HEALTH_INTERVAL=5 ./deploy/deploy.sh
 HEALTH_MAX_TRIES="${HEALTH_MAX_TRIES:-60}"
@@ -151,6 +155,9 @@ STEP="migration"
 psql_q() { docker exec -i csl-postgres psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -qtAX "$@"; }
 
 say "Chuan bi sổ schema_migration"
+# Hỏi TRƯỚC khi tạo bảng: sổ chưa tồn tại nghĩa là deploy.sh chưa từng chạy trên
+# database này.
+LEDGER_EXISTED="$(psql_q -c "SELECT 1 FROM pg_class WHERE relname = 'schema_migration' AND relnamespace = 'public'::regnamespace")"
 psql_q <<'SQL'
 CREATE TABLE IF NOT EXISTS schema_migration (
     version      TEXT PRIMARY KEY,
@@ -159,6 +166,64 @@ CREATE TABLE IF NOT EXISTS schema_migration (
     duration_ms  INTEGER     NOT NULL
 );
 SQL
+
+# -----------------------------------------------------------------------------
+# 3b. GHI SỔ LẦN ĐẦU — máy chủ vừa dựng
+#
+# postgres nạp $SCHEMA_DUMP khi volume còn rỗng, nên database sinh ra đã có sẵn
+# lược đồ hợp nhất — gồm mọi migration tới mốc BASELINE ghi trong chính file đó.
+# Nhưng sổ schema_migration thì vẫn trống.
+#
+# Không ghi sổ ở đây thì lần deploy đầu coi mọi file V2..V<mốc> là chưa áp: nó DỪNG
+# API rồi áp lại V2 lên lược đồ đã có đủ, vỡ ngay file đầu vì ON_ERROR_STOP=1 — và
+# vỡ SAU KHI API đã tắt. Ghi sổ một lần ở đây để lần đầu chạy giống mọi lần sau.
+#
+# Checksum ghi vào sổ là sha256 thật của từng file, nên những lần deploy sau không
+# bị cảnh báo "đã sửa sau khi áp" oan.
+#
+# Giả thiết duy nhất: database này sinh ra từ bản dump đang có trong repo — đúng
+# với máy chủ vừa dựng. Nếu database được tạo từ một bản dump CŨ hơn rồi mới kéo
+# code mới về, hãy tự ghi sổ tới đúng mốc của bản dump đó trước khi chạy script.
+# -----------------------------------------------------------------------------
+if [ -z "$LEDGER_EXISTED" ]; then
+  [ -f "$SCHEMA_DUMP" ] || die "Khong thay $SCHEMA_DUMP nen khong biet luoc do dung o moc nao."
+
+  # awk chu khong sed: khong can backslash nao, de doc hon.
+  BASELINE="$(awk '/^-- BASELINE:/ { print $3; exit }' "$SCHEMA_DUMP")"
+  [ -n "$BASELINE" ] || die "$SCHEMA_DUMP khong co dong '-- BASELINE: V<so>'.
+Dong do noi luoc do hop nhat da gop migration toi file nao. Them vao roi chay lai."
+
+  # Duyệt trước, kiểm mốc có thật, RỒI mới ghi: die giữa vòng ghi sẽ để lại sổ
+  # ghi dở — tệ hơn sổ trống.
+  mapfile -t all_migration_files < <(printf '%s\n' "$MIGRATIONS_DIR"/V*.sql | sort -V)
+  baseline_files=()
+  BASELINE_FOUND=0
+  for f in "${all_migration_files[@]}"; do
+    [ -e "$f" ] || continue
+    base="$(basename "$f")"
+    case "$base" in *__verify_*) continue ;; esac
+    baseline_files+=("$f")
+    if [ "${base%%__*}" = "$BASELINE" ]; then BASELINE_FOUND=1; break; fi
+  done
+
+  [ "$BASELINE_FOUND" = 1 ] \
+    || die "Khong co file migration nao ten $BASELINE trong $MIGRATIONS_DIR/.
+Moc BASELINE trong $SCHEMA_DUMP tro vao mot file khong ton tai. Sua moc cho dung roi chay lai."
+
+  say "Sổ trống -> database vừa sinh ra từ $SCHEMA_DUMP (đã gộp tới $BASELINE)"
+
+  # Một câu INSERT duy nhất: hỏng thì không ghi dòng nào.
+  baseline_values=""
+  for f in "${baseline_files[@]}"; do
+    base="$(basename "$f")"
+    sum="$(sha256sum "$f" | cut -d' ' -f1)"
+    # duration_ms = 0: không chạy file nào, chỉ ghi nhận nó đã nằm trong lược đồ.
+    baseline_values="$baseline_values${baseline_values:+, }('${base%%__*}', '$sum', 0)"
+  done
+  psql_q -c "INSERT INTO schema_migration (version, checksum, duration_ms) VALUES $baseline_values"
+
+  say "Da ghi ${#baseline_files[@]} migration (toi $BASELINE) la DA AP. Khong chay lai file nao."
+fi
 
 # Tìm file chưa áp trước khi quyết định dừng API. File __verify_ là kiểm
 # chứng, KHÔNG chạy lại.
