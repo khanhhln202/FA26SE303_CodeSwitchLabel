@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Lock, Play, Search } from "lucide-react";
 import { ADMIN_ACCENT } from "../../../constants/theme";
+import useSampleBase from "../../../hooks/useSampleBase";
 import CodeSwitchText from "../../../components/CodeSwitchText/CodeSwitchText";
 import { MOCK_BATCHES, SENTENCE_STATUS, buildMockSentences, isRecording, topicName } from "../AdminRecordingBatchesSample/mockData";
 
@@ -119,6 +120,7 @@ function Expanded({ s }) {
 }
 
 export default function AdminRecordingBatchDetail() {
+  const base = useSampleBase();
   const { batchId } = useParams();
   const batch = MOCK_BATCHES.find((b) => String(b.batchId) === batchId);
   const sentences = useMemo(() => (batch ? buildMockSentences(batch) : []), [batch]);
@@ -141,7 +143,7 @@ export default function AdminRecordingBatchDetail() {
     return (
       <div className="p-6 type-ui text-[#6E7078]">
         Không tìm thấy đợt nhập này.{" "}
-        <Link to="/admin/recording-batches" className="underline" style={{ color: ADMIN_ACCENT }}>
+        <Link to={`${base}/recording-batches-sample`} className="underline" style={{ color: ADMIN_ACCENT }}>
           Về kho câu
         </Link>
       </div>
@@ -171,7 +173,7 @@ export default function AdminRecordingBatchDetail() {
       {/* Đầu trang */}
       <div className="shrink-0 flex flex-wrap items-end justify-between gap-3 px-1">
         <div className="min-w-0">
-          <Link to="/admin/recording-batches-sample" className="inline-flex items-center gap-1 type-meta text-[#6E7078] dark:text-gray-400 hover:underline">
+          <Link to={`${base}/recording-batches-sample`} className="inline-flex items-center gap-1 type-meta text-[#6E7078] dark:text-gray-400 hover:underline">
             <ArrowLeft className="w-3.5 h-3.5" /> Kho câu theo đợt nhập
           </Link>
           <div className="mt-1 flex items-center gap-2 flex-wrap">

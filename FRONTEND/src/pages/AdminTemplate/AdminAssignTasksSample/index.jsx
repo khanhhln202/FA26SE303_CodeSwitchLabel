@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import AssignedTaskList from "./AssignedTaskList";
 import { toast } from "sonner";
 import { ArrowRight, Check, Clapperboard, MessageSquarePlus, Mic, Search, X } from "lucide-react";
-import { ADMIN_ACCENT, CHIP_SUCCESS_TEXT, DANGER } from "../../../constants/theme";
+import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
+import useSampleBase from "../../../hooks/useSampleBase";
+import { USER_LOGIN, getLocalStorage } from "../../../utils/setting";
 import { MOCK_BATCHES, MOCK_MANAGERS, MOCK_TOPICS, isRecording, topicName } from "../AdminRecordingBatchesSample/mockData";
 import { MOCK_TASKS } from "../AdminAssignTasksSample/mockTasks";
 import { MOCK_VIDEOS, MOCK_VIDEO_TASKS, mmss } from "../AdminAssignTasksSample/mockVideos";
@@ -125,6 +127,8 @@ function Field({ label, error, hint, children }) {
 }
 
 function CreateTaskForm({ onCreate, onCancel }) {
+  // Task Manager tự tạo task cho mình nên không có ô "Giao cho"; Admin thì chọn quản lý
+  const isManager = useSampleBase() === "/task-manager";
   const [type, setType] = useState("Recording");
   const [form, setForm] = useState(emptyForm);
   const [touched, setTouched] = useState(false);
@@ -143,7 +147,7 @@ function CreateTaskForm({ onCreate, onCancel }) {
 
   const errors = {
     taskName: !form.taskName.trim() ? "Nhập tên nhiệm vụ." : "",
-    managerId: !form.managerId ? "Chọn người quản lý." : "",
+    managerId: !isManager && !form.managerId ? "Chọn người quản lý." : "",
     startDate: !form.startDate ? "Chọn ngày bắt đầu." : form.startDate < today ? "Ngày bắt đầu phải từ hôm nay trở đi." : "",
     endDate: !form.endDate ? "Chọn ngày kết thúc." : form.startDate && form.endDate <= form.startDate ? "Ngày kết thúc phải sau ngày bắt đầu." : "",
     ...(type === "Video"
@@ -168,7 +172,8 @@ function CreateTaskForm({ onCreate, onCancel }) {
     // Backend chưa có trường tên task; tạm gửi tên nhiệm vụ vào Description.
     // Backend hiện chỉ có Deadline (= ngày kết thúc); startDate cần backend thêm trường.
     // Tạm thêm vào danh sách trong state để thấy luồng "giao xong -> theo dõi".
-    const manager = MOCK_MANAGERS.find((m) => String(m.userId) === form.managerId);
+    const manager = isManager ? getLocalStorage(USER_LOGIN) : MOCK_MANAGERS.find((m) => String(m.userId) === form.managerId);
+    const successMessage = `${isManager ? "Đã tạo" : "Đã giao"} task (dữ liệu minh hoạ).`;
     if (type === "Video") {
       const videos = MOCK_VIDEOS.filter((v) => form.videoIds.includes(v.sourceVideoId));
       onCreate({
@@ -185,7 +190,7 @@ function CreateTaskForm({ onCreate, onCancel }) {
       });
       setForm(emptyForm());
       setTouched(false);
-      toast.success("Đã giao task (dữ liệu minh hoạ).");
+      toast.success(successMessage);
       return;
     }
     onCreate({
@@ -203,7 +208,7 @@ function CreateTaskForm({ onCreate, onCancel }) {
     });
     setForm(emptyForm());
     setTouched(false);
-    toast.success("Đã giao task (dữ liệu minh hoạ).");
+    toast.success(successMessage);
   };
 
   // Khoảng thời gian thực hiện: bắt đầu -> kết thúc (kết thúc = Deadline của backend)
@@ -311,36 +316,42 @@ function CreateTaskForm({ onCreate, onCancel }) {
           </div>
 
           {/* Task video không có ô chỉ tiêu -> "Giao cho" chiếm cả hàng */}
-          <div className={type === "Video" ? "sm:col-span-2" : ""}>
-            <Field label="Giao cho" error={show("managerId")}>
-              <select value={form.managerId} onChange={set("managerId")} className={`${INPUT} cursor-pointer`}>
-                <option value="">Chọn quản lý</option>
-                {MOCK_MANAGERS.map((m) => (
-                  <option key={m.userId} value={m.userId}>
-                    {m.fullName}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          </div>
-          {type === "Video" ? null : type === "Recording" ? (
-            <Field
-              label="Chỉ tiêu (câu)"
-              error={show("target")}
-              hint="Chỉ tiêu thuộc task; có thể lớn hơn số câu đang sẵn sàng trong đợt."
-            >
-              <input type="number" min={1} value={form.target} onChange={set("target")} placeholder="100" className={INPUT} />
-            </Field>
-          ) : (
-            <Field label="Số câu cần đóng góp" error={show("target")}>
-              <input type="number" min={1} value={form.target} onChange={set("target")} placeholder="500" className={INPUT} />
-            </Field>
+          {!isManager && (
+            <div className={type === "Video" ? "sm:col-span-2" : ""}>
+              <Field label="Giao cho" error={show("managerId")}>
+                <select value={form.managerId} onChange={set("managerId")} className={`${INPUT} cursor-pointer`}>
+                  <option value="">Chọn quản lý</option>
+                  {MOCK_MANAGERS.map((m) => (
+                    <option key={m.userId} value={m.userId}>
+                      {m.fullName}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          )}
+          {type !== "Video" && (
+            <div className={isManager ? "sm:col-span-2" : ""}>
+              {type === "Recording" ? (
+                <Field
+                  label="Chỉ tiêu (câu)"
+                  error={show("target")}
+                  hint="Chỉ tiêu thuộc task; có thể lớn hơn số câu đang sẵn sàng trong đợt."
+                >
+                  <input type="number" min={1} value={form.target} onChange={set("target")} placeholder="100" className={INPUT} />
+                </Field>
+              ) : (
+                <Field label="Số câu cần đóng góp" error={show("target")}>
+                  <input type="number" min={1} value={form.target} onChange={set("target")} placeholder="500" className={INPUT} />
+                </Field>
+              )}
+            </div>
           )}
 
           {period}
         </div>
 
-        {/* Tóm tắt trước khi giao: đọc lại 1 câu là biết task gì */}
+        {/* Tóm tắt trước khi tạo: đọc lại 1 câu là biết task gì */}
         {type === "Recording" && batch && target > 0 && (
           <p className="mt-4 px-3.5 py-2.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] type-ui text-[#16171C] dark:text-gray-100">
             Ghi âm <b className="font-label tabular-nums">{fmt(target)}</b> câu từ <b className="font-label">{batch.batchName}</b>
@@ -360,7 +371,7 @@ function CreateTaskForm({ onCreate, onCancel }) {
             style={{ backgroundColor: ADMIN_ACCENT }}
             className="h-9 px-4 rounded-xl text-white type-button inline-flex items-center gap-1.5 hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer"
           >
-            <Check className="w-4 h-4" /> Tạo và giao
+            <Check className="w-4 h-4" /> {isManager ? "Tạo task" : "Tạo và giao"}
           </button>
         </div>
       </form>

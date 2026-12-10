@@ -39,6 +39,9 @@ export const PAGE_TITLES = {
   // --- TASK MANAGER ---
   '/task-manager': 'Tổng quan',
   '/task-manager/received-tasks': 'Điều phối nhiệm vụ',
+  '/task-manager/source-videos-sample': 'Video hội thoại (mẫu)',
+  '/task-manager/recording-batches-sample': 'Kho câu (mẫu)',
+  '/task-manager/assign-tasks-sample': 'Giao nhiệm vụ (mẫu)',
   '/task-manager/profile': 'Hồ sơ cá nhân',
   '/task-manager/change-password': 'Đổi mật khẩu',
 
