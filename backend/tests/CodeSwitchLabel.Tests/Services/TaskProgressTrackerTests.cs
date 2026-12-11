@@ -343,6 +343,9 @@ public sealed class TaskProgressTrackerTests
 
         GivenWaves();
         _tasks.Setup(t => t.GetWaveIdAsync(7, It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        _tasks.Setup(t => t.GetSkippedScriptItemsForSpeakerAsync(
+                recording.ScriptId, recording.SpeakerId, 7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         _tasks.Setup(t => t.GetReviewTaskIdsForRecordingTaskAsync(7, 1, It.IsAny<CancellationToken>()))
             .ReturnsAsync([8]);
         _tasks.Setup(t => t.AddRecordingItems(It.IsAny<IEnumerable<TaskRecording>>()))
@@ -380,6 +383,9 @@ public sealed class TaskProgressTrackerTests
         };
         var task = Task(status: WorkTaskStatus.InProgress);
 
+        _tasks.Setup(t => t.GetSkippedScriptItemsForSpeakerAsync(
+                recording.ScriptId, recording.SpeakerId, 7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         _tasks.Setup(t => t.GetForUpdateAsync(7, It.IsAny<CancellationToken>())).ReturnsAsync(task);
         _tasks.Setup(t => t.GetRowAsync(7, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Row(started: 1, done: 0));
@@ -406,6 +412,9 @@ public sealed class TaskProgressTrackerTests
         var task = Task(status: WorkTaskStatus.InProgress);
 
         _tasks.Setup(t => t.GetWaveIdAsync(7, It.IsAny<CancellationToken>())).ReturnsAsync((long?)null);
+        _tasks.Setup(t => t.GetSkippedScriptItemsForSpeakerAsync(
+                recording.ScriptId, recording.SpeakerId, 7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         _tasks.Setup(t => t.GetForUpdateAsync(7, It.IsAny<CancellationToken>())).ReturnsAsync(task);
         _tasks.Setup(t => t.GetRowAsync(7, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Row(started: 1, done: 0));

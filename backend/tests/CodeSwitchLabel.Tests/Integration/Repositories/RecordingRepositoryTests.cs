@@ -213,4 +213,42 @@ public class RecordingRepositoryTests : IntegrationTestBase
         // Assert
         Assert.Equal(1, count);
     }
+
+    [Theory]
+    [InlineData(TaskScriptStatus.Completed)]
+    [InlineData(TaskScriptStatus.Skipped)]
+    public async Task FindRecordableTaskIdAsync_CompletedOrSkippedItem_StillRecordable(
+        TaskScriptStatus status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var uid = Guid.NewGuid().ToString("N")[..6];
+        var script = await CreateValidatedScriptAsync(
+            $"[vi]Test [en]retake{uid} [vi]câu",
+            $"[vi]Test thu lại {uid}",
+            "ItTechnology",
+            AdminUserId);
+        var task = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+
+        Db.TaskAssignments.Add(new TaskAssignment
+        {
+            TaskId = task.TaskId,
+            UserId = SpeakerUserId,
+            AssignmentStatus = AssignmentStatus.Active,
+            AssignedAt = DateTimeOffset.UtcNow,
+            TargetQty = 1
+        });
+        Db.TaskScripts.Add(new TaskScript
+        {
+            TaskId = task.TaskId,
+            ScriptId = script.ScriptId,
+            AssigneeUserId = SpeakerUserId,
+            Status = status,
+            IncludedAt = DateTimeOffset.UtcNow
+        });
+        await Db.SaveChangesAsync(ct);
+
+        // Gói cố định: câu đã xong hoặc đã bỏ qua vẫn thu lại được.
+        Assert.Equal(task.TaskId, await Recordings.FindRecordableTaskIdAsync(
+            task.TaskId, SpeakerUserId, script.ScriptId, ct));
+    }
 }

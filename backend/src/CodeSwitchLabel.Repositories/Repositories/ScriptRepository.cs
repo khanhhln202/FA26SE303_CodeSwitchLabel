@@ -290,7 +290,7 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
                 HasActiveTask = s.TaskScripts.Any(ts =>
                     ts.Task.Status == WorkTaskStatus.InProgress &&
                     ts.Task.TaskType == TaskType.Recording &&
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped))
             })
             .ToListAsync(ct);
 
@@ -322,7 +322,7 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
                 HasReported = s.TaskScripts.Any(ts => ts.Status == TaskScriptStatus.Reported && ts.Task.Status == WorkTaskStatus.InProgress),
                 HasActiveTask = s.TaskScripts.Any(ts =>
                     ts.Task.Status == WorkTaskStatus.InProgress && ts.Task.TaskType == TaskType.Recording &&
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped))
             })
             .ToListAsync(ct);
 
@@ -349,7 +349,7 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
             .Where(s => !s.TaskScripts.Any(ts =>
                 ts.Task.Status == WorkTaskStatus.InProgress &&
                 ts.Task.TaskType == TaskType.Recording &&
-                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported)))
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported || ts.Status == TaskScriptStatus.Skipped)))
             .OrderBy(s => s.ScriptId);
 
         return limit.HasValue
@@ -377,10 +377,12 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
             .Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending))
             .Where(s => !s.Recordings.Any(r => r.SpeakerId == speakerId &&
                 (r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved)))
-            .Where(s => s.QueueRows.Any(q => q.Stage == QueueStage.Recording && q.State == QueueState.Queued))
-            .OrderBy(s => s.QueueRows
-                .Where(q => q.Stage == QueueStage.Recording && q.State == QueueState.Queued)
-                .Min(q => q.EnqueuedAt))
+            // Câu đang nằm trong một task thu âm còn chạy không phải hàng thay thế tự do.
+            .Where(s => !s.TaskScripts.Any(ts =>
+                ts.Task.TaskType == TaskType.Recording &&
+                ts.Task.Status != WorkTaskStatus.Cancelled &&
+                ts.Status != TaskScriptStatus.Rejected))
+            .OrderBy(s => s.CreatedAt)
             .ThenBy(s => s.ScriptId)
             .Take(count)
             .ToListAsync(ct);

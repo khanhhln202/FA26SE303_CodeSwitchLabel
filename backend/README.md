@@ -61,8 +61,8 @@ Mở **http://localhost:5053** là vào thẳng Swagger.
 
 Giao diện quản trị MinIO: **http://localhost:9090** — tài khoản ghi trong `docker-compose.yml`.
 
-> **Vì sao MinIO lấy từ quay.io và giao diện ở cổng 9090?**
-> Docker Hub đã gỡ image `minio/minio` nên lấy từ kho chính chủ trên quay.io, ghim đúng phiên bản.
+> **Vì sao MinIO lấy từ kho Coolify và giao diện ở cổng 9090?**
+> Kho chính chủ `minio/minio` (Docker Hub lẫn quay.io) đều đã bị gỡ, nên dùng bản sao `coollabsio/minio`, ghim tag + digest.
 > Windows giữ riêng cổng 9001 cho tiến trình System nên Docker không mở được — đổi cổng phía máy thật sang 9090.
 
 ### Chạy cả hệ thống bằng Docker — dành cho đội frontend
@@ -264,8 +264,9 @@ phiếu **lệch nhau** máy mới vào làm **phiếu thứ ba** — gọi `POS
 
 ## Đề xuất câu (yêu cầu 2.5)
 
-Speaker **báo lỗi** hoặc **đề xuất sửa** một câu đã duyệt nội dung nhưng **chưa có bản ghi âm**
-— đề xuất vào thẳng hàng chờ của Reviewer (`script_proposal`), không cần giao việc:
+Speaker **báo lỗi (gắn cờ)** hoặc **đề xuất sửa** một câu đã duyệt nội dung
+— đề xuất vào thẳng hàng chờ của Reviewer (`script_proposal`), không cần giao việc.
+`Edit` chỉ dành cho câu **chưa có bản ghi âm**; `Report` gửi được cả khi câu đã thu:
 
 ```http
 POST /api/speaker/scripts/s_211000000001/proposals     (Speaker)
@@ -277,9 +278,9 @@ POST /api/reviewer/proposals/12/resolve             (Reviewer)
      { "decision": "Rejected", "comment": "…" }
 ```
 
-- **Trong lúc chờ, câu tạm rút khỏi hàng đợi ghi âm** (hàng `recording` chuyển `dropped`) và đường
+- **Trong lúc chờ, câu tạm chưa thu được** (mục `task_script` chuyển `reported`) và đường
   nộp bản ghi trả `409 script_has_pending_proposal` — người đọc giữ câu từ trước cũng không nộp được
-  bản thu nội dung cũ.
+  bản thu nội dung cũ. Không còn hàng đợi ghi âm để rút/trả.
 - **Mỗi câu tối đa MỘT đề xuất chờ** — index bộ phận `uq_script_proposal_pending`; gửi đề xuất thứ
   hai trả `409 proposal_pending_exists`.
 - **Duyệt (Accepted)** = chốt nội dung mới cho câu: nội dung áp vào `script`, ghi thêm **một lượt
@@ -287,11 +288,11 @@ POST /api/reviewer/proposals/12/resolve             (Reviewer)
   sai như cũ, trả `422 applied_content_required`). Bản sửa theo đúng luật sửa nội dung — số từ tiếng
   Anh (`en_word_count_locked`) và quan hệ Anh–Việt (`relation_locked`) khoá theo mã câu.
 - **Từ chối (Rejected)** bắt buộc ghi lý do (`422 decision_note_required`); câu không đổi gì.
-- **Chốt xong, câu quay lại hàng đợi ghi âm** (nếu vẫn `validated` và chưa có bản ghi âm); chốt rồi
-  thì không đổi quyết định được nữa (`409 proposal_already_decided`). Câu bị loại khỏi kho trong lúc
-  chờ thì đề xuất tự đóng.
-- Ba bất biến trên do **trigger database** giữ (`fn_script_proposal_guard` / `fn_script_proposal_sync`
-  / `fn_script_proposal_close_on_script`), không chỉ ở service — đường ghi SQL thẳng cũng phải tuân.
+  Riêng Report bị từ chối thì mục `task_script` trở lại `pending` trong gói của Speaker.
+- **Chốt rồi** thì không đổi quyết định được nữa (`409 proposal_already_decided`). Câu bị loại khỏi kho
+  trong lúc chờ thì đề xuất tự đóng.
+- Ba bất biến trên do **trigger database** giữ (`fn_script_proposal_guard` /
+  `fn_script_proposal_close_on_script`), không chỉ ở service — đường ghi SQL thẳng cũng phải tuân.
 
 ## Giao việc
 
@@ -395,13 +396,14 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
    (hoặc file `.txt` mỗi cặp hai dòng kèm `Domain`; có `Llm` thì LLM sinh nghĩa từ, không có thì gán nhãn bằng luật).
    Kết quả trả mã mới dạng `s_211000000016`, trạng thái **PendingValidation**.
 2. Đăng nhập `reviewer`, `POST /api/scripts/{id}/review` với `{ "action": "Accepted" }` → **Validated**.
-3. `GET /api/speaker/scripts/next` → cặp câu kèm `remainingVariants` là cả hai biến thể.
-4. `POST /api/recordings` hai lần, `sentenceVariant` lần lượt là `CodeSwitching` và `PureVietnamese`.
+3. Đăng nhập `manager`, tạo task thu âm chỉ tiêu 1, thêm cặp câu và giao cho `speaker`.
+   `GET /api/speaker/tasks/{taskId}/scripts` trả gói câu cố định, `variants` của cặp còn trống.
+4. `POST /api/recordings` hai lần (kèm `taskId`), `sentenceVariant` lần lượt là `CodeSwitching` và `PureVietnamese`.
 5. Đăng nhập `reviewer`, `reviewer2`, mỗi người `POST /api/recordings/{id}/reviews` một lần.
    Lượt thứ hai (đủ 2 phiếu đạt) trả `isFinal = true` kèm trạng thái do trigger chốt;
    `reviewer3` chỉ cần khi hai phiếu đầu lệch nhau.
-6. Đăng nhập `manager`, tạo task thu âm chỉ tiêu 1, tự lấp mục, giao cho `speaker2`.
-   Khi cặp câu đủ hai bản đạt, task tự chuyển **Completed**.
+6. Khi cặp câu đủ hai bản đạt, task tự chuyển **Completed**. Nộp lại một biến thể thì bản cũ thành
+   `rejected`, task về **InProgress** và mục câu mở lại `pending`.
 7. Đăng nhập `admin`, `GET /api/admin/dashboard` để xem số tổng hợp.
 
 ## Lệnh hay dùng

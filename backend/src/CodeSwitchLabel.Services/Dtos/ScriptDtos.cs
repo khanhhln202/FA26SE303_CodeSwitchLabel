@@ -190,6 +190,36 @@ public record RecordingGuidanceDto(
     decimal MaxLeadingSilenceSec,
     decimal MaxTrailingSilenceSec);
 
+/// <summary>Toàn bộ gói câu cố định mà một Speaker nhận trong một task thu âm.</summary>
+public record SpeakerTaskScriptListDto(
+    long TaskId,
+    string? Description,
+    DateTimeOffset? Deadline,
+    RecordingGuidanceDto Guidance,
+    IReadOnlyList<SpeakerTaskScriptItemDto> Items);
+
+public record SpeakerTaskScriptItemDto(
+    long TaskScriptId,
+    string ScriptId,
+    SpeakerScriptStatus Status,
+    string CsContent,
+    string CsPlain,
+    string ViContent,
+    string ViPlain,
+    string Domain,
+    int WordCount,
+    int EnWordCount,
+    IReadOnlyList<AlignmentItem> Alignment,
+    string? SemanticWarning,
+    IReadOnlyList<SpeakerTakeDto> Variants);
+
+/// <summary>Bản thu đang hiệu lực của một biến thể; null nghĩa là Speaker chưa thu biến thể đó.</summary>
+public record SpeakerTakeDto(
+    SentenceVariant Variant,
+    string? RecordingId,
+    RecordingStatus? Status,
+    DateTimeOffset? RecordedAt);
+
 /// <summary>Cặp câu thô cần gán nhãn tự động — LLM nếu đã cấu hình, ngược lại dùng luật.</summary>
 public record AutoLabelRequest
 {

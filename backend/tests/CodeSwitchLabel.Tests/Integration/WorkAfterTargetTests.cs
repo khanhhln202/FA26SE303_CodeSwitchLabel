@@ -25,8 +25,8 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class WorkAfterTargetTests(DatabaseFixture fixture)
     : IntegrationTestBase(fixture)
 {
-    private IScriptQueueService QueueService =>
-        Scope.ServiceProvider.GetRequiredService<IScriptQueueService>();
+    private IScriptAssignmentService AssignmentService =>
+        Scope.ServiceProvider.GetRequiredService<IScriptAssignmentService>();
 
     private ISpeakerRoundsService Rounds =>
         Scope.ServiceProvider.GetRequiredService<ISpeakerRoundsService>();
@@ -321,7 +321,7 @@ public sealed class WorkAfterTargetTests(DatabaseFixture fixture)
 
         // Lấy câu theo task đã huỷ: chặn.
         var loiLay = await Assert.ThrowsAsync<ForbiddenException>(
-            () => QueueService.ClaimNextForRecordingAsync(speaker.UserId, recTask.TaskId, ct));
+            () => AssignmentService.GetNextAsync(speaker.UserId, recTask.TaskId, null, ct));
 
         Assert.Equal("task_not_recordable", loiLay.Code);
 

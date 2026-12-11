@@ -111,6 +111,28 @@ public class RecordingService(
                 // Lưu bản ghi và cập nhật tiến độ task trong cùng một transaction.
                 await using var transaction = await recordings.BeginTransactionAsync(ct);
 
+                // Thu lại: bản đang hiệu lực bị thay thế, không xoá file cũ. Khoá dòng
+                // để Reviewer đang duyệt cùng lúc không ghi đè trạng thái.
+                var oldTake = await recordings.LockActiveTakeAsync(
+                    command.ScriptId, command.SentenceVariant, command.SpeakerId, ct);
+                if (oldTake is not null)
+                {
+                    if (await recordings.IsInLockedDatasetAsync(oldTake.RecordingId, ct))
+                    {
+                        throw new ConflictException(
+                            "recording_locked_in_dataset",
+                            $"Bản ghi {oldTake.RecordingId} đã nằm trong dataset đã phát hành nên không thu lại được.");
+                    }
+
+                    oldTake.Status = RecordingStatus.Rejected;
+                    oldTake.DiscardedAt = now;
+                    oldTake.DiscardedBy = command.SpeakerId;
+                    oldTake.DiscardNote = "Speaker thu lại, thay bằng bản mới.";
+
+                    // Rút khỏi hàng duyệt và mở lại task_script nếu cặp đã completed.
+                    await taskTracker.OnRecordingReturnedAsync(oldTake, oldTake.TaskId ?? taskId, ct);
+                }
+
                 recordings.Add(recording);
                 try
                 {
@@ -128,7 +150,7 @@ public class RecordingService(
                 // bản thu ngoài task/ngoài đợt vẫn nằm ở hàng chờ chung như trước).
                 await taskTracker.OnRecordingSubmittedAsync(recording, ct);
 
-                await transaction.CommitAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
             }
             catch
             {
@@ -220,20 +242,15 @@ public class RecordingService(
                 $"Cặp câu {script.ScriptId} đang có đề xuất chờ Reviewer xử lý nên tạm chưa thu âm được.");
         }
 
-        // Chỉ chặn khi người này ĐANG có một bản sống cho biến thể — đúng phạm vi
-        // index uq_recording_active_variant (pending_review, approved).
-        //
-        // Bản bị từ chối và bản trượt QC KHÔNG chặn: cả hai đều phải thu lại, và chính
-        // người đọc thu lại. Mô hình dữ liệu dựng sẵn cho việc đó — mã bản ghi có hậu tố
-        // _t<lần thu>, NextTakeAsync đánh số lần kế tiếp và chặn ở mức recording.max_take.
-        // Chặn bản bị từ chối ở đây thì hàng đợi vẫn phát câu đó lại mà không nộp được:
-        // Speaker thu xong nhận 409, không có đường nào thoát khỏi câu.
-        if (await recordings.HasActiveRecordingAsync(
-                command.ScriptId, command.SentenceVariant, command.SpeakerId, ct))
+        // Gói câu cố định: thu lại bản đang chờ duyệt/đã đạt được, bản cũ bị thay trong
+        // transaction upload. Chỉ dataset đã release/archived mới khoá bản cũ.
+        if (await recordings.GetActiveTakeAsync(
+                command.ScriptId, command.SentenceVariant, command.SpeakerId, ct) is { } active
+            && await recordings.IsInLockedDatasetAsync(active.RecordingId, ct))
         {
             throw new ConflictException(
-                "recording_already_attempted",
-                $"Bạn đang có một bản {command.SentenceVariant} của cặp câu {command.ScriptId} chờ duyệt hoặc đã đạt.");
+                "recording_locked_in_dataset",
+                $"Bản ghi {active.RecordingId} đã nằm trong dataset đã phát hành nên không thu lại được.");
         }
 
         if (command.TaskId.HasValue)

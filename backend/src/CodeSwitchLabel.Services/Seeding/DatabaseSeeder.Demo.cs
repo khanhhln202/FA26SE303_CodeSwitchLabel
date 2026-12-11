@@ -220,10 +220,18 @@ public static partial class DatabaseSeeder
                 task.TaskId, scriptIds.Count, task.TargetQty, task.Domain);
         }
 
+        // Gói câu cố định: mục mẫu phải ghim vào Speaker nhận task, nếu không màn hình
+        // gói câu của Speaker demo sẽ rỗng.
+        var speakerId = await db.TaskAssignments
+            .Where(a => a.TaskId == task.TaskId && a.AssignmentStatus == AssignmentStatus.Active)
+            .Select(a => (long?)a.UserId)
+            .FirstOrDefaultAsync(ct);
+
         db.TaskScripts.AddRange(scriptIds.Select(scriptId => new TaskScript
         {
             TaskId = task.TaskId,
             ScriptId = scriptId,
+            AssigneeUserId = speakerId,
             Status = TaskScriptStatus.Pending,
             IncludedAt = now
         }));

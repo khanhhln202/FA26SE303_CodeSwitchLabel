@@ -40,22 +40,6 @@ public interface IScriptQueueRepository
         string scriptId, QueueStage stage, QueueState state = QueueState.Queued,
         bool deferToBack = false, CancellationToken ct = default);
 
-    /// <summary>Đưa câu trở lại hàng đợi, kể cả khi hàng của nó đang ở trạng thái <c>done</c>.</summary>
-    Task RequeueAsync(string scriptId, QueueStage stage, CancellationToken ct = default);
-
-    /// <summary>
-    /// Nhả claim CHỈ KHI câu đang do đúng người này giữ, và đẩy xuống cuối hàng.
-    /// Dùng cho nút "Bỏ qua câu": người khác đang giữ thì không được nhả hộ.
-    /// </summary>
-    Task<bool> ReleaseClaimOfAsync(
-        string scriptId, QueueStage stage, long userId, CancellationToken ct = default);
-
-    /// <summary>
-    /// Nhả các câu người này đang giữ trong phạm vi task/chiến dịch — dùng khi gỡ người
-    /// khỏi task. Claim nằm lại sẽ chặn người khác tới khi hết TTL.
-    /// </summary>
-    Task<int> ReleaseClaimsAsync(long userId, long taskId, CancellationToken ct = default);
-
     /// <summary>Số câu đang chờ ai đó lấy, và số câu đang bị giữ. Cho màn hình Task Manager.</summary>
     Task<QueueStatsDto> GetStatsAsync(QueueStage stage, CancellationToken ct = default);
 
@@ -130,61 +114,6 @@ public class ScriptQueueRepository(CodeSwitchLabelDbContext db) : IScriptQueueRe
             .SingleAsync(ct);
 
         return affected > 0;
-    }
-
-    public async Task RequeueAsync(string scriptId, QueueStage stage, CancellationToken ct = default)
-    {
-        var stageName = SnakeCaseNaming.ToSnakeCase(stage.ToString());
-
-        await db.Database
-            .SqlQuery<int>(
-                $"""SELECT fn_queue_requeue({scriptId}, CAST({stageName} AS queue_stage)) AS "Value" """)
-            .SingleAsync(ct);
-    }
-
-    public async Task<bool> ReleaseClaimOfAsync(
-        string scriptId, QueueStage stage, long userId, CancellationToken ct = default)
-    {
-        var now = DateTimeOffset.UtcNow;
-
-        var affected = await db.ScriptQueue
-            .Where(q => q.ScriptId == scriptId &&
-                        q.Stage == stage &&
-                        q.State == QueueState.Claimed &&
-                        q.ClaimedBy == userId)
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(q => q.State, QueueState.Queued)
-                .SetProperty(q => q.ClaimedBy, (long?)null)
-                .SetProperty(q => q.ClaimedAt, (DateTimeOffset?)null)
-                .SetProperty(q => q.ClaimExpiresAt, (DateTimeOffset?)null)
-                .SetProperty(q => q.EnqueuedAt, now), ct);
-
-        return affected > 0;
-    }
-
-    public async Task<int> ReleaseClaimsAsync(
-        long userId, long taskId, CancellationToken ct = default)
-    {
-        var waveId = await db.WorkTasks.AsNoTracking()
-            .Where(t => t.TaskId == taskId)
-            .Select(t => t.WaveId)
-            .FirstOrDefaultAsync(ct);
-
-        var now = DateTimeOffset.UtcNow;
-
-        return await db.ScriptQueue
-            .Where(q => q.Stage == QueueStage.Recording &&
-                        q.State == QueueState.Claimed &&
-                        q.ClaimedBy == userId)
-            .Where(q => db.TaskScripts.Any(ts => ts.ScriptId == q.ScriptId &&
-                (ts.TaskId == taskId ||
-                 (waveId != null && ts.Task.WaveId == waveId))))
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(q => q.State, QueueState.Queued)
-                .SetProperty(q => q.ClaimedBy, (long?)null)
-                .SetProperty(q => q.ClaimedAt, (DateTimeOffset?)null)
-                .SetProperty(q => q.ClaimExpiresAt, (DateTimeOffset?)null)
-                .SetProperty(q => q.EnqueuedAt, now), ct);
     }
 
     public async Task<QueueStatsDto> GetStatsAsync(QueueStage stage, CancellationToken ct = default)

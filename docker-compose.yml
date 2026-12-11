@@ -23,12 +23,11 @@ services:
       retries: 10
 
   minio:
-    # Docker Hub đã gỡ image minio/minio (trả 404) và Bitnami đã rút bản của họ,
-    # nên lấy từ kho chính chủ của MinIO trên quay.io.
-    # Ghim đúng phiên bản thay vì dùng latest: kho này cũng có thể bị rút giữa kỳ —
-    # ghim rõ thì cả nhóm luôn kéo về cùng một bản, và biết chính xác phải tìm lại bản nào.
+    # Docker Hub đã gỡ image minio/minio, rồi quay.io/minio/minio cũng bị khóa (401) —
+    # không còn kho chính chủ nào tải được. Dùng bản sao của Coolify (đúng image,
+    # đủ cả server lẫn `mc` cho healthcheck), ghim tag + digest để cả nhóm kéo về một bản.
     # Code không phụ thuộc MinIO: đổi sang server tương thích S3 khác chỉ cần sửa khối này và mục ObjectStorage.
-    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z.hotfix.7aa24e772
+    image: docker.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z@sha256:69b55a1c1c5dc285ce04db96689f5b2102317fc77a50680a1874ca6efd1c87f9
     container_name: csl-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"

@@ -14,7 +14,8 @@ public interface IRecordingRepository
     /// </summary>
     Task<int> MarkAllRejectedAsync(string scriptId, CancellationToken ct = default);
 
-    Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default);
+    /// <summary>Null khi đã có transaction bao ngoài; người gọi chỉ commit transaction tự mở.</summary>
+    Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 
     Task<Recording?> GetAsync(string recordingId, CancellationToken ct = default);
 
@@ -25,6 +26,16 @@ public interface IRecordingRepository
     /// </summary>
     Task<Recording?> GetActiveTakeAsync(
         string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Bản đang hiệu lực, khoá dòng bằng <c>FOR UPDATE</c>. Dùng khi thu lại: bản cũ bị
+    /// chuyển sang rejected trong cùng transaction với bản mới nên người duyệt không chen được.
+    /// </summary>
+    Task<Recording?> LockActiveTakeAsync(
+        string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default);
+
+    /// <summary>Bản ghi đã nằm trong dataset released/archived — không được thu lại nữa.</summary>
+    Task<bool> IsInLockedDatasetAsync(string recordingId, CancellationToken ct = default);
 
     /// <summary><paramref name="sort"/> rỗng (Field = null) là thứ tự mặc định.</summary>
     Task<(IReadOnlyList<Recording> Items, int Total)> SearchAsync(
@@ -76,8 +87,10 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
             .Where(r => r.ScriptId == scriptId && r.Status != RecordingStatus.Rejected)
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, RecordingStatus.Rejected), ct);
 
-    public Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default) =>
-        db.Database.BeginTransactionAsync(ct);
+    public async Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
+        db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
 
     public Task<Recording?> GetActiveTakeAsync(
         string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default) =>
@@ -87,6 +100,29 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
                  r.SpeakerId == speakerId &&
                  (r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved),
             ct);
+
+    public Task<Recording?> LockActiveTakeAsync(
+        string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default)
+    {
+        var variantName = SnakeCaseNaming.ToSnakeCase(variant.ToString());
+
+        // SQL thô vì LINQ không diễn đạt được FOR UPDATE. Bản ghi có thể đã bị Reviewer
+        // đổi trạng thái trong lúc chờ khoá, nên điều kiện status nằm ngay trong câu SELECT.
+        return db.Recordings.FromSqlInterpolated($"""
+            SELECT * FROM recording
+            WHERE script_id = {scriptId}
+              AND sentence_variant = CAST({variantName} AS sentence_variant)
+              AND speaker_id = {speakerId}
+              AND status IN ('pending_review','approved')
+            FOR UPDATE
+            """).SingleOrDefaultAsync(ct);
+    }
+
+    public Task<bool> IsInLockedDatasetAsync(
+        string recordingId, CancellationToken ct = default) =>
+        db.DatasetRecordings.AsNoTracking().AnyAsync(dr =>
+            dr.RecordingId == recordingId &&
+            (dr.Dataset.Status == DatasetStatus.Released || dr.Dataset.Status == DatasetStatus.Archived), ct);
 
     public Task<Recording?> GetAsync(string recordingId, CancellationToken ct = default) =>
         db.Recordings.AsNoTracking().FirstOrDefaultAsync(r => r.RecordingId == recordingId, ct);
@@ -193,15 +229,20 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
 
         if (!assigned) return null;
 
+        // Thu lại được cả câu đã completed/skipped/reported: gói câu là cố định, Speaker
+        // được phép thay bản cũ bất cứ lúc nào. Chỉ rejected/buffer mới không phải việc.
         return await db.TaskScripts.AsNoTracking()
-            .Where(ts => ts.ScriptId == scriptId && ts.Status == TaskScriptStatus.Pending)
+            .Where(ts => ts.ScriptId == scriptId &&
+                         ts.Status != TaskScriptStatus.Rejected &&
+                         ts.Status != TaskScriptStatus.Buffer)
             .Where(ts => ts.AssigneeUserId == null || ts.AssigneeUserId == speakerId)
             .Where(ts => ts.Task.TaskType == TaskType.Recording &&
                          ts.Task.Status != WorkTaskStatus.Cancelled)
             .Where(ts => ts.TaskId == scope.TaskId ||
                          (scope.WaveId != null && ts.Task.WaveId == scope.WaveId))
-            // Ưu tiên task được hỏi để bản ghi vào đúng chỗ người dùng đang làm.
-            .OrderByDescending(ts => ts.TaskId == scope.TaskId)
+            // Ưu tiên đúng dòng đã ghim cho Speaker trong task được hỏi.
+            .OrderByDescending(ts => ts.TaskId == scope.TaskId && ts.AssigneeUserId == speakerId)
+            .ThenByDescending(ts => ts.TaskId == scope.TaskId)
             .Select(ts => (long?)ts.TaskId)
             .FirstOrDefaultAsync(ct);
     }
@@ -215,7 +256,8 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
             .Where(t => t.Assignments.Any(a => a.UserId == speakerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled))
             .Where(t => t.TaskScripts.Any(ts =>
                 ts.ScriptId == scriptId &&
-                ts.Status == TaskScriptStatus.Pending &&
+                ts.Status != TaskScriptStatus.Rejected &&
+                ts.Status != TaskScriptStatus.Buffer &&
                 (ts.AssigneeUserId == null || ts.AssigneeUserId == speakerId)))
             .OrderBy(t => t.Deadline ?? DateTimeOffset.MaxValue)
             .Select(t => (long?)t.TaskId)

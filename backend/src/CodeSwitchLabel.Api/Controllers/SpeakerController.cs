@@ -18,19 +18,50 @@ public class SpeakerController(
     ITaskService taskService,
     ISpeakerRoundsService roundsService) : ControllerBase
 {
-    /// <summary>Lấy cặp câu tiếp theo để thu âm.</summary>
+    /// <summary>Gói câu cố định đã ghim cho Speaker trong một task thu âm.</summary>
     /// <remarks>
-    /// Mỗi cặp câu cần **hai bản ghi**: một bản đọc câu chen tiếng Anh (cs) và một bản đọc câu
-    /// thuần Việt (vi). `remainingVariants` cho biết bạn còn nợ bản nào.
+    /// Trả **toàn bộ** câu trong gói (thường 100–200 câu), không phân trang, kèm trạng thái
+    /// từng câu: `pending`, `recorded`, `skipped`, `reported` và trạng thái từng biến thể.
+    /// Dùng cho màn hình danh sách để Speaker tự chọn câu, thu lại hoặc báo lỗi.
     ///
-    /// Câu được khóa cho đúng một Speaker ngay khi load lên màn hình; Speaker khác gọi cùng
-    /// lúc sẽ nhận câu khác. Claim được giữ cho tới khi bạn thu đủ hai biến thể, bỏ qua câu,
-    /// hoặc hết TTL.
+    /// Bản thu chỉ trả `recordingId`; gọi `GET /api/recordings/{id}/audio-url` khi cần nghe.
+    /// Task không được giao cho người gọi trả **403**.
+    /// </remarks>
+    [HttpGet("tasks/{taskId:long}/scripts")]
+    [ProducesResponseType(typeof(SpeakerTaskScriptListDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<SpeakerTaskScriptListDto>> Package(
+        long taskId, CancellationToken ct)
+        => Ok(await assignmentService.GetPackageAsync(User.GetUserId(), taskId, ct));
+
+    /// <summary>Bỏ qua một câu trong gói cố định.</summary>
+    /// <remarks>
+    /// Câu vẫn nằm trong gói với trạng thái `skipped` và thu lại được bất cứ lúc nào.
+    /// Bỏ qua lặp lại là idempotent. Câu đã thu đủ trả **409**, câu đang chờ Reviewer xử lý
+    /// báo lỗi trả **409**.
+    /// </remarks>
+    [HttpPost("tasks/{taskId:long}/scripts/{scriptId}/skip")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SkipInPackage(
+        long taskId, string scriptId, CancellationToken ct)
+    {
+        await assignmentService.SkipAsync(User.GetUserId(), scriptId, taskId, ct);
+        return NoContent();
+    }
+
+    /// <summary>Lấy cặp câu tiếp theo để thu âm — wrapper tương thích của gói câu cố định.</summary>
+    /// <remarks>
+    /// Không còn hàng đợi hay giữ chỗ: trả câu `pending` đầu tiên trong gói của task,
+    /// hết câu chưa thu thì trả câu `skipped` đầu tiên. Mỗi cặp câu cần **hai bản ghi**:
+    /// một bản đọc câu chen tiếng Anh (cs) và một bản đọc câu thuần Việt (vi);
+    /// `remainingVariants` cho biết bạn còn nợ bản nào.
     ///
-    /// Truyền `taskId` để lấy câu trong phạm vi task/đợt đang giao cho bạn; task không
-    /// thuộc phạm vi đó trả **403**.
-    ///
-    /// **204 No Content** nghĩa là hết câu phù hợp.
+    /// Truyền `taskId` để lấy câu trong gói của task đó; task không được giao cho bạn trả
+    /// **403**. Không truyền `taskId` trả **204** vì không còn hàng đợi chung.
     /// </remarks>
     [HttpGet("scripts/next")]
     [ProducesResponseType(typeof(NextScriptDto), StatusCodes.Status200OK)]
@@ -50,11 +81,10 @@ public class SpeakerController(
         return next is null ? NoContent() : Ok(next);
     }
 
-    /// <summary>Bỏ qua câu đang hiển thị và lấy câu kế tiếp.</summary>
+    /// <summary>Bỏ qua câu đang hiển thị và lấy câu kế tiếp — wrapper tương thích.</summary>
     /// <remarks>
-    /// Nhả chỗ câu vừa bỏ qua ngay lập tức rồi đẩy xuống cuối hàng đợi; câu không bị
-    /// đánh dấu đã thu nên người khác vẫn nhận được sau đó.
-    /// **204 No Content** nghĩa là đã hết câu phù hợp.
+    /// Đánh dấu câu trong gói là `skipped` rồi trả câu kế tiếp. Câu vẫn thuộc gói của
+    /// Speaker và thu lại được sau này. **204 No Content** nghĩa là đã hết câu phù hợp.
     /// </remarks>
     [HttpPost("scripts/{scriptId}/skip")]
     [ProducesResponseType(typeof(NextScriptDto), StatusCodes.Status200OK)]

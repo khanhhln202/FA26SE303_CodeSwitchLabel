@@ -117,6 +117,10 @@ public interface IScriptImportJobService
 
 public interface IScriptAssignmentService
 {
+    /// <summary>Toàn bộ gói câu đã ghim cho Speaker trong task, kèm trạng thái từng câu.</summary>
+    Task<SpeakerTaskScriptListDto> GetPackageAsync(
+        long speakerId, long taskId, CancellationToken ct = default);
+
     /// <summary>
     /// Cặp câu tiếp theo để thu âm, kèm danh sách biến thể còn thiếu. `exclude` là các câu
     /// Speaker vừa bỏ qua trong phiên — chỉ để tránh trả lại ngay, không lưu DB.
@@ -126,8 +130,8 @@ public interface IScriptAssignmentService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Bỏ qua câu đang hiển thị: nhả claim của chính Speaker (nếu còn giữ), đẩy câu
-    /// xuống cuối hàng rồi trả câu kế tiếp. Không đánh dấu câu là đã xong.
+    /// Đánh dấu câu là bỏ qua trong gói của Speaker rồi trả câu kế tiếp. Câu vẫn nằm
+    /// trong gói và thu lại được bất cứ lúc nào.
     /// </summary>
     Task<NextScriptDto?> SkipAsync(
         long speakerId, string scriptId, long? taskId, CancellationToken ct = default);

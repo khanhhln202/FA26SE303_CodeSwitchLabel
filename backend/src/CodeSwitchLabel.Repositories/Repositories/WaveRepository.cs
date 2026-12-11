@@ -156,7 +156,7 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
             s.WaveId == null &&
             !s.TaskScripts.Any(ts =>
                 (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer ||
-                 ts.Status == TaskScriptStatus.Reported) &&
+                 ts.Status == TaskScriptStatus.Reported || ts.Status == TaskScriptStatus.Skipped) &&
                 ts.Task.Status != WorkTaskStatus.Cancelled) &&
             !s.Recordings.Any(r =>
                 r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved) &&

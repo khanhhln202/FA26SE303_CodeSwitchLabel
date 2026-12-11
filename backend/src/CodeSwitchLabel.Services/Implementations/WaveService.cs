@@ -255,7 +255,7 @@ public class WaveService(
             s.FreeBatchMemberships.All(m => freeBatchIds.Contains(m.FreeBatchId)) &&
             (s.FreeBatchMemberships.Count == 0 || selectedFreeBatchScripts.Contains(s.ScriptId)) &&
             !s.TaskScripts.Any(ts =>
-                ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Reported &&
+                ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Reported or TaskScriptStatus.Skipped &&
                 ts.Task.Status != WorkTaskStatus.Cancelled))
             .ToList();
 
@@ -348,7 +348,7 @@ public class WaveService(
                     .Where(s => s.Status == ScriptStatus.Validated && s.Recordings.Count == 0 &&
                         !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
                         !s.TaskScripts.Any(ts =>
-                            ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Reported &&
+                            ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Reported or TaskScriptStatus.Skipped &&
                             ts.Task.Status != WorkTaskStatus.Cancelled))
                     .OrderBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
                     .ToList();
