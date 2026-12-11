@@ -87,10 +87,10 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
             .Where(r => r.ScriptId == scriptId && r.Status != RecordingStatus.Rejected)
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, RecordingStatus.Rejected), ct);
 
-    public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
+    public async Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
         db.Database.CurrentTransaction is null
-            ? db.Database.BeginTransactionAsync(ct)
-            : Task.FromResult<IDbContextTransaction?>(null);
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
 
     public Task<Recording?> GetActiveTakeAsync(
         string scriptId, SentenceVariant variant, long speakerId, CancellationToken ct = default) =>
