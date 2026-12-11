@@ -13,14 +13,14 @@ using Xunit;
 namespace CodeSwitchLabel.Tests.Integration;
 
 /// <summary>
-/// TEAM_010 — hàng đợi văn bản chung và đa người nhận task.
+/// TEAM_010 — hàng đợi duyệt văn bản và đa người nhận task.
 ///
 /// Những test ở đây ghim hành vi mà yêu cầu đặt ra, không chỉ hành vi code đang có:
-///   • mọi câu văn bản phải nằm trong hàng đợi, theo đúng thứ tự thời gian (FIFO)
-///   • hai người KHÔNG BAO GIỜ nhận cùng một câu
+///   • mọi câu văn bản mới phải nằm trong hàng đợi duyệt nội dung
+///   • duyệt xong thì đóng hàng duyệt, KHÔNG mở hàng ghi âm (gói câu cố định)
 ///   • xoá cặp thì câu rút khỏi mọi hàng đợi
-///   • task giao được cho nhiều người
-///   • bản ghi bị từ chối trả câu về hàng đợi và mở cho Speaker khác
+///   • task giao được cho nhiều người, mục câu ghim vào đúng người nhận
+///   • "câu tiếp theo" chỉ trả câu trong gói của chính Speaker
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("Database")]
@@ -170,7 +170,7 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
     }
 
     [Fact]
-    public async Task CauDaDuyetXong_RotKhoiDuyetVanBanVaSangChangGhiAm()
+    public async Task CauDaDuyetXong_DongHangDuyetVanBan_KhongMoHangGhiAm()
     {
         // Arrange
         var speaker = await CreateUserAsync($"q5-{Guid.NewGuid():N}@test.local", RoleName.Speaker);
@@ -190,16 +190,15 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
         script.Status = ScriptStatus.Validated;
         await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
-        // Assert
+        // Assert — hàng duyệt văn bản đóng; không còn hàng ghi âm nào được tạo.
         var textRow = await Db.ScriptQueue.FirstAsync(
             q => q.ScriptId == script.ScriptId && q.Stage == QueueStage.TextReview,
             TestContext.Current.CancellationToken);
-        var recRow = await Db.ScriptQueue.FirstAsync(
-            q => q.ScriptId == script.ScriptId && q.Stage == QueueStage.Recording,
-            TestContext.Current.CancellationToken);
 
         Assert.Equal(QueueState.Dropped, textRow.State);
-        Assert.Equal(QueueState.Queued, recRow.State);
+        Assert.False(await Db.ScriptQueue.AnyAsync(
+            q => q.ScriptId == script.ScriptId && q.Stage == QueueStage.Recording,
+            TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -429,7 +428,7 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
     // ------------------------------ hàng đợi ghi âm theo chiến dịch
 
     [Fact]
-    public async Task GetNext_TrongTask_PhamViCaChienDich()
+    public async Task GetNext_TrongTask_ChiTraCauTrongGoiCuaSpeaker()
     {
         var ct = TestContext.Current.CancellationToken;
         var speakers = await TaoBaSpeakerAsync();
@@ -442,18 +441,26 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
         wave.AssignedTo = ManagerUserId;
         await Db.SaveChangesAsync(ct);
 
-        var t1 = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 2, ManagerUserId);
-        var t2 = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 2, ManagerUserId);
+        var t1 = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, ManagerUserId);
+        var t2 = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, ManagerUserId);
 
-        // Câu của task 2 vào hàng trước, câu của task 1 sau.
-        var s2 = await CreateValidatedScriptAsync(
-            "[vi]Thu [en]queue2 [vi]nhe", "[vi]Thu queue2 nhe", "ItTechnology", a.UserId);
         var s1 = await CreateValidatedScriptAsync(
             "[vi]Thu [en]queue1 [vi]nhe", "[vi]Thu queue1 nhe", "ItTechnology", a.UserId);
+        var s2 = await CreateValidatedScriptAsync(
+            "[vi]Thu [en]queue2 [vi]nhe", "[vi]Thu queue2 nhe", "ItTechnology", a.UserId);
 
+        // Gói cố định: mỗi câu ghim đúng một Speaker, không có hàng đợi chung.
         Db.TaskScripts.AddRange(
-            new TaskScript { TaskId = t2.TaskId, ScriptId = s2.ScriptId, Status = TaskScriptStatus.Pending },
-            new TaskScript { TaskId = t1.TaskId, ScriptId = s1.ScriptId, Status = TaskScriptStatus.Pending });
+            new TaskScript
+            {
+                TaskId = t1.TaskId, ScriptId = s1.ScriptId,
+                AssigneeUserId = a.UserId, Status = TaskScriptStatus.Pending
+            },
+            new TaskScript
+            {
+                TaskId = t2.TaskId, ScriptId = s2.ScriptId,
+                AssigneeUserId = b.UserId, Status = TaskScriptStatus.Pending
+            });
         Db.TaskAssignments.AddRange(
             new TaskAssignment
             {
@@ -467,15 +474,14 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
             });
         await Db.SaveChangesAsync(ct);
 
-        // Đợt phát câu chung: A nhận task 1 vẫn thấy câu cũ hơn nằm trong task 2.
+        // A chỉ thấy câu của gói mình, không mượn được câu của B dù cùng đợt.
         var first = await ScriptAssignmentService.GetNextAsync(a.UserId, t1.TaskId, null, ct);
-        Assert.Equal(s2.ScriptId, first?.ScriptId);
+        Assert.Equal(s1.ScriptId, first?.ScriptId);
 
-        // A đang giữ s2 nên B không nhận trùng; B nhận câu còn lại của đợt.
         var second = await ScriptAssignmentService.GetNextAsync(b.UserId, t2.TaskId, null, ct);
-        Assert.Equal(s1.ScriptId, second?.ScriptId);
+        Assert.Equal(s2.ScriptId, second?.ScriptId);
 
-        // Người ngoài đợt không mượn task để lấy câu.
+        // Người ngoài task không mượn task để lấy câu.
         var error = await Assert.ThrowsAsync<ForbiddenException>(
             () => ScriptAssignmentService.GetNextAsync(c.UserId, t1.TaskId, null, ct));
         Assert.Equal("task_not_recordable", error.Code);
@@ -563,8 +569,16 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
             "[vi]Thu [en]bravo [vi]nhe", "[vi]Thu bravo nhe", "ItTechnology", speaker.UserId);
 
         Db.TaskScripts.AddRange(
-            new TaskScript { TaskId = task.TaskId, ScriptId = first.ScriptId, Status = TaskScriptStatus.Pending },
-            new TaskScript { TaskId = task.TaskId, ScriptId = second.ScriptId, Status = TaskScriptStatus.Pending });
+            new TaskScript
+            {
+                TaskId = task.TaskId, ScriptId = first.ScriptId,
+                AssigneeUserId = speaker.UserId, Status = TaskScriptStatus.Pending
+            },
+            new TaskScript
+            {
+                TaskId = task.TaskId, ScriptId = second.ScriptId,
+                AssigneeUserId = speaker.UserId, Status = TaskScriptStatus.Pending
+            });
         Db.ScriptWords.AddRange(
             new ScriptWord
             {
@@ -648,10 +662,17 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
             "[vi]Thu [en]deadend [vi]nhe", "[vi]Thu deadend nhe",
             "ItTechnology", a.UserId);
 
-        Db.TaskScripts.Add(new TaskScript
-        {
-            TaskId = task.TaskId, ScriptId = script.ScriptId, Status = TaskScriptStatus.Pending
-        });
+        Db.TaskScripts.AddRange(
+            new TaskScript
+            {
+                TaskId = task.TaskId, ScriptId = script.ScriptId,
+                AssigneeUserId = a.UserId, Status = TaskScriptStatus.Pending
+            },
+            new TaskScript
+            {
+                TaskId = task.TaskId, ScriptId = script.ScriptId,
+                AssigneeUserId = b.UserId, Status = TaskScriptStatus.Pending
+            });
         Db.TaskAssignments.AddRange(
             new TaskAssignment
             {
@@ -670,21 +691,19 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
         await Db.SaveChangesAsync(ct);
 
         // A nhận lại được ngay, không phải chờ B.
-        var aClaim = await Queue.ClaimNextAsync(a.UserId, QueueStage.Recording, task.TaskId, ct);
-        Assert.Equal(script.ScriptId, aClaim?.ScriptId);
-        await Queue.ReleaseAsync(script.ScriptId, QueueStage.Recording, ct: ct);
+        var aNext = await ScriptAssignmentService.GetNextAsync(a.UserId, task.TaskId, null, ct);
+        Assert.Equal(script.ScriptId, aNext?.ScriptId);
 
         // B cũng nhận được cùng câu — mỗi người một bản riêng.
-        var bClaim = await Queue.ClaimNextAsync(b.UserId, QueueStage.Recording, task.TaskId, ct);
-        Assert.Equal(script.ScriptId, bClaim?.ScriptId);
+        var bNext = await ScriptAssignmentService.GetNextAsync(b.UserId, task.TaskId, null, ct);
+        Assert.Equal(script.ScriptId, bNext?.ScriptId);
 
-        // B cũng bị loại: trả câu về hàng, A vẫn nhận lại được.
+        // B cũng bị loại: A vẫn nhận lại được.
         var bRejected = await CreateRecordingAsync(script.ScriptId, b.UserId, SentenceVariant.PureVietnamese);
         bRejected.Status = RecordingStatus.Rejected;
         await Db.SaveChangesAsync(ct);
-        await Queue.ReleaseAsync(script.ScriptId, QueueStage.Recording, ct: ct);
 
-        var again = await Queue.ClaimNextAsync(a.UserId, QueueStage.Recording, task.TaskId, ct);
+        var again = await ScriptAssignmentService.GetNextAsync(a.UserId, task.TaskId, null, ct);
         Assert.Equal(script.ScriptId, again?.ScriptId);
     }
 
@@ -711,10 +730,17 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
             "[vi]Thu [en]variant [vi]nhe", "[vi]Thu variant nhe",
             "ItTechnology", a.UserId);
 
-        Db.TaskScripts.Add(new TaskScript
-        {
-            TaskId = task.TaskId, ScriptId = script.ScriptId, Status = TaskScriptStatus.Pending
-        });
+        Db.TaskScripts.AddRange(
+            new TaskScript
+            {
+                TaskId = task.TaskId, ScriptId = script.ScriptId,
+                AssigneeUserId = a.UserId, Status = TaskScriptStatus.Pending
+            },
+            new TaskScript
+            {
+                TaskId = task.TaskId, ScriptId = script.ScriptId,
+                AssigneeUserId = b.UserId, Status = TaskScriptStatus.Pending
+            });
         Db.TaskAssignments.AddRange(
             new TaskAssignment
             {
@@ -728,31 +754,30 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
             });
         await Db.SaveChangesAsync(ct);
 
-        // A thu bản đầu, bị loại, rồi ghi lại thẳng một biến thể (không qua hàng đợi).
+        // A thu bản đầu, bị loại, rồi ghi lại một biến thể.
         var rejected = await CreateRecordingAsync(script.ScriptId, a.UserId, SentenceVariant.CodeSwitching);
         rejected.Status = RecordingStatus.Rejected;
         await Db.SaveChangesAsync(ct);
-        await Queue.ReleaseAsync(script.ScriptId, QueueStage.Recording, ct: ct);
 
         await CreateRecordingAsync(script.ScriptId, a.UserId, SentenceVariant.PureVietnamese);
 
         // A nhận biến thể còn lại; bản đang chờ của A không chặn B.
-        var aClaim = await Queue.ClaimNextAsync(a.UserId, QueueStage.Recording, task.TaskId, ct);
-        Assert.Equal(script.ScriptId, aClaim?.ScriptId);
+        var aNext = await ScriptAssignmentService.GetNextAsync(a.UserId, task.TaskId, null, ct);
+        Assert.Equal(script.ScriptId, aNext?.ScriptId);
+        Assert.Equal([SentenceVariant.CodeSwitching], aNext!.RemainingVariants);
 
-        await Queue.ReleaseAsync(script.ScriptId, QueueStage.Recording, ct: ct);
-        var bClaim = await Queue.ClaimNextAsync(b.UserId, QueueStage.Recording, task.TaskId, ct);
-        Assert.Equal(script.ScriptId, bClaim?.ScriptId);
+        var bNext = await ScriptAssignmentService.GetNextAsync(b.UserId, task.TaskId, null, ct);
+        Assert.Equal(script.ScriptId, bNext?.ScriptId);
     }
 
     // ------------------------------ gỡ người khỏi task
 
     /// <summary>
-    /// Gỡ người khỏi task thu âm: nhả câu họ đang giữ để người khác lấy ngay, nhưng
-    /// KHÔNG đụng bản đã nộp — bản đó vẫn thuộc về họ và vẫn chặn người khác.
+    /// Gỡ người khỏi task thu âm: mục CHƯA bắt đầu được chia lại cho người còn lại,
+    /// mục đã có bản nộp giữ nguyên người nhận — dữ liệu đã làm không đổi chủ.
     /// </summary>
     [Fact]
-    public async Task GoNguoiKhoiTask_NhaCauDangGiuVaGiuBanDaNop()
+    public async Task GoNguoiKhoiTask_ChiaLaiMucChuaLamVaGiuBanDaNop()
     {
         var ct = TestContext.Current.CancellationToken;
         var speakers = await TaoBaSpeakerAsync();
@@ -761,64 +786,28 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
         var task = await TaoTaskGhiAmAsync("release", soMuc: 2);
         await TaskService.AssignAsync(task.TaskId, [a.UserId, b.UserId], ct, task.CreatedBy);
 
-        // A giữ một câu trong hàng đợi.
-        var claim = await Queue.ClaimNextAsync(a.UserId, QueueStage.Recording, task.TaskId, ct);
-        Assert.NotNull(claim);
-
-        // Và đã nộp một câu khác.
         var items = await Db.TaskScripts
             .Where(ts => ts.TaskId == task.TaskId)
             .ToListAsync(ct);
-        var submitted = items.Single(ts => ts.ScriptId != claim!.ScriptId);
+        var submitted = items.Single(ts => ts.AssigneeUserId == a.UserId);
         var recording = await CreateRecordingAsync(
             submitted.ScriptId, a.UserId, SentenceVariant.CodeSwitching);
 
         // Act
         await TaskService.UnassignAsync(task.TaskId, a.UserId, ct, task.CreatedBy);
 
-        // Assert — câu đang giữ được nhả về hàng đợi...
-        var row = await Db.ScriptQueue.FirstAsync(
-            q => q.ScriptId == claim!.ScriptId && q.Stage == QueueStage.Recording, ct);
-        Assert.Equal(QueueState.Queued, row.State);
-        Assert.Null(row.ClaimedBy);
-
-        // ...còn bản đã nộp vẫn nguyên của A.
+        // Assert — bản đã nộp vẫn nguyên của A và mục đó vẫn ghim A...
         var kept = await Db.Recordings.FirstAsync(r => r.RecordingId == recording.RecordingId, ct);
         Assert.Equal(a.UserId, kept.SpeakerId);
         Assert.Equal(RecordingStatus.PendingReview, kept.Status);
-    }
 
-    /// <summary>
-    /// Bản ghi bị từ chối thì câu quay lại HÀNG ĐỢI ghi âm và được đẩy xuống CUỐI hàng
-    /// đợi — không đứng lại đầu, nếu không bị claim lại mãi.
-    /// </summary>
-    [Fact]
-    public async Task BanGhiBiTuChoi_CauQuayLaiHangDoiVaDuocDayXuongCuoi()
-    {
-        // Arrange — câu đã thu đủ nên hàng của nó ở trạng thái 'done'.
-        var speaker = await CreateUserAsync($"sp-requeue-{Guid.NewGuid():N}@test.local", RoleName.Speaker);
-        var script = await CreateValidatedScriptAsync(
-            "[vi]Thu [en]again [vi]nhe", "[vi]Thu lai nhe",
-            "ItTechnology", speaker.UserId);
+        await Db.Entry(submitted).ReloadAsync(ct);
+        Assert.Equal(a.UserId, submitted.AssigneeUserId);
 
-        await CreateRecordingAsync(script.ScriptId, speaker.UserId, SentenceVariant.CodeSwitching);
-        await CreateRecordingAsync(script.ScriptId, speaker.UserId, SentenceVariant.PureVietnamese);
-
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
-        await Db.Database.ExecuteSqlRawAsync(
-            "UPDATE script_queue SET state = 'done', enqueued_at = now() - interval '1 hour' WHERE script_id = {0} AND stage = 'recording'",
-            script.ScriptId);
-
-        // Act — mô phỏng nút "Chỉ xóa audio".
-        await Queue.RequeueAsync(script.ScriptId, QueueStage.Recording, TestContext.Current.CancellationToken);
-
-        // Assert — hàng mở lại, và mốc FIFO được đặt lại nên câu không giành chỗ đầu.
-        var row = await Db.ScriptQueue.FirstAsync(
-            q => q.ScriptId == script.ScriptId && q.Stage == QueueStage.Recording,
-            TestContext.Current.CancellationToken);
-
-        Assert.Equal(QueueState.Queued, row.State);
-        Assert.True(row.EnqueuedAt > DateTimeOffset.UtcNow.AddMinutes(-1));
+        // ...còn mục chưa ai làm được giao cho B.
+        var untouched = items.Single(ts => ts.TaskScriptId != submitted.TaskScriptId);
+        await Db.Entry(untouched).ReloadAsync(ct);
+        Assert.Equal(b.UserId, untouched.AssigneeUserId);
     }
 
     // --------------------------------------------------------- trừ KPI khi từ chối

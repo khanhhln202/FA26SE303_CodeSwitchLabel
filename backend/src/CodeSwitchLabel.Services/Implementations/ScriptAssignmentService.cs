@@ -9,44 +9,62 @@ using CodeSwitchLabel.Services.Dtos;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
+/// <summary>
+/// Gói câu cố định của Speaker: task_script đã ghim theo từng người, không còn hàng đợi
+/// ghi âm. Câu vẫn thuộc đúng Speaker dù họ bỏ qua, báo lỗi hay đã thu xong.
+/// </summary>
 public class ScriptAssignmentService(
-    IScriptRepository repository,
-    IScriptQueueService queue,
     ITaskRepository taskRepository,
     ISystemConfigService config) : IScriptAssignmentService
 {
-    /// <summary>
-    /// Cặp câu tiếp theo người này nên thu.
-    ///
-    /// Mọi đường — trong task hay ngoài task — đều đi qua hàng đợi để giữ chỗ ngay
-    /// lúc câu được load lên màn hình. Claim của chính người này được trả lại cho họ
-    /// ở lần lấy kế tiếp, nhờ vậy thu xong bản cs vẫn nhận đúng câu để thu bản vi.
-    /// </summary>
+    public async Task<SpeakerTaskScriptListDto> GetPackageAsync(
+        long speakerId, long taskId, CancellationToken ct = default)
+    {
+        await EnsureTaskAssignedAsync(taskId, speakerId, ct);
+
+        var row = await taskRepository.GetRowAsync(taskId, ct)
+                  ?? throw new NotFoundException("task_not_found", $"Không tìm thấy task #{taskId}.");
+
+        var items = await taskRepository.GetSpeakerPackageItemsAsync(taskId, speakerId, ct);
+        var guidance = await GuidanceAsync(ct);
+
+        return new SpeakerTaskScriptListDto(
+            taskId,
+            row.Description,
+            row.Deadline,
+            guidance,
+            [.. items.Select(item => ToItem(item, speakerId))]);
+    }
+
     public async Task<NextScriptDto?> GetNextAsync(
         long speakerId, long? taskId, IReadOnlyCollection<string>? exclude = null,
         CancellationToken ct = default)
     {
-        if (taskId.HasValue)
-        {
-            // Không kiểm thì Speaker nào cũng xem được danh sách câu trong task của người khác.
-            // Hàng đợi ghi âm phát theo chiến dịch, nên chỉ cần nhận một task thu âm của đợt.
-            if (!await taskRepository.IsAssignedToRecordingScopeAsync(taskId.Value, speakerId, ct))
-            {
-                throw new ForbiddenException(
-                    "task_not_recordable", $"Task #{taskId} không phải task thu âm đang giao cho bạn.");
-            }
-        }
+        // Không còn hàng đợi chung để phát câu ngoài task. Màn hình luôn chọn nhiệm vụ trước.
+        if (!taskId.HasValue) return null;
+
+        await EnsureTaskAssignedAsync(taskId.Value, speakerId, ct);
 
         var excludedSet = exclude is { Count: > 0 }
             ? exclude.ToHashSet(StringComparer.Ordinal)
             : [];
 
-        var script = await ClaimNextRecordableAsync(speakerId, taskId, excludedSet, ct);
-        if (script is null) return null;
+        var items = await taskRepository.GetSpeakerPackageItemsAsync(taskId.Value, speakerId, ct);
 
-        var qc = RecordingQcSettings.From(await config.GetAllAsync(ct));
-        var guidance = new RecordingGuidanceDto(
-            qc.MinDurationSec, qc.MaxDurationSec, qc.MaxLeadingSilenceSec, qc.MaxTrailingSilenceSec);
+        var item = items
+            .Where(ts => ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Skipped)
+            .Where(ts => !excludedSet.Contains(ts.ScriptId))
+            .Where(ts => ActiveVariants(ts, speakerId).Count < 2)
+            // Câu chưa thu trước, câu đã bỏ qua sau — bỏ qua chỉ để lùi lại, không mất việc.
+            .OrderBy(ts => ts.Status == TaskScriptStatus.Pending ? 0 : 1)
+            .ThenBy(ts => ts.IncludedAt)
+            .ThenBy(ts => ts.TaskScriptId)
+            .FirstOrDefault();
+
+        if (item is null) return null;
+
+        var script = item.Script;
+        var mine = script.Recordings.Where(r => r.SpeakerId == speakerId).ToList();
 
         return new NextScriptDto(
             script.ScriptId,
@@ -57,8 +75,8 @@ public class ScriptAssignmentService(
             script.Domain,
             script.WordCount,
             script.EnWordCount,
-            RemainingVariants(script, await repository.GetRecordingsOfSpeakerAsync(script.ScriptId, speakerId, ct)),
-            guidance,
+            RemainingVariants(script, mine),
+            await GuidanceAsync(ct),
             ScriptPairRules.ToAlignment(script.Words),
             script.SemanticWarning);
     }
@@ -66,67 +84,104 @@ public class ScriptAssignmentService(
     public async Task<NextScriptDto?> SkipAsync(
         long speakerId, string scriptId, long? taskId, CancellationToken ct = default)
     {
-        if (taskId.HasValue &&
-            !await taskRepository.IsAssignedToRecordingScopeAsync(taskId.Value, speakerId, ct))
+        if (!taskId.HasValue)
         {
-            throw new ForbiddenException(
-                "task_not_recordable", $"Task #{taskId} không phải task thu âm đang giao cho bạn.");
+            throw new UnprocessableException(
+                "task_required", "Bỏ qua câu phải chỉ định task thu âm đang làm.");
         }
 
-        // Chỉ nhả claim của chính mình; người khác đang giữ thì không đụng.
-        await queue.ReleaseClaimOfAsync(scriptId, QueueStage.Recording, speakerId, ct);
+        await EnsureTaskAssignedAsync(taskId.Value, speakerId, ct);
+
+        var item = await taskRepository.GetSpeakerPackageItemAsync(
+                       taskId.Value, scriptId, speakerId, ct)
+                   ?? throw new NotFoundException(
+                       "task_item_not_found",
+                       $"Cặp câu {scriptId} không có trong gói của bạn ở task #{taskId}.");
+
+        if (item.Status == TaskScriptStatus.Reported)
+        {
+            throw new ConflictException(
+                "item_reported",
+                $"Cặp câu {scriptId} đang chờ Reviewer xử lý báo lỗi nên chưa bỏ qua được.");
+        }
+
+        if (item.Status is TaskScriptStatus.Completed or TaskScriptStatus.Rejected or TaskScriptStatus.Buffer
+            || ActiveVariants(item, speakerId).Count == 2)
+        {
+            throw new ConflictException(
+                "item_already_recorded",
+                $"Cặp câu {scriptId} đã thu đủ nên không bỏ qua được. Dùng thu lại nếu muốn thay bản cũ.");
+        }
+
+        if (item.Status != TaskScriptStatus.Skipped)
+        {
+            item.Status = TaskScriptStatus.Skipped;
+            await taskRepository.SaveChangesAsync(ct);
+        }
 
         return await GetNextAsync(speakerId, taskId, [scriptId], ct);
     }
 
-    /// <summary>
-    /// Hàng đợi có thể đứng đầu bằng câu người này đã thu đủ, hoặc câu do người khác
-    /// đang giữ. Lấy tối đa vài câu liên tiếp rồi trả câu đầu tiên dùng được.
-    /// Số lần thử có chặn trên, không phải vô hạn.
-    /// </summary>
-    private const int MaxClaimAttempts = 10;
-
-    private async Task<Script?> ClaimNextRecordableAsync(
-        long speakerId, long? taskId, HashSet<string> excluded, CancellationToken ct)
+    private async Task EnsureTaskAssignedAsync(
+        long taskId, long speakerId, CancellationToken ct)
     {
-        var attempts = MaxClaimAttempts + excluded.Count;
-
-        for (var attempt = 0; attempt < attempts; attempt++)
+        if (!await taskRepository.IsActiveTaskOfAsync(taskId, speakerId, TaskType.Recording, ct))
         {
-            var claim = await queue.ClaimNextForRecordingAsync(speakerId, taskId, ct);
-            if (claim is null) return null;
-
-            var script = await repository.GetAsync(claim.ScriptId, ct);
-            if (script is null) continue;
-
-            // Câu Speaker vừa bỏ qua: đẩy về cuối hàng, KHÔNG đánh dấu xong; hết phiên
-            // tải lại trang thì câu quay lại bình thường.
-            if (excluded.Contains(script.ScriptId))
-            {
-                await queue.ReleaseClaimOfAsync(script.ScriptId, QueueStage.Recording, speakerId, ct);
-                continue;
-            }
-
-            // Bản của Speaker khác không chặn (mỗi người thu bản riêng); chỉ bỏ qua
-            // câu người này đã thu đủ.
-            var mine = await repository.GetRecordingsOfSpeakerAsync(script.ScriptId, speakerId, ct);
-
-            if (RemainingVariants(script, mine).Count == 0)
-            {
-                await queue.CompleteAsync(script.ScriptId, QueueStage.Recording, ct);
-                continue;
-            }
-
-            return script;
+            throw new ForbiddenException(
+                "task_not_recordable", $"Task #{taskId} không phải task thu âm đang giao cho bạn.");
         }
-
-        return null;
     }
 
+    private SpeakerTaskScriptItemDto ToItem(TaskScript item, long speakerId)
+    {
+        var script = item.Script;
+        var variants = ActiveVariants(item, speakerId);
+
+        var status = item.Status switch
+        {
+            TaskScriptStatus.Reported => SpeakerScriptStatus.Reported,
+            TaskScriptStatus.Skipped => SpeakerScriptStatus.Skipped,
+            _ when variants.Count == 2 => SpeakerScriptStatus.Recorded,
+            _ => SpeakerScriptStatus.Pending
+        };
+
+        return new SpeakerTaskScriptItemDto(
+            item.TaskScriptId,
+            script.ScriptId,
+            status,
+            script.CsContent,
+            CodeSwitchText.Strip(script.CsContent),
+            script.ViContent,
+            CodeSwitchText.Strip(script.ViContent),
+            script.Domain,
+            script.WordCount,
+            script.EnWordCount,
+            ScriptPairRules.ToAlignment(script.Words),
+            script.SemanticWarning,
+            [
+                TakeOf(variants, SentenceVariant.CodeSwitching),
+                TakeOf(variants, SentenceVariant.PureVietnamese)
+            ]);
+    }
+
+    private static SpeakerTakeDto TakeOf(
+        IReadOnlyDictionary<SentenceVariant, Recording> active, SentenceVariant variant) =>
+        active.TryGetValue(variant, out var take)
+            ? new SpeakerTakeDto(variant, take.RecordingId, take.Status, take.RecordedAt)
+            : new SpeakerTakeDto(variant, null, null, null);
+
     /// <summary>
-    /// Biến thể người đọc còn nợ. Bản đã nộp đang chờ duyệt hoặc đã đạt thì coi như
-    /// xong; bản bị từ chối hay trượt kiểm tra tự động thì vẫn phải thu lại.
+    /// Bản đang hiệu lực của từng biến thể cho CHÍNH Speaker này. Bản bị từ chối/trượt QC
+    /// không tính — Speaker phải thu lại.
     /// </summary>
+    private static Dictionary<SentenceVariant, Recording> ActiveVariants(
+        TaskScript item, long speakerId) =>
+        item.Script.Recordings
+            .Where(r => r.SpeakerId == speakerId &&
+                        r.Status is RecordingStatus.PendingReview or RecordingStatus.Approved)
+            .GroupBy(r => r.SentenceVariant)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.RecordedAt).First());
+
     private static IReadOnlyList<SentenceVariant> RemainingVariants(
         Script script, IReadOnlyList<Recording> mine)
     {
@@ -137,5 +192,12 @@ public class ScriptAssignmentService(
 
         return [.. new[] { SentenceVariant.CodeSwitching, SentenceVariant.PureVietnamese }
             .Where(v => !done.Contains(v))];
+    }
+
+    private async Task<RecordingGuidanceDto> GuidanceAsync(CancellationToken ct)
+    {
+        var qc = RecordingQcSettings.From(await config.GetAllAsync(ct));
+        return new RecordingGuidanceDto(
+            qc.MinDurationSec, qc.MaxDurationSec, qc.MaxLeadingSilenceSec, qc.MaxTrailingSilenceSec);
     }
 }

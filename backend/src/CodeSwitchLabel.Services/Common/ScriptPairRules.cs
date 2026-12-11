@@ -212,9 +212,9 @@ internal static class ScriptPairRules
     /// </summary>
     public static async Task<EditPlan> ValidateEditContentAsync(
         IScriptRepository repository, Script script, string cs, string ve,
-        List<AlignmentItem>? alignment, CancellationToken ct)
+        List<AlignmentItem>? alignment, CancellationToken ct, bool allowRecorded = false)
     {
-        if (await repository.HasRecordingsAsync(script.ScriptId, ct))
+        if (!allowRecorded && await repository.HasRecordingsAsync(script.ScriptId, ct))
         {
             throw new ConflictException(
                 "script_already_recorded",

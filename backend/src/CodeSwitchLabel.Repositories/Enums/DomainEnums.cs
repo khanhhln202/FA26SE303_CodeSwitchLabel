@@ -99,7 +99,14 @@ public enum WaveStatus { Open, InProgress, Completed }
 
 public enum AssignmentStatus { Active, Completed, Reassigned, Cancelled }
 
-public enum TaskScriptStatus { Pending, Completed, Rejected, Buffer, Reported }
+public enum TaskScriptStatus { Pending, Completed, Rejected, Buffer, Reported, Skipped }
+
+/// <summary>
+/// Trạng thái hiển thị của một câu trong gói cố định của Speaker. Khác
+/// <see cref="TaskScriptStatus"/>: "recorded" suy từ bảng recording (đã đủ hai biến thể
+/// đang chờ duyệt/đạt), không phải chỉ khi cả hai bản đã được duyệt.
+/// </summary>
+public enum SpeakerScriptStatus { Pending, Recorded, Skipped, Reported }
 
 /// <summary>
 /// Mỗi cặp câu cần hai bản ghi: một bản đọc câu chen tiếng Anh, một bản đọc câu thuần Việt.

@@ -112,7 +112,6 @@ internal static class TaskMapper
 public class TaskService(
     ITaskRepository tasks,
     IWaveRepository waves,
-    IScriptQueueRepository queue,
     ITaskProgressTracker tracker,
     IDomainService domains,
     ISystemConfigService config,
@@ -894,8 +893,11 @@ public class TaskService(
         }
 
         // nhóm người nhận, không phải một người. Mọi luật "câu này thuộc về
-        // người nhận task" giờ áp cho bất kỳ ai trong nhóm.
+        // người nhận task" giờ áp cho bất kỳ ai trong nhóm. Reviewer cũng có thể
+        // được gán vào task thu âm để duyệt, nhưng không nhận mục câu.
         var assignees = await tasks.GetOpenAssignmentsAsync(taskId, ct);
+        if (task.TaskType == TaskType.Recording)
+            assignees = [.. assignees.Where(a => a.User?.Role?.RoleName == RoleName.Speaker)];
         var assigneeIds = assignees.Select(a => a.UserId).ToArray();
 
         var skipped = new List<SkippedItemDto>();
@@ -992,6 +994,19 @@ public class TaskService(
 
         await SaveTasksAsync(ct);
 
+        // Mục mới phải nằm trong gói cố định của một Speaker, không để assignee null.
+        // Task chưa có người nhận thì để nguyên — chưa ai có gói.
+        if (task.TaskType == TaskType.Recording && assignees.Count > 0)
+        {
+            var fallbackQuota = Math.Max(0, task.TargetQty / assignees.Count);
+            var quotas = assignees
+                .Select(a => (a.UserId, Quota: a.TargetQty ?? fallbackQuota))
+                .ToList();
+
+            await RedistributeRecordingScriptsAsync(taskId, quotas, ct);
+            await SaveTasksAsync(ct);
+        }
+
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
@@ -1022,7 +1037,7 @@ public class TaskService(
                 : await tasks.GetScriptItemAsync(taskId, itemId, ct);
             if (item is null) throw ItemNotFound(taskId, itemId);
 
-            if (item.Status is not (TaskScriptStatus.Pending or TaskScriptStatus.Buffer))
+            if (item.Status is not (TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Skipped))
             {
                 throw ItemNotRemovable(item.ScriptId, item.Status.ToString());
             }
@@ -1036,7 +1051,7 @@ public class TaskService(
                     $"Cặp câu {item.ScriptId} đã có bản ghi nộp và đang chờ duyệt, không gỡ được — gỡ đi là mất dấu công việc đã làm.");
             }
 
-            if (item.Status == TaskScriptStatus.Pending)
+            if (item.Status is TaskScriptStatus.Pending or TaskScriptStatus.Skipped)
             {
                 await EnsureRemovalKeepsTargetAsync(task, item.TaskScriptId.ToString(), ct);
                 await tasks.PromoteBufferScriptAsync(taskId, item.AssigneeUserId, ct);
@@ -1308,21 +1323,6 @@ public class TaskService(
         var wanted = requested.Select(a => a.UserId).ToHashSet();
         var byUser = active.ToDictionary(a => a.UserId);
 
-        // Người bị gỡ: nhả câu đang giữ trong hàng đợi, KHÔNG đụng bản đã nộp.
-        // Bản đã nộp giữ nguyên người đọc; bản của người khác không bị chặn.
-        if (task.TaskType == TaskType.Recording)
-        {
-            var removed = active
-                .Where(a => !wanted.Contains(a.UserId))
-                .Select(a => a.UserId)
-                .ToList();
-
-            foreach (var userId in removed)
-            {
-                await queue.ReleaseClaimsAsync(userId, taskId, ct);
-            }
-        }
-
         var now = clock.GetUtcNow();
         var quotaByUser = requested
             .Select((a, i) => new { a.UserId, TargetQty = quotas[i] })
@@ -1516,12 +1516,6 @@ public class TaskService(
             }
         }
 
-        if (task.TaskType == TaskType.Recording)
-        {
-            // Nhả câu đang giữ; bản đã nộp giữ nguyên người đọc.
-            await queue.ReleaseClaimsAsync(userId, taskId, ct);
-        }
-
         mine.AssignmentStatus = AssignmentStatus.Reassigned;
 
         // Chia lại quota nhóm khi một người rời task; Reviewer recording còn lại vẫn
@@ -1556,7 +1550,7 @@ public class TaskService(
 
     /// <summary>
     /// chia lại các mục câu CHƯA bắt đầu của task thu âm theo danh sách người
-    /// nhận và quota mới. Mục đã có bản ghi, đã xong hoặc đang bị giữ trong hàng đợi
+    /// nhận và quota mới. Mục đã có bản ghi, đã xong hoặc Speaker đã bỏ qua
     /// giữ nguyên người nhận — dữ liệu đã làm không đổi chủ.
     ///
     /// Một Speaker không bao giờ nhận hai mục của cùng một cặp câu; hai Speaker khác

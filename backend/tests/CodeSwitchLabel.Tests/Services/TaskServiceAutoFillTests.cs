@@ -24,7 +24,6 @@ public sealed class TaskServiceAutoFillTests
         var service = new TaskService(
             tasks.Object,
             Mock.Of<IWaveRepository>(),
-            Mock.Of<IScriptQueueRepository>(),
             tracker.Object,
             Mock.Of<IDomainService>(),
             config.Object,

@@ -1,5 +1,6 @@
 using CodeSwitchLabel.Api.Infrastructure;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Dtos;
 using Microsoft.AspNetCore.Authorization;
@@ -19,7 +20,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 [ApiController]
 [Tags(ApiTags.Reviews)]
 [Authorize]
-public class ScriptQueueController(IScriptQueueService queue) : ControllerBase
+public class ScriptQueueController(IScriptQueueService queue, ITaskRepository tasks) : ControllerBase
 {
     /// <summary>Lấy câu văn bản chờ duyệt kế tiếp theo thứ tự FIFO.</summary>
     /// <remarks>
@@ -96,10 +97,9 @@ public class ScriptQueueController(IScriptQueueService queue) : ControllerBase
 
     /// <summary>Số câu đang tồn trong hàng đợi — cho Task Manager quyết định chia lô.</summary>
     /// <remarks>
-    /// Yêu cầu 2.2: Task Manager chia duyệt theo TỔNG SỐ CÂU ĐANG TỒN trong hàng đợi
-    /// tại thời điểm đó, không gán cố định từng mã câu.
-    /// `queued` là câu chưa ai lấy, `claimed` là câu đang bị giữ (kể cả câu hết hạn sắp
-    /// được nhặt lại).
+    /// `textQueued`/`textClaimed` là hàng đợi duyệt văn bản thật.
+    /// `recordingQueued` là số mục câu còn chờ thu trong các task thu âm đang mở — hàng đợi
+    /// ghi âm không còn tồn tại nên `recordingClaimed` luôn 0; giữ trường để FE không gãy.
     /// </remarks>
     [HttpGet("api/task-manager/text-queue/stats")]
     [Authorize(Roles = "TaskManager,Admin")]
@@ -107,9 +107,9 @@ public class ScriptQueueController(IScriptQueueService queue) : ControllerBase
     public async Task<ActionResult<TextQueueStatsDto>> Stats(CancellationToken ct)
     {
         var text = await queue.GetStatsAsync(QueueStage.TextReview, ct);
-        var recording = await queue.GetStatsAsync(QueueStage.Recording, ct);
+        var recordingQueued = await tasks.CountPendingRecordingItemsAsync(ct);
 
-        return Ok(new TextQueueStatsDto(text.Queued, text.Claimed, recording.Queued, recording.Claimed));
+        return Ok(new TextQueueStatsDto(text.Queued, text.Claimed, recordingQueued, 0));
     }
 
     /// <summary>Chia lô câu chờ duyệt cho một người nhận task (mặc định 100 câu).</summary>

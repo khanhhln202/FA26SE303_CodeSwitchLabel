@@ -17,9 +17,6 @@ namespace CodeSwitchLabel.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
 {
-    private IScriptQueueRepository Queue =>
-        Scope.ServiceProvider.GetRequiredService<IScriptQueueRepository>();
-
     public TaskAssignmentQuotaTests(DatabaseFixture fixture) : base(fixture)
     {
     }
@@ -595,7 +592,7 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task EditRecording_AssigneeChanged_ReleasesClaimedPairs_KeepsSubmitted()
+    public async Task EditRecording_AssigneeChanged_ReassignsUnstartedPairs_KeepsSubmitted()
     {
         var ct = TestContext.Current.CancellationToken;
         var scriptIds = new List<string>();
@@ -611,25 +608,32 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
             await CreateUserWithBuilderAsync(RoleName.Speaker, fullName: "Sp B")
         };
 
+        // Tạo task trước, thêm đúng 4 câu, rồi mới giao — CreateAsync kèm người nhận
+        // sẽ tự lấp câu từ kho tự do và làm bẩn phép đếm của test này.
         var task = await TaskService.CreateAsync(new CreateTaskRequest
         {
             WaveId = WaveId,
             TaskType = TaskType.Recording,
             TargetQty = 4,
-            Deadline = DateTimeOffset.UtcNow.AddDays(7),
-            AssigneeUserIds = [speakers[0].UserId, speakers[1].UserId]
+            Deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, ManagerUserId, false, ct);
 
         await TaskService.AddItemsAsync(
             task.Summary.TaskId, new AddTaskItemsRequest { Ids = scriptIds }, ct, ManagerUserId, isAdmin: false);
 
-        // A đang giữ một câu trong hàng đợi và đã nộp một câu khác.
-        var claim = await Queue.ClaimNextAsync(
-            speakers[0].UserId, QueueStage.Recording, task.Summary.TaskId, ct);
-        Assert.NotNull(claim);
+        await TaskService.AssignAsync(
+            task.Summary.TaskId, [speakers[0].UserId, speakers[1].UserId], ct, ManagerUserId, isAdmin: false);
 
+        // Gói câu được ghim: mỗi mục thuộc đúng một Speaker.
+        var items = await Db.TaskScripts
+            .Where(ts => ts.TaskId == task.Summary.TaskId)
+            .ToListAsync(ct);
+        Assert.All(items, ts => Assert.NotNull(ts.AssigneeUserId));
+
+        // A đã nộp một câu trong gói của mình.
+        var submitted = items.First(ts => ts.AssigneeUserId == speakers[0].UserId);
         var recording = await CreateRecordingAsync(
-            scriptIds[0], speakers[0].UserId, SentenceVariant.CodeSwitching);
+            submitted.ScriptId, speakers[0].UserId, SentenceVariant.CodeSwitching);
 
         // Act — sửa bảng phân công chỉ còn B.
         var detail = await TaskService.SetAssignmentsAsync(task.Summary.TaskId, new SetTaskAssignmentsRequest
@@ -639,15 +643,17 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
 
         Assert.Equal(speakers[1].UserId, Assert.Single(detail.Summary.Assignees).UserId);
 
-        // Câu đang giữ được nhả ngay cho người khác lấy.
-        var row = await Db.ScriptQueue.FirstAsync(
-            q => q.ScriptId == claim!.ScriptId && q.Stage == QueueStage.Recording, ct);
-        Assert.Equal(QueueState.Queued, row.State);
-        Assert.Null(row.ClaimedBy);
-
-        // Bản đã nộp vẫn còn nguyên của A.
+        // Mục đã nộp vẫn của A — dữ liệu đã làm không đổi chủ...
+        await Db.Entry(submitted).ReloadAsync(ct);
+        Assert.Equal(speakers[0].UserId, submitted.AssigneeUserId);
         Assert.NotNull(await Db.Recordings.AsNoTracking()
             .FirstOrDefaultAsync(r => r.RecordingId == recording.RecordingId, ct));
+
+        // ...các mục chưa bắt đầu chuyển hết về B.
+        var untouched = await Db.TaskScripts.AsNoTracking()
+            .Where(ts => ts.TaskId == task.Summary.TaskId && ts.TaskScriptId != submitted.TaskScriptId)
+            .ToListAsync(ct);
+        Assert.All(untouched, ts => Assert.Equal(speakers[1].UserId, ts.AssigneeUserId));
     }
 
     [Fact]

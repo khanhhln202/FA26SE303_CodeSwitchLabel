@@ -10,10 +10,11 @@ namespace CodeSwitchLabel.Tests.Integration;
 
 /// <summary>
 /// TEAM_015 — đề xuất câu (yêu cầu 2.5): Speaker báo lỗi / đề xuất sửa trên câu đã duyệt
-/// nội dung; đề xuất vào thẳng hàng chờ Reviewer. Trong lúc chờ, câu bị rút khỏi hàng đợi
-/// ghi âm; Reviewer chốt xong (duyệt hoặc từ chối) câu tự quay lại hàng đợi.
+/// nội dung; đề xuất vào thẳng hàng chờ Reviewer. Sửa nội dung chỉ dành cho câu chưa thu;
+/// báo lỗi (gắn cờ) gửi được cả khi câu đã có bản ghi. Gói câu cố định nằm ở task_script,
+/// không còn hàng đợi ghi âm để rút/trả.
 ///
-/// Ba bất biến cứng nằm ở trigger database (fn_script_proposal_guard, fn_script_proposal_sync,
+/// Bất biến cứng nằm ở trigger database (fn_script_proposal_guard,
 /// fn_script_proposal_close_on_script) — test ở đây kiểm CẢ service lẫn chốt cuối của lược đồ,
 /// vì service chỉ là lớp báo lỗi đẹp chứ không phải nơi giữ luật.
 /// </summary>
@@ -43,20 +44,16 @@ public sealed class ScriptProposalTests : IntegrationTestBase
 
     /// <summary>
     /// Đường chính của yêu cầu 2.5: báo lỗi một câu đã duyệt → đề xuất nằm ngay trong hàng
-    /// chờ Reviewer, và câu tạm rút khỏi hàng đợi ghi âm trong lúc chờ.
+    /// chờ Reviewer. Gói câu không còn hàng đợi ghi âm nên việc báo lỗi chỉ đụng task_script.
     /// </summary>
     [Fact]
-    public async Task BaoLoi_VaoHangChoReviewer_VaRutCauKhoiHangDoiGhiAm()
+    public async Task BaoLoi_VaoHangChoReviewer()
     {
         var ct = TestContext.Current.CancellationToken;
 
         var script = await CreateValidatedScriptAsync(
             "[vi]Em nên [en]scan [vi]tài liệu này.", "[vi]Em nên quét tài liệu này.",
             "ItTechnology", SpeakerUserId);
-
-        // Câu đã duyệt nằm trong hàng đợi ghi âm (trigger TEAM_010).
-        var truoc = await QueueRowsAsync(script.ScriptId);
-        Assert.Equal(QueueState.Queued, Assert.Single(truoc, q => q.Stage == QueueStage.Recording).State);
 
         var tao = await ProposalService.CreateAsync(script.ScriptId, SpeakerUserId, new CreateProposalRequest
         {
@@ -68,9 +65,9 @@ public sealed class ScriptProposalTests : IntegrationTestBase
         Assert.Equal(ProposalStatus.Pending, tao.Status);
         Assert.Equal(ProposalKind.Report, tao.Kind);
 
-        // Đề xuất chờ thì câu tạm rút khỏi hàng đợi ghi âm.
-        var sau = await QueueRowsAsync(script.ScriptId);
-        Assert.Equal(QueueState.Dropped, Assert.Single(sau, q => q.Stage == QueueStage.Recording).State);
+        // Không còn hàng đợi ghi âm: câu đã duyệt không sinh dòng stage 'recording'.
+        Assert.DoesNotContain(
+            await QueueRowsAsync(script.ScriptId), q => q.Stage == QueueStage.Recording);
 
         // Hàng chờ Reviewer thấy đúng mục: câu gốc + lý do; Report không có bản đề xuất.
         var hangCho = await ProposalService.ListAsync(new ProposalQueueQuery(), ct);
@@ -93,10 +90,10 @@ public sealed class ScriptProposalTests : IntegrationTestBase
 
     /// <summary>
     /// Đề xuất sửa được duyệt: nội dung mới vào thẳng cặp câu, có lượt duyệt Edited trong
-    /// lịch sử, bảng script_word thay theo lời giải mới, và câu quay lại hàng đợi ghi âm.
+    /// lịch sử, bảng script_word thay theo lời giải mới.
     /// </summary>
     [Fact]
-    public async Task SuaDuocDuyet_GhiNoiDungMoi_VaTraCauVeHangDoi()
+    public async Task SuaDuocDuyet_GhiNoiDungMoi()
     {
         var ct = TestContext.Current.CancellationToken;
 
@@ -158,21 +155,17 @@ public sealed class ScriptProposalTests : IntegrationTestBase
             .ToListAsync(ct);
         Assert.Equal("máy quét", Assert.Single(tu).ViWord);
 
-        // Xử lý xong, câu quay lại hàng đợi ghi âm (mốc FIFO mới).
-        var hang = await QueueRowsAsync(script.ScriptId);
-        Assert.Equal(QueueState.Queued, hang.Last(q => q.Stage == QueueStage.Recording).State);
-
         // Hàng chờ Reviewer không còn mục này nữa.
         var sau = await ProposalService.ListAsync(new ProposalQueueQuery(), ct);
         Assert.DoesNotContain(sau.Items, i => i.ProposalId == tao.ProposalId);
     }
 
     /// <summary>
-    /// Từ chối đề xuất: bắt buộc ghi lý do, câu giữ nguyên nội dung, và câu quay lại hàng
-    /// đợi ghi âm. Chốt rồi thì không đổi quyết định được nữa.
+    /// Từ chối đề xuất: bắt buộc ghi lý do, câu giữ nguyên nội dung.
+    /// Chốt rồi thì không đổi quyết định được nữa.
     /// </summary>
     [Fact]
-    public async Task TuChoi_BatBuocGhiLyDo_VaTraCauVeHangDoi()
+    public async Task TuChoi_BatBuocGhiLyDo()
     {
         var ct = TestContext.Current.CancellationToken;
         var reviewTaskId = await CreateAssignedReviewTaskAsync();
@@ -210,10 +203,6 @@ public sealed class ScriptProposalTests : IntegrationTestBase
         var luu = await Db.Scripts.AsNoTracking()
             .SingleAsync(s => s.ScriptId == script.ScriptId, ct);
         Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu Education này.", luu.CsContent);
-
-        // Câu quay lại hàng đợi ghi âm.
-        var hang = await QueueRowsAsync(script.ScriptId);
-        Assert.Equal(QueueState.Queued, hang.Last(q => q.Stage == QueueStage.Recording).State);
 
         // Chốt rồi thì không đổi được — gọi lại trả 409.
         var daXuLy = await Assert.ThrowsAsync<ConflictException>(
@@ -253,15 +242,16 @@ public sealed class ScriptProposalTests : IntegrationTestBase
     }
 
     /// <summary>
-    /// Hai chốt ở đường GỬI đề xuất: câu đã có bản ghi âm thì không nhận đề xuất; bản sửa
-    /// đổi số từ tiếng Anh thì không được vào hàng chờ (số từ nằm trong mã câu).
+    /// Hai chốt ở đường GỬI đề xuất: sửa nội dung câu đã có bản ghi âm thì bị chặn (lệch
+    /// transcript), còn báo lỗi/gắn cờ thì gửi được; bản sửa đổi số từ tiếng Anh thì không
+    /// được vào hàng chờ (số từ nằm trong mã câu).
     /// </summary>
     [Fact]
-    public async Task GuiDeXuat_KhiCauDaThu_HoacBanSuaSaiLuat_DeuBiChan()
+    public async Task GuiDeXuat_SuaCauDaThuBiChan_BaoLoiVanDuoc()
     {
         var ct = TestContext.Current.CancellationToken;
 
-        // Câu đã có bản ghi âm → không gửi đề xuất được.
+        // Câu đã có bản ghi âm → sửa nội dung không gửi được.
         var daThu = await CreateValidatedScriptAsync(
             "[vi]Sáng nay mình [en]scan Git log nhé.", "[vi]Sáng nay mình quét Git log nhé.",
             "ItTechnology", SpeakerUserId);
@@ -270,10 +260,19 @@ public sealed class ScriptProposalTests : IntegrationTestBase
         var loiThu = await Assert.ThrowsAsync<ConflictException>(
             () => ProposalService.CreateAsync(daThu.ScriptId, SpeakerUserId, new CreateProposalRequest
             {
-                Kind = ProposalKind.Report,
-                ErrorReasonCode = "spelling"
+                Kind = ProposalKind.Edit,
+                ProposedCsContent = "[vi]Sáng nay mình [en]scan Git log mới nhé.",
+                ProposedViContent = "[vi]Sáng nay mình quét Git log mới nhé."
             }, ct));
         Assert.Equal("script_already_recorded", loiThu.Code);
+
+        // Báo lỗi (gắn cờ) thì vẫn gửi được cho câu đã thu.
+        var baoLoi = await ProposalService.CreateAsync(daThu.ScriptId, SpeakerUserId, new CreateProposalRequest
+        {
+            Kind = ProposalKind.Report,
+            ErrorReasonCode = "spelling"
+        }, ct);
+        Assert.Equal(ProposalStatus.Pending, baoLoi.Status);
 
         // Bản sửa đổi số từ tiếng Anh → không được vào hàng chờ.
         var script = await CreateValidatedScriptAsync(

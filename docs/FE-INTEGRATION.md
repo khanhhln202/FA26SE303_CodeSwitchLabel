@@ -50,6 +50,13 @@ màn hình nào gọi API nào theo thứ tự nào, cách xử lý đăng nhậ
 > `code/name/isActive`; Admin CRUD `/api/admin/domains`); hồ sơ người đọc thêm `region`;
 > `script.semanticWarning` do LLM gắn khi nhập `.txt`; máy duyệt là **phiếu thứ ba** khi hai
 > phiếu đầu lệch nhau (mặc định tắt). Xem mục 3 (lỗi), 4 (Admin/Reviewer), 7 (enum) và 9 (đã đổi).
+>
+> Cập nhật **V69** — **bỏ hàng đợi ghi âm**: mỗi Speaker nhận một **gói câu cố định** ghim
+> theo `task_script`, xem danh sách kèm trạng thái từng câu bằng
+> `GET /api/speaker/tasks/{taskId}/scripts`; bỏ qua bằng
+> `POST /api/speaker/tasks/{taskId}/scripts/{scriptId}/skip`; thu lại bản cũ bất kỳ lúc nào.
+> `GET /api/speaker/scripts/next` và `POST /api/speaker/scripts/{scriptId}/skip` vẫn còn
+> nhưng chỉ là wrapper trên gói cố định. Gắn cờ dùng chung đường Report của mục 12.
 
 ---
 
@@ -436,29 +443,39 @@ Sửa là sửa **cả cặp**. Câu đã có bản ghi thì không sửa đư�
 > Vì vậy màn hình này của Speaker nên trình bày là **góp ý**, và chỉ hai hành động `Edited` và `Rejected`
 > mới thực sự thay đổi được gì. Hỏi lại backend nếu nhóm muốn Speaker chốt được câu.
 
-**Thu âm**
+**Thu âm — gói câu cố định (V69)**
 
-1. `GET /api/speaker/scripts/next` (thêm `?taskId=` khi đang làm trong một task).
+1. `GET /api/speaker/tasks/{taskId}/scripts` — toàn bộ gói câu đã ghim cho Speaker trong task, không phân trang.
 
 ```json
 {
-  "scriptId": "s_111000000003",
-  "csContent": "[vi]Mình cần [en]review [vi]lại phần mã nguồn này",
-  "csPlain": "Mình cần review lại phần mã nguồn này",
-  "viContent": "[vi]Mình cần xem lại phần mã nguồn này",
-  "viPlain": "Mình cần xem lại phần mã nguồn này",
-  "domain": "ItTechnology",
-  "wordCount": 8, "enWordCount": 1,
-  "remainingVariants": ["CodeSwitching", "PureVietnamese"],
-  "guidance": { "minDurationSec": 1, "maxDurationSec": 30 }
+  "taskId": 7, "description": "Đợt thu âm tháng 12", "deadline": "2026-12-31T17:00:00+07:00",
+  "guidance": { "minDurationSec": 1, "maxDurationSec": 30 },
+  "items": [{
+    "taskScriptId": 41, "scriptId": "s_111000000003",
+    "status": "Pending",
+    "csContent": "[vi]Mình cần [en]review [vi]lại phần mã nguồn này",
+    "csPlain": "Mình cần review lại phần mã nguồn này",
+    "viContent": "[vi]Mình cần xem lại phần mã nguồn này",
+    "viPlain": "Mình cần xem lại phần mã nguồn này",
+    "domain": "ItTechnology", "wordCount": 8, "enWordCount": 1,
+    "alignment": [], "semanticWarning": null,
+    "variants": [
+      { "variant": "CodeSwitching", "recordingId": null, "status": null, "recordedAt": null },
+      { "variant": "PureVietnamese", "recordingId": "r_vi_111000000003_u6", "status": "PendingReview", "recordedAt": "2026-12-10T09:00:00+07:00" }
+    ]
+  }]
 }
 ```
 
-2. Với mỗi biến thể trong **`remainingVariants`**: hiện đúng câu (`csPlain` cho `CodeSwitching`, `viPlain` cho `PureVietnamese`), thu âm, rồi nộp bằng `POST /api/recordings` (xem mục 5).
-3. Đọc kết quả nộp:
-   - `qcPassed: false` — bản đã lưu nhưng trượt kiểm tra tự động. Hiện `qcIssues[].message` và mời thu lại.
-   - `take` — đây là lần thu thứ mấy.
-4. Nộp đủ hai bản thì gọi lại bước 1 để lấy câu tiếp theo. **204** nghĩa là đã hết câu.
+`status` ưu tiên `Reported` → `Skipped` → `Recorded` (đủ hai biến thể có bản `PendingReview`/`Approved`) → `Pending`. Dùng `variants` để biết còn thiếu biến thể nào. `audioUrl` không ký sẵn — gọi `GET /api/recordings/{id}/audio-url` khi cần nghe lại.
+
+2. Với mỗi biến thể còn thiếu trong `variants`: hiện đúng câu (`csPlain` cho `CodeSwitching`, `viPlain` cho `PureVietnamese`), thu âm, rồi nộp bằng `POST /api/recordings` kèm `taskId` (xem mục 5).
+3. Đọc kết quả nộp: `qcPassed: false` — bản đã lưu nhưng trượt kiểm tra tự động; hiện `qcIssues[].message` và mời thu lại. `take` là lần thu thứ mấy.
+4. Bỏ qua một câu: `POST /api/speaker/tasks/{taskId}/scripts/{scriptId}/skip` → **204**. Câu vẫn nằm trong gói với `status: "Skipped"`; nộp bản mới cho câu đó thì tự về `Pending`. Đã đủ hai bản → `409 item_already_recorded`; đang chờ Reviewer → `409 item_reported`.
+5. Thu lại bất kỳ lúc nào: nộp lại cùng biến thể. Bản cũ chuyển `Rejected` (kèm `discardedAt`) và được thay bằng bản mới. Bản cũ đã nằm trong dataset `Released`/`Archived` → `409 recording_locked_in_dataset`.
+6. Gắn cờ câu lỗi: dùng đường Report ở mục 12 (`POST /api/speaker/scripts/submit` với `type: "report"`, `scriptId`, `taskId`). Câu chuyển `status: "Reported"` và tạm chưa thu được cho tới khi Reviewer xử lý; Reviewer từ chối Report thì câu về `Pending`, duyệt thì nội dung mới áp dụng và câu phải thu lại.
+7. Wrapper cũ vẫn chạy: `GET /api/speaker/scripts/next?taskId=` trả câu `Pending` đầu tiên (hết thì trả câu `Skipped`), **không claim**; `POST /api/speaker/scripts/{scriptId}/skip?taskId=` bỏ qua rồi trả câu kế tiếp. Màn hình mới nên dùng danh sách ở bước 1.
 
 **Các lỗi của bước kiểm tra tự động** — giá trị `qcIssues[].code`:
 
@@ -1011,7 +1028,8 @@ recorder.onstop = async () => {
 | `TaskType` | `Recording`, `Review` |
 | `WorkTaskStatus` | `InProgress`, `Completed`, `Cancelled` — task mới tạo ra đã là `InProgress` (không còn `Draft`/`Open`) |
 | `AssignmentStatus` | `Active` (chưa đạt quota riêng), `Completed` (đã đạt quota riêng, **vẫn còn là người nhận**), `Reassigned` (bị thay ra), `Cancelled` (task huỷ khi lượt giao còn đang chờ) |
-| `TaskScriptStatus` | `Pending`, `Completed`, `Rejected` |
+| `TaskScriptStatus` | `Pending`, `Completed`, `Rejected`, `Buffer`, `Reported`, `Skipped` |
+| `SpeakerScriptStatus` | `Pending`, `Recorded`, `Skipped`, `Reported` — trạng thái từng câu trong gói của Speaker |
 | `TaskRecordingStatus` | `Queued`, `Reviewed`, `Skipped` |
 | `ReviewBlocker` | `None`, `OwnRecording`, `AlreadyReviewedByMe`, `NotPendingReview`, `RoundsFull` |
 | `RoleName` | `Speaker`, `Reviewer`, `TaskManager`, `Admin` |
@@ -1196,7 +1214,7 @@ rồi dùng một công cụ sinh kiểu từ OpenAPI. Đội frontend tự ch�
 Màn "Đề xuất câu" của Reviewer và nút báo lỗi phía Speaker giờ có **API thật**. Theo yêu cầu 2.5, hàng chờ của Reviewer nhận ba loại câu:
 
 - **Câu đóng góp** (`POST /api/speaker/scripts/contribute`) — đã tự vào hàng chờ `text_review` từ TEAM_010, không có gì mới ở mục này.
-- **Câu báo lỗi** (`kind: "Report"`) và **câu đề xuất sửa** (`kind: "Edit"`) — cơ chế `script_proposal` của mục này, áp dụng cho câu **đã duyệt nội dung, chưa có bản ghi âm**.
+- **Câu báo lỗi** (`kind: "Report"`) và **câu đề xuất sửa** (`kind: "Edit"`) — cơ chế `script_proposal` của mục này, áp dụng cho câu **đã duyệt nội dung**: `Edit` chỉ khi **chưa có bản ghi âm**; `Report` (gắn cờ) gửi được cả khi câu đã thu.
 
 Ba endpoint:
 
@@ -1268,14 +1286,16 @@ POST /api/reviewer/proposals/12/resolve
 
 | Luật | Biểu hiện trên API |
 |---|---|
-| Chỉ đề xuất được câu **đã duyệt nội dung, chưa có bản ghi âm** | `409 script_not_validated` / `409 script_already_recorded` |
+| Chỉ đề xuất được câu **đã duyệt nội dung** | `409 script_not_validated` |
+| Sửa nội dung câu **đã có bản ghi âm** thì bị chặn; **báo lỗi/gắn cờ thì vẫn gửi được** | `409 script_already_recorded` (chỉ với `Edit`) |
 | Mỗi câu tối đa **một đề xuất chờ** | gửi cái thứ hai → `409 proposal_pending_exists` |
-| Trong lúc chờ, câu **tạm rút khỏi hàng đợi ghi âm** | nộp bản ghi → `409 script_has_pending_proposal` — nên hiện banner "câu đang chờ xử lý đề xuất, tạm chưa thu được" |
+| Câu đang chờ xử lý đề xuất **tạm chưa thu được** | nộp bản ghi → `409 script_has_pending_proposal` — hiện banner "câu đang chờ xử lý đề xuất, tạm chưa thu được" |
 | Bản sửa giữ nguyên **số từ tiếng Anh** của câu (nằm trong mã câu) | `422 en_word_count_locked` |
 | Bản sửa giữ nguyên **quan hệ Anh–Việt** của câu | `422 relation_locked` |
 | Reviewer phải **đúng chủ đề** (domain) của câu | `422 reviewer_domain_required` |
 | Chốt rồi **không đổi quyết định** được nữa | `409 proposal_already_decided` |
-| Chốt xong câu **tự quay lại hàng đợi ghi âm** | không có bước phía FE — chỉ cần tải lại danh sách |
+| Reviewer **từ chối Report** thì mục câu trở lại `Pending` trong gói của Speaker (về `Completed` nếu cặp đã duyệt đạt) | không có bước phía FE — tải lại danh sách gói |
+| Reviewer **duyệt Report** trên câu đã thu | nội dung mới áp dụng; bản ghi cũ chuyển `Rejected`, mục câu về `Pending` để Speaker thu lại |
 
 ### 12.2 Lưu ý hợp đồng khi làm giao diện đề xuất
 

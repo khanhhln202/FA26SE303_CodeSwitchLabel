@@ -42,7 +42,6 @@ public class ReviewService(
     IReviewRepository reviews,
     IRecordingRepository recordings,
     IScriptRepository scripts,
-    IScriptQueueService queue,
     IObjectStorage storage,
     ISystemConfigService config,
     ITaskProgressTracker taskTracker,
@@ -483,10 +482,6 @@ public class ReviewService(
 
         await reviews.SaveChangesAsync(ct);
 
-        // Hàng của câu đang 'done' (đã thu đủ) nên phải chuyển TỪ 'done' về 'queued';
-        // fn_queue_release mặc định chỉ nhận 'claimed' nên cần hàm riêng.
-        await queue.RequeueAsync(recording.ScriptId, QueueStage.Recording, ct);
-
         await taskTracker.OnRecordingReturnedAsync(recording, taskRecording?.TaskId, ct);
 
         if (transaction is not null) await transaction.CommitAsync(ct);
@@ -565,7 +560,6 @@ public class ReviewService(
 
         await recordings.SaveChangesAsync(ct);
 
-        await queue.RequeueAsync(recording.ScriptId, QueueStage.Recording, ct);
         await taskTracker.OnRecordingReturnedAsync(kia, kia.TaskId, ct);
         await taskTracker.OnRecordingReturnedToPoolAsync(kia, ct);
     }

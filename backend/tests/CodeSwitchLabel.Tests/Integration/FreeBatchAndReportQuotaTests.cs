@@ -339,7 +339,14 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
             ProposalService.ResolveAsync(proposalId, ReviewerUserId, decision, ct));
         Assert.Equal(1, (await stats.GetReviewerQualityAsync(ct))
             .Single(x => x.UserId == ReviewerUserId).ReportsProcessed);
-        Assert.Equal(1, (await Tasks.GetRowAsync(task.TaskId, ct))!.Done);
+        // Report bị từ chối trả câu về gói: việc của task mở lại, không còn tính là xong.
+        Assert.Equal(0, (await Tasks.GetRowAsync(task.TaskId, ct))!.Done);
+        Assert.Equal(WorkTaskStatus.InProgress,
+            (await Db.WorkTasks.SingleAsync(x => x.TaskId == task.TaskId, ct)).Status);
+        Assert.Equal(AssignmentStatus.Active,
+            (await Db.TaskAssignments.SingleAsync(x => x.TaskId == task.TaskId, ct)).AssignmentStatus);
+        Assert.Equal(TaskScriptStatus.Pending, (await Db.TaskScripts
+            .SingleAsync(x => x.TaskId == task.TaskId, ct)).Status);
     }
 
     [Fact]

@@ -27,18 +27,6 @@ public class ScriptQueueService(
         return await ClaimAsync(reviewerId, QueueStage.TextReview, taskId, ct);
     }
 
-    public async Task<ScriptDetailDto?> ClaimNextForRecordingAsync(
-        long speakerId, long? taskId, CancellationToken ct = default)
-    {
-        if (taskId.HasValue && !await tasks.IsAssignedToRecordingScopeAsync(taskId.Value, speakerId, ct))
-        {
-            throw new ForbiddenException(
-                "task_not_recordable", $"Task #{taskId.Value} không phải task thu âm đang giao cho bạn.");
-        }
-
-        return await ClaimAsync(speakerId, QueueStage.Recording, taskId, ct);
-    }
-
     private async Task<ScriptDetailDto?> ClaimAsync(
         long userId, QueueStage stage, long? taskId, CancellationToken ct)
     {
@@ -263,11 +251,6 @@ public class ScriptQueueService(
     /// </summary>
     public Task ReleaseAsync(string scriptId, QueueStage stage, CancellationToken ct = default) =>
         queue.ReleaseAsync(scriptId, stage, QueueState.Queued, deferToBack: true, ct);
-    public Task RequeueAsync(string scriptId, QueueStage stage, CancellationToken ct = default) =>
-        queue.RequeueAsync(scriptId, stage, ct);
-    public Task<bool> ReleaseClaimOfAsync(
-        string scriptId, QueueStage stage, long userId, CancellationToken ct = default) =>
-        queue.ReleaseClaimOfAsync(scriptId, stage, userId, ct);
 
     public Task<QueueStatsDto> GetStatsAsync(QueueStage stage, CancellationToken ct = default) =>
         queue.GetStatsAsync(stage, ct);

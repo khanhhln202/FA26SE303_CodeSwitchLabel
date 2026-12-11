@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V68
+-- BASELINE: V69
 -- ============================================================
 
 BEGIN;
@@ -32,7 +32,7 @@ CREATE TYPE task_status           AS ENUM ('in_progress','completed','cancelled'
 CREATE TYPE task_video_status     AS ENUM ('queued','in_review','reviewed','reassigned','cancelled');
 -- 'completed' = người nhận đã đạt quota riêng; lượt giao vẫn còn hiệu lực (xem V17).
 CREATE TYPE assignment_status     AS ENUM ('active','completed','reassigned','cancelled');
-CREATE TYPE task_script_status    AS ENUM ('pending','completed','rejected','buffer','reported');
+CREATE TYPE task_script_status    AS ENUM ('pending','completed','rejected','buffer','reported','skipped');
 CREATE TYPE sentence_variant      AS ENUM ('code_switching','pure_vietnamese');
 CREATE TYPE recording_status      AS ENUM ('qc_failed','pending_review','approved','rejected');
 CREATE TYPE task_recording_status AS ENUM ('queued','reviewed','skipped');
@@ -1256,15 +1256,11 @@ CREATE OR REPLACE FUNCTION fn_script_queue_sync() RETURNS trigger AS $$ BEGIN
         DO NOTHING;
 
     ELSIF NEW.status = 'validated' THEN
-        -- Đã qua duyệt nội dung: đóng hàng chặng 1, mở chặng ghi âm.
+        -- Đã qua duyệt nội dung: đóng hàng chặng 1. Không còn chặng ghi âm —
+        -- câu thuộc gói cố định của Speaker trong task_script.
         UPDATE script_queue
            SET state = 'dropped'
          WHERE script_id = NEW.script_id AND stage = 'text_review' AND state IN ('queued','claimed');
-
-        INSERT INTO script_queue (script_id, stage, state)
-        VALUES (NEW.script_id, 'recording', 'queued')
-        ON CONFLICT (script_id, stage) WHERE state IN ('queued','claimed')
-        DO NOTHING;
 
     ELSIF NEW.status IN ('rejected', 'deactivated') THEN
         -- Câu hỏng hoặc đã xoá: rút khỏi mọi chặng, không ai nhận nữa.
@@ -1286,8 +1282,8 @@ CREATE TRIGGER trg_script_queue_sync
 -- Ba bất biến giữ bằng trigger, cùng lý do với hàng đợi chung: đường ghi SQL
 -- thẳng cũng phải tuân, không chỉ đường ghi qua service.
 
--- 1. Câu nhận đề xuất phải ĐANG CHỜ THU: đã duyệt nội dung và chưa có bản ghi âm
---    nào. Sửa nội dung sau khi đã thu sẽ làm transcript của bản ghi cũ lệch âm thanh.
+-- 1. Câu nhận đề xuất phải ĐANG CHỜ THU: đã duyệt nội dung. Sửa nội dung sau khi
+--    đã thu sẽ làm transcript của bản ghi cũ lệch âm thanh; báo lỗi thì vẫn gửi được.
 CREATE OR REPLACE FUNCTION fn_script_proposal_guard() RETURNS trigger AS $$
 DECLARE
     v_status script_status;
@@ -1298,7 +1294,8 @@ BEGIN
         RAISE EXCEPTION 'proposal: script % must be validated (currently %)', NEW.script_id, v_status;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM recording WHERE script_id = NEW.script_id) THEN
+    IF NEW.kind <> 'report'
+       AND EXISTS (SELECT 1 FROM recording WHERE script_id = NEW.script_id) THEN
         RAISE EXCEPTION 'proposal: script % already has recordings', NEW.script_id;
     END IF;
 
@@ -1309,38 +1306,7 @@ CREATE TRIGGER trg_script_proposal_guard
     BEFORE INSERT ON script_proposal
     FOR EACH ROW EXECUTE FUNCTION fn_script_proposal_guard();
 
--- 2. Đề xuất chờ GIỮ câu khỏi hàng đợi ghi âm: không ai thu bản cũ trong lúc chờ
---    Reviewer chốt nội dung. Đề xuất có kết quả thì trả câu về hàng đợi ghi âm —
---    chỉ khi câu vẫn validated và chưa có bản ghi âm nào (trường hợp hiếm: người
---    đọc đã kịp nộp bản ghi của nội dung cũ trước khi đề xuất được tạo).
-CREATE OR REPLACE FUNCTION fn_script_proposal_sync() RETURNS trigger AS $$ BEGIN
-    IF TG_OP = 'INSERT' THEN
-        UPDATE script_queue
-           SET state = 'dropped'
-         WHERE script_id = NEW.script_id
-           AND stage = 'recording'
-           AND state IN ('queued','claimed');
-
-    ELSIF OLD.status = 'pending' AND NEW.status IN ('accepted','rejected','deleted') THEN
-        IF EXISTS (SELECT 1 FROM script s
-                    WHERE s.script_id = NEW.script_id AND s.status = 'validated')
-           AND NOT EXISTS (SELECT 1 FROM recording r WHERE r.script_id = NEW.script_id) THEN
-            -- Câu về CUỐI hàng đợi (mốc FIFO mới), không nhảy về chỗ cũ.
-            INSERT INTO script_queue (script_id, stage, state)
-            VALUES (NEW.script_id, 'recording', 'queued')
-            ON CONFLICT (script_id, stage) WHERE state IN ('queued','claimed')
-            DO NOTHING;
-        END IF;
-    END IF;
-
-    RETURN NEW;
-END $$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_script_proposal_sync
-    AFTER INSERT OR UPDATE OF status ON script_proposal
-    FOR EACH ROW EXECUTE FUNCTION fn_script_proposal_sync();
-
--- 3. Câu bị loại khỏi kho thì đề xuất đang chờ của nó tự đóng — không để lại mục
+-- 2. Câu bị loại khỏi kho thì đề xuất đang chờ của nó tự đóng — không để lại mục
 --    treo mãi trong hàng chờ Reviewer. Đóng như một quyết định "từ chối" của hệ
 --    thống (decided_by NULL), kèm lý do trong decision_note.
 CREATE OR REPLACE FUNCTION fn_script_proposal_close_on_script() RETURNS trigger AS $$ BEGIN

@@ -693,7 +693,7 @@ public class ScriptService(
             _ when script.Recordings.Any(r => r.Status == RecordingStatus.PendingReview) => "PendingReview",
             _ when activeTaskScripts.Any(ts => ts.Status == TaskScriptStatus.Completed) => "Recorded",
             _ when script.Recordings.Any(r => r.Status == RecordingStatus.Approved) => "Recorded",
-            _ when activeTaskScripts.Any(ts => ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer) => "Waiting",
+            _ when activeTaskScripts.Any(ts => ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Skipped) => "Waiting",
             _ => "Available"
         };
 

@@ -28,6 +28,7 @@ public class ScriptProposalService(
     CodeSwitchLabelDbContext db,
     IScriptProposalRepository proposals,
     IScriptRepository repository,
+    ITaskRepository tasks,
     IReasonRepository reasonRepository,
     IUserDomainRepository domainRepository,
     ITaskProgressTracker taskTracker,
@@ -49,14 +50,17 @@ public class ScriptProposalService(
                 "cho câu đã duyệt nội dung.");
         }
 
-        // Đề xuất chỉ áp dụng cho câu CHƯA thu: sửa nội dung đã có bản ghi âm sẽ làm
-        // transcript của bản ghi cũ không còn khớp với âm thanh.
-        if (await repository.HasRecordingsAsync(scriptId, ct))
+        var kind = request.Kind!.Value;
+
+        // Sửa nội dung chỉ áp dụng cho câu CHƯA thu: sửa nội dung đã có bản ghi âm sẽ làm
+        // transcript của bản ghi cũ không còn khớp với âm thanh. Báo lỗi thì vẫn gửi được:
+        // nó không đổi nội dung câu, chỉ nhờ Reviewer kiểm tra.
+        if (kind != ProposalKind.Report && await repository.HasRecordingsAsync(scriptId, ct))
         {
             throw new ConflictException(
                 "script_already_recorded",
-                $"Cặp câu {scriptId} đã có bản ghi âm nên không gửi đề xuất được. " +
-                "Đề xuất chỉ áp dụng cho câu chưa thu.");
+                $"Cặp câu {scriptId} đã có bản ghi âm nên không gửi đề xuất sửa được. " +
+                "Chỉ báo lỗi mới gửi được cho câu đã thu.");
         }
 
         if (await proposals.HasPendingAsync(scriptId, ct))
@@ -66,8 +70,6 @@ public class ScriptProposalService(
                 $"Cặp câu {scriptId} đang có một đề xuất chờ Reviewer xử lý. " +
                 "Chờ đề xuất đó xong rồi gửi tiếp.");
         }
-
-        var kind = request.Kind!.Value;
         var proposal = new ScriptProposal
         {
             ScriptId = scriptId,
@@ -153,13 +155,6 @@ public class ScriptProposalService(
                 $"Cặp câu {request.ScriptId} đang ở trạng thái {script.Status}, chỉ báo lỗi được cho câu đã duyệt nội dung.");
         }
 
-        if (await repository.HasRecordingsAsync(request.ScriptId, ct))
-        {
-            throw new ConflictException(
-                "script_already_recorded",
-                $"Cặp câu {request.ScriptId} đã có bản ghi âm nên không gửi báo lỗi được.");
-        }
-
         if (string.IsNullOrWhiteSpace(request.ErrorReasonCode))
         {
             throw new UnprocessableException(
@@ -221,7 +216,10 @@ public class ScriptProposalService(
         string scriptId, long? taskId, long speakerId, CancellationToken ct)
     {
         var query = db.TaskScripts
-            .Where(ts => ts.ScriptId == scriptId && ts.Status == TaskScriptStatus.Pending)
+            .Where(ts => ts.ScriptId == scriptId &&
+                         (ts.Status == TaskScriptStatus.Pending ||
+                          ts.Status == TaskScriptStatus.Skipped ||
+                          ts.Status == TaskScriptStatus.Completed))
             .Where(ts => ts.Task.TaskType == TaskType.Recording &&
                          ts.Task.Status != WorkTaskStatus.Cancelled)
             .Where(ts => ts.AssigneeUserId == null || ts.AssigneeUserId == speakerId)
@@ -291,9 +289,11 @@ public class ScriptProposalService(
         var ve = request.ViContent.Trim();
         var alignment = request.Alignment is { Count: > 0 } ? request.Alignment : null;
 
-        // Cùng luật với lượt duyệt sửa: giữ số từ tiếng Anh và quan hệ Anh–Việt.
+        // Cùng luật với lượt duyệt sửa; Report được phép trên câu đã thu nên bỏ qua
+        // chốt "đã có bản ghi âm" — chốt đó chỉ dành cho đề xuất Sửa.
         var plan = await ScriptPairRules.ValidateEditContentAsync(
-            repository, proposal.Script, cs, ve, alignment, ct);
+            repository, proposal.Script, cs, ve, alignment, ct,
+            allowRecorded: proposal.Kind == ProposalKind.Report);
 
         var now = clock.GetUtcNow();
 
@@ -363,11 +363,31 @@ public class ScriptProposalService(
         var script = proposal.Script;
         ScriptReview? review = null;
         long? scriptReviewId = null;
+        TaskScript? reportedItem = null;
+        List<long>? affectedTaskIds = null;
 
         if (decision == ProposalDecision.Rejected)
         {
             proposal.DecisionNote = RequireDecisionNote(request);
             proposal.Status = ProposalStatus.Rejected;
+
+            // Reviewer kết luận câu không lỗi: trả mục về pending để Speaker thu tiếp
+            // thay vì để câu treo reported vĩnh viễn trong gói. Report trên cặp đã
+            // duyệt đạt thì mục về lại completed — không bắt thu lại bản đang đúng.
+            if (proposal.Kind == ProposalKind.Report && proposal.ReportTaskScriptId is { } reportItemId)
+            {
+                reportedItem = await db.TaskScripts.FirstOrDefaultAsync(
+                    ts => ts.TaskScriptId == reportItemId, ct);
+                if (reportedItem is not null)
+                {
+                    reportedItem.Status =
+                        reportedItem.AssigneeUserId is { } assignee &&
+                        await tasks.IsScriptFullyApprovedForSpeakerAsync(
+                            script.ScriptId, assignee, ct)
+                            ? TaskScriptStatus.Completed
+                            : TaskScriptStatus.Pending;
+                }
+            }
         }
         else if (decision == ProposalDecision.Deleted)
         {
@@ -388,9 +408,11 @@ public class ScriptProposalService(
             var (cs, ve, alignment) = RequireAppliedContent(request, proposal);
 
             // Cùng luật với lượt duyệt sửa. Ca hiếm: có bản ghi âm xuất hiện trong lúc đề
-            // xuất chờ thì duyệt SỬA phải dừng (từ chối thì vẫn xử lý được, xem trên).
+            // xuất chờ thì duyệt SỬA phải dừng; Report thì được — nội dung mới thay bản cũ
+            // và các bản ghi cũ bị loại ngay dưới đây (từ chối thì vẫn xử lý được, xem trên).
             var plan = await ScriptPairRules.ValidateEditContentAsync(
-                repository, script, cs, ve, alignment, ct);
+                repository, script, cs, ve, alignment, ct,
+                allowRecorded: proposal.Kind == ProposalKind.Report);
 
             // Lượt duyệt sửa ghi vào lịch sử câu: nội dung đổi lần hai nhờ đề xuất, người
             // chốt là Reviewer. Đây cũng là dấu vết cho màn hình lịch sử duyệt.
@@ -407,6 +429,45 @@ public class ScriptProposalService(
 
             repository.AddReview(review);
             ScriptPairRules.ApplyEdit(repository, script, plan);
+
+            // Report trên câu đã thu: nội dung đổi thì bản ghi cũ lệch transcript.
+            // Loại chúng, bỏ khỏi hàng chờ duyệt và trả mục câu về Pending để thu lại.
+            if (proposal.Kind == ProposalKind.Report &&
+                await repository.HasRecordingsAsync(script.ScriptId, ct))
+            {
+                affectedTaskIds = await db.TaskScripts
+                    .Where(ts => ts.ScriptId == script.ScriptId)
+                    .Select(ts => ts.TaskId)
+                    .Concat(db.Recordings
+                        .Where(r => r.ScriptId == script.ScriptId && r.TaskId != null)
+                        .Select(r => r.TaskId!.Value))
+                    .Concat(db.TaskRecordings
+                        .Where(tr => tr.Recording.ScriptId == script.ScriptId)
+                        .Select(tr => tr.TaskId))
+                    .Distinct()
+                    .ToListAsync(ct);
+
+                await db.Recordings
+                    .Where(r => r.ScriptId == script.ScriptId &&
+                                r.Status != RecordingStatus.Rejected)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(r => r.Status, RecordingStatus.Rejected)
+                        .SetProperty(r => r.DiscardedAt, now)
+                        .SetProperty(r => r.DiscardedBy, reviewerId), ct);
+
+                await db.TaskRecordings
+                    .Where(tr => tr.Recording.ScriptId == script.ScriptId &&
+                                 tr.Status == TaskRecordingStatus.Queued)
+                    .ExecuteUpdateAsync(
+                        s => s.SetProperty(tr => tr.Status, TaskRecordingStatus.Skipped), ct);
+
+                await db.TaskScripts
+                    .Where(ts => ts.ScriptId == script.ScriptId &&
+                                 (ts.Status == TaskScriptStatus.Completed ||
+                                  ts.Status == TaskScriptStatus.Reported))
+                    .ExecuteUpdateAsync(
+                        s => s.SetProperty(ts => ts.Status, TaskScriptStatus.Pending), ct);
+            }
 
             // Bản đã chốt cũng là bản nháp cuối cùng — giữ lại để lần sau tra được
             // Reviewer đã dựa trên nội dung nào.
@@ -426,11 +487,20 @@ public class ScriptProposalService(
         proposal.DecidedBy = reviewerId;
         proposal.DecidedAt = now;
 
-        // Trigger fn_script_proposal_sync chạy ở lần lưu này: đề xuất rời trạng thái chờ nên
-        // câu tự quay lại hàng đợi ghi âm (nếu vẫn validated và chưa có bản ghi âm nào).
+        // Trigger fn_script_proposal_close_on_script chạy khi câu bị loại; đề xuất đã chốt
+        // không cần trả câu về đâu nữa vì gói câu nằm ở task_script, không có hàng đợi ghi âm.
         // Mã lượt duyệt sửa có sau lần lưu này; đọc trước khi commit để còn dùng cho response.
         await proposals.SaveChangesAsync(ct);
         scriptReviewId = review?.ScriptReviewId;
+
+        if (affectedTaskIds is not null)
+        {
+            foreach (var taskId in affectedTaskIds)
+                await taskTracker.RefreshStatusAsync(taskId, ct);
+        }
+
+        if (reportedItem is not null)
+            await taskTracker.RefreshStatusAsync(reportedItem.TaskId, ct);
 
         // deactivate câu phải đóng luôn mục task_script/task_recording của nó —
         // cùng việc ScriptService.DeactivateAsync làm, nếu không task không bao giờ đạt.

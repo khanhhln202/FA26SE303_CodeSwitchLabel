@@ -24,7 +24,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                     !x.Script.Recordings.Any() &&
                     !x.Script.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
                     !x.Script.TaskScripts.Any(ts =>
-                        (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                        (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped) &&
                         ts.Task.TaskType == TaskType.Recording &&
                         ts.Task.Status == WorkTaskStatus.InProgress))
             })
@@ -53,14 +53,14 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                     !x.Script.Recordings.Any() &&
                     !x.Script.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
                     !x.Script.TaskScripts.Any(ts =>
-                        (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                        (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped) &&
                         ts.Task.TaskType == TaskType.Recording &&
                         ts.Task.Status == WorkTaskStatus.InProgress)),
                 InTaskCount = b.Scripts.Count(x =>
                     x.Script.TaskScripts.Any(ts =>
                         ts.Task.Status == WorkTaskStatus.InProgress &&
                         ts.Task.TaskType == TaskType.Recording &&
-                        (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))),
+                        (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped))),
                 RecordedCount = b.Scripts.Count(x => x.Script.Recordings.Any())
             })
             .ToListAsync(ct);
@@ -130,7 +130,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 x.Script.TaskScripts.Any(ts =>
                     ts.Task.Status == WorkTaskStatus.InProgress &&
                     ts.Task.TaskType == TaskType.Recording &&
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))));
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped))));
         var availableCount = scripts.Count(s => s.IsAvailable);
         var lockedCount = scripts.Count - availableCount - recordedCount - inTaskCount;
         return new FreeBatchDto(batch.FreeBatchId, batch.Name,
@@ -166,7 +166,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 !x.Script.Recordings.Any() &&
                 !x.Script.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
                 !x.Script.TaskScripts.Any(ts =>
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped) &&
                     ts.Task.TaskType == TaskType.Recording &&
                     ts.Task.Status == WorkTaskStatus.InProgress)));
 
@@ -187,7 +187,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
             .Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending))
             .Where(s => !s.TaskScripts.Any(ts =>
-                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported) &&
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported || ts.Status == TaskScriptStatus.Skipped) &&
                 ts.Task.TaskType == TaskType.Recording &&
                 ts.Task.Status != WorkTaskStatus.Cancelled));
 
@@ -225,7 +225,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 HasActiveTask = s.TaskScripts.Any(ts =>
                     ts.Task.Status != WorkTaskStatus.Cancelled &&
                     ts.Task.TaskType == TaskType.Recording &&
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped))
             })
             .ToListAsync(ct);
 
@@ -258,7 +258,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 !s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview) &&
                 !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
                 !s.TaskScripts.Any(ts =>
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported) &&
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported || ts.Status == TaskScriptStatus.Skipped) &&
                     ts.Task.TaskType == TaskType.Recording &&
                     ts.Task.Status != WorkTaskStatus.Cancelled)))
             .ToListAsync(ct);
@@ -295,7 +295,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 HasActiveTask = s.TaskScripts.Any(ts =>
                     ts.Task.Status != WorkTaskStatus.Cancelled &&
                     ts.Task.TaskType == TaskType.Recording &&
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer))
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped))
             })
             .ToListAsync(ct);
 
@@ -338,7 +338,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 !s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview) &&
                 !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
                 !s.TaskScripts.Any(ts =>
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported) &&
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported || ts.Status == TaskScriptStatus.Skipped) &&
                     ts.Task.TaskType == TaskType.Recording &&
                     ts.Task.Status != WorkTaskStatus.Cancelled)))
             .ToListAsync(ct);
@@ -400,7 +400,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
             .Where(s => !s.FreeBatchMemberships.Any())
             .Where(s => !s.Proposals.Any(p => p.Status == ProposalStatus.Pending))
             .Where(s => !s.TaskScripts.Any(ts =>
-                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped) &&
                 ts.Task.TaskType == TaskType.Recording &&
                 ts.Task.Status == WorkTaskStatus.InProgress))
             .ToListAsync(ct);
@@ -575,7 +575,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         script.Recordings.Count == 0 &&
         !script.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
         !script.TaskScripts.Any(ts =>
-            (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer) &&
+            (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped) &&
             ts.Task.TaskType == TaskType.Recording &&
             ts.Task.Status == WorkTaskStatus.InProgress);
 }

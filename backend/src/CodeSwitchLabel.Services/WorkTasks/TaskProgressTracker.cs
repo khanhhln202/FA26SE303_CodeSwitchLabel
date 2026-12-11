@@ -65,6 +65,16 @@ public class TaskProgressTracker(
             await PushToPairedReviewTaskAsync(recording, taskId, ct);
         }
 
+        // Câu từng bị bỏ qua mà Speaker đã thu lại thì trở về pending để lượt duyệt
+        // sau còn đường đánh completed.
+        var skipped = await tasks.GetSkippedScriptItemsForSpeakerAsync(
+            recording.ScriptId, recording.SpeakerId, taskId, ct);
+        if (skipped.Count > 0)
+        {
+            foreach (var item in skipped) item.Status = TaskScriptStatus.Pending;
+            await tasks.SaveChangesAsync(ct);
+        }
+
         await RefreshStatusAsync(taskId, ct);
     }
 
@@ -129,11 +139,12 @@ public class TaskProgressTracker(
             // Bản ghi bị từ chối phải quay lại task để Speaker khác nhận thu lại.
             if (finalStatus == RecordingStatus.Rejected)
             {
+                // Giữ nguyên người nhận: gói câu cố định, câu bị từ chối vẫn là việc của
+                // chính Speaker đó để họ thu lại.
                 foreach (var item in await tasks.GetCompletedScriptItemsForSpeakerAsync(
                              recording.ScriptId, recording.SpeakerId, ct))
                 {
                     item.Status = TaskScriptStatus.Pending;
-                    item.AssigneeUserId = null;
                     touched.Add(item.TaskId);
                 }
 
