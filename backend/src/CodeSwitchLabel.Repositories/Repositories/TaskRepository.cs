@@ -130,7 +130,7 @@ public interface ITaskRepository
     Task<List<long>> GetReviewTaskIdsForWaveAsync(long waveId, CancellationToken ct = default);
 
     /// <summary>Paired Review task for one Recording task; legacy tasks fall back to wave routing.</summary>
-    Task<List<long>> GetReviewTaskIdsForRecordingTaskAsync(long recordingTaskId, long waveId, CancellationToken ct = default);
+    Task<List<long>> GetReviewTaskIdsForRecordingTaskAsync(long recordingTaskId, long? waveId, CancellationToken ct = default);
 
     /// <summary>
     /// Task thu âm duy nhất còn sống của một chiến dịch. Dùng cho luồng
@@ -147,7 +147,7 @@ public interface ITaskRepository
 
     Task<(ImportBatch? Batch, string? Domain)> GetImportBatchWithDomainAsync(long batchId, CancellationToken ct = default);
     Task<List<string>> GetAvailableScriptIdsInBatchAsync(long batchId, int count, CancellationToken ct = default);
-    Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default);
+    Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default, bool adminImportsOnly = false);
     Task<List<SourceVideo>> GetAssignableVideosForAutoFillAsync(
         int count, IReadOnlyList<long> excludedVideoIds, CancellationToken ct = default);
     void AddTaskVideos(IEnumerable<TaskVideo> videos);
@@ -200,6 +200,7 @@ public interface ITaskRepository
 
     Task<List<TaskRecording>> GetRecordingItemsAsync(long taskId, CancellationToken ct = default);
     Task<List<TaskVideo>> GetTaskVideoItemsAsync(long taskId, CancellationToken ct = default);
+    Task<bool> TryCancelVideoItemsAsync(long taskId, CancellationToken ct = default);
     Task<TaskScript?> GetScriptItemAsync(long taskId, string scriptId, CancellationToken ct = default);
 
     /// <summary>Mục câu theo khoá thay thế — dùng khi một cặp câu có nhiều dòng cho nhiều Speaker.</summary>
@@ -265,6 +266,10 @@ public interface ITaskRepository
 
     /// <summary>Người đang hoạt động có đúng vai, kèm số task và tổng chỉ tiêu đang chạy.</summary>
     Task<List<AssignableUserRow>> GetAssignableUsersAsync(RoleName role, DateTimeOffset now, CancellationToken ct = default);
+
+    Task<HashSet<string>> GetAvailableSelectedScriptIdsAsync(
+        List<string> ids, string domain, long? waveId, long? batchId, long? contributionTaskId,
+        bool freePoolOnly, CancellationToken ct);
 
     Task<List<Script>> GetScriptsAsync(string[] ids, CancellationToken ct = default);
     Task<List<Recording>> GetRecordingsWithReviewsAsync(string[] ids, CancellationToken ct = default);
@@ -430,7 +435,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .ToListAsync(ct);
 
     public async Task<List<long>> GetReviewTaskIdsForRecordingTaskAsync(
-        long recordingTaskId, long waveId, CancellationToken ct = default)
+        long recordingTaskId, long? waveId, CancellationToken ct = default)
     {
         var paired = await db.WorkTasks.AsNoTracking()
             .Where(t => t.RecordingTaskId == recordingTaskId &&
@@ -440,7 +445,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .ToListAsync(ct);
         return paired.Count > 0
             ? paired.Where(t => t.Status != WorkTaskStatus.Cancelled).Select(t => t.TaskId).ToList()
-            : await GetReviewTaskIdsForWaveAsync(waveId, ct);
+            : waveId.HasValue ? await GetReviewTaskIdsForWaveAsync(waveId.Value, ct) : [];
     }
 
     public Task<WorkTask?> GetRecordingTaskForWaveAsync(
@@ -780,6 +785,32 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .OrderBy(tv => tv.IncludedAt).ThenBy(tv => tv.SourceVideoId)
             .ToListAsync(ct);
 
+    public async Task<bool> TryCancelVideoItemsAsync(long taskId, CancellationToken ct = default)
+    {
+        var videos = await db.SourceVideos.FromSqlInterpolated($"""
+            SELECT v.* FROM source_video v
+            WHERE EXISTS (
+                SELECT 1 FROM task_video tv WHERE tv.task_id = {taskId}
+                    AND tv.source_video_id = v.source_video_id AND tv.status IN ('queued', 'in_review')
+            )
+            ORDER BY v.source_video_id FOR UPDATE
+            """).ToDictionaryAsync(v => v.SourceVideoId, ct);
+
+        var items = await db.TaskVideos.Where(tv => tv.TaskId == taskId &&
+            (tv.Status == TaskVideoStatus.Queued || tv.Status == TaskVideoStatus.InReview)).ToListAsync(ct);
+        if (items.Any(item => videos[item.SourceVideoId].ClaimedBy is not null))
+            return false;
+
+        foreach (var item in items)
+        {
+            var video = videos[item.SourceVideoId];
+            item.Status = TaskVideoStatus.Cancelled;
+            if (video.TranscriptAssignedTo == item.TranscriptReviewerUserId) video.TranscriptAssignedTo = null;
+            if (video.LabelsAssignedTo == item.LabelsReviewerUserId) video.LabelsAssignedTo = null;
+        }
+        return true;
+    }
+
     public Task<TaskScript?> GetScriptItemAsync(long taskId, string scriptId, CancellationToken ct = default) =>
         db.TaskScripts.FirstOrDefaultAsync(ts => ts.TaskId == taskId && ts.ScriptId == scriptId, ct);
 
@@ -984,6 +1015,40 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
 
         return [.. rows];
     }
+
+    public async Task<HashSet<string>> GetAvailableSelectedScriptIdsAsync(
+        List<string> ids, string domain, long? waveId, long? batchId, long? contributionTaskId,
+        bool freePoolOnly, CancellationToken ct)
+    {
+        await db.Scripts.FromSqlInterpolated($"""
+            SELECT * FROM script WHERE script_id = ANY ({ids.ToArray()})
+            ORDER BY script_id FOR UPDATE
+            """).AsNoTracking().ToListAsync(ct);
+
+        var scripts = AvailableWarehouseScripts(db)
+            .Where(s => ids.Contains(s.ScriptId) && s.Domain == domain);
+        if (waveId.HasValue)
+            scripts = scripts.Where(s => s.WaveId == waveId ||
+                (s.WaveId == null && s.ContributionTaskId == null &&
+                 (freePoolOnly || db.FreeBatchScripts.Any(f => f.ScriptId == s.ScriptId))));
+        if (batchId.HasValue) scripts = scripts.Where(s => s.ImportBatchId == batchId);
+        if (contributionTaskId.HasValue) scripts = scripts.Where(s => s.ContributionTaskId == contributionTaskId);
+        if (freePoolOnly)
+            scripts = scripts.Where(s => s.WaveId == null && s.ContributionTaskId == null &&
+                (s.ImportBatchId == null || db.FreeBatchScripts.Any(f => f.ScriptId == s.ScriptId)));
+
+        return (await scripts.Select(s => s.ScriptId).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+    }
+
+    public static IQueryable<Script> AvailableWarehouseScripts(CodeSwitchLabelDbContext db) =>
+        db.Scripts.AsNoTracking()
+            .Where(s => s.Status == ScriptStatus.Validated)
+            .Where(s => !s.Recordings.Any(r => r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
+            .Where(s => !db.ScriptProposals.Any(p => p.ScriptId == s.ScriptId && p.Status == ProposalStatus.Pending))
+            .Where(s => !s.TaskScripts.Any(ts => ts.Task.TaskType == TaskType.Recording &&
+                ts.Task.Status != WorkTaskStatus.Cancelled &&
+                (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer ||
+                 ts.Status == TaskScriptStatus.Reported || ts.Status == TaskScriptStatus.Skipped)));
 
     public Task<List<Script>> GetScriptsAsync(string[] ids, CancellationToken ct = default) =>
         db.Scripts.AsNoTracking()
@@ -1410,9 +1475,10 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             WHERE s.status = 'validated'
               AND s.domain = {domain}
               AND s.contribution_task_id IS NULL
+              AND s.wave_id IS NULL
               AND (
                   EXISTS (SELECT 1 FROM free_batch_script fbs WHERE fbs.script_id = s.script_id)
-                  OR (s.import_batch_id IS NULL AND s.wave_id IS NULL)
+                  OR s.import_batch_id IS NULL
               )
               AND NOT EXISTS (
                   SELECT 1 FROM recording r
@@ -1478,15 +1544,22 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             .ToListAsync(ct);
     }
 
-    public Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default) =>
-        db.SourceVideos
+    public async Task<List<SourceVideo>> GetAssignableVideosByIdsAsync(IReadOnlyList<long> videoIds, CancellationToken ct = default, bool adminImportsOnly = false)
+    {
+        await db.SourceVideos.FromSqlInterpolated($"""
+            SELECT * FROM source_video WHERE source_video_id = ANY ({videoIds.ToArray()})
+            ORDER BY source_video_id FOR UPDATE
+            """).AsNoTracking().ToListAsync(ct);
+        return await db.SourceVideos
             .Where(v => videoIds.Contains(v.SourceVideoId) && v.Status == SourceVideoStatus.ReadyForTranscriptReview)
+            .Where(v => !adminImportsOnly || (v.Submitter.Role.RoleName == RoleName.Admin && v.Segments.Any()))
             .Where(v => !db.TaskVideos.Any(tv =>
                 tv.SourceVideoId == v.SourceVideoId &&
                 tv.Status != TaskVideoStatus.Reviewed &&
                 tv.Status != TaskVideoStatus.Reassigned &&
                 tv.Status != TaskVideoStatus.Cancelled))
             .ToListAsync(ct);
+    }
 
     public Task<List<SourceVideo>> GetAssignableVideosForAutoFillAsync(
         int count, IReadOnlyList<long> excludedVideoIds, CancellationToken ct = default) =>

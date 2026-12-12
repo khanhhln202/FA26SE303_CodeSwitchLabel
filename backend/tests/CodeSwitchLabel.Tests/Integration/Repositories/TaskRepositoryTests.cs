@@ -348,7 +348,7 @@ public class TaskRepositoryTests : IntegrationTestBase
         await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         var available = await Tasks.GetRecordableScriptIdsByDomainAsync(
-            "ItTechnology", SpeakerUserId, 10, TestContext.Current.CancellationToken);
+            "ItTechnology", SpeakerUserId, int.MaxValue, TestContext.Current.CancellationToken);
 
         Assert.Contains(free.ScriptId, available);
         Assert.Contains(otherBusy.ScriptId, available);

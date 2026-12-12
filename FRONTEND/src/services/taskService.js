@@ -96,11 +96,6 @@ export const taskService = {
     return res.data;
   },
 
-  submitSourceVideo: async (youtubeUrl) => {
-    const res = await apiClient.post('/api/source-videos', { youtubeUrl });
-    return res.data;
-  },
-
   deleteTaskFromWave: async (waveId, taskId) => {
     const res = await apiClient.delete(`/api/waves/${waveId}/tasks/${taskId}`);
     return res.data;
@@ -165,6 +160,36 @@ export const taskService = {
 
   getTaskById: async (id) => {
     const res = await apiClient.get(`/api/tasks/${id}`);
+    return res.data;
+  },
+
+  getWarehouseVideos: async (params) => {
+    const res = await apiClient.get('/api/task-manager/source-videos', { params });
+    return res.data;
+  },
+
+  getWarehouseVideo: async (id) => {
+    const res = await apiClient.get(`/api/task-manager/source-videos/${id}`);
+    return res.data;
+  },
+
+  getWarehouseWaveScripts: async (id, params) => {
+    const res = await apiClient.get(`/api/task-manager/waves/${id}/scripts`, { params });
+    return res.data;
+  },
+
+  getTaskPools: async () => {
+    const res = await apiClient.get('/api/free-batches/task-pools');
+    return res.data;
+  },
+
+  getTaskPoolScripts: async (id, params) => {
+    const res = await apiClient.get(`/api/free-batches/task-pools/${id}/scripts`, { params });
+    return res.data;
+  },
+
+  createRecordingReview: async (data) => {
+    const res = await apiClient.post('/api/tasks/recording-review?includeItems=false', data);
     return res.data;
   },
 

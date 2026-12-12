@@ -99,7 +99,7 @@ public class ReviewerSourceVideosController(
         long id, [FromBody] SaveCombinedSourceVideoReviewRequest request, CancellationToken ct)
         => await sourceVideos.SaveCombinedReviewAsync(id, User.GetUserId(), request, ct);
 
-    /// <summary>Dùng LLM hiện có để đề xuất vi/en cho các segment chưa gán nhãn.</summary>
+    /// <summary>Gợi ý hoặc kiểm tra lại nhãn vi/en cho các segment chưa được Reviewer duyệt.</summary>
     [HttpPost("{id:long}/suggest-labels")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]

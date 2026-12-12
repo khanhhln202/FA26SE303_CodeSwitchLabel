@@ -27,7 +27,7 @@ public class SourceVideoService(
     IObjectStorage storage,
     IAudioProcessor audio,
     ITimedAsrClient asr,
-    ILabelingService labeling,
+    SourceVideoLabelPipeline labeling,
     ITaskProgressTracker taskProgress,
     IOptions<SourceCorpusOptions> options,
     TimeProvider clock,
@@ -420,6 +420,7 @@ public class SourceVideoService(
         long sourceVideoId, long reviewerId, SaveSourceSegmentsRequest request,
         CancellationToken ct = default)
     {
+        var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedAsync(
             sourceVideoId, reviewerId, SourceVideoReviewStage.Transcript, ct);
 
@@ -455,6 +456,7 @@ public class SourceVideoService(
                 continue;
             }
 
+            if (segment.Text == text && language is null) language = segment.Language;
             var unchanged = segment.StartSec == start && segment.EndSec == end &&
                             segment.Text == text && segment.Language == language;
             segment.StartSec = start;
@@ -463,7 +465,6 @@ public class SourceVideoService(
             {
                 segment.TaggedText = null;
                 segment.Alignment = null;
-                segment.Language = null;
                 segment.LabelSuggestionSource = null;
                 segment.LabelNeedsReview = true;
             }
@@ -478,7 +479,7 @@ public class SourceVideoService(
 
         db.SourceSegments.RemoveRange(existing.Where(s => s.Position > request.Segments.Count));
         video.UpdatedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(ct);
+        await SaveReviewChangesAsync(sourceVideoId, version, ct);
 
         return await ToDtoAsync(video, ct);
     }
@@ -490,6 +491,7 @@ public class SourceVideoService(
         if (request.Stage is not (SourceVideoReviewStage.Transcript or SourceVideoReviewStage.Labels or SourceVideoReviewStage.Combined))
             throw new UnprocessableException("source_review_stage_invalid", "Bước duyệt không hợp lệ.");
 
+        var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedForProgressAsync(sourceVideoId, reviewerId, request.Stage, ct);
         var segment = await db.SourceSegments.SingleOrDefaultAsync(
             s => s.SourceVideoId == sourceVideoId && s.SourceSegmentId == segmentId, ct)
@@ -501,16 +503,8 @@ public class SourceVideoService(
             if (request.Completed)
             {
                 segment.TranscriptReviewedBy = reviewerId;
-                if (string.IsNullOrWhiteSpace(segment.TaggedText))
-                {
-                    var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
-                    var rule = RuleBasedLabeler.Label(segment.Text, string.Empty, learned);
-                    segment.Language = SourceCorpusRules.NormalizeLanguage(LanguageFromTags(rule.CsTagged), segment.Position);
-                    segment.TaggedText = rule.CsTagged;
-                    segment.Alignment = rule.Alignment.Count == 0 ? null : JsonSerializer.Serialize(rule.Alignment);
-                    segment.LabelSuggestionSource = "rules_fallback";
-                    segment.LabelNeedsReview = rule.HasUncertainLanguage;
-                }
+                RequireLabelableText(segment);
+                await SuggestSegmentLabelsAsync([segment], ct);
             }
             else if (segment.TranscriptReviewedBy == reviewerId || video.Status == SourceVideoStatus.CombinedInReview)
             {
@@ -522,25 +516,29 @@ public class SourceVideoService(
         {
             if (request.Completed)
             {
+                if (string.IsNullOrWhiteSpace(segment.TaggedText))
+                    throw new UnprocessableException("source_segment_tagged_text_invalid", "Câu chưa có nội dung gán nhãn.");
+                ValidateTaggedSegment(segment.Text, segment.TaggedText, segment.Position);
                 segment.LabelsReviewedBy = reviewerId;
                 segment.LabelNeedsReview = false;
             }
             else if (segment.LabelsReviewedBy == reviewerId || video.Status == SourceVideoStatus.CombinedInReview)
             {
                 segment.LabelsReviewedBy = null;
-                if (segment.LabelSuggestionSource is "llm" or "rules_fallback")
+                if (segment.LabelSuggestionSource is not (null or "reviewer" or SourceVideoLabelPipeline.Verified))
                     segment.LabelNeedsReview = true;
             }
         }
 
         video.UpdatedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(ct);
+        await SaveReviewChangesAsync(sourceVideoId, version, ct);
         return await ToDtoAsync(video, ct);
     }
 
     public async Task<SourceVideoDto> ApproveTranscriptAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default)
     {
+        var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedAsync(
             sourceVideoId, reviewerId, SourceVideoReviewStage.Transcript, ct);
         var segments = await db.SourceSegments
@@ -562,65 +560,8 @@ public class SourceVideoService(
             Language = s.Language
         }).ToList());
 
-        var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
-        var rules = segments
-            .Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty, learned))
-            .ToArray();
-        var suggestions = rules.Select(result => LanguageFromTags(result.CsTagged)).ToArray();
-        var tagged = rules.Select(result => result.CsTagged).ToArray();
-        var alignments = new string?[segments.Count];
-        var sources = Enumerable.Repeat("rules_fallback", segments.Count).ToArray();
-        var needsReview = Enumerable.Repeat(true, segments.Count).ToArray();
-        var uncertain = rules.Select((result, index) => (result, index))
-            .Where(item => item.result.HasUncertainLanguage)
-            .ToArray();
-
-        if (uncertain.Length > 0)
-        {
-            try
-            {
-                var uncertainTexts = uncertain.Select(item => segments[item.index].Text).ToArray();
-                var llmLanguages = await labeling.SuggestLanguagesAsync(uncertainTexts, ct);
-                if (llmLanguages.Count != uncertain.Length || llmLanguages.Any(language => language is not ("vi" or "en")))
-                    throw new UnprocessableException("llm_parse_error", "LLM không trả đủ nhãn ngôn ngữ cho các segment.");
-                var llmTagged = await labeling.TagVideoSegmentsAsync(
-                    uncertainTexts, ct);
-                if (llmTagged.Count != uncertain.Length)
-                    throw new UnprocessableException("llm_parse_error", "LLM không trả đủ nhãn cho các segment.");
-
-                for (var i = 0; i < uncertain.Length; i++)
-                {
-                    var index = uncertain[i].index;
-                    var taggedLanguage = ValidateTaggedSegment(
-                        segments[index].Text, llmTagged[i].Tagged, segments[index].Position);
-                    if (taggedLanguage != llmLanguages[i])
-                        throw new UnprocessableException("llm_parse_error", "Gợi ý nhãn ngôn ngữ không khớp với transcript đã gắn nhãn.");
-                    suggestions[index] = llmLanguages[i];
-                    tagged[index] = llmTagged[i].Tagged;
-                    alignments[index] = llmTagged[i].Alignment.Count == 0
-                        ? null
-                        : JsonSerializer.Serialize(llmTagged[i].Alignment);
-                    sources[index] = "llm";
-                }
-            }
-            catch (UnprocessableException ex) when (
-                ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
-            {
-                logger.LogWarning(ex, "LLM unavailable while approving transcript for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
-            }
-        }
-
-        for (var i = 0; i < segments.Count; i++)
-        {
-            segments[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], segments[i].Position)
-                ?? throw new UnprocessableException(
-                    "source_segment_language_required",
-                    $"AI không gợi ý được nhãn vi/en cho câu {segments[i].Position}.");
-            segments[i].TaggedText = tagged[i];
-            segments[i].Alignment = alignments[i];
-            segments[i].LabelSuggestionSource = sources[i];
-            segments[i].LabelNeedsReview = needsReview[i];
-        }
+        foreach (var segment in segments) RequireLabelableText(segment);
+        await SuggestSegmentLabelsAsync(segments, ct);
 
         var now = clock.GetUtcNow();
         video.Transcript = string.Join(" ", segments.Select(s => s.Text.Trim()));
@@ -633,7 +574,7 @@ public class SourceVideoService(
         video.ClaimExpiresAt = null;
         video.UpdatedAt = now;
         await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Queued, ct);
-        await db.SaveChangesAsync(ct);
+        await SaveReviewChangesAsync(sourceVideoId, version, ct);
 
         return await ToDtoAsync(video, ct);
     }
@@ -642,6 +583,7 @@ public class SourceVideoService(
         long sourceVideoId, long reviewerId, SaveSourceSegmentLabelsRequest request,
         CancellationToken ct = default)
     {
+        var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedAsync(
             sourceVideoId, reviewerId, SourceVideoReviewStage.Labels, ct);
         var segments = await db.SourceSegments
@@ -700,15 +642,20 @@ public class SourceVideoService(
             }
             if (input.TaggedText is not null && segment.TaggedText != input.TaggedText.Trim())
             {
-                segment.TaggedText = input.TaggedText.Trim();
-                if (input.Alignment is null) segment.Alignment = null;
-                segment.LabelsReviewedBy = null;
-                labelEdited = true;
+                var canonical = CanonicalTaggedSegment(segment.Text, input.TaggedText, segment.Position);
+                if (segment.TaggedText != canonical)
+                {
+                    segment.TaggedText = canonical;
+                    segment.Language = LanguageFromTags(canonical);
+                    if (input.Alignment is null) segment.Alignment = null;
+                    segment.LabelsReviewedBy = null;
+                    labelEdited = true;
+                }
             }
             if (input.Alignment is not null)
             {
                 var serializedAlignment = SerializeAlignment(input.Alignment);
-                if (segment.Alignment != serializedAlignment)
+                if (!SameAlignment(segment.Alignment, input.Alignment))
                 {
                     segment.Alignment = serializedAlignment;
                     segment.LabelsReviewedBy = null;
@@ -723,6 +670,10 @@ public class SourceVideoService(
                         "source_segment_language_required", $"Câu {segment.Position} chưa có nhãn vi/en.");
                 if (segment.Language != normalized)
                 {
+                    if (input.TaggedText is not null && segment.TaggedText is not null &&
+                        normalized != ValidateTaggedSegment(segment.Text, segment.TaggedText, segment.Position))
+                        throw new UnprocessableException("source_segment_language_mismatch",
+                            $"Nhãn câu {segment.Position} không khớp với taggedText.");
                     segment.LabelsReviewedBy = null;
                     labelEdited = true;
                 }
@@ -744,6 +695,7 @@ public class SourceVideoService(
                 throw new UnprocessableException(
                     "source_segment_fields_required", $"Câu mới {position} cần nội dung và hai mốc thời gian.");
             var language = SourceCorpusRules.NormalizeLanguage(input.Language, position);
+            var taggedText = input.TaggedText is null ? null : CanonicalTaggedSegment(input.Text, input.TaggedText, position);
             db.SourceSegments.Add(new SourceSegment
             {
                 SourceVideoId = sourceVideoId,
@@ -751,8 +703,8 @@ public class SourceVideoService(
                 StartSec = Math.Round(input.StartSec.Value, 3),
                 EndSec = Math.Round(input.EndSec.Value, 3),
                 Text = input.Text.Trim(),
-                Language = language,
-                TaggedText = input.TaggedText?.Trim(),
+                Language = taggedText is null ? language : LanguageFromTags(taggedText),
+                TaggedText = taggedText,
                 LabelSuggestionSource = input.TaggedText is not null || language is not null ? "reviewer" : null,
                 LabelNeedsReview = input.TaggedText is null && language is null
             });
@@ -780,7 +732,7 @@ public class SourceVideoService(
         }
 
         video.UpdatedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(ct);
+        await SaveReviewChangesAsync(sourceVideoId, version, ct);
         return await ToDtoAsync(video, ct);
     }
 
@@ -788,6 +740,7 @@ public class SourceVideoService(
         long sourceVideoId, long reviewerId, SaveCombinedSourceVideoReviewRequest request,
         CancellationToken ct = default)
     {
+        var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedAsync(
             sourceVideoId, reviewerId, SourceVideoReviewStage.Combined, ct);
         if (request.Segments.Count > 5000 ||
@@ -818,6 +771,8 @@ public class SourceVideoService(
             var textChanged = segment is not null && segment.Text != text;
             var taggedText = input.TaggedText?.Trim();
             if (taggedText is null && !textChanged) taggedText = segment?.TaggedText;
+            else if (taggedText is not null && (textChanged || taggedText != segment?.TaggedText))
+                taggedText = CanonicalTaggedSegment(text, taggedText, position);
 
             string? language;
             if (taggedText is not null)
@@ -867,7 +822,7 @@ public class SourceVideoService(
             }
 
             var labelsChanged = segment.Language != language || segment.TaggedText != taggedText ||
-                                (input.Alignment is not null && segment.Alignment != serializedAlignment);
+                                 (input.Alignment is not null && !SameAlignment(segment.Alignment, input.Alignment));
             var segmentChanged = segment.StartSec != start || segment.EndSec != end ||
                                  segment.Text != text || labelsChanged;
             if (segmentChanged)
@@ -915,17 +870,31 @@ public class SourceVideoService(
         }
 
         video.UpdatedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(ct);
+        await SaveReviewChangesAsync(sourceVideoId, version, ct);
         return await ToDtoAsync(video, ct);
     }
 
-    private static string ValidateTaggedSegment(string text, string taggedText, int position)
+    private static string ValidateTaggedSegment(string text, string taggedText, int position) =>
+        LanguageFromTags(CanonicalTaggedSegment(text, taggedText, position));
+
+    private static string LanguageFromTags(string canonical)
+    {
+        var spans = CodeSwitchText.Parse(canonical);
+        var words = spans.Select(span => (span.IsEnglish,
+            Count: span.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length)).ToArray();
+        return words.Where(span => span.IsEnglish).Sum(span => span.Count) > words.Sum(span => span.Count) / 2
+            ? "en" : "vi";
+    }
+
+    private static string CanonicalTaggedSegment(string text, string taggedText, int position)
     {
         try
         {
-            if (!string.Equals(CodeSwitchText.Strip(taggedText), CollapseSpaces(text), StringComparison.Ordinal))
-                throw new FormatException("Bản có nhãn phải giữ nguyên nội dung transcript.");
-            return LanguageFromTags(taggedText);
+            var canonical = SourceVideoLabelPipeline.Canonicalize(taggedText);
+            if (canonical.Length == 0 ||
+                !string.Equals(CodeSwitchText.Strip(canonical), SourceVideoLabelPipeline.Normalize(text), StringComparison.Ordinal))
+                throw new FormatException("Bản có nhãn phải giữ nguyên các từ trong transcript.");
+            return canonical;
         }
         catch (FormatException ex)
         {
@@ -934,88 +903,100 @@ public class SourceVideoService(
         }
     }
 
-    private static string CollapseSpaces(string value) =>
-        string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    private static void RequireLabelableText(SourceSegment segment)
+    {
+        if (SourceVideoLabelPipeline.Normalize(segment.Text).Length == 0)
+            throw new UnprocessableException("source_segment_text_required", $"Câu {segment.Position} cần nội dung để gán nhãn.");
+    }
 
     public async Task<SourceVideoDto> SuggestLabelsAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default)
     {
+        var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedForLabelsOrCombinedAsync(sourceVideoId, reviewerId, ct);
         var segments = await db.SourceSegments
             .Where(s => s.SourceVideoId == sourceVideoId)
             .OrderBy(s => s.Position)
             .ToListAsync(ct);
-        var pending = segments.Where(s => s.Language is null || s.TaggedText is null).ToList();
-        if (pending.Count == 0) return await ToDtoAsync(video, ct);
 
-        var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
-        var rules = pending
-            .Select(segment => RuleBasedLabeler.Label(segment.Text, string.Empty, learned))
-            .ToArray();
-        var suggestions = rules.Select(result => LanguageFromTags(result.CsTagged)).ToArray();
-        var tagged = rules.Select(result => result.CsTagged).ToArray();
-        var alignments = new string?[pending.Count];
-        var sources = Enumerable.Repeat("rules_fallback", pending.Count).ToArray();
-        var needsReview = Enumerable.Repeat(true, pending.Count).ToArray();
-        var uncertain = rules.Select((result, index) => (result, index))
-            .Where(item => item.result.HasUncertainLanguage)
-            .ToArray();
-
-        if (uncertain.Length > 0)
+        if (await SuggestSegmentLabelsAsync(segments, ct, retry: true))
         {
-            try
-            {
-                var uncertainTexts = uncertain.Select(item => pending[item.index].Text).ToArray();
-                var llmTagged = await labeling.TagVideoSegmentsAsync(uncertainTexts, ct);
-                if (llmTagged.Count != uncertain.Length)
-                    throw new UnprocessableException("llm_parse_error", "LLM không gợi ý đủ nhãn cho các segment.");
-
-                for (var i = 0; i < uncertain.Length; i++)
-                {
-                    var index = uncertain[i].index;
-                    suggestions[index] = ValidateTaggedSegment(
-                        pending[index].Text, llmTagged[i].Tagged, pending[index].Position);
-                    tagged[index] = llmTagged[i].Tagged;
-                    alignments[index] = llmTagged[i].Alignment.Count == 0
-                        ? null
-                        : JsonSerializer.Serialize(llmTagged[i].Alignment);
-                    sources[index] = "llm";
-                }
-            }
-            catch (UnprocessableException ex) when (
-                ex.Code is "llm_failed" or "llm_not_configured" or "llm_parse_error" or "source_segment_tagged_text_invalid")
-            {
-                logger.LogWarning(ex, "LLM language suggestion unavailable for video #{SourceVideoId}; using rule-based labels.", sourceVideoId);
-            }
+            video.UpdatedAt = clock.GetUtcNow();
+            await SaveReviewChangesAsync(sourceVideoId, version, ct);
         }
-
-        for (var i = 0; i < pending.Count; i++)
-        {
-            pending[i].Language = SourceCorpusRules.NormalizeLanguage(suggestions[i], pending[i].Position);
-            pending[i].TaggedText = tagged[i];
-            pending[i].Alignment = alignments[i];
-            pending[i].LabelSuggestionSource = sources[i];
-            pending[i].LabelNeedsReview = needsReview[i];
-        }
-
-        video.UpdatedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(ct);
         return await ToDtoAsync(video, ct);
     }
 
-    private static string LanguageFromTags(string tagged)
+    private async Task<bool> SuggestSegmentLabelsAsync(
+        IEnumerable<SourceSegment> segments, CancellationToken ct, bool retry = false, bool background = false)
     {
-        var spans = CodeSwitchText.Parse(tagged);
-        var english = spans.Where(span => span.IsEnglish)
-            .Sum(span => CodeSwitchText.Tokenize(span.Text).Length);
-        var vietnamese = spans.Where(span => !span.IsEnglish)
-            .Sum(span => CodeSwitchText.Tokenize(span.Text).Length);
-        return english > vietnamese ? "en" : "vi";
+        var pending = segments.Where(segment => segment.LabelsReviewedBy is null &&
+            (segment.LabelSuggestionSource != "reviewer" || string.IsNullOrWhiteSpace(segment.TaggedText)) &&
+            (segment.Language is null || string.IsNullOrWhiteSpace(segment.TaggedText) ||
+             segment.LabelSuggestionSource == "llm" ||
+             (retry && segment.LabelSuggestionSource is SourceVideoLabelPipeline.InitialOnly
+                 or SourceVideoLabelPipeline.CrossCheckOnly or SourceVideoLabelPipeline.Fallback))).ToArray();
+        if (pending.Length == 0) return false;
+
+        var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
+        // Leave time for the database write and response before the client's 30-second timeout.
+        using var modelBudget = background ? null : new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var suggestions = await labeling.SuggestAsync(pending.Select(s => (s.Position, s.Text)), learned, ct,
+            modelBudget?.Token ?? default);
+        var updated = false;
+        foreach (var segment in pending)
+        {
+            if (!suggestions.TryGetValue(segment.Position, out var result)) continue;
+            if (segment.TaggedText is not null && segment.Language is not null &&
+                (segment.LabelSuggestionSource == SourceVideoLabelPipeline.InitialOnly &&
+                 result.Source is SourceVideoLabelPipeline.Fallback or SourceVideoLabelPipeline.CrossCheckOnly ||
+                 segment.LabelSuggestionSource == SourceVideoLabelPipeline.CrossCheckOnly &&
+                 result.Source == SourceVideoLabelPipeline.Fallback)) continue;
+
+            segment.Language = result.Language;
+            segment.TaggedText = result.TaggedText;
+            segment.Alignment = result.Alignment.Count == 0 ? null : JsonSerializer.Serialize(result.Alignment);
+            segment.LabelSuggestionSource = result.Source;
+            segment.LabelNeedsReview = result.NeedsReview;
+            updated = true;
+        }
+        return updated;
     }
 
+    private Task<string?> ReadReviewVersionAsync(long sourceVideoId, CancellationToken ct) =>
+        db.Database.SqlQuery<string>($"""
+            SELECT xmin::text AS "Value" FROM source_video WHERE source_video_id = {sourceVideoId}
+            """).SingleOrDefaultAsync(ct);
+
+    private async Task SaveReviewChangesAsync(long sourceVideoId, string? version, CancellationToken ct)
+    {
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+
+        // Lock only during the write. Review traffic can continue while the models run.
+        var rows = await db.Database.SqlQuery<string>($"""
+            SELECT xmin::text AS "Value" FROM source_video WHERE source_video_id = {sourceVideoId} FOR UPDATE
+            """).ToListAsync(ct);
+        if (rows.Count != 1 || rows[0] != version)
+            throw ReviewChanged();
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw ReviewChanged();
+        }
+        if (transaction is not null) await transaction.CommitAsync(ct);
+    }
+
+    private static ConflictException ReviewChanged() =>
+        new("source_video_review_changed", "Video vừa được cập nhật. Hãy tải lại để tiếp tục duyệt.");
+
     /// <summary>
-    /// Ghi phiếu từ vựng khi Reviewer chốt nhãn: chỉ câu do LLM gợi ý và còn nguyên nhãn
-    /// (<c>LabelSuggestionSource == "llm"</c>). Câu Reviewer sửa hoặc do luật gán thì không học.
+    /// Record vocabulary votes from cross-checked suggestions confirmed by the reviewer.
     /// </summary>
     private async Task RecordLearnedVotesAsync(
         IReadOnlyList<SourceSegment> segments, long sourceVideoId, CancellationToken ct)
@@ -1024,7 +1005,7 @@ public class SourceVideoService(
 
         foreach (var segment in segments)
         {
-            if (segment.LabelSuggestionSource != "llm" || segment.TaggedText is null) continue;
+            if (segment.LabelSuggestionSource != SourceVideoLabelPipeline.Verified || segment.TaggedText is null) continue;
 
             List<AlignmentItem> alignment = [];
             if (segment.Alignment is not null)
@@ -1041,7 +1022,7 @@ public class SourceVideoService(
                 }
             }
 
-            votes.AddRange(RuleBasedLabeler.LlmWordVotes(segment.Text, segment.TaggedText, alignment));
+            votes.AddRange(RuleBasedLabeler.LlmWordVotes(SourceVideoLabelPipeline.Normalize(segment.Text), segment.TaggedText, alignment));
         }
 
         if (votes.Count == 0) return;
@@ -1544,6 +1525,8 @@ public class SourceVideoService(
                     "source_transcript_empty",
                     "Dịch vụ nhận dạng không trả về câu nào cho video này.");
             }
+
+            await SuggestSegmentLabelsAsync(segments, ct, background: true);
 
             var key = $"source-audio/{video.SourceVideoId}.wav";
             await storage.UploadAsync(key, wavPath, "audio/wav", ct);
@@ -2156,6 +2139,9 @@ public class SourceVideoService(
         if (alignment is null || alignment.Count == 0) return null;
         return JsonSerializer.Serialize(alignment);
     }
+
+    private static bool SameAlignment(string? stored, IReadOnlyList<AlignmentItem> requested) =>
+        (DeserializeAlignment(stored) ?? []).SequenceEqual(requested);
 
     private static IReadOnlyList<AlignmentItem>? DeserializeAlignment(string? value)
     {

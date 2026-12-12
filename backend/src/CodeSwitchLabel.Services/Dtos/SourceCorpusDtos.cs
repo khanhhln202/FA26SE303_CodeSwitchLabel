@@ -168,7 +168,10 @@ public record SourceVideoDto(
     DateTimeOffset? LabelsReviewedAt,
     IReadOnlyList<SourceSegmentGapDto>? UncoveredGaps = null,
     string? QualityChecklistVersion = null,
-    IReadOnlyDictionary<string, bool?>? QualityChecklistResults = null);
+    IReadOnlyDictionary<string, bool?>? QualityChecklistResults = null)
+{
+    public int SegmentCount => Segments.Count;
+}
 
 public record SourceVideoQualityCriterionDto(
     string Id, string Title, string Guidance);

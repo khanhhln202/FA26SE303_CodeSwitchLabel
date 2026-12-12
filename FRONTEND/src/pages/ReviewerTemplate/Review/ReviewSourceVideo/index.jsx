@@ -49,35 +49,23 @@ const isClaimLost = (error) => {
   return ["source_video_not_in_review", "source_video_not_claimed", "source_video_not_found"].includes(code);
 };
 
-// Bỏ dấu câu ở hai đầu để so khớp từ tiếng Anh với nguồn alignment
-const cleanWord = (w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+const normalizeLabelText = (text) => String(text ?? "").normalize("NFC")
+  .replace(/[\p{P}\p{White_Space}]+/gu, " ").trim();
 
 // "[vi]Lối sống [en]mobility ..." -> [{ word: "Lối", lang: "vi" }, { word: "mobility", lang: "en" }, ...]
 const tokensFromTagged = (tagged) => {
   if (!tagged) return [];
   return parseCodeSwitch(tagged).flatMap((part) =>
-    part.text.split(/\s+/).filter(Boolean).map((word) => ({ word, lang: part.lang }))
+    normalizeLabelText(part.text).split(" ").filter(Boolean).map((word) => ({ word, lang: part.lang }))
   );
 };
 
-// Câu gốc đổi thì tách lại từ, giữ nhãn en cho những từ trước đó đã là en
-const retokenize = (text, oldTokens) => {
-  const enWords = new Set(oldTokens.filter((t) => t.lang === "en").map((t) => cleanWord(t.word).toLowerCase()));
-  return text
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((word) => ({
-      word,
-      lang: enWords.has(cleanWord(word).toLowerCase()) ? "en" : "vi",
-    }));
-};
-
-// Gom các từ en liền nhau thành 1 cụm: "social media" là 1 cụm cần 1 nghĩa
+// Gom các từ tiếng Anh liền nhau để chia hàng Alignment theo các cặp đã có.
 const englishPhrases = (tokens) => {
   const phrases = [];
   let current = [];
   tokens.forEach((t) => {
-    if (t.lang === "en") current.push(cleanWord(t.word));
+    if (t.lang === "en") current.push(t.word);
     else if (current.length) {
       phrases.push(current.join(" "));
       current = [];
@@ -87,23 +75,55 @@ const englishPhrases = (tokens) => {
   return phrases.filter(Boolean);
 };
 
-const toTaggedText = (tokens) =>
-  tokens.map((t, i) => `${i === 0 || tokens[i - 1].lang !== t.lang ? `[${t.lang}]` : ""}${t.word}`).join(" ");
+const alignmentKey = (source) => normalizeLabelText(source).toLowerCase();
 
-const sameWords = (a, b) => String(a || "").replace(/\s+/g, " ").trim() === String(b || "").replace(/\s+/g, " ").trim();
+// Keep suggested phrases intact and group consecutive English words that still need a translation.
+const alignmentPhrases = (tokens, meanings) => englishPhrases(tokens).flatMap((phrase) => {
+  const words = phrase.split(" ");
+  const rows = [];
+  let missing = [];
+  const flush = () => {
+    if (missing.length) rows.push(missing.join(" "));
+    missing = [];
+  };
+  for (let start = 0; start < words.length;) {
+    let end = words.length;
+    while (end > start && !Object.hasOwn(meanings, alignmentKey(words.slice(start, end).join(" ")))) end--;
+    if (end === start) {
+      missing.push(words[start++]);
+    } else {
+      flush();
+      rows.push(words.slice(start, end).join(" "));
+      start = end;
+    }
+  }
+  flush();
+  return rows;
+});
+
+const editedRelation = (source, target) =>
+  source.trim() === target.trim() ? "proper_noun" : "semantic_equivalent";
+
+const sameWords = (a, b) => normalizeLabelText(a) === normalizeLabelText(b);
 
 const mapServerSegment = (s) => {
   const taggedText = s.taggedText ?? "";
   const tokens = taggedText ? tokensFromTagged(taggedText) : tokensFromTagged(s.text ? `[vi]${s.text}` : "");
-  const autoSet = new Set(englishPhrases(tokens).map((p) => p.toLowerCase()));
-  const meanings = {};
+  const pairs = (s.alignment || []).filter((a) => a.source || a.target).map((a) => ({
+    source: a.source || "",
+    target: a.target || "",
+    relation: a.relation || editedRelation(a.source || "", a.target || ""),
+  }));
+  const candidates = Object.fromEntries(pairs.map((a) => [alignmentKey(a.source), a]));
+  const autoSet = new Set(alignmentPhrases(tokens, candidates).map(alignmentKey));
+  const meanings = Object.create(null);
   const extraPairs = [];
-  (s.alignment || []).forEach((a) => {
-    const key = (a.source || "").trim().toLowerCase();
-    if (key && autoSet.has(key) && !(key in meanings)) {
-      meanings[key] = a.target || "";
-    } else if (a.source || a.target) {
-      extraPairs.push({ source: a.source || "", target: a.target || "" });
+  pairs.forEach((a) => {
+    const key = alignmentKey(a.source);
+    if (key && autoSet.has(key) && !Object.hasOwn(meanings, key)) {
+      meanings[key] = a;
+    } else {
+      extraPairs.push(a);
     }
   });
   return {
@@ -125,20 +145,21 @@ const mapServerSegment = (s) => {
 const buildAlignmentPayload = (seg) => {
   const list = [];
   const seen = new Set();
-  for (const p of englishPhrases(seg.tokens)) {
-    const key = p.toLowerCase();
+  for (const p of alignmentPhrases(seg.tokens, seg.meanings)) {
+    const key = alignmentKey(p);
     if (seen.has(key)) continue;
     seen.add(key);
-    const target = (seg.meanings[key] || "").trim();
+    const pair = Object.hasOwn(seg.meanings, key) ? seg.meanings[key] : null;
+    const target = pair?.target.trim();
     if (target) {
-      list.push({ source: p, target, relation: "semantic_equivalent" });
+      list.push({ source: p, target: pair.relation === "proper_noun" ? p : target, relation: pair.relation });
     }
   }
   for (const ex of seg.extraPairs) {
     const source = (ex.source || "").trim();
     const target = (ex.target || "").trim();
     if (source && target) {
-      list.push({ source, target, relation: "semantic_equivalent" });
+      list.push({ source, target: ex.relation === "proper_noun" ? source : target, relation: ex.relation });
     }
   }
   return list;
@@ -147,12 +168,12 @@ const buildAlignmentPayload = (seg) => {
 const stageOf = (s) => (!s.transcriptApproved ? "transcript" : !s.labelApproved ? "label" : "done");
 
 const missingMeanings = (s) => [
-  ...englishPhrases(s.tokens).filter((p) => !s.meanings[p.toLowerCase()]?.trim()),
+  ...alignmentPhrases(s.tokens, s.meanings).filter((p) => !s.meanings[alignmentKey(p)]?.target?.trim()),
   ...s.extraPairs.filter((x) => x.source.trim() && !x.target.trim()).map((x) => x.source.trim()),
 ];
 
 const segmentValidationError = (s) => {
-  if (!s.text.trim()) return "Chưa có nội dung câu gốc";
+  if (!normalizeLabelText(s.text)) return "Chưa có nội dung câu gốc";
   if (s.transcriptApproved && s.taggedText.trim() && !sameWords(stripTags(s.taggedText), s.text)) {
     return "Chữ trong câu gắn nhãn đang khác câu gốc";
   }
@@ -218,7 +239,7 @@ function TranscriptCell({ segment, isPlaying, hasAudio, busy, onTogglePlay, onCh
               e.stopPropagation();
               onApprove();
             }}
-            disabled={!segment.text.trim() || busy}
+            disabled={!normalizeLabelText(segment.text) || busy}
             style={{ backgroundColor: ACCENT }}
             className={`ml-auto ${PRIMARY_BTN}`}
           >
@@ -238,10 +259,15 @@ function TranscriptCell({ segment, isPlaying, hasAudio, busy, onTogglePlay, onCh
         value={segment.text}
         onChange={(e) => {
           const nextText = e.target.value;
-          const tokens = retokenize(nextText, segment.tokens);
-          const reset = approved ? { transcriptApproved: false, labelApproved: false } : {};
-          const nextTagged = segment.taggedText ? toTaggedText(tokens) : "";
-          onChange({ text: nextText, tokens, taggedText: nextTagged, ...reset });
+          onChange({
+            text: nextText,
+            tokens: tokensFromTagged(`[vi]${nextText}`),
+            taggedText: "",
+            meanings: {},
+            extraPairs: [],
+            transcriptApproved: false,
+            labelApproved: false,
+          });
         }}
         aria-label={`Transcript câu ${segment.position}`}
       />
@@ -282,11 +308,11 @@ function LabelEditor({ segment, approved, suggestions, busy, onChange, onApprove
   const edit = (patch) => onChange(approved ? { ...patch, labelApproved: false } : patch);
 
   const items = [
-    ...englishPhrases(segment.tokens).map((p) => ({
+    ...alignmentPhrases(segment.tokens, segment.meanings).map((p) => ({
       kind: "auto",
-      key: p.toLowerCase(),
+      key: alignmentKey(p),
       source: p,
-      target: segment.meanings[p.toLowerCase()] || "",
+      target: segment.meanings[alignmentKey(p)]?.target || "",
     })),
     ...segment.extraPairs.map((x, i) => ({
       kind: "extra",
@@ -302,18 +328,22 @@ function LabelEditor({ segment, approved, suggestions, busy, onChange, onApprove
   const twoColumns = items.length >= TWO_COLUMNS_FROM;
   const textMismatch = !sameWords(stripTags(segment.taggedText), segment.text);
 
-  const setTarget = (it, value) =>
-    it.kind === "auto"
-      ? edit({ meanings: { ...segment.meanings, [it.key]: value } })
-      : edit({ extraPairs: segment.extraPairs.map((y, k) => (k === it.index ? { ...y, target: value } : y)) });
+  const setTarget = (it, value) => {
+    const pair = { source: it.source, target: value, relation: editedRelation(it.source, value) };
+    return it.kind === "auto"
+      ? edit({ meanings: { ...segment.meanings, [it.key]: pair } })
+      : edit({ extraPairs: segment.extraPairs.map((y, k) => (k === it.index ? pair : y)) });
+  };
   const setExtraSource = (it, value) =>
-    edit({ extraPairs: segment.extraPairs.map((y, k) => (k === it.index ? { ...y, source: value } : y)) });
+    edit({ extraPairs: segment.extraPairs.map((y, k) => (
+      k === it.index ? { ...y, source: value, relation: editedRelation(value, y.target) } : y
+    )) });
   const removeExtra = (it) => edit({ extraPairs: segment.extraPairs.filter((_, k) => k !== it.index) });
   const addExtra = () => edit({ extraPairs: [...segment.extraPairs, { source: "", target: "" }] });
 
   const suggestionFor = (it) => {
     if (it.target.trim() || !it.source.trim()) return null;
-    const hit = suggestions.get(it.source.trim().toLowerCase());
+    const hit = suggestions.get(alignmentKey(it.source));
     return hit && hit.segmentId !== segment.id ? hit.target : null;
   };
 
@@ -701,9 +731,11 @@ function VideoReviewWorkspace({ task, initialVideo, onBack, onLost, onApproved }
   const suggestions = useMemo(() => {
     const map = new Map();
     segments.forEach((s) => {
-      Object.entries(s.meanings).forEach(([k, v]) => v?.trim() && !map.has(k) && map.set(k, { target: v.trim(), segmentId: s.id }));
+      Object.entries(s.meanings).forEach(([k, pair]) => {
+        if (pair.target.trim() && !map.has(k)) map.set(k, { target: pair.target.trim(), segmentId: s.id });
+      });
       s.extraPairs.forEach((x) => {
-        const k = x.source.trim().toLowerCase();
+        const k = alignmentKey(x.source);
         if (k && x.target.trim() && !map.has(k)) map.set(k, { target: x.target.trim(), segmentId: s.id });
       });
     });
@@ -743,7 +775,7 @@ function VideoReviewWorkspace({ task, initialVideo, onBack, onLost, onApproved }
   const approveTranscript = useCallback(
     async (id) => {
       const seg = segmentsRef.current.find((s) => s.id === id);
-      if (!seg || !seg.text.trim()) return;
+      if (!seg || !normalizeLabelText(seg.text)) return;
       setBusySegId(id);
       try {
         const res = await flush();
@@ -869,7 +901,7 @@ function VideoReviewWorkspace({ task, initialVideo, onBack, onLost, onApproved }
       else if (e.key === "Enter") {
         const seg = segments.find((s) => s.id === activeId);
         if (!seg || busySegId === seg.id) return;
-        if (stageOf(seg) === "transcript" && seg.text.trim()) approveTranscript(seg.id);
+        if (stageOf(seg) === "transcript" && normalizeLabelText(seg.text)) approveTranscript(seg.id);
         else if (stageOf(seg) === "label" && missingMeanings(seg).length === 0) approveLabel(seg.id);
       } else return;
       e.preventDefault();

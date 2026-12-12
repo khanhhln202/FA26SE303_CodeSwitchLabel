@@ -56,6 +56,9 @@ public record CreateTaskRequest
     /// <summary>Task Video: danh sách mã video ưu tiên đưa vào task.</summary>
     public List<long>? VideoIds { get; init; }
 
+    [MaxLength(3)]
+    public List<CreateVideoAssignmentRequest>? VideoAssignments { get; init; }
+
     /// <summary>Task Video: video không được tự động chọn để lấp chỉ tiêu.</summary>
     public List<long>? ExcludedVideoIds { get; init; }
 
@@ -81,6 +84,10 @@ public record CreateTaskRequest
     /// <summary>true: quá hạn thì chặn nộp. Mặc định false để không đổi hành vi cũ.</summary>
     public bool EnforceDeadline { get; init; }
 }
+
+public record CreateVideoAssignmentRequest(
+    [Range(1, long.MaxValue)] long SourceVideoId,
+    [Range(1, long.MaxValue)] long ReviewerUserId);
 
 public record CreateRecordingTaskRequest
 {

@@ -115,6 +115,14 @@ public class RecordingService(
                 // để Reviewer đang duyệt cùng lúc không ghi đè trạng thái.
                 var oldTake = await recordings.LockActiveTakeAsync(
                     command.ScriptId, command.SentenceVariant, command.SpeakerId, ct);
+
+                // Serialize the final package check with assignment changes and cancellation.
+                if (taskId is { } assignedTaskId)
+                {
+                    await tasks.GetForUpdateAsync(assignedTaskId, ct);
+                    await EnsureCanRecordInTaskAsync(command, assignedTaskId, ct);
+                }
+
                 if (oldTake is not null)
                 {
                     if (await recordings.IsInLockedDatasetAsync(oldTake.RecordingId, ct))
@@ -232,9 +240,7 @@ public class RecordingService(
                 $"Cặp câu {script.ScriptId} đang ở trạng thái {script.Status}, chỉ thu âm được câu đã duyệt nội dung.");
         }
 
-        // câu đang có đề xuất chờ thì tạm rút khỏi hàng đợi ghi âm. Hàng đợi đã
-        // không phát câu này ra nữa, nhưng người đọc có thể đã giữ câu TRƯỚC lúc đề xuất
-        // được gửi — chốt ở đây để bản thu của nội dung cũ không lọt vào kho.
+        // Chờ xử lý đề xuất trước khi thu để âm thanh khớp với nội dung đã chốt.
         if (await proposals.HasPendingAsync(command.ScriptId, ct))
         {
             throw new ConflictException(
@@ -253,17 +259,9 @@ public class RecordingService(
                 $"Bản ghi {active.RecordingId} đã nằm trong dataset đã phát hành nên không thu lại được.");
         }
 
-        if (command.TaskId.HasValue)
+        if (command.TaskId is { } taskId)
         {
-            // Hàng đợi phát theo chiến dịch nên cặp câu có thể đến từ task khác trong đợt.
-            // Gắn bản ghi vào đúng task chứa cặp, không mặc định task client gửi lên.
-            var taskId = await recordings.FindRecordableTaskIdAsync(
-                               command.TaskId.Value, command.SpeakerId, command.ScriptId, ct)
-                           ?? throw new ForbiddenException(
-                               "task_not_recordable",
-                               $"Task #{command.TaskId} không phải task thu âm đang giao cho bạn, hoặc cặp câu không thuộc chiến dịch của task.");
-
-            return await EnsureBeforeDeadlineAsync(taskId, ct);
+            return await EnsureCanRecordInTaskAsync(command, taskId, ct);
         }
 
         // Không gửi taskId nhưng cặp câu lại đang nằm trong task của chính người này thì tự gắn vào task.
@@ -273,7 +271,20 @@ public class RecordingService(
         return ownTaskId.HasValue ? await EnsureBeforeDeadlineAsync(ownTaskId.Value, ct) : null;
     }
 
-    private async Task<long?> EnsureBeforeDeadlineAsync(long taskId, CancellationToken ct)
+    private async Task<long> EnsureCanRecordInTaskAsync(
+        UploadRecordingCommand command, long taskId, CancellationToken ct)
+    {
+        if (await recordings.FindRecordableTaskIdAsync(taskId, command.SpeakerId, command.ScriptId, ct) is null)
+        {
+            throw new ForbiddenException(
+                "task_not_recordable",
+                $"Cặp câu {command.ScriptId} không thuộc gói thu âm của bạn trong task #{taskId}.");
+        }
+
+        return await EnsureBeforeDeadlineAsync(taskId, ct);
+    }
+
+    private async Task<long> EnsureBeforeDeadlineAsync(long taskId, CancellationToken ct)
     {
         if (await tasks.IsHardLockedAsync(taskId, clock.GetUtcNow(), ct))
         {

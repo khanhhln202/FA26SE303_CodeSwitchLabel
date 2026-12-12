@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
 using CodeSwitchLabel.Api.Controllers;
@@ -19,6 +21,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Moq;
 using Xunit;
 
 namespace CodeSwitchLabel.Tests.Integration;
@@ -33,7 +36,7 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class SourceCorpusServiceTests : IntegrationTestBase
 {
     private readonly ISourceVideoService _corpus;
-    private readonly StubLabelingService _labeling = new();
+    private readonly StubLabelingHandler _labeling = new();
 
     public SourceCorpusServiceTests(DatabaseFixture fixture) : base(fixture)
     {
@@ -42,7 +45,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             Services.GetRequiredService<IObjectStorage>(),
             Services.GetRequiredService<IAudioProcessor>(),
             Services.GetRequiredService<ITimedAsrClient>(),
-            _labeling,
+            CreateLabelPipeline(),
             Services.GetRequiredService<ITaskProgressTracker>(),
             Services.GetRequiredService<IOptions<SourceCorpusOptions>>(),
             Services.GetRequiredService<TimeProvider>(),
@@ -174,7 +177,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             _corpus.ClaimNextAsync(secondReviewerId, task.TaskId, ct, SourceVideoReviewStage.Transcript));
         Assert.Equal("video_task_not_assigned", notAssigned.Code);
 
-        var claimed = await _corpus.ClaimNextAsync(ReviewerUserId, null, ct);
+        var claimed = await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
 
         Assert.NotNull(claimed);
         Assert.Equal(video.SourceVideoId, claimed.SourceVideoId);
@@ -228,7 +231,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
 
         var transcriptApproved = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
         Assert.Equal(["vi", "en"], transcriptApproved.Segments.Select(segment => segment.Language));
-        var labelsClaim = await _corpus.ClaimNextAsync(ReviewerUserId, null, ct);
+        var labelsClaim = await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
         Assert.NotNull(labelsClaim);
         Assert.Equal(video.SourceVideoId, labelsClaim.SourceVideoId);
         await _corpus.SaveLabelsAsync(
@@ -354,7 +357,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task ApproveTranscript_SendsOnlyUncertainSegmentsToLlm()
+    public async Task ApproveTranscript_SendsSegmentsToBothModels()
     {
         var ct = TestContext.Current.CancellationToken;
         var video = await SeedReadyVideoAsync("selective001", ct);
@@ -374,11 +377,41 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
 
         var transcript = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
 
-        Assert.Equal(["ban"], _labeling.SuggestedSegments);
-        Assert.Equal(["ban"], _labeling.TaggedSegments);
+        Assert.Equal(["Tiếng Việt", "ban", "Hello"], _labeling.CrossCheckSegments);
+        Assert.Equal(["Tiếng Việt", "ban", "Hello"], _labeling.InitialSegments);
         Assert.Equal(["vi", "vi", "en"], transcript.Segments.Select(segment => segment.Language));
         Assert.Equal(["[vi]Tiếng Việt", "[vi]ban", "[en]Hello"],
             transcript.Segments.Select(segment => segment.TaggedText));
+    }
+
+    [Fact]
+    public async Task TranscriptProgress_DoesNotOverwriteAnEditMadeWhileModelsRun()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("racevideo01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
+        var saved = await _corpus.SaveSegmentsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentsRequest
+            {
+                Segments = [new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Hello!" }]
+            }, ct);
+        var segmentId = Assert.Single(saved.Segments).SourceSegmentId;
+        _labeling.OnInitialRequest = async token =>
+        {
+            await Db.SourceSegments.Where(segment => segment.SourceSegmentId == segmentId)
+                .ExecuteUpdateAsync(update => update.SetProperty(segment => segment.Text, "Đã sửa."), token);
+        };
+
+        var error = await Assert.ThrowsAsync<ConflictException>(() => _corpus.SetSegmentProgressAsync(
+            video.SourceVideoId, segmentId, ReviewerUserId,
+            new SetSourceSegmentProgressRequest { Stage = SourceVideoReviewStage.Transcript, Completed = true }, ct));
+
+        Assert.Equal("source_video_review_changed", error.Code);
+        var current = await Db.SourceSegments.AsNoTracking().SingleAsync(segment => segment.SourceSegmentId == segmentId, ct);
+        Assert.Equal("Đã sửa.", current.Text);
+        Assert.Null(current.TaggedText);
+        Assert.Null(current.TranscriptReviewedBy);
     }
 
     [Fact]
@@ -480,7 +513,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task ApproveTranscript_SkipsLlmForLearnedWord()
+    public async Task ApproveTranscript_UsesLearnedWordAndStripsPunctuation()
     {
         var ct = TestContext.Current.CancellationToken;
         Db.LearnedWords.Add(new LearnedWord
@@ -501,13 +534,13 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
 
         var transcript = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
 
-        Assert.Null(_labeling.TaggedSegments);
-        Assert.Equal("[vi]Mình ko rảnh.", Assert.Single(transcript.Segments).TaggedText);
+        Assert.Equal(["Mình ko rảnh"], _labeling.CrossCheckSegments);
+        Assert.Equal("[vi]Mình ko rảnh", Assert.Single(transcript.Segments).TaggedText);
         Assert.Equal("vi", Assert.Single(transcript.Segments).Language);
     }
 
     [Fact]
-    public async Task SuggestLabels_SendsOnlyUncertainPendingSegments()
+    public async Task SuggestLabels_CrossChecksPendingSegments()
     {
         var ct = TestContext.Current.CancellationToken;
         var video = await SeedReadyVideoAsync("suggestonly1", ct);
@@ -519,11 +552,12 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             {
                 Segments =
                 [
-                    new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Tiếng Việt" },
+                    new SourceSegmentInput { StartSec = 0, EndSec = 2, Text = "Mình dùng Jira" },
                     new SourceSegmentInput { StartSec = 2, EndSec = 4, Text = "Mình ko rảnh." }
                 ]
             }, ct);
-        await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        var transcript = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
+        Assert.Equal("proper_noun", Assert.Single(transcript.Segments[0].Alignment!).Relation);
         await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
 
         var segments = await Db.SourceSegments
@@ -534,17 +568,24 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         {
             segment.Language = null;
             segment.TaggedText = null;
+            segment.Alignment = null;
         }
         await Db.SaveChangesAsync(ct);
 
         var labeled = await _corpus.SuggestLabelsAsync(video.SourceVideoId, ReviewerUserId, ct);
 
-        Assert.Equal(["Mình ko rảnh."], _labeling.TaggedSegments);
-        Assert.Equal(["rules_fallback", "llm"],
+        Assert.Equal(["Mình dùng Jira", "Mình ko rảnh"], _labeling.InitialSegments);
+        Assert.Equal(["llm_cross_checked", "llm_cross_checked"],
             labeled.Segments.Select(segment => segment.LabelSuggestionSource));
         Assert.Equal(["vi", "vi"], labeled.Segments.Select(segment => segment.Language));
-        Assert.Equal(["[vi]Tiếng Việt", "[vi]Mình ko rảnh."],
+        Assert.Equal(["[vi]Mình dùng Jira", "[vi]Mình ko rảnh"],
             labeled.Segments.Select(segment => segment.TaggedText));
+        var pair = Assert.Single(labeled.Segments[0].Alignment!);
+        Assert.Equal(("Jira", "Jira", "proper_noun"), (pair.Source, pair.Target, pair.Relation));
+
+        await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
+        var reopened = await _corpus.GetAsync(video.SourceVideoId, SpeakerUserId, isAdmin: false, ct);
+        Assert.Equal(pair, Assert.Single(reopened.Segments[0].Alignment!));
     }
 
     [Fact]
@@ -613,7 +654,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             Segments = [new SourceSegmentLabelInput { Position = 1, Language = "en", TaggedText = "[en] Hello" }]
         };
         var tagged = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId, labels, ct);
-        Assert.Equal("[en] Hello", tagged.Segments[0].TaggedText);
+        Assert.Equal("[en]Hello", tagged.Segments[0].TaggedText);
 
         var completed = await _corpus.SetSegmentProgressAsync(
             video.SourceVideoId, tagged.Segments[0].SourceSegmentId, ReviewerUserId,
@@ -623,13 +664,54 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var unchanged = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId, labels, ct);
         Assert.True(unchanged.Segments[0].LabelsCompleted);
 
-        var changed = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId,
+        var punctuationOnly = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId,
             new SaveSourceSegmentLabelsRequest
             {
                 Segments = [new SourceSegmentLabelInput { Position = 1, Language = "en", TaggedText = "[en] Hello!" }]
             }, ct);
-        Assert.Equal("[en] Hello!", changed.Segments[0].TaggedText);
+        Assert.Equal("[en]Hello", punctuationOnly.Segments[0].TaggedText);
+        Assert.True(punctuationOnly.Segments[0].LabelsCompleted);
+
+        var changed = await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveSourceSegmentLabelsRequest
+            {
+                Segments = [new SourceSegmentLabelInput { Position = 1, Language = "vi", TaggedText = "[vi] Hello!" }]
+            }, ct);
+        Assert.Equal("[vi]Hello", changed.Segments[0].TaggedText);
         Assert.False(changed.Segments[0].LabelsCompleted);
+
+        var suggestedAgain = await _corpus.SuggestLabelsAsync(video.SourceVideoId, ReviewerUserId, ct);
+        var kept = Assert.Single(suggestedAgain.Segments);
+        Assert.Equal("reviewer", kept.LabelSuggestionSource);
+        Assert.Equal("[vi]Hello", kept.TaggedText);
+    }
+
+    [Fact]
+    public async Task SaveCombinedReview_PreservesApprovalWhenOnlyAnotherSegmentChanges()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("keepapproval", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Combined);
+
+        var first = new CombinedSourceSegmentInput
+        {
+            Position = 1, StartSec = 0, EndSec = 2, Text = "Hello", TaggedText = "[en]Hello",
+            Alignment = [new AlignmentItem { Source = "Hello", Target = "Xin chào", Relation = "semantic_equivalent" }]
+        };
+        var second = new CombinedSourceSegmentInput { Position = 2, StartSec = 2, EndSec = 4, Text = "Chào bạn" };
+        var saved = await _corpus.SaveCombinedReviewAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveCombinedSourceVideoReviewRequest { Segments = [first, second] }, ct);
+
+        await _corpus.SetSegmentProgressAsync(video.SourceVideoId, saved.Segments[0].SourceSegmentId, ReviewerUserId,
+            new SetSourceSegmentProgressRequest { Stage = SourceVideoReviewStage.Combined, Completed = true }, ct);
+
+        Db.ChangeTracker.Clear();
+        var edited = await _corpus.SaveCombinedReviewAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveCombinedSourceVideoReviewRequest { Segments = [first, second with { Text = "Chào các bạn" }] }, ct);
+
+        Assert.True(edited.Segments[0].LabelsCompleted);
+        Assert.Equal("Chào các bạn", edited.Segments[1].Text);
     }
 
     [Fact]
@@ -852,38 +934,53 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         return controller;
     }
 
-    private sealed class StubLabelingService : ILabelingService
+    private SourceVideoLabelPipeline CreateLabelPipeline()
     {
-        public bool IsConfigured => true;
-        public IReadOnlyList<string>? SuggestedSegments { get; private set; }
-        public IReadOnlyList<string>? TaggedSegments { get; private set; }
+        var monitor = new Mock<IOptionsMonitor<LlmOptions>>();
+        monitor.Setup(item => item.Get(LlmOptions.CrossCheckSectionName))
+            .Returns(new LlmOptions { Endpoint = "https://test.example/v1", Model = "cross-check" });
+        return new SourceVideoLabelPipeline(new HttpClient(_labeling),
+            Options.Create(new LlmOptions { Endpoint = "https://test.example/v1", Model = "initial" }),
+            monitor.Object, Services.GetRequiredService<ILogger<SourceVideoLabelPipeline>>());
+    }
 
-        public Task<LabeledPair> LabelAsync(string csRaw, string viRaw, CancellationToken ct = default) =>
-            throw new NotSupportedException();
+    private sealed class StubLabelingHandler : HttpMessageHandler
+    {
+        public string[] InitialSegments { get; private set; } = [];
+        public string[] CrossCheckSegments { get; private set; } = [];
+        public Func<CancellationToken, Task>? OnInitialRequest { get; set; }
 
-        public Task<LabeledPair> AutoLabelAsync(
-            string csRaw, string viRaw, CancellationToken ct = default,
-            IReadOnlyDictionary<string, LearnedWordRole>? learnedWords = null) =>
-            throw new NotSupportedException();
-
-        public Task<IReadOnlyList<string>> SuggestLanguagesAsync(
-            IReadOnlyList<string> segments, CancellationToken ct = default)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            SuggestedSegments = segments.ToArray();
-            return Task.FromResult<IReadOnlyList<string>>(
-                segments.Select(text => text.Contains("hello", StringComparison.OrdinalIgnoreCase) ? "en" : "vi")
-                    .ToArray());
-        }
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var root = payload.RootElement;
+            using var batch = JsonDocument.Parse(root.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            var segments = batch.RootElement.EnumerateArray().Select(item => new
+            {
+                id = item.GetProperty("id").GetInt32(),
+                tokens = item.GetProperty("tokens").EnumerateArray().Select(token => token.GetString()!).ToArray()
+            }).ToArray();
+            var texts = segments.Select(segment => string.Join(' ', segment.tokens)).ToArray();
+            if (root.GetProperty("model").GetString() == "initial")
+            {
+                InitialSegments = texts;
+                if (OnInitialRequest is not null) await OnInitialRequest(ct);
+            }
+            else CrossCheckSegments = texts;
 
-        public Task<IReadOnlyList<VideoTaggedSegment>> TagVideoSegmentsAsync(
-            IReadOnlyList<string> segments, CancellationToken ct = default)
-        {
-            TaggedSegments = segments.ToArray();
-            return Task.FromResult<IReadOnlyList<VideoTaggedSegment>>(segments.Select(text =>
-                new VideoTaggedSegment
-                {
-                    Tagged = $"[{(text.Contains("hello", StringComparison.OrdinalIgnoreCase) ? "en" : "vi")}]" + text
-                }).ToArray());
+            var answer = segments.Select((segment, index) => new
+            {
+                segment.id,
+                labels = segment.tokens.Select(_ =>
+                    texts[index].Contains("hello", StringComparison.OrdinalIgnoreCase) ? "en" : "vi"),
+                alignment = texts[index] == "Mình dùng Jira"
+                    ? new[] { new AlignmentItem { Source = "Jira", Target = "Jira", Relation = "proper_noun" } }
+                    : []
+            });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { choices = new[] { new { message = new { content = JsonSerializer.Serialize(answer) } } } })
+            };
         }
     }
 }

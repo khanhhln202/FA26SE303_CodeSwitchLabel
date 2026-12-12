@@ -470,12 +470,14 @@ Sửa là sửa **cả cặp**. Câu đã có bản ghi thì không sửa đư�
 
 `status` ưu tiên `Reported` → `Skipped` → `Recorded` (đủ hai biến thể có bản `PendingReview`/`Approved`) → `Pending`. Dùng `variants` để biết còn thiếu biến thể nào. `audioUrl` không ký sẵn — gọi `GET /api/recordings/{id}/audio-url` khi cần nghe lại.
 
-2. Với mỗi biến thể còn thiếu trong `variants`: hiện đúng câu (`csPlain` cho `CodeSwitching`, `viPlain` cho `PureVietnamese`), thu âm, rồi nộp bằng `POST /api/recordings` kèm `taskId` (xem mục 5).
+2. Với mỗi biến thể còn thiếu trong `variants`: hiện đúng câu (`csPlain` cho `CodeSwitching`, `viPlain` cho `PureVietnamese`), thu âm, rồi nộp bằng `POST /api/recordings` kèm `taskId`. Câu phải được ghim cho Speaker đăng nhập trong đúng task đó. Câu chưa gán hoặc thuộc task khác trả **403**, kể cả khi hai task cùng đợt.
 3. Đọc kết quả nộp: `qcPassed: false` — bản đã lưu nhưng trượt kiểm tra tự động; hiện `qcIssues[].message` và mời thu lại. `take` là lần thu thứ mấy.
 4. Bỏ qua một câu: `POST /api/speaker/tasks/{taskId}/scripts/{scriptId}/skip` → **204**. Câu vẫn nằm trong gói với `status: "Skipped"`; nộp bản mới cho câu đó thì tự về `Pending`. Đã đủ hai bản → `409 item_already_recorded`; đang chờ Reviewer → `409 item_reported`.
 5. Thu lại bất kỳ lúc nào: nộp lại cùng biến thể. Bản cũ chuyển `Rejected` (kèm `discardedAt`) và được thay bằng bản mới. Bản cũ đã nằm trong dataset `Released`/`Archived` → `409 recording_locked_in_dataset`.
-6. Gắn cờ câu lỗi: dùng đường Report ở mục 12 (`POST /api/speaker/scripts/submit` với `type: "report"`, `scriptId`, `taskId`). Câu chuyển `status: "Reported"` và tạm chưa thu được cho tới khi Reviewer xử lý; Reviewer từ chối Report thì câu về `Pending`, duyệt thì nội dung mới áp dụng và câu phải thu lại.
+6. Gắn cờ câu lỗi: dùng đường Report ở mục 12 (`POST /api/speaker/scripts/submit` với `type: "report"`, `scriptId`, `taskId`, `errorReasonCode`). Chỉ báo lỗi được cho câu đã ghim trong đúng gói. Câu vẫn xuất hiện với `status: "Reported"` và tạm dừng thu tới khi Reviewer xử lý. Nếu Reviewer từ chối Report, trạng thái hiển thị dựa trên bản thu hiện hành. Nếu Reviewer duyệt và sửa nội dung, Speaker thu lại theo nội dung mới.
 7. Wrapper cũ vẫn chạy: `GET /api/speaker/scripts/next?taskId=` trả câu `Pending` đầu tiên (hết thì trả câu `Skipped`), **không claim**; `POST /api/speaker/scripts/{scriptId}/skip?taskId=` bỏ qua rồi trả câu kế tiếp. Màn hình mới nên dùng danh sách ở bước 1.
+
+Khi Reviewer từ chối bản ghi, cặp câu vẫn thuộc Speaker ban đầu để thu lại. Với câu bị loại khỏi gói do lỗi nội dung, hệ thống chỉ dùng câu dự phòng đã chọn cho chính task đó.
 
 **Các lỗi của bước kiểm tra tự động** — giá trị `qcIssues[].code`:
 
@@ -1391,3 +1393,66 @@ Dockerfile đã cài các runtime này; chạy tay thì cài `yt-dlp` + Python 3
 IP datacenter có thể bị YouTube chặn (`Sign in to confirm you're not a bot`) — đặt cookie Netscape ở
 `deploy/secrets/youtube-cookies.txt` (xem `deploy/README.md`). ASR vẫn là dịch vụ cục bộ đã cấu hình ở
 `Asr:Endpoint` — **không** lùi sang nhà cung cấp khác.
+
+
+## Kho Admin và phân công trực tiếp từ cổng Manager
+
+Admin gửi URL qua `POST /api/source-videos` và dùng `sourceVideoId` để gọi
+`GET /api/source-videos/{id}` trong khi trạng thái còn `Queued` hoặc `Processing`.
+Kết quả có `segmentCount` và `segments` theo thứ tự, gồm `position`, `startSec`,
+`endSec` và `text`. Nếu video thất bại, Admin dùng `POST /api/admin/source-videos/{id}/retry`.
+
+Manager xem kho Admin qua `GET /api/task-manager/source-videos?page=1&pageSize=20`.
+Mỗi mục có `isAssignable`. Thêm `assignableOnly=true` để lọc bộ chọn.
+`GET /api/task-manager/source-videos/{id}` trả `{ video, segments }`.
+
+Gửi `POST /api/tasks` để tạo nhiệm vụ video và giao mỗi video cho một Reviewer trong cùng giao dịch.
+
+```json
+{
+  "taskType": "Video",
+  "domain": "ItTechnology",
+  "description": "Duyệt video hội thoại",
+  "startDate": "2027-01-05",
+  "deadline": "2027-01-12T23:59:59+07:00",
+  "videoAssignments": [
+    { "sourceVideoId": 101, "reviewerUserId": 21 },
+    { "sourceVideoId": 102, "reviewerUserId": 22 }
+  ]
+}
+```
+
+Chọn từ 1 đến 3 video khác nhau. Mỗi Reviewer phụ trách cả transcript và nhãn
+cho video được giao. Chỉ tiêu do server tính từ số video nếu bỏ trống `targetQty`.
+
+Để giao gói câu, lấy câu từ `/api/free-batches/domain-pools/{domain}/scripts`,
+`/api/task-manager/waves/{id}/scripts` hoặc `/api/free-batches/task-pools/{id}/scripts`.
+Gọi `POST /api/tasks/recording-review?includeItems=false`.
+
+```json
+{
+  "recording": {
+    "taskType": "Recording",
+    "domain": "ItTechnology",
+    "startDate": "2027-01-05",
+    "deadline": "2027-01-12T23:59:59+07:00",
+    "freePoolOnly": true,
+    "targetQty": 2,
+    "scriptIds": ["s_111000000001", "s_111000000002"],
+    "assigneeUserIds": [31, 32]
+  },
+  "review": {
+    "taskType": "Review",
+    "domain": "ItTechnology",
+    "startDate": "2027-01-05",
+    "deadline": "2027-01-12T23:59:59+07:00",
+    "targetQty": 4,
+    "assigneeUserIds": [21, 22, 23]
+  }
+}
+```
+
+Với kho đợt, gửi cùng `waveId` ở hai task và bỏ `freePoolOnly`. Với kho đóng
+góp, gửi `sourceContributionTaskId` ở task thu âm và bỏ `freePoolOnly`.
+Lấy số Reviewer tối thiểu qua `GET /api/tasks/recording-review/minimum-reviewers`.
+Nếu nguồn đã được giao trước khi lưu, đọc ProblemDetails và tải lại bộ chọn.

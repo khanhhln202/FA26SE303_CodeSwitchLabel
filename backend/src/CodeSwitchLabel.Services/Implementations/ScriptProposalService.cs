@@ -90,7 +90,6 @@ public class ScriptProposalService(
             {
                 proposal.ReportTaskScriptId = reportTaskScript.TaskScriptId;
                 reportTaskScript.Status = TaskScriptStatus.Reported;
-                reportTaskScript.AssigneeUserId ??= proposerId;
             }
         }
         else
@@ -188,7 +187,6 @@ public class ScriptProposalService(
         {
             proposal.ReportTaskScriptId = reportTaskScript.TaskScriptId;
             reportTaskScript.Status = TaskScriptStatus.Reported;
-            reportTaskScript.AssigneeUserId ??= proposerId;
         }
 
         proposals.Add(proposal);
@@ -222,7 +220,7 @@ public class ScriptProposalService(
                           ts.Status == TaskScriptStatus.Completed))
             .Where(ts => ts.Task.TaskType == TaskType.Recording &&
                          ts.Task.Status != WorkTaskStatus.Cancelled)
-            .Where(ts => ts.AssigneeUserId == null || ts.AssigneeUserId == speakerId)
+            .Where(ts => ts.AssigneeUserId == speakerId)
             .Where(ts => ts.Task.Assignments.Any(a =>
                 a.UserId == speakerId &&
                 (a.AssignmentStatus == AssignmentStatus.Active ||
@@ -236,7 +234,7 @@ public class ScriptProposalService(
         {
             throw new ConflictException(
                 "report_task_item_not_found",
-                "Câu này không phải mục đang chờ trong task ghi âm được chỉ định.");
+                "Cặp câu không thuộc gói thu âm của bạn trong task được chỉ định hoặc không thể báo lỗi lúc này.");
         }
 
         return item;

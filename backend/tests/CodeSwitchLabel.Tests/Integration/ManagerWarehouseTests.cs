@@ -1,0 +1,205 @@
+using System.Net;
+using System.Net.Http.Json;
+using CodeSwitchLabel.Api.Controllers;
+using CodeSwitchLabel.Repositories.Entities;
+using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Services.Common;
+using CodeSwitchLabel.Services.Dtos;
+using CodeSwitchLabel.Services.WorkTasks;
+using CodeSwitchLabel.Tests.Infrastructure;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace CodeSwitchLabel.Tests.Integration;
+
+[Collection("Database")]
+[Trait("Category", "Integration")]
+public sealed class ManagerWarehouseTests : IntegrationTestBase
+{
+    private readonly DatabaseFixture fixture;
+
+    public ManagerWarehouseTests(DatabaseFixture fixture) : base(fixture)
+    {
+        this.fixture = fixture;
+    }
+
+    [Fact]
+    public async Task AdminWarehouse_VideoAssignmentSetsBothStagesAndRemovesVideoFromPicker()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var adminVideo = AddVideo(AdminUserId);
+        var speakerVideo = AddVideo(SpeakerUserId);
+        await Db.SaveChangesAsync(ct);
+
+        var warehouse = new ManagerWarehouseController(Db);
+        var page = await warehouse.Videos(new PageRequest(), assignableOnly: true, ct);
+        Assert.Contains(page.Items, v => v.SourceVideoId == adminVideo.SourceVideoId && v.SegmentCount == 2);
+        Assert.DoesNotContain(page.Items, v => v.SourceVideoId == speakerVideo.SourceVideoId);
+        var result = await warehouse.Video(adminVideo.SourceVideoId, ct);
+        var detail = Assert.IsType<WarehouseVideoDetailDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(new[] { "First sentence.", "Second sentence." }, detail.Segments.Select(s => s.Text));
+        Assert.IsType<NotFoundResult>((await warehouse.Video(speakerVideo.SourceVideoId, ct)).Result);
+
+        var request = new CreateTaskRequest
+        {
+            TaskType = TaskType.Video,
+            StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            Deadline = DateTimeOffset.UtcNow.AddDays(2),
+            VideoAssignments = [new(adminVideo.SourceVideoId, SpeakerUserId)]
+        };
+        await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(request, ManagerUserId, false, ct));
+
+        request = request with { VideoAssignments = [new(adminVideo.SourceVideoId, ReviewerUserId)] };
+        var task = await TaskService.CreateAsync(request, ManagerUserId, false, ct);
+        var assigned = await Db.TaskVideos.SingleAsync(v => v.TaskId == task.Summary.TaskId, ct);
+        Assert.Equal(ReviewerUserId, assigned.TranscriptReviewerUserId);
+        Assert.Equal(ReviewerUserId, assigned.LabelsReviewerUserId);
+        Assert.Equal(ReviewerUserId, adminVideo.TranscriptAssignedTo);
+        Assert.DoesNotContain((await warehouse.Videos(new PageRequest(), true, ct)).Items,
+            v => v.SourceVideoId == adminVideo.SourceVideoId);
+        await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(request, ManagerUserId, false, ct));
+
+        await TaskService.CancelAsync(task.Summary.TaskId, ct, ManagerUserId);
+        Assert.Equal(TaskVideoStatus.Cancelled, assigned.Status);
+        Assert.Null(adminVideo.TranscriptAssignedTo);
+        Assert.Null(adminVideo.LabelsAssignedTo);
+        Assert.Contains((await warehouse.Videos(new PageRequest(), true, ct)).Items,
+            v => v.SourceVideoId == adminVideo.SourceVideoId);
+        await TaskService.CreateAsync(request, ManagerUserId, false, ct);
+    }
+
+    [Fact]
+    public async Task StandaloneRecordingPackage_RejectsUnavailableScriptsAndRoutesToItsPairedReview()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var script = await CreateValidatedScriptAsync("[vi]Câu có [en]code.", "[vi]Câu có mã.", "ItTechnology", AdminUserId, enWordCount: 1);
+        var request = new CreateTaskRequest
+        {
+            TaskType = TaskType.Recording,
+            Domain = script.Domain,
+            TargetQty = 1,
+            StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            Deadline = DateTimeOffset.UtcNow.AddDays(2),
+            FreePoolOnly = true,
+            ScriptIds = [script.ScriptId],
+            AssigneeUserIds = [SpeakerUserId]
+        };
+        var recordingTask = await TaskService.CreateAsync(request, ManagerUserId, false, ct);
+        var package = await ScriptAssignmentService.GetPackageAsync(
+            SpeakerUserId, recordingTask.Summary.TaskId, ct);
+        Assert.Equal(script.ScriptId, Assert.Single(package.Items).ScriptId);
+        await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(request, ManagerUserId, false, ct));
+        var review = await TaskService.CreateAsync(request with
+        {
+            TaskType = TaskType.Review,
+            TargetQty = 2,
+            RecordingTaskId = recordingTask.Summary.TaskId,
+            FreePoolOnly = false,
+            ScriptIds = null,
+            AssigneeUserIds = null
+        }, ManagerUserId, false, ct);
+        var recording = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        recording.TaskId = recordingTask.Summary.TaskId;
+        await Db.SaveChangesAsync(ct);
+
+        await Services.GetRequiredService<ITaskProgressTracker>().OnRecordingSubmittedAsync(recording, ct);
+
+        Assert.Equal(review.Summary.TaskId, await Db.TaskRecordings.Where(r => r.RecordingId == recording.RecordingId)
+            .Select(r => r.TaskId).SingleAsync(ct));
+    }
+
+    [Fact]
+    public async Task ConcurrentVideoAssignment_OnlyOneRequestCommitsAndWarehouseRequiresManagerRole()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = AddVideo(AdminUserId);
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+
+        using var manager = fixture.CreateClientWithAuth(await fixture.GetManagerTokenAsync());
+        using var speaker = fixture.CreateClientWithAuth(await fixture.GetSpeakerTokenAsync());
+        using var reviewer = fixture.CreateClientWithAuth(await fixture.GetReviewerTokenAsync());
+        var videoPath = $"/api/task-manager/source-videos/{video.SourceVideoId}";
+        using var allowed = await manager.GetAsync(videoPath, ct);
+        using var speakerDenied = await speaker.GetAsync(videoPath, ct);
+        using var reviewerDenied = await reviewer.GetAsync(videoPath, ct);
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, speakerDenied.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, reviewerDenied.StatusCode);
+
+        var payload = new
+        {
+            taskType = "Video",
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            deadline = DateTimeOffset.UtcNow.AddDays(2),
+            videoAssignments = new[] { new { sourceVideoId = video.SourceVideoId, reviewerUserId = ReviewerUserId } }
+        };
+        var responses = await Task.WhenAll(
+            manager.PostAsJsonAsync("/api/tasks", payload, ct),
+            manager.PostAsJsonAsync("/api/tasks", payload, ct));
+        using var first = responses[0];
+        using var second = responses[1];
+        Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.Created);
+        Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.UnprocessableEntity);
+        Assert.Equal(1, await Db.TaskVideos.CountAsync(v => v.SourceVideoId == video.SourceVideoId, ct));
+    }
+
+    [Fact]
+    public async Task RecordingReviewRequest_RollsBackRecordingTaskWhenReviewerIsInvalid()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var script = await CreateValidatedScriptAsync("[vi]Tôi viết [en]code.", "[vi]Tôi viết mã.", "ItTechnology", AdminUserId, enWordCount: 1);
+        Db.ScriptWords.Add(new ScriptWord
+        {
+            ScriptId = script.ScriptId, WordPosition = 1, EnWord = "code", ViWord = "mã"
+        });
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+
+        var description = $"Rollback {Guid.NewGuid():N}";
+        var startDate = DateOnly.FromDateTime(DateTime.UtcNow);
+        var deadline = DateTimeOffset.UtcNow.AddDays(2);
+        using var manager = fixture.CreateClientWithAuth(await fixture.GetManagerTokenAsync());
+        using var response = await manager.PostAsJsonAsync("/api/tasks/recording-review", new
+        {
+            recording = new
+            {
+                taskType = "Recording", script.Domain, description, startDate, deadline,
+                targetQty = 1, freePoolOnly = true, scriptIds = new[] { script.ScriptId },
+                assigneeUserIds = new[] { SpeakerUserId }
+            },
+            review = new
+            {
+                taskType = "Review", script.Domain, startDate, deadline, targetQty = 2,
+                assigneeUserIds = new[] { SpeakerUserId }
+            }
+        }, ct);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<ProblemDetails>(ct);
+        Assert.EndsWith("/assignee_role_mismatch", error?.Type);
+        Assert.False(await Db.WorkTasks.AnyAsync(t => t.Description == description, ct));
+        Assert.False(await Db.TaskScripts.AnyAsync(s => s.ScriptId == script.ScriptId, ct));
+    }
+
+    private SourceVideo AddVideo(long submitter)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var video = new SourceVideo
+        {
+            YoutubeUrl = $"https://www.youtube.com/watch?v={Guid.NewGuid():N}",
+            Status = SourceVideoStatus.ReadyForTranscriptReview,
+            SubmittedBy = submitter,
+            CreatedAt = now,
+            UpdatedAt = now,
+            Segments =
+            [
+                new() { Position = 2, StartSec = 2, EndSec = 4, Text = "Second sentence." },
+                new() { Position = 1, StartSec = 0, EndSec = 2, Text = "First sentence." }
+            ]
+        };
+        Db.SourceVideos.Add(video);
+        return video;
+    }
+}
