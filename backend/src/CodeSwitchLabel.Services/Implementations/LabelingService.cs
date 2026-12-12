@@ -271,7 +271,7 @@ public class LabelingService(
         return start >= 0 && end > start ? content[start..(end + 1)] : content.Trim();
     }
 
-    private static string ReadMessageContent(JsonElement message)
+    internal static string ReadMessageContent(JsonElement message)
     {
         var content = message.GetProperty("content");
         if (content.ValueKind == JsonValueKind.String)

@@ -8,6 +8,7 @@ namespace CodeSwitchLabel.Services.Options;
 public class LlmOptions
 {
     public const string SectionName = "Llm";
+    public const string CrossCheckSectionName = "LlmCrossCheck";
 
     /// <summary>Base URL, ví dụ <c>https://api.openai.com/v1</c> hoặc <c>http://localhost:11434/v1</c>.</summary>
     public string Endpoint { get; set; } = string.Empty;

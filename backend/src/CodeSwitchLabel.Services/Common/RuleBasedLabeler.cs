@@ -47,6 +47,14 @@ internal static class RuleBasedLabeler
         "hello", "the", "this", "to", "we", "what", "when", "where", "who", "will", "you"
     };
 
+    private static readonly HashSet<string> ClearEnglishWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "code", "deadline", "download", "email", "file", "freelancer", "learning", "lesson", "machine",
+        "mindset", "note", "package", "remote", "scan", "software", "standard", "upload", "website"
+    };
+
+    internal static bool IsClearEnglishWord(string word) => ClearEnglishWords.Contains(word);
+
     // Viết tắt tiếng Việt không dấu hay gặp trong chat/transcript. Đây chỉ là hạt giống:
     // learned_word bổ sung dần những từ Reviewer đã duyệt.
     private static readonly HashSet<string> UnaccentedVietnameseAbbreviations = new(StringComparer.OrdinalIgnoreCase)
@@ -326,8 +334,9 @@ internal static class RuleBasedLabeler
         if (isSentenceStarter && EnglishSentenceStarters.Contains(letters) && !viFolded.Contains(letters))
             return hasVietnameseLetters && char.IsUpper(letters[0]);
 
-        return isNameOrCode
-            || (VietnameseSyllables.Contains(letters) && !viFolded.Contains(letters));
+        return !ClearEnglishWords.Contains(letters) && (isNameOrCode ||
+            (!VietnameseStopWords.Contains(letters) &&
+             !(VietnameseSyllables.Contains(letters) && viFolded.Contains(letters))));
     }
 
     /// <summary>null = dấu câu/số, giữ nguyên ngôn ngữ của đoạn đang chạy.</summary>
@@ -377,8 +386,10 @@ internal static class RuleBasedLabeler
             return null;
         }
 
-        return !(VietnameseStopWords.Contains(word)
-            || (VietnameseSyllables.Contains(word) && viFolded.Contains(word)));
+        if (VietnameseStopWords.Contains(word) || (VietnameseSyllables.Contains(word) && viFolded.Contains(word)))
+            return false;
+
+        return ClearEnglishWords.Contains(word) ? true : null;
     }
 
     /// <summary>
@@ -496,19 +507,12 @@ internal static class RuleBasedLabeler
         var actual = GetTaggedWords(isCodeSwitching ? csTagged : viTagged);
         if (!isCodeSwitching) return actual.All(word => !word.IsEnglish);
 
-        var csRaw = TranscriptComparison.StripLanguageTags(csTagged).Trim();
-        var expected = Label(csRaw, viRaw);
-        var expectedWords = GetTaggedWords(expected.CsTagged);
-        if (actual.Count != expectedWords.Count) return false;
-
         var viFolded = CodeSwitchText.Tokenize(viRaw)
             .Select(TranscriptComparison.FoldDiacritics)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         for (var index = 0; index < actual.Count; index++)
         {
-            if (!string.Equals(actual[index].Word, expectedWords[index].Word, StringComparison.Ordinal)) return false;
-
             var letters = new string(actual[index].Word.Where(char.IsLetter).ToArray());
             if (letters.Length > 0 && letters.All(ch => ch <= 127) &&
                 (IsNameOrCode(actual[index].Word, letters) ||
@@ -518,7 +522,8 @@ internal static class RuleBasedLabeler
                 continue;
             }
 
-            if (actual[index].IsEnglish != expectedWords[index].IsEnglish) return false;
+            var knownLanguage = IsEnglishToken(actual[index].Word, viFolded, learned: null, isSentenceStarter: index == 0);
+            if (knownLanguage is not null && actual[index].IsEnglish != knownLanguage) return false;
         }
 
         return true;

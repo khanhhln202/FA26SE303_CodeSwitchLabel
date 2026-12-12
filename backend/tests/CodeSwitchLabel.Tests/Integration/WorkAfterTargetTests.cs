@@ -78,7 +78,8 @@ public sealed class WorkAfterTargetTests(DatabaseFixture fixture)
         {
             TaskId = task.TaskId,
             ScriptId = next.ScriptId,
-            Status = TaskScriptStatus.Pending
+            Status = TaskScriptStatus.Pending,
+            AssigneeUserId = speaker.UserId
         });
 
         var approved = await CreateRecordingAsync(done.ScriptId, speaker.UserId, SentenceVariant.CodeSwitching);

@@ -87,7 +87,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <summary>Tạo task Recording và Review cùng lúc trong một chiến dịch.</summary>
     /// <remarks>
     /// Gửi hai đối tượng <c>recording</c> và <c>review</c> (mỗi đối tượng dùng schema của POST /api/tasks).
-    /// Cả hai phải thuộc cùng một <c>waveId</c>, lần lượt có loại Recording và Review.
+    /// Hai task có cùng <c>waveId</c> hoặc cùng để null, lần lượt có loại Recording và Review.
     /// Task Review được liên kết riêng với task Recording; khi Speaker nộp bản ghi đạt QC,
     /// backend chỉ đưa bản ghi vào hàng chờ Review ghép với task Recording đó.
     /// Hai task được tạo trong một transaction và trả về cùng response.
@@ -105,16 +105,16 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         if (recordingRequest.TaskType != TaskType.Recording || reviewRequest.TaskType != TaskType.Review)
             throw new CodeSwitchLabel.Services.Common.UnprocessableException(
                 "task_type_mismatch", "recording phải có taskType Recording và review phải có taskType Review.");
-        if (!recordingRequest.WaveId.HasValue || recordingRequest.WaveId != reviewRequest.WaveId)
+        if (recordingRequest.WaveId != reviewRequest.WaveId)
             throw new CodeSwitchLabel.Services.Common.UnprocessableException(
-                "task_wave_mismatch", "Hai task phải cùng thuộc một waveId để tự chuyển bản ghi sang hàng chờ duyệt.");
+                "task_wave_mismatch", "Hai task phải dùng cùng waveId hoặc cùng để trống.");
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var userId = User.GetUserId();
         var isAdmin = User.IsInRole("Admin");
         var recording = await taskService.CreateAsync(recordingRequest, userId, isAdmin, ct, includeItems);
         var review = await taskService.CreateAsync(
-            reviewRequest with { RecordingTaskId = recording.Summary.TaskId },
+            reviewRequest with { RecordingTaskId = recording.Summary.TaskId, Domain = reviewRequest.Domain ?? recording.Summary.Domain },
             userId, isAdmin, ct, includeItems);
         await transaction.CommitAsync(ct);
 

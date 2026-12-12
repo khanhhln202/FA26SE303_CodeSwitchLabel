@@ -366,8 +366,8 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
     private IQueryable<Script> FreeDomainPoolQuery(string? domain)
     {
         var q = db.Scripts.AsNoTracking()
-            .Where(s => s.Status == ScriptStatus.Validated && s.ContributionTaskId == null)
-            .Where(s => s.FreeBatchMemberships.Any() || (s.ImportBatchId == null && s.WaveId == null));
+            .Where(s => s.Status == ScriptStatus.Validated && s.ContributionTaskId == null && s.WaveId == null)
+            .Where(s => s.FreeBatchMemberships.Any() || s.ImportBatchId == null);
         if (!string.IsNullOrWhiteSpace(domain)) q = q.Where(s => s.Domain == domain);
         return q;
     }

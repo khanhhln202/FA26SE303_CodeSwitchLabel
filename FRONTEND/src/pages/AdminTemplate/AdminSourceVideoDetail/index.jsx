@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, ArrowLeft, Check, Copy, Download, ExternalLink, Loader2, Lock, Pause, Play } from "lucide-react";
 import { ADMIN_ACCENT, CHIP_DANGER_TEXT } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
+import { GET_ADMIN_SOURCE_VIDEOS_API } from "../../../utils/queryKey";
 import StatusChip from "../AdminSourceVideos/StatusChip";
 import {
   CARD,
@@ -154,12 +155,23 @@ export default function AdminSourceVideoDetail() {
     playingRef.current = playing;
   }, [playing]);
 
+  const queryClient = useQueryClient();
   const detailQuery = useQuery({
     queryKey: ["admin-source-video-detail", videoId],
     queryFn: () => adminService.getSourceVideo(videoId),
     enabled: Boolean(videoId),
+    refetchInterval: ({ state }) =>
+      ["Queued", "Processing"].includes(statusInfo(state.data?.status).key) ? 5000 : false,
   });
   const details = detailQuery.data;
+  const retry = useMutation({
+    mutationFn: () => adminService.retrySourceVideo(videoId),
+    onSuccess: () => {
+      detailQuery.refetch();
+      queryClient.invalidateQueries({ queryKey: [GET_ADMIN_SOURCE_VIDEOS_API] });
+    },
+    onError: (error) => toast.error(problemMessage(error, "Không thể thử lại video.")),
+  });
 
   const segments = useMemo(() => {
     return [...(details?.segments || [])].sort((a, b) => a.position - b.position);
@@ -381,7 +393,12 @@ export default function AdminSourceVideoDetail() {
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 type-caption text-[#6E7078] dark:text-gray-400">
               <span className="tabular-nums">{formatDuration(details.durationSec)}</span>
               {dot}
-              <span>{segments.length} câu</span>
+              <span>{details.segmentCount ?? segments.length} câu</span>
+              {statusInfo(details.status).key === "Failed" && (
+                <button type="button" className="underline" disabled={retry.isPending} onClick={() => retry.mutate()}>
+                  Thử lại
+                </button>
+              )}
               {dot}
               <span>{alignedPairs} nghĩa từ</span>
               {dot}

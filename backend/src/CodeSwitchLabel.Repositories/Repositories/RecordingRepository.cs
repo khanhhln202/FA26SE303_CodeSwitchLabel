@@ -57,16 +57,14 @@ public interface IRecordingRepository
         CancellationToken ct = default);
 
     /// <summary>
-    /// Task thu âm chứa cặp câu, trong phạm vi chiến dịch của task được hỏi, mà người này
-    /// đang nhận việc. Trả task sẽ ghi vào bản ghi (ưu tiên đúng task được hỏi), null nếu
-    /// không thu được. Task đã đủ chỉ tiêu (Completed) vẫn nhận — KPI không chặn.
+    /// Task thu âm được yêu cầu, nếu cặp câu đã ghim cho chính Speaker trong task đó.
+    /// Task đã hoàn thành vẫn cho phép thu lại.
     /// </summary>
     Task<long?> FindRecordableTaskIdAsync(
         long requestedTaskId, long speakerId, string scriptId, CancellationToken ct = default);
 
     /// <summary>
-    /// Task thu âm còn nhận việc (chưa huỷ), đang giao cho người này, mà còn chứa cặp câu
-    /// này ở phần chưa xong. Dùng để tự gắn bản ghi vào task khi người gọi không gửi taskId.
+    /// Task thu âm đã ghim cặp câu cho Speaker, dùng khi người gọi không gửi taskId.
     /// </summary>
     Task<long?> FindOwnTaskContainingScriptAsync(
         long speakerId, string scriptId, CancellationToken ct = default);
@@ -200,68 +198,34 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
             .SingleAsync(ct);
     }
 
-    public async Task<long?> FindRecordableTaskIdAsync(
-        long requestedTaskId, long speakerId, string scriptId, CancellationToken ct = default)
-    {
-        var scope = await db.WorkTasks.AsNoTracking()
+    public Task<long?> FindRecordableTaskIdAsync(
+        long requestedTaskId, long speakerId, string scriptId, CancellationToken ct = default) =>
+        FindRecordableTasks(speakerId, scriptId)
             .Where(t => t.TaskId == requestedTaskId)
-            .Select(t => new { t.TaskId, t.TaskType, t.Status, t.WaveId })
+            .Select(t => (long?)t.TaskId)
             .FirstOrDefaultAsync(ct);
-
-        if (scope is null ||
-            scope.TaskType != TaskType.Recording ||
-            // chỉ task đã huỷ mới chặn — task đủ chỉ tiêu vẫn thu thêm được.
-            scope.Status == WorkTaskStatus.Cancelled)
-        {
-            return null;
-        }
-
-        // Nhận việc ở BẤT KỲ task thu âm nào của cùng chiến dịch, không chỉ task được hỏi.
-        var assigned = await db.TaskAssignments.AsNoTracking().AnyAsync(a =>
-            a.UserId == speakerId &&
-            a.AssignmentStatus != AssignmentStatus.Reassigned &&
-            a.AssignmentStatus != AssignmentStatus.Cancelled &&
-            (a.TaskId == scope.TaskId ||
-             (scope.WaveId != null &&
-              a.Task.WaveId == scope.WaveId &&
-              a.Task.TaskType == TaskType.Recording &&
-              a.Task.Status != WorkTaskStatus.Cancelled)), ct);
-
-        if (!assigned) return null;
-
-        // Thu lại được cả câu đã completed/skipped/reported: gói câu là cố định, Speaker
-        // được phép thay bản cũ bất cứ lúc nào. Chỉ rejected/buffer mới không phải việc.
-        return await db.TaskScripts.AsNoTracking()
-            .Where(ts => ts.ScriptId == scriptId &&
-                         ts.Status != TaskScriptStatus.Rejected &&
-                         ts.Status != TaskScriptStatus.Buffer)
-            .Where(ts => ts.AssigneeUserId == null || ts.AssigneeUserId == speakerId)
-            .Where(ts => ts.Task.TaskType == TaskType.Recording &&
-                         ts.Task.Status != WorkTaskStatus.Cancelled)
-            .Where(ts => ts.TaskId == scope.TaskId ||
-                         (scope.WaveId != null && ts.Task.WaveId == scope.WaveId))
-            // Ưu tiên đúng dòng đã ghim cho Speaker trong task được hỏi.
-            .OrderByDescending(ts => ts.TaskId == scope.TaskId && ts.AssigneeUserId == speakerId)
-            .ThenByDescending(ts => ts.TaskId == scope.TaskId)
-            .Select(ts => (long?)ts.TaskId)
-            .FirstOrDefaultAsync(ct);
-    }
 
     public Task<long?> FindOwnTaskContainingScriptAsync(
         long speakerId, string scriptId, CancellationToken ct = default) =>
-        db.WorkTasks
-            .AsNoTracking()
-            .Where(t => t.TaskType == TaskType.Recording)
-            .Where(t => t.Status != WorkTaskStatus.Cancelled)
-            .Where(t => t.Assignments.Any(a => a.UserId == speakerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled))
-            .Where(t => t.TaskScripts.Any(ts =>
-                ts.ScriptId == scriptId &&
-                ts.Status != TaskScriptStatus.Rejected &&
-                ts.Status != TaskScriptStatus.Buffer &&
-                (ts.AssigneeUserId == null || ts.AssigneeUserId == speakerId)))
+        FindRecordableTasks(speakerId, scriptId)
             .OrderBy(t => t.Deadline ?? DateTimeOffset.MaxValue)
+            .ThenBy(t => t.TaskId)
             .Select(t => (long?)t.TaskId)
             .FirstOrDefaultAsync(ct);
+
+    private IQueryable<WorkTask> FindRecordableTasks(long speakerId, string scriptId) =>
+        db.WorkTasks
+            .AsNoTracking()
+            .Where(t => t.TaskType == TaskType.Recording && t.Status != WorkTaskStatus.Cancelled)
+            .Where(t => t.Assignments.Any(a =>
+                a.UserId == speakerId &&
+                (a.AssignmentStatus == AssignmentStatus.Active ||
+                 a.AssignmentStatus == AssignmentStatus.Completed)))
+            .Where(t => t.TaskScripts.Any(ts =>
+                ts.ScriptId == scriptId &&
+                ts.AssigneeUserId == speakerId &&
+                ts.Status != TaskScriptStatus.Rejected &&
+                ts.Status != TaskScriptStatus.Buffer));
 
     public void Add(Recording recording) => db.Recordings.Add(recording);
 

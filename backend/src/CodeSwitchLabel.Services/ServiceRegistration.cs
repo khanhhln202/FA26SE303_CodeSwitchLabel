@@ -74,6 +74,7 @@ public static class ServiceRegistration
         // Timeout đặt theo từng request trong LabelingService; client dùng chung thì không tự cắt.
         services.AddSingleton(_ => new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
         services.AddScoped<ILabelingService, LabelingService>();
+        services.AddScoped<SourceVideoLabelPipeline>();
 
         // Máy duyệt bản ghi: dùng chung HttpClient ở trên, timeout cũng đặt theo từng request.
         //

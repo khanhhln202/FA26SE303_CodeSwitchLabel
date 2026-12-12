@@ -398,7 +398,7 @@ public sealed class TaskProgressTrackerTests
         _tasks.Verify(t => t.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    /// <summary>Task thu âm không thuộc đợt nào thì Reviewer nhặt ở hàng chờ chung, không push task nào.</summary>
+    /// <summary>Task thu âm không có đợt hoặc task duyệt ghép cặp thì bản thu ở hàng chờ chung.</summary>
     [Fact]
     public async Task OnRecordingSubmitted_ThuNgoaiDot_KhongChamHangCho()
     {
@@ -412,6 +412,8 @@ public sealed class TaskProgressTrackerTests
         var task = Task(status: WorkTaskStatus.InProgress);
 
         _tasks.Setup(t => t.GetWaveIdAsync(7, It.IsAny<CancellationToken>())).ReturnsAsync((long?)null);
+        _tasks.Setup(t => t.GetReviewTaskIdsForRecordingTaskAsync(7, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         _tasks.Setup(t => t.GetSkippedScriptItemsForSpeakerAsync(
                 recording.ScriptId, recording.SpeakerId, 7, It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
@@ -502,9 +504,6 @@ public sealed class TaskProgressTrackerTests
         _tasks.Setup(t => t.GetForUpdateAsync(8, It.IsAny<CancellationToken>())).ReturnsAsync(task8);
         _tasks.Setup(t => t.GetRowAsync(8, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Row(started: 1, done: 0));
-        _tasks.Setup(t => t.BackfillFromWaveBufferAsync(It.IsAny<long>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(0);
-
         // Act
         await Tracker.OnPairDiscardedAsync(scriptId, TestContext.Current.CancellationToken);
 

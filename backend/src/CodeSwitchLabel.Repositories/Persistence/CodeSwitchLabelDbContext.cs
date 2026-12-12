@@ -637,8 +637,9 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
         {
             e.ToTable("source_segment");
             e.HasKey(x => x.SourceSegmentId);
-            e.Property(x => x.Text).IsRequired();
-            e.Property(x => x.TaggedText);
+            e.Property(x => x.Text).IsRequired().IsConcurrencyToken();
+            e.Property(x => x.TaggedText).IsConcurrencyToken();
+            e.Property(x => x.LabelsReviewedBy).IsConcurrencyToken();
             e.Property(x => x.Alignment).HasColumnType("jsonb");
             e.Property(x => x.LabelSuggestionSource).HasMaxLength(32);
             e.Property(x => x.Language).HasMaxLength(8);

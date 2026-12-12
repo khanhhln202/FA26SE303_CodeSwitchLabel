@@ -54,6 +54,8 @@ builder.Services
 // Endpoint LLM có thể để trống: API vẫn chạy, import .txt chuyển sang gán nhãn bằng luật.
 builder.Services.Configure<LlmOptions>(
     builder.Configuration.GetSection(LlmOptions.SectionName));
+builder.Services.Configure<LlmOptions>(LlmOptions.CrossCheckSectionName,
+    builder.Configuration.GetSection(LlmOptions.CrossCheckSectionName));
 
 // Endpoint ASR cũng vậy: để trống thì API vẫn chạy, chỉ máy duyệt báo `asr_not_configured`.
 builder.Services.Configure<AsrOptions>(

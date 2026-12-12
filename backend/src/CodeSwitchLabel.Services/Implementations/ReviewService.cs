@@ -532,13 +532,11 @@ public class ReviewService(
     }
 
     /// <summary>
-    /// Loại nốt bản còn lại của cặp khi một bản đã bị từ chối, để cặp câu sạch trước khi
-    /// giao lại cho người khác.
+    /// Loại nốt bản còn lại khi một bản của cặp đã bị từ chối để Speaker thu lại cả cặp.
     ///
     /// Không ghi thêm phiếu duyệt nào cho bản đó — đây là hệ quả của quyết định đã có, không
     /// phải một lá phiếu mới; thêm phiếu sẽ làm lệch bộ đếm vòng và kích hoạt lại trigger chốt
-    /// đa số. Đánh dấu đúng kiểu "gỡ bản ghi" như nút chỉ xoá audio: giữ dòng, ghi ai gỡ và vì
-    /// sao, rồi đẩy câu về hàng đợi ghi âm.
+    /// đa số. Giữ dòng bản ghi cùng thông tin người gỡ và lý do, rồi mở lại mục trong gói.
     ///
     /// Bản còn lại đang trống (chưa thu, hoặc đã bị loại trước đó) thì không có gì để làm.
     /// </summary>
@@ -561,7 +559,6 @@ public class ReviewService(
         await recordings.SaveChangesAsync(ct);
 
         await taskTracker.OnRecordingReturnedAsync(kia, kia.TaskId, ct);
-        await taskTracker.OnRecordingReturnedToPoolAsync(kia, ct);
     }
 
     /// <summary>Gộp mã lý do và bình luận thành một chuỗi để lưu vào cột discard_note.</summary>

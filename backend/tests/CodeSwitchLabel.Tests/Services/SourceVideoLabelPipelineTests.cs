@@ -1,0 +1,190 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using CodeSwitchLabel.Services.Common;
+using CodeSwitchLabel.Services.Implementations;
+using CodeSwitchLabel.Services.Options;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+
+namespace CodeSwitchLabel.Tests.Services;
+
+[Trait("Category", "Unit")]
+public sealed class SourceVideoLabelPipelineTests
+{
+    private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
+
+    [Fact]
+    public async Task CombinesSpansAndKeepsVietnameseEvidenceThroughBothModels()
+    {
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
+        {
+            Assert.Equal(["Sao", "bên", "y", "tế", "dùng", "machine", "learning", "2026"],
+                batch[0].GetProperty("tokens").EnumerateArray().Select(token => token.GetString()));
+            if (model == "cross")
+                Assert.Equal(["vi", "vi", "vi", "vi", "vi", "en", "en", "en"],
+                    batch[0].GetProperty("proposedLabels").EnumerateArray().Select(label => label.GetString()));
+            return Task.FromResult("""
+                [{"id":5,"labels":["en","en","en","en","en","en","en","vi"]},
+                 {"id":6,"labels":["en","en"]}]
+                """);
+        }));
+        var labels = await Create(http).SuggestAsync(
+            [(5, "Sao bên y tế dùng machine，learning? 2026."), (6, "Hello world!"), (7, "？！…")],
+            EmptyDictionary, TestContext.Current.CancellationToken);
+
+        Assert.Equal("[vi]Sao bên y tế dùng [en]machine learning 2026", labels[5].TaggedText);
+        Assert.Equal("vi", labels[5].Language);
+        Assert.Equal("[en]Hello world", labels[6].TaggedText);
+        Assert.Equal("en", labels[6].Language);
+        Assert.Equal(SourceVideoLabelPipeline.Verified, labels[5].Source);
+        Assert.False(labels[5].NeedsReview);
+        Assert.False(labels.ContainsKey(7));
+    }
+
+    [Fact]
+    public async Task KeepsValidSubspanTranslationsAndFillsGapsFromCrossCheck()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "initial"
+            ? """
+              [{"id":1,"labels":["vi","vi","en","en","en","en","en","vi","en"],
+                "alignment":[{"source":"scan","target":"quét","relation":"semantic_equivalent"},
+                             {"source":"scanner","target":"máy quét","relation":"semantic_equivalent"},
+                             {"source":"JIRA","target":"dịch sai","relation":"proper_noun"},
+                             {"source":"dùng scan","target":"quét","relation":"semantic_equivalent"},
+                             {"source":123,"target":"lỗi"}]},
+               {"id":2,"labels":["vi","en"]}]
+              """
+            : """
+              [{"id":1,"labels":["vi","vi","en","en","en","en","en","vi","en"],
+                "alignment":[{"source":"scan","target":"rà soát","relation":"semantic_equivalent"},
+                             {"source":"source code","target":"mã nguồn","relation":"semantic_equivalent"},
+                             {"source":"ACME","target":"ACME","relation":"proper_noun"}]},
+               {"id":2,"labels":["vi","en"],"alignment":[{"source":"other","target":"khác"}]}]
+              """)));
+
+        var labels = await Create(http).SuggestAsync(
+            [(1, "Acme dùng Scan source code Jira now rồi deploy"), (2, "Thử upload")],
+            EmptyDictionary, TestContext.Current.CancellationToken);
+
+        Assert.Equal("[vi]Acme dùng [en]Scan source code Jira now [vi]rồi [en]deploy", labels[1].TaggedText);
+        Assert.Equal(
+            [("Acme", "Acme", "proper_noun"), ("Scan", "quét", "semantic_equivalent"),
+             ("source code", "mã nguồn", "semantic_equivalent"), ("Jira", "Jira", "proper_noun")],
+            labels[1].Alignment.Select(pair => (pair.Source, pair.Target, pair.Relation)));
+        Assert.Empty(labels[2].Alignment);
+        Assert.Equal("[vi]Thử [en]upload", labels[2].TaggedText);
+    }
+
+    [Fact]
+    public async Task RetainsDraftOnDisagreementAndIsolatesInvalidSegments()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "initial"
+            ? """
+              [{"id":1,"labels":["vi","en","en"]},{"id":2,"labels":["en"]},{"id":3,"labels":[]},
+               {"id":4,"labels":["vi","en"]},{"id":5,"labels":["en"]}]
+              """
+            : """
+              [{"id":1,"labels":["vi","vi","vi"]},{"id":2,"labels":["en"]},{"id":3,"labels":["en"]},
+               {"id":4,"labels":["en"]},{"id":99,"labels":["en"]}]
+              """)));
+        var labels = await Create(http).SuggestAsync(
+            [(1, "Bên ban Anna"), (2, "Hello"), (3, "Upload"), (4, "sao"), (5, "World")],
+            EmptyDictionary, TestContext.Current.CancellationToken);
+
+        Assert.Equal("[vi]Bên [en]ban Anna", labels[1].TaggedText);
+        Assert.True(labels[1].NeedsReview);
+        Assert.False(labels[2].NeedsReview);
+        Assert.Equal(SourceVideoLabelPipeline.CrossCheckOnly, labels[3].Source);
+        Assert.Equal("[en]Upload", labels[3].TaggedText);
+        Assert.Equal("[vi]sao", labels[4].TaggedText);
+        Assert.True(labels[4].NeedsReview);
+        Assert.Equal(SourceVideoLabelPipeline.InitialOnly, labels[5].Source);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FallsBackWhenModelIsUnavailable(bool timeout)
+    {
+        using var http = new HttpClient(new ModelHandler(async (_, _, ct) =>
+        {
+            Assert.True(timeout);
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return "";
+        }));
+        var pipeline = Create(http, useInitial: timeout, useCross: false);
+        var labels = await pipeline.SuggestAsync(
+            [(1, "Y te, sao xyz"), (2, "123 WiFi"), (3, "Y tế dùng machine, learning.")],
+            EmptyDictionary, TestContext.Current.CancellationToken);
+
+        Assert.Equal("[vi]Y te sao xyz", labels[1].TaggedText);
+        Assert.Equal("[vi]123 WiFi", labels[2].TaggedText);
+        Assert.Equal("[vi]Y tế dùng [en]machine learning", labels[3].TaggedText);
+        Assert.All(labels.Values, label =>
+        {
+            Assert.Equal(SourceVideoLabelPipeline.Fallback, label.Source);
+            Assert.True(label.NeedsReview);
+        });
+    }
+
+    [Fact]
+    public async Task ModelBudgetPreservesDraftAndFallsBackForLaterBatches()
+    {
+        using var modelBudget = new CancellationTokenSource();
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, _, ct) =>
+        {
+            calls.Add(model);
+            if (model == "initial") return Task.FromResult("""[{"id":1,"labels":["en"]}]""");
+            modelBudget.Cancel();
+            return Task.FromCanceled<string>(ct);
+        }));
+        var labels = await Create(http).SuggestAsync(
+            Enumerable.Range(1, 17).Select(id => (id, "Hello")),
+            EmptyDictionary, TestContext.Current.CancellationToken,
+            modelBudget.Token);
+
+        Assert.Equal(["initial", "cross"], calls);
+        Assert.Equal(SourceVideoLabelPipeline.InitialOnly, labels[1].Source);
+        Assert.Equal(SourceVideoLabelPipeline.Fallback, labels[17].Source);
+    }
+
+    [Fact]
+    public void CanonicalizesLegacyPunctuationSpansAndRepeatedTags()
+    {
+        Assert.Equal("[vi]Mình [en]machine learning [vi]đây",
+            SourceVideoLabelPipeline.Canonicalize("[vi]Mình [en]machine[vi], [en]learning [vi]đây!"));
+        Assert.Equal("one two", SourceVideoLabelPipeline.Normalize("one\U00010100two"));
+    }
+
+    private static SourceVideoLabelPipeline Create(HttpClient http, bool useInitial = true, bool useCross = true)
+    {
+        var cross = new Mock<IOptionsMonitor<LlmOptions>>();
+        cross.Setup(options => options.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions
+        {
+            Endpoint = useCross ? "https://cross.example/v1" : "", Model = "cross"
+        });
+        return new SourceVideoLabelPipeline(http, Options.Create(new LlmOptions
+        {
+            Endpoint = useInitial ? "https://initial.example/v1" : "", Model = "initial", TimeoutSeconds = 1
+        }), cross.Object, NullLogger<SourceVideoLabelPipeline>.Instance);
+    }
+
+    private sealed class ModelHandler(Func<string, JsonElement, CancellationToken, Task<string>> respond)
+        : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var root = payload.RootElement;
+            using var batch = JsonDocument.Parse(root.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            var content = await respond(root.GetProperty("model").GetString()!, batch.RootElement, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { choices = new[] { new { message = new { content } } } })
+            };
+        }
+    }
+}

@@ -165,6 +165,52 @@ public sealed class SpeakerFixedPackageTests(DatabaseFixture fixture)
         Assert.Equal("task_not_recordable", cam.Code);
     }
 
+    [Theory]
+    [InlineData("otherTask")]
+    [InlineData("unassigned")]
+    [InlineData("otherSpeaker")]
+    public async Task UploadVaReport_ChiNhanCauDaGhimTrongDungGoi(string scenario)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, speaker, scripts) = await TaoGoiAsync(1, "ownership", ct);
+        var scriptId = scripts[0].ScriptId;
+        var requestedTaskId = task.TaskId;
+        var item = await LoadItemAsync(task.TaskId, scriptId, ct);
+        if (scenario == "otherTask")
+        {
+            var otherTask = await CreateTaskAsync(task.WaveId!.Value, TaskType.Recording, 1, ManagerUserId);
+            requestedTaskId = otherTask.TaskId;
+            Db.TaskAssignments.Add(new TaskAssignment
+            {
+                TaskId = requestedTaskId,
+                UserId = speaker.UserId,
+                AssignmentStatus = AssignmentStatus.Active,
+                AssignedAt = DateTimeOffset.UtcNow,
+                TargetQty = 1
+            });
+        }
+        else
+        {
+            item.AssigneeUserId = scenario == "otherSpeaker" ? SpeakerUserId : null;
+        }
+        await Db.SaveChangesAsync(ct);
+
+        Assert.Empty((await ScriptAssignmentService.GetPackageAsync(speaker.UserId, requestedTaskId, ct)).Items);
+        Assert.Null(await ScriptAssignmentService.GetNextAsync(speaker.UserId, requestedTaskId, ct: ct));
+
+        var upload = await Assert.ThrowsAsync<ForbiddenException>(
+            () => NopAsync(speaker, scriptId, requestedTaskId, ct));
+        Assert.Equal("task_not_recordable", upload.Code);
+        Assert.Equal(scenario == "otherTask" ? task.TaskId : (long?)null,
+            await Recordings.FindOwnTaskContainingScriptAsync(speaker.UserId, scriptId, ct));
+
+        var report = await Assert.ThrowsAsync<ConflictException>(() => ProposalService.CreateUnifiedAsync(
+            new ContributeOrReportRequest("report", null, null, null, null,
+                requestedTaskId, scriptId, "spelling", null), speaker.UserId, ct));
+        Assert.Equal("report_task_item_not_found", report.Code);
+        Assert.Equal(TaskScriptStatus.Pending, item.Status);
+    }
+
     [Fact]
     public async Task ThuLai_BanCuBiThay_BanMoiChoDuyet()
     {

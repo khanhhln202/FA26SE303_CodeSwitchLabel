@@ -131,7 +131,18 @@ public class TaskService(
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var now = clock.GetUtcNow();
 
-        var videoIds = request.VideoIds?.Distinct().ToList() ?? [];
+        var videoAssignments = request.VideoAssignments;
+        if (videoAssignments is not null &&
+            (request.TaskType != TaskType.Video || videoAssignments.Count is < 1 or > 3 ||
+             videoAssignments.Any(a => a is null || a.SourceVideoId <= 0 || a.ReviewerUserId <= 0) ||
+             videoAssignments.Select(a => a.SourceVideoId).Distinct().Count() != videoAssignments.Count ||
+             request.VideoIds is not null || request.ExcludedVideoIds is not null ||
+             request.AssigneeUserIds is not null ||
+             (request.TargetQty.HasValue && request.TargetQty != videoAssignments.Count)))
+            throw new UnprocessableException("video_assignments_invalid", "Chọn từ 1 đến 3 video khác nhau và một Reviewer cho mỗi video.");
+
+        var reviewerByVideo = videoAssignments?.ToDictionary(a => a.SourceVideoId, a => a.ReviewerUserId);
+        var videoIds = reviewerByVideo?.Keys.ToList() ?? request.VideoIds?.Distinct().ToList() ?? [];
         var excludedVideoIds = request.ExcludedVideoIds?.Distinct().ToList() ?? [];
         if (request.TaskType != TaskType.Video && excludedVideoIds.Count > 0)
             throw new UnprocessableException("video_exclusions_only_for_video_task", "Chỉ task Video mới dùng được excludedVideoIds.");
@@ -184,7 +195,7 @@ public class TaskService(
         }
 
         // phân công thành viên ngay lúc tạo (tùy chọn)
-        List<long> assigneeUserIds = request.AssigneeUserIds?.Distinct().ToList() ?? [];
+        List<long> assigneeUserIds = (reviewerByVideo?.Values.AsEnumerable() ?? request.AssigneeUserIds)?.Distinct().ToList() ?? [];
         int[]? assignmentQuotas = null;
 
         if (assigneeUserIds.Count > 0)
@@ -209,7 +220,9 @@ public class TaskService(
 
             assignmentQuotas = perReviewerRecordingQuota
                 ? Enumerable.Repeat(targetQty, assigneeUserIds.Count).ToArray()
-                : SplitQuota(targetQty, assigneeUserIds.Count);
+                : reviewerByVideo is not null
+                    ? assigneeUserIds.Select(id => reviewerByVideo.Values.Count(reviewerId => reviewerId == id)).ToArray()
+                    : SplitQuota(targetQty, assigneeUserIds.Count);
         }
 
         // waveId null = task độc lập (C1): bỏ qua mọi kiểm tra chiến dịch.
@@ -287,6 +300,8 @@ public class TaskService(
                 throw new UnprocessableException(
                     "task_domain_mismatch_contribution_pool",
                     $"Chủ đề nhiệm vụ ({requestedDomain}) không khớp chủ đề của task đóng góp #{contribTask.TaskId} ({contribTask.Domain}).");
+            if (!isAdmin && contribTask.CreatedBy != createdById && contribTask.AssignedManagerId != createdById)
+                throw new ForbiddenException("contribution_pool_forbidden", "Bạn không phụ trách kho đóng góp này.");
             sourceContribDomain = contribTask.Domain;
         }
         else if (request.FreePoolOnly && request.BatchId.HasValue)
@@ -319,21 +334,23 @@ public class TaskService(
             if (selected.Count > 0)
             {
                 // Chọn từ kho Admin: chỉ nhận câu đã duyệt nội dung, đúng chủ đề task.
-                var found = (await tasks.GetScriptsAsync([.. selected], ct))
-                    .Where(s => s.Status == ScriptStatus.Validated && s.Domain == taskDomain)
-                    .Select(s => s.ScriptId)
-                    .ToHashSet(StringComparer.Ordinal);
+                var found = await tasks.GetAvailableSelectedScriptIdsAsync(
+                    selected, taskDomain, request.WaveId, request.BatchId,
+                    request.SourceContributionTaskId, request.FreePoolOnly, ct);
 
                 var invalid = selected.Where(id => !found.Contains(id)).Take(10).ToList();
                 if (invalid.Count > 0)
                 {
                     throw new UnprocessableException(
                         "scripts_not_recordable",
-                        $"Có câu không dùng được (chưa duyệt nội dung hoặc khác chủ đề): {string.Join(", ", invalid)}.");
+                        $"Có câu không còn khả dụng hoặc không thuộc nguồn đã chọn: {string.Join(", ", invalid)}.");
                 }
 
                 // Chia phần đủ quota cho Speaker; câu dư được giữ làm dự phòng và chỉ
                 // mở khi câu đang làm bị loại khỏi task.
+                if (selected.Count < targetQty)
+                    throw new UnprocessableException("scripts_insufficient", "Số câu đã chọn ít hơn chỉ tiêu thu âm.");
+
                 var activeScripts = selected.Take(targetQty).ToList();
                 recordingBufferScripts = selected.Skip(targetQty).ToList();
                 if (assigneeUserIds.Count > 0)
@@ -392,7 +409,11 @@ public class TaskService(
         List<SourceVideo>? assignableVideos = null;
         if (request.TaskType == TaskType.Video && videoIds.Count > 0)
         {
-            assignableVideos = await tasks.GetAssignableVideosByIdsAsync(videoIds, ct);
+            assignableVideos = await tasks.GetAssignableVideosByIdsAsync(videoIds, ct, adminImportsOnly: reviewerByVideo is not null && !isAdmin);
+            if (reviewerByVideo is not null && assignableVideos.Any(v =>
+                v.ClaimedBy != null || v.TranscriptAssignedTo != null || v.LabelsAssignedTo != null))
+                throw new ConflictException("video_already_assigned", "Video đang được Reviewer khác xử lý.");
+
             if (assignableVideos.Count != videoIds.Count)
                 throw new UnprocessableException("videos_not_assignable", "Có video không tồn tại, chưa sẵn sàng duyệt, hoặc đang thuộc task khác.");
         }
@@ -439,10 +460,23 @@ public class TaskService(
 
         if (assignableVideos is { Count: > 0 })
         {
+            if (reviewerByVideo is not null)
+            {
+                foreach (var video in assignableVideos)
+                {
+                    var reviewerId = reviewerByVideo[video.SourceVideoId];
+                    video.TranscriptAssignedTo = reviewerId;
+                    video.LabelsAssignedTo = reviewerId;
+                    video.UpdatedAt = now;
+                }
+            }
+
             tasks.AddTaskVideos(assignableVideos.Select(v => new TaskVideo
             {
                 TaskId = task.TaskId,
                 SourceVideoId = v.SourceVideoId,
+                TranscriptReviewerUserId = reviewerByVideo?.GetValueOrDefault(v.SourceVideoId),
+                LabelsReviewerUserId = reviewerByVideo?.GetValueOrDefault(v.SourceVideoId),
                 Status = TaskVideoStatus.Queued,
                 IncludedAt = now
             }));
@@ -858,6 +892,9 @@ public class TaskService(
 
         if (status == WorkTaskStatus.Cancelled)
         {
+            if (task.TaskType == TaskType.Video && !await tasks.TryCancelVideoItemsAsync(task.TaskId, ct))
+                throw new ConflictException("source_video_claim_active", "Video trong task đang được Reviewer giữ.");
+
             foreach (var assignment in await tasks.GetOpenAssignmentsAsync(task.TaskId, ct))
             {
                 assignment.AssignmentStatus = AssignmentStatus.Cancelled;
@@ -1093,6 +1130,7 @@ public class TaskService(
             throw new UnprocessableException("assignee_required", "Phải chọn ít nhất một người nhận.");
         }
 
+        await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -1113,6 +1151,7 @@ public class TaskService(
             // không có người mới để thêm → coi như thành công (no-op),
             // tránh ném ConflictException khi frontend gửi lại danh sách không đổi.
             await tracker.RefreshStatusAsync(taskId, ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
             return await LoadDetailAsync(taskId, ct, includeItems);
         }
 
@@ -1149,8 +1188,6 @@ public class TaskService(
                 $" Mỗi người cần khoảng {quotas.Max()}/{task.TargetQty} mục (chia cho {finalCount} người nhận). " +
                 "Thêm mục, gỡ các mục đó, hoặc hạ chỉ tiêu.");
         }
-
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
 
         var now = clock.GetUtcNow();
 
@@ -1202,6 +1239,10 @@ public class TaskService(
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        // Uploads lock the Recording task before adding items to its Review task.
+        var source = request.RecordingTaskId is { } sourceTaskId
+            ? await tasks.GetForUpdateAsync(sourceTaskId, ct)
+            : null;
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -1210,8 +1251,8 @@ public class TaskService(
             if (task.TaskType != TaskType.Review || task.ContributionTaskId.HasValue)
                 throw new UnprocessableException("review_source_task_type_invalid", "Chỉ Review task chưa ghép nguồn mới được gắn với task Recording.");
 
-            var source = await tasks.GetForUpdateAsync(request.RecordingTaskId.Value, ct)
-                ?? throw new NotFoundException("source_task_not_found", $"Không tìm thấy task nguồn #{request.RecordingTaskId.Value}.");
+            if (source is null)
+                throw new NotFoundException("source_task_not_found", $"Không tìm thấy task nguồn #{request.RecordingTaskId.Value}.");
             if (source.TaskType != TaskType.Recording || source.WaveId != task.WaveId || source.Domain != task.Domain)
                 throw new UnprocessableException("review_source_task_mismatch", "Task Review và task Recording phải cùng đợt, cùng chủ đề.");
             if (!isAdmin && callerId.HasValue && !source.WaveId.HasValue && source.CreatedBy != callerId.Value)
@@ -1739,6 +1780,7 @@ public class TaskService(
         long taskId, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
+        await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -1754,6 +1796,8 @@ public class TaskService(
         // Các mục giữ nguyên để còn dấu vết. Task đã huỷ không giữ chỗ gì nữa:
         // truy vấn tự lấp chỉ tránh những mục đang nằm trong task còn chạy.
         if (task.WaveId.HasValue) await waves.RefreshStatusAsync(task.WaveId.Value, ct);
+
+        if (transaction is not null) await transaction.CommitAsync(ct);
 
         return await LoadDetailAsync(taskId, ct, includeItems);
     }

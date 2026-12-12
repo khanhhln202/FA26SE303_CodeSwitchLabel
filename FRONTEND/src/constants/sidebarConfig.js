@@ -135,6 +135,7 @@ export const SIDEBAR_CONFIG = {
     isThemeable: true,
     items: [
       { name: "Điều phối nhiệm vụ", to: "/task-manager/received-tasks", icon: Inbox },
+      { name: "Kho dữ liệu và phân công", to: "/task-manager/data-intake", icon: Boxes },
       { name: "Tổng quan", to: "/task-manager", icon: LayoutDashboard, end: true },
       // Trang mẫu (dữ liệu minh hoạ, không gọi API), dùng chung giao diện với Admin
       { name: "Video hội thoại (mẫu)", to: "/task-manager/source-videos-sample", icon: Clapperboard },

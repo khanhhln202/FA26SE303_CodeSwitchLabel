@@ -588,6 +588,7 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
 
         var (manager, wave) = await TaoDotAsync(dau, ct);
         var speaker = await CreateUserAsync($"sp-cho-{dau}@test.local", RoleName.Speaker);
+        var other = await CreateUserAsync($"sp-cho2-{dau}@test.local", RoleName.Speaker);
         var rv1 = await CreateUserAsync($"rv1-cho-{dau}@test.local", RoleName.Reviewer);
         var rv2 = await CreateUserAsync($"rv2-cho-{dau}@test.local", RoleName.Reviewer);
 
@@ -601,6 +602,25 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
 
         var task = await TaoLoDuyetAsync(
             wave.WaveId, manager.UserId, cs.RecordingId, [rv1.UserId, rv2.UserId], 2, ct);
+        var recordingTask = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 2, manager.UserId);
+        cs.TaskId = recordingTask.TaskId;
+        vi.TaskId = recordingTask.TaskId;
+        Db.TaskAssignments.AddRange(new[] { speaker.UserId, other.UserId }.Select(userId => new TaskAssignment
+        {
+            TaskId = recordingTask.TaskId,
+            UserId = userId,
+            AssignmentStatus = AssignmentStatus.Active,
+            AssignedAt = DateTimeOffset.UtcNow,
+            TargetQty = 1
+        }));
+        Db.TaskScripts.Add(new TaskScript
+        {
+            TaskId = recordingTask.TaskId,
+            ScriptId = script.ScriptId,
+            AssigneeUserId = speaker.UserId,
+            Status = TaskScriptStatus.Pending,
+            IncludedAt = DateTimeOffset.UtcNow
+        });
 
         Db.TaskRecordings.Add(new TaskRecording
         {
@@ -616,9 +636,12 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
 
         Db.ChangeTracker.Clear();
 
+        var originalPackage = await ScriptAssignmentService.GetPackageAsync(speaker.UserId, recordingTask.TaskId, ct);
+        Assert.Equal(SpeakerScriptStatus.Pending, Assert.Single(originalPackage.Items).Status);
+        Assert.Empty((await ScriptAssignmentService.GetPackageAsync(other.UserId, recordingTask.TaskId, ct)).Items);
+
         // Người thứ hai cũng bị từ chối đúng câu đó, bản mới hơn. Danh sách của người thứ nhất
         // không được lấy bản của người thứ hai chỉ vì nó mới hơn.
-        var other = await CreateUserAsync($"sp-cho2-{dau}@test.local", RoleName.Speaker);
         var csKhac = await CreateRecordingAsync(script.ScriptId, other.UserId, SentenceVariant.CodeSwitching);
         var viKhac = await CreateRecordingAsync(script.ScriptId, other.UserId, SentenceVariant.PureVietnamese);
         csKhac.Status = RecordingStatus.Rejected;
