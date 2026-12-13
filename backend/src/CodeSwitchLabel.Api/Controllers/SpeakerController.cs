@@ -35,6 +35,16 @@ public class SpeakerController(
         long taskId, CancellationToken ct)
         => Ok(await assignmentService.GetPackageAsync(User.GetUserId(), taskId, ct));
 
+    /// <summary>Đặt hoặc gỡ cờ kiểm tra phát âm của riêng Speaker trong gói.</summary>
+    [HttpPut("tasks/{taskId:long}/scripts/{scriptId}/pronunciation-flag")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> SetPronunciationFlag(
+        long taskId, string scriptId, [FromBody] bool flagged, CancellationToken ct)
+    {
+        await assignmentService.SetPronunciationFlagAsync(User.GetUserId(), taskId, scriptId, flagged, ct);
+        return NoContent();
+    }
+
     /// <summary>Bỏ qua một câu trong gói cố định.</summary>
     /// <remarks>
     /// Câu vẫn nằm trong gói với trạng thái `skipped` và thu lại được bất cứ lúc nào.

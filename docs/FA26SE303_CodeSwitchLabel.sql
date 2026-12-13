@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V69
+-- BASELINE: V70
 -- ============================================================
 
 BEGIN;
@@ -535,6 +535,7 @@ CREATE TABLE task_script (
     script_id       VARCHAR(16) NOT NULL REFERENCES script(script_id),
     assignee_user_id BIGINT REFERENCES app_user(user_id),   -- Speaker được gán mục này; NULL = chưa gán / task duyệt
     status          task_script_status NOT NULL DEFAULT 'pending',
+    pronunciation_flagged BOOLEAN NOT NULL DEFAULT FALSE,
     included_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_task_script_script ON task_script (script_id);

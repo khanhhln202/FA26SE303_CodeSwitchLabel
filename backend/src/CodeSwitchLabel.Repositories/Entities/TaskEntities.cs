@@ -131,6 +131,7 @@ public class TaskScript
     public long? AssigneeUserId { get; set; }
 
     public TaskScriptStatus Status { get; set; }
+    public bool PronunciationFlagged { get; set; }
     public DateTimeOffset IncludedAt { get; set; }
 
     public WorkTask Task { get; set; } = null!;

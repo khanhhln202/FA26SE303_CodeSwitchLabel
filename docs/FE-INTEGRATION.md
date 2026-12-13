@@ -56,7 +56,7 @@ màn hình nào gọi API nào theo thứ tự nào, cách xử lý đăng nhậ
 > `GET /api/speaker/tasks/{taskId}/scripts`; bỏ qua bằng
 > `POST /api/speaker/tasks/{taskId}/scripts/{scriptId}/skip`; thu lại bản cũ bất kỳ lúc nào.
 > `GET /api/speaker/scripts/next` và `POST /api/speaker/scripts/{scriptId}/skip` vẫn còn
-> nhưng chỉ là wrapper trên gói cố định. Gắn cờ dùng chung đường Report của mục 12.
+> nhưng chỉ là wrapper trên gói cố định. Từ V70, cờ kiểm tra phát âm lưu riêng trên mục trong gói.
 
 ---
 
@@ -453,7 +453,7 @@ Sửa là sửa **cả cặp**. Câu đã có bản ghi thì không sửa đư�
   "guidance": { "minDurationSec": 1, "maxDurationSec": 30 },
   "items": [{
     "taskScriptId": 41, "scriptId": "s_111000000003",
-    "status": "Pending",
+    "status": "Pending", "pronunciationFlagged": false,
     "csContent": "[vi]Mình cần [en]review [vi]lại phần mã nguồn này",
     "csPlain": "Mình cần review lại phần mã nguồn này",
     "viContent": "[vi]Mình cần xem lại phần mã nguồn này",
@@ -473,8 +473,8 @@ Sửa là sửa **cả cặp**. Câu đã có bản ghi thì không sửa đư�
 2. Với mỗi biến thể còn thiếu trong `variants`: hiện đúng câu (`csPlain` cho `CodeSwitching`, `viPlain` cho `PureVietnamese`), thu âm, rồi nộp bằng `POST /api/recordings` kèm `taskId`. Câu phải được ghim cho Speaker đăng nhập trong đúng task đó. Câu chưa gán hoặc thuộc task khác trả **403**, kể cả khi hai task cùng đợt.
 3. Đọc kết quả nộp: `qcPassed: false` — bản đã lưu nhưng trượt kiểm tra tự động; hiện `qcIssues[].message` và mời thu lại. `take` là lần thu thứ mấy.
 4. Bỏ qua một câu: `POST /api/speaker/tasks/{taskId}/scripts/{scriptId}/skip` → **204**. Câu vẫn nằm trong gói với `status: "Skipped"`; nộp bản mới cho câu đó thì tự về `Pending`. Đã đủ hai bản → `409 item_already_recorded`; đang chờ Reviewer → `409 item_reported`.
-5. Thu lại bất kỳ lúc nào: nộp lại cùng biến thể. Bản cũ chuyển `Rejected` (kèm `discardedAt`) và được thay bằng bản mới. Bản cũ đã nằm trong dataset `Released`/`Archived` → `409 recording_locked_in_dataset`.
-6. Gắn cờ câu lỗi: dùng đường Report ở mục 12 (`POST /api/speaker/scripts/submit` với `type: "report"`, `scriptId`, `taskId`, `errorReasonCode`). Chỉ báo lỗi được cho câu đã ghim trong đúng gói. Câu vẫn xuất hiện với `status: "Reported"` và tạm dừng thu tới khi Reviewer xử lý. Nếu Reviewer từ chối Report, trạng thái hiển thị dựa trên bản thu hiện hành. Nếu Reviewer duyệt và sửa nội dung, Speaker thu lại theo nội dung mới.
+5. Thu lại một biến thể bằng cách nộp bản mới. Khi qua QC, bản mới thay thế bản đang hiệu lực và bản cũ chuyển `Rejected` kèm `discardedAt`. Khi trượt QC, bản cũ vẫn có hiệu lực. Bản đã nằm trong dataset `Released`/`Archived` trả `409 recording_locked_in_dataset`.
+6. Gắn hoặc gỡ cờ kiểm tra phát âm bằng `PUT /api/speaker/tasks/{taskId}/scripts/{scriptId}/pronunciation-flag` với body JSON `true` hoặc `false`. API trả **204**. Cờ lưu riêng theo mục trong gói và Speaker vẫn có thể thu câu đó. Báo lỗi nội dung dùng đường Report ở mục 12. Câu có báo lỗi nội dung đang chờ xử lý hiển thị `Reported`.
 7. Wrapper cũ vẫn chạy: `GET /api/speaker/scripts/next?taskId=` trả câu `Pending` đầu tiên (hết thì trả câu `Skipped`), **không claim**; `POST /api/speaker/scripts/{scriptId}/skip?taskId=` bỏ qua rồi trả câu kế tiếp. Màn hình mới nên dùng danh sách ở bước 1.
 
 Khi Reviewer từ chối bản ghi, cặp câu vẫn thuộc Speaker ban đầu để thu lại. Với câu bị loại khỏi gói do lỗi nội dung, hệ thống chỉ dùng câu dự phòng đã chọn cho chính task đó.
@@ -1216,7 +1216,7 @@ rồi dùng một công cụ sinh kiểu từ OpenAPI. Đội frontend tự ch�
 Màn "Đề xuất câu" của Reviewer và nút báo lỗi phía Speaker giờ có **API thật**. Theo yêu cầu 2.5, hàng chờ của Reviewer nhận ba loại câu:
 
 - **Câu đóng góp** (`POST /api/speaker/scripts/contribute`) — đã tự vào hàng chờ `text_review` từ TEAM_010, không có gì mới ở mục này.
-- **Câu báo lỗi** (`kind: "Report"`) và **câu đề xuất sửa** (`kind: "Edit"`) — cơ chế `script_proposal` của mục này, áp dụng cho câu **đã duyệt nội dung**: `Edit` chỉ khi **chưa có bản ghi âm**; `Report` (gắn cờ) gửi được cả khi câu đã thu.
+- **Báo lỗi nội dung** (`kind: "Report"`) và **đề xuất sửa** (`kind: "Edit"`) dùng cơ chế `script_proposal` cho câu **đã duyệt nội dung**. Có thể gửi `Edit` khi câu chưa có bản ghi âm và gửi `Report` cả sau khi đã thu.
 
 Ba endpoint:
 
@@ -1289,7 +1289,7 @@ POST /api/reviewer/proposals/12/resolve
 | Luật | Biểu hiện trên API |
 |---|---|
 | Chỉ đề xuất được câu **đã duyệt nội dung** | `409 script_not_validated` |
-| Sửa nội dung câu **đã có bản ghi âm** thì bị chặn; **báo lỗi/gắn cờ thì vẫn gửi được** | `409 script_already_recorded` (chỉ với `Edit`) |
+| Sửa nội dung câu đã có bản ghi âm | `409 script_already_recorded` đối với `Edit` |
 | Mỗi câu tối đa **một đề xuất chờ** | gửi cái thứ hai → `409 proposal_pending_exists` |
 | Câu đang chờ xử lý đề xuất **tạm chưa thu được** | nộp bản ghi → `409 script_has_pending_proposal` — hiện banner "câu đang chờ xử lý đề xuất, tạm chưa thu được" |
 | Bản sửa giữ nguyên **số từ tiếng Anh** của câu (nằm trong mã câu) | `422 en_word_count_locked` |

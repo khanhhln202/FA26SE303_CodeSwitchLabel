@@ -20,6 +20,7 @@ export const UPDATE_SPEAKER_PROFILE_API = 'UPDATE_SPEAKER_PROFILE_API'
 export const GET_SPEAKER_PROGRESS_API = 'GET_SPEAKER_PROGRESS_API'
 // Cặp câu tiếp theo để thu âm (GET /api/speaker/scripts/next)
 export const GET_NEXT_SCRIPT_API = 'GET_NEXT_SCRIPT_API'
+export const GET_SPEAKER_PACKAGE_API = 'GET_SPEAKER_PACKAGE_API'
 // Đóng góp một cặp câu mới (POST /api/speaker/scripts/contribute)
 export const CONTRIBUTE_SCRIPT_API = 'CONTRIBUTE_SCRIPT_API'
 // Lịch sử đóng góp câu của Speaker (GET /api/speaker/contributions/history)

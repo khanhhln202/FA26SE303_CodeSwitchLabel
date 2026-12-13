@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Json;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Services.Abstractions;
@@ -15,9 +17,12 @@ namespace CodeSwitchLabel.Tests.Integration;
 /// </summary>
 [Collection("Database")]
 [Trait("Category", "Integration")]
-public sealed class SpeakerFixedPackageTests(DatabaseFixture fixture)
-    : IntegrationTestBase(fixture)
+public sealed class SpeakerFixedPackageTests : IntegrationTestBase
 {
+    private readonly DatabaseFixture _api;
+
+    public SpeakerFixedPackageTests(DatabaseFixture fixture) : base(fixture) => _api = fixture;
+
     private async Task<(WorkTask Task, AppUser Speaker, List<Script> Scripts)> TaoGoiAsync(
         int soMuc, string nhan, CancellationToken ct)
     {
@@ -46,11 +51,19 @@ public sealed class SpeakerFixedPackageTests(DatabaseFixture fixture)
         for (var i = 0; i < soMuc; i++)
         {
             var uid = Guid.NewGuid().ToString("N")[..6];
+            var englishWord = $"{nhan}{i}{uid}";
             var script = await CreateValidatedScriptAsync(
-                $"[vi]Em [en]{nhan}{i}{uid} [vi]nhé",
+                $"[vi]Em [en]{englishWord} [vi]nhé",
                 $"[vi]Em {nhan} {i} nhé",
                 "ItTechnology", speaker.UserId);
             scripts.Add(script);
+            Db.ScriptWords.Add(new ScriptWord
+            {
+                ScriptId = script.ScriptId,
+                WordPosition = 1,
+                EnWord = englishWord,
+                ViWord = nhan
+            });
 
             Db.TaskScripts.Add(new TaskScript
             {
@@ -277,6 +290,102 @@ public sealed class SpeakerFixedPackageTests(DatabaseFixture fixture)
         var assignment = await Db.TaskAssignments.AsNoTracking()
             .SingleAsync(a => a.TaskId == task.TaskId && a.UserId == speaker.UserId, ct);
         Assert.Equal(AssignmentStatus.Active, assignment.AssignmentStatus);
+    }
+
+    [Fact]
+    public async Task ThuLai_TruotQc_GiuBanCuDaDuyet()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, speaker, scripts) = await TaoGoiAsync(1, "retake-qc", ct);
+        var scriptId = scripts[0].ScriptId;
+        var old = await CreateRecordingAsync(scriptId, speaker.UserId, SentenceVariant.CodeSwitching);
+        old.Status = RecordingStatus.Approved;
+        old.TaskId = task.TaskId;
+        var vietnamese = await CreateRecordingAsync(scriptId, speaker.UserId, SentenceVariant.PureVietnamese);
+        vietnamese.Status = RecordingStatus.Approved;
+        vietnamese.TaskId = task.TaskId;
+        var item = await LoadItemAsync(task.TaskId, scriptId, ct);
+        item.Status = TaskScriptStatus.Completed;
+        task.Status = WorkTaskStatus.Completed;
+        await Db.SaveChangesAsync(ct);
+        await SystemConfigService.UpdateAsync(ConfigKeys.RecordingMinDurationSec, "6", AdminUserId, ct);
+
+        var retake = await NopAsync(speaker, scriptId, task.TaskId, ct);
+
+        Assert.Equal(RecordingStatus.QcFailed, retake.Recording.Status);
+        await Db.Entry(old).ReloadAsync(ct);
+        Assert.Equal(RecordingStatus.Approved, old.Status);
+        Assert.Null(old.DiscardedAt);
+        await Db.Entry(item).ReloadAsync(ct);
+        Assert.Equal(TaskScriptStatus.Completed, item.Status);
+        await Db.Entry(task).ReloadAsync(ct);
+        Assert.Equal(WorkTaskStatus.Completed, task.Status);
+    }
+
+    [Fact]
+    public async Task TienDo_ChiDemCapDuHaiBanHieuLuc()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, speaker, scripts) = await TaoGoiAsync(2, "pair-progress", ct);
+        var complete = scripts[0].ScriptId;
+        var partial = scripts[1].ScriptId;
+        await NopAsync(speaker, complete, task.TaskId, ct);
+        await NopAsync(speaker, partial, task.TaskId, ct);
+        var vietnamese = await CreateRecordingAsync(complete, speaker.UserId, SentenceVariant.PureVietnamese);
+        vietnamese.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+
+        await NopAsync(speaker, complete, task.TaskId, ct);
+
+        var progress = await TaskService.GetSpeakerProgressAsync(speaker.UserId, ct);
+        Assert.Equal(1, Assert.Single(progress.ActiveTasks).MyProgress.Submitted);
+    }
+
+    [Fact]
+    public async Task CoPhatAm_ChiHienTrongGoiCuaNguoiGanVaKhongChanThu()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, speaker, scripts) = await TaoGoiAsync(1, "pronunciation", ct);
+        var scriptId = scripts[0].ScriptId;
+        var other = await CreateUserAsync($"sp-flag-{Guid.NewGuid():N}@test.local", RoleName.Speaker);
+        Db.TaskAssignments.Add(new TaskAssignment
+        {
+            TaskId = task.TaskId,
+            UserId = other.UserId,
+            AssignmentStatus = AssignmentStatus.Active,
+            AssignedAt = DateTimeOffset.UtcNow,
+            TargetQty = 1
+        });
+        Db.TaskScripts.Add(new TaskScript
+        {
+            TaskId = task.TaskId,
+            ScriptId = scriptId,
+            AssigneeUserId = other.UserId,
+            Status = TaskScriptStatus.Pending,
+            IncludedAt = DateTimeOffset.UtcNow
+        });
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+
+        using var client = _api.CreateClientWithAuth(await _api.GetAccessTokenAsync(speaker.Email));
+        using var outsider = _api.CreateClientWithAuth(await _api.GetSpeakerTokenAsync());
+        var path = $"/api/speaker/tasks/{task.TaskId}/scripts/{scriptId}/pronunciation-flag";
+        using var denied = await outsider.PutAsJsonAsync(path, true, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var flagged = await client.PutAsJsonAsync(path, true, ct);
+        Assert.Equal(HttpStatusCode.NoContent, flagged.StatusCode);
+
+        var mine = await ScriptAssignmentService.GetPackageAsync(speaker.UserId, task.TaskId, ct);
+        var theirs = await ScriptAssignmentService.GetPackageAsync(other.UserId, task.TaskId, ct);
+        Assert.True(Assert.Single(mine.Items).PronunciationFlagged);
+        Assert.False(Assert.Single(theirs.Items).PronunciationFlagged);
+        Assert.Equal(scriptId, (await ScriptAssignmentService.GetNextAsync(speaker.UserId, task.TaskId, ct: ct))?.ScriptId);
+        Assert.True((await NopAsync(other, scriptId, task.TaskId, ct)).QcPassed);
+
+        using var cleared = await client.PutAsJsonAsync(path, false, ct);
+        Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
+        Assert.False(Assert.Single((await ScriptAssignmentService.GetPackageAsync(speaker.UserId, task.TaskId, ct)).Items)
+            .PronunciationFlagged);
     }
 
     [Fact]

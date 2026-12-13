@@ -211,7 +211,8 @@ public record SpeakerTaskScriptItemDto(
     int EnWordCount,
     IReadOnlyList<AlignmentItem> Alignment,
     string? SemanticWarning,
-    IReadOnlyList<SpeakerTakeDto> Variants);
+    IReadOnlyList<SpeakerTakeDto> Variants,
+    bool PronunciationFlagged);
 
 /// <summary>Bản thu đang hiệu lực của một biến thể; null nghĩa là Speaker chưa thu biến thể đó.</summary>
 public record SpeakerTakeDto(

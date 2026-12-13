@@ -113,8 +113,10 @@ public class RecordingService(
 
                 // Thu lại: bản đang hiệu lực bị thay thế, không xoá file cũ. Khoá dòng
                 // để Reviewer đang duyệt cùng lúc không ghi đè trạng thái.
-                var oldTake = await recordings.LockActiveTakeAsync(
-                    command.ScriptId, command.SentenceVariant, command.SpeakerId, ct);
+                var oldTake = recording.Status == RecordingStatus.PendingReview
+                    ? await recordings.LockActiveTakeAsync(
+                        command.ScriptId, command.SentenceVariant, command.SpeakerId, ct)
+                    : null;
 
                 // Serialize the final package check with assignment changes and cancellation.
                 if (taskId is { } assignedTaskId)

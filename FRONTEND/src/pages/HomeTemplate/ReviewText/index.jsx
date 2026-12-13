@@ -34,11 +34,12 @@ import {
 import Loading from "../../../components/Loading/Loading";
 import ErrorState from "../../../components/ErrorState/ErrorState";
 import EmptyState from "../../../components/EmptyState/EmptyState";
-import { getSpeakerProgressApi, getNextScriptApi, createScriptProposalApi, skipScriptApi, submitScriptApi } from "../../../services/speakerApi";
+import { getSpeakerProgressApi, getNextScriptApi, getSpeakerPackageApi, createScriptProposalApi, skipScriptApi, submitScriptApi } from "../../../services/speakerApi";
 import { getScriptDetailApi, getScriptErrorReasonsApi } from "../../../services/scriptApi";
 import {
   GET_SPEAKER_PROGRESS_API,
   GET_NEXT_SCRIPT_API,
+  GET_SPEAKER_PACKAGE_API,
   GET_SCRIPT_DETAIL_API,
   GET_SCRIPT_ERROR_REASONS_API,
   CREATE_SCRIPT_PROPOSAL_API,
@@ -76,6 +77,11 @@ export default function ReviewText() {
   const activeTasks = (progress?.activeTasks ?? []).filter((t) => t.taskType === "Recording");
   const selectedTask = activeTasks.find((t) => String(t.taskId) === currentTaskId) ?? activeTasks[0];
   const taskId = selectedTask?.taskId;
+  const { data: recordingPackage } = useQuery({
+    queryKey: [GET_SPEAKER_PACKAGE_API, Number(taskId)],
+    queryFn: () => getSpeakerPackageApi(taskId),
+    enabled: Boolean(taskId),
+  });
 
   // Call API lấy cặp câu tiếp theo trong nhiệm vụ đang chọn (null = đã hết câu)
   const {
@@ -128,6 +134,7 @@ export default function ReviewText() {
     mutationFn: createScriptProposalApi,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [GET_NEXT_SCRIPT_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PACKAGE_API] });
       queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PROGRESS_API] });
     },
     // Câu đã có bản ghi, đã có đề xuất đang chờ, đổi số từ tiếng Anh... -> backend trả câu báo lỗi
@@ -141,6 +148,7 @@ export default function ReviewText() {
     mutationFn: submitScriptApi,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [GET_NEXT_SCRIPT_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PACKAGE_API] });
       queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PROGRESS_API] });
     },
     onError: (error) => toast.error(error.message),
@@ -148,7 +156,8 @@ export default function ReviewText() {
 
   const handleTaskChange = (e) => setSearchParams({ taskId: e.target.value });
 
-  const handleNextStep = () => navigate(`/speaker/record-speech?taskId=${taskId}`);
+  const packageUrl = `/speaker/record-speech?taskId=${taskId}`;
+  const handleNextStep = () => navigate(`${packageUrl}&scriptId=${encodeURIComponent(sentence.scriptId)}`);
   // Mutation bỏ qua câu: POST /api/speaker/scripts/{scriptId}/skip trả luôn câu kế tiếp
   // -> ghi thẳng vào cache câu hiện tại, không cần gọi lại GET /scripts/next
   const { mutate: skipScript, isPending: isSkipping } = useMutation({
@@ -156,6 +165,7 @@ export default function ReviewText() {
     mutationFn: skipScriptApi,
     onSuccess: (next) => {
       queryClient.setQueryData([GET_NEXT_SCRIPT_API, taskId], next);
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PACKAGE_API, Number(taskId)] });
       if (!next) toast.info("Đã hết câu trong nhiệm vụ này.");
       else toast.success("Đã bỏ qua câu này.", { description: "Đã chuyển sang câu tiếp theo." });
     },
@@ -210,6 +220,7 @@ export default function ReviewText() {
       {
         type: "report",
         scriptId: sentence.scriptId,
+        taskId,
         errorReasonCode: reportReason,
         comment: reportOther.trim() || null,
       },
@@ -238,9 +249,10 @@ export default function ReviewText() {
     );
   }
 
-  // API trả myProgress (của riêng mình) và teamProgress (cả nhóm cùng task) - thanh tiến độ ở đây là SỐ ĐÃ NỘP của mình
-  const { submitted, targetQty } = selectedTask.myProgress;
-  const percent = targetQty ? Math.min(100, Math.round((submitted / targetQty) * 100)) : 0;
+  const items = recordingPackage?.items ?? [];
+  const submitted = items.filter((item) => item.variants.every((take) => take.recordingId)).length;
+  const targetQty = items.length;
+  const percent = targetQty ? Math.floor((submitted / targetQty) * 100) : 0;
   const barColor = percent >= 50 ? SUCCESS : WARNING;
 
   return (
@@ -286,7 +298,7 @@ export default function ReviewText() {
           <div className="flex justify-between text-caption font-label mb-1.5">
             <span style={{ color: TEXT_BODY }}>Tiến độ</span>
             <span className="tabular-nums" style={{ color: TEXT_HEADING }}>
-              {submitted}/{targetQty} · {percent}%
+              {recordingPackage ? `${submitted}/${targetQty} · ${percent}%` : "—"}
             </span>
           </div>
           <div
@@ -318,6 +330,10 @@ export default function ReviewText() {
           </p>
         </div>
       </div>
+
+      <button type="button" className={SECONDARY_BTN} onClick={() => navigate(packageUrl)}>
+        Xem gói câu thu âm <ArrowRight className="w-4 h-4" />
+      </button>
 
       {/* Câu đang tải / lỗi / hết câu */}
       {isLoadingScript ? (
@@ -423,7 +439,7 @@ export default function ReviewText() {
           className={SECONDARY_BTN}
           style={{ border: `1px solid ${BORDER_LIGHT}`, color: TEXT_BODY }}
         >
-          <Flag className="w-4 h-4" style={{ color: DANGER }} /> Báo lỗi câu này
+          <Flag className="w-4 h-4" style={{ color: DANGER }} /> Báo lỗi nội dung câu
         </button>
         {/* Tạm ẩn nút "Chỉnh sửa câu" - đổi SHOW_EDIT_BUTTON thành true để hiện lại */}
         {SHOW_EDIT_BUTTON && (

@@ -58,6 +58,27 @@ export const getNextScriptApi = async (taskId) => {
   }
 };
 
+export const getSpeakerPackageApi = async (taskId) => {
+  try {
+    const response = await httpClient.get(`/api/speaker/tasks/${taskId}/scripts`);
+    return response.data;
+  } catch (error) {
+    throw new Error(error.response?.data?.title || "Không lấy được gói câu thu âm!", { cause: error });
+  }
+};
+
+export const setPronunciationFlagApi = async ({ taskId, scriptId, flagged }) => {
+  try {
+    await httpClient.put(
+      `/api/speaker/tasks/${taskId}/scripts/${encodeURIComponent(scriptId)}/pronunciation-flag`,
+      JSON.stringify(flagged),
+      { headers: { "Content-Type": "application/json" } },
+    );
+  } catch (error) {
+    throw new Error(error.response?.data?.title || "Không cập nhật được cờ phát âm!", { cause: error });
+  }
+};
+
 // Bỏ qua câu đang hiển thị: POST /api/speaker/scripts/{scriptId}/skip?taskId=
 // Backend nhả chỗ giữ câu này, đẩy câu xuống cuối hàng rồi trả câu kế tiếp (204 = hết câu)
 export const skipScriptApi = async ({ scriptId, taskId }) => {
@@ -165,7 +186,7 @@ export const createScriptProposalApi = async ({ scriptId, ...values }) => {
 };
 
 // Endpoint thống nhất đóng góp / báo lỗi: POST /api/speaker/scripts/submit
-// Báo lỗi: { type: "report", scriptId, errorReasonCode, comment }
+// Báo lỗi: { type: "report", scriptId, taskId, errorReasonCode, comment }
 // Đóng góp: { type: "contribution", csContent, viContent, domain, alignment, taskId, comment } - câu phải có nhãn [vi]/[en]
 // Trả về { scriptId, type, status, createdAt }
 export const submitScriptApi = async (values) => {
