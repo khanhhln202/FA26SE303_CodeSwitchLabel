@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Search, MessageSquare, Phone, Mail, FileText, ChevronRight, HelpCircle } from 'lucide-react';
 
 export default function HelpCenter() {

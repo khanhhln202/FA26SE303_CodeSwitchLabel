@@ -23,8 +23,14 @@ public sealed class SourceVideoLabelPipelineTests
             Assert.Equal(["Sao", "bên", "y", "tế", "dùng", "machine", "learning", "2026"],
                 batch[0].GetProperty("tokens").EnumerateArray().Select(token => token.GetString()));
             if (model == "cross")
+            {
                 Assert.Equal(["vi", "vi", "vi", "vi", "vi", "en", "en", "en"],
                     batch[0].GetProperty("proposedLabels").EnumerateArray().Select(label => label.GetString()));
+                return Task.FromResult("""
+                    [{"id":5,"labels":["vi","vi","vi","vi","vi","en","en","vi"]},
+                     {"id":6,"labels":["en","en"]}]
+                    """);
+            }
             return Task.FromResult("""
                 [{"id":5,"labels":["en","en","en","en","en","en","en","vi"]},
                  {"id":6,"labels":["en","en"]}]
@@ -41,6 +47,39 @@ public sealed class SourceVideoLabelPipelineTests
         Assert.Equal(SourceVideoLabelPipeline.Verified, labels[5].Source);
         Assert.False(labels[5].NeedsReview);
         Assert.False(labels.ContainsKey(7));
+    }
+
+    [Fact]
+    public async Task DoesNotVerifyLabelsOverruledByRules()
+    {
+        using var http = new HttpClient(new ModelHandler((_, _, _) =>
+            Task.FromResult("""[{"id":1,"labels":["en","en","en","en","en"]}]""")));
+        var result = await Create(http).SuggestAsync([(1, "meet me at the café")], EmptyDictionary,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("[en]meet me at the [vi]café", result[1].TaggedText);
+        Assert.Equal(SourceVideoLabelPipeline.InitialOnly, result[1].Source);
+        Assert.True(result[1].NeedsReview);
+    }
+
+    [Fact]
+    public async Task RetriesCrossCheckWithSavedDraftBeforeRequestingNewDrafts()
+    {
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
+        {
+            calls.Add(model);
+            return Task.FromResult(model == "cross" && batch[0].GetProperty("id").GetInt32() == 2
+                ? """[{"id":2,"labels":["vi","en"]}]""" : "[]");
+        }));
+        var result = await Create(http).SuggestAsync([(1, "Hello"), (2, "Thử upload!")], EmptyDictionary,
+            TestContext.Current.CancellationToken, savedDrafts: new Dictionary<int, SourceVideoLabelPipeline.SavedDraft>
+            {
+                [2] = new("[vi]Thử [en]upload", [])
+            });
+
+        Assert.Equal(["cross", "initial", "cross"], calls);
+        Assert.Equal(SourceVideoLabelPipeline.Verified, result[2].Source);
     }
 
     [Fact]
@@ -116,12 +155,14 @@ public sealed class SourceVideoLabelPipelineTests
         }));
         var pipeline = Create(http, useInitial: timeout, useCross: false);
         var labels = await pipeline.SuggestAsync(
-            [(1, "Y te, sao xyz"), (2, "123 WiFi"), (3, "Y tế dùng machine, learning.")],
+            [(1, "Y te, sao xyz"), (2, "123 WiFi"), (3, "Y tế dùng machine, learning."),
+             (4, "toi hoc machine learning hom nay")],
             EmptyDictionary, TestContext.Current.CancellationToken);
 
         Assert.Equal("[vi]Y te sao xyz", labels[1].TaggedText);
         Assert.Equal("[vi]123 WiFi", labels[2].TaggedText);
         Assert.Equal("[vi]Y tế dùng [en]machine learning", labels[3].TaggedText);
+        Assert.Equal("[vi]toi hoc [en]machine learning [vi]hom nay", labels[4].TaggedText);
         Assert.All(labels.Values, label =>
         {
             Assert.Equal(SourceVideoLabelPipeline.Fallback, label.Source);

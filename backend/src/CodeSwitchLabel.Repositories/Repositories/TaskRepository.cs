@@ -552,10 +552,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
     {
         if (type == TaskType.Recording)
         {
-            // Bản trượt QC không tính: người đó vẫn phải thu lại, chưa coi là đã nộp.
-            var rows = await db.Recordings.AsNoTracking()
-                .Where(r => r.TaskId == taskId && r.Status != RecordingStatus.QcFailed)
-                .GroupBy(r => r.SpeakerId)
+            var rows = await SpeakerPackageItems(taskId)
+                .Where(ts => ts.Script.Recordings
+                    .Where(r => r.SpeakerId == ts.AssigneeUserId &&
+                                (r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved))
+                    .Select(r => r.SentenceVariant).Distinct().Count() == 2)
+                .GroupBy(ts => ts.AssigneeUserId!.Value)
                 .Select(g => new { UserId = g.Key, Submitted = g.Count() })
                 .ToListAsync(ct);
 
@@ -819,16 +821,20 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         db.TaskScripts.FirstOrDefaultAsync(
             ts => ts.TaskId == taskId && ts.TaskScriptId == taskScriptId, ct);
 
+    private IQueryable<TaskScript> SpeakerPackageItems(long taskId) =>
+        db.TaskScripts
+            .Where(ts => ts.TaskId == taskId && ts.AssigneeUserId != null &&
+                         ts.Status != TaskScriptStatus.Buffer && ts.Status != TaskScriptStatus.Rejected);
+
     public Task<List<TaskScript>> GetSpeakerPackageItemsAsync(
         long taskId, long speakerId, CancellationToken ct = default) =>
-        db.TaskScripts
+        SpeakerPackageItems(taskId)
             .AsNoTracking()
             .Include(ts => ts.Script).ThenInclude(s => s.Words)
-            .Include(ts => ts.Script).ThenInclude(s => s.Recordings)
-            .Where(ts => ts.TaskId == taskId &&
-                         ts.AssigneeUserId == speakerId &&
-                         ts.Status != TaskScriptStatus.Buffer &&
-                         ts.Status != TaskScriptStatus.Rejected)
+            .Include(ts => ts.Script).ThenInclude(s => s.Recordings.Where(r =>
+                r.SpeakerId == speakerId &&
+                (r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved)))
+            .Where(ts => ts.AssigneeUserId == speakerId)
             .OrderBy(ts => ts.IncludedAt).ThenBy(ts => ts.TaskScriptId)
             .ToListAsync(ct);
 

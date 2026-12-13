@@ -36,6 +36,24 @@ public class ScriptAssignmentService(
             [.. items.Select(item => ToItem(item, speakerId))]);
     }
 
+    public async Task SetPronunciationFlagAsync(
+        long speakerId, long taskId, string scriptId, bool flagged, CancellationToken ct = default)
+    {
+        await using var transaction = await taskRepository.BeginTransactionAsync(ct);
+        await taskRepository.GetForUpdateAsync(taskId, ct);
+        await EnsureTaskAssignedAsync(taskId, speakerId, ct);
+        var item = await taskRepository.GetSpeakerPackageItemAsync(taskId, scriptId, speakerId, ct);
+        if (item is null || item.Status is TaskScriptStatus.Buffer or TaskScriptStatus.Rejected)
+        {
+            throw new NotFoundException("task_item_not_found",
+                $"Cặp câu {scriptId} không có trong gói của bạn ở task #{taskId}.");
+        }
+
+        item.PronunciationFlagged = flagged;
+        await taskRepository.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+    }
+
     public async Task<NextScriptDto?> GetNextAsync(
         long speakerId, long? taskId, IReadOnlyCollection<string>? exclude = null,
         CancellationToken ct = default)
@@ -161,7 +179,8 @@ public class ScriptAssignmentService(
             [
                 TakeOf(variants, SentenceVariant.CodeSwitching),
                 TakeOf(variants, SentenceVariant.PureVietnamese)
-            ]);
+            ],
+            item.PronunciationFlagged);
     }
 
     private static SpeakerTakeDto TakeOf(

@@ -13,13 +13,13 @@ import {
 } from "../../../constants/theme";
 import { formatTime } from "../../../utils/audio";
 import { uploadRecordingApi } from "../../../services/recordingApi";
-import { GET_NEXT_SCRIPT_API, GET_SPEAKER_PROGRESS_API, GET_SPEAKER_RECORDING_HISTORY_API, GET_SPEAKER_STATS_API, GET_SPEAKER_CURRENT_ROUND_API, GET_SPEAKER_REJECTED_RECORDINGS_API, UPLOAD_RECORDING_API } from "../../../utils/queryKey";
+import { GET_NEXT_SCRIPT_API, GET_SPEAKER_PACKAGE_API, GET_SPEAKER_PROGRESS_API, GET_SPEAKER_RECORDING_HISTORY_API, GET_SPEAKER_STATS_API, GET_SPEAKER_CURRENT_ROUND_API, GET_SPEAKER_REJECTED_RECORDINGS_API, UPLOAD_RECORDING_API } from "../../../utils/queryKey";
 
 // id bản ghi trên trang <-> biến thể câu của backend
 const VARIANT_OF = { cs: "CodeSwitching", vi: "PureVietnamese" };
 
 /** Mini audio player dùng lại cho từng câu — nút play xanh dương đồng bộ với RecordSpeech. */
-function AudioBlock({ label, src }) {
+function AudioBlock({ label, blob }) {
   const audioRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -28,6 +28,8 @@ function AudioBlock({ label, src }) {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    const url = URL.createObjectURL(blob);
+    audio.src = url;
     const onTime = () => setCurrentTime(audio.currentTime);
     // File WebM do MediaRecorder (Chrome) ghi ra không có sẵn thời lượng -> duration = Infinity.
     // Mẹo: tua tới cuối để trình duyệt tự đo, lấy được thời lượng thật rồi tua về đầu.
@@ -53,8 +55,9 @@ function AudioBlock({ label, src }) {
       audio.removeEventListener("timeupdate", onTime);
       audio.removeEventListener("loadedmetadata", onLoaded);
       audio.removeEventListener("ended", onEnded);
+      URL.revokeObjectURL(url);
     };
-  }, [src]);
+  }, [blob]);
 
   // "timeupdate" chỉ bắn ~4 lần/giây nên thanh tiến độ bị khựng; khi đang phát thì đọc
   // currentTime theo từng khung hình (requestAnimationFrame) để thanh chạy mượt.
@@ -88,7 +91,7 @@ function AudioBlock({ label, src }) {
       className="p-3.5 rounded-xl flex items-center gap-3"
       style={{ background: SURFACE_PAGE, border: `1px solid ${BORDER_LIGHT}` }}
     >
-      <audio ref={audioRef} src={src} preload="metadata" className="hidden" />
+      <audio ref={audioRef} preload="metadata" className="hidden" />
       <button
         onClick={togglePlay}
         className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-white hover:scale-105 active:scale-95 transition-transform"
@@ -119,69 +122,61 @@ export default function SubmitTask() {
   const taskId = searchParams.get("taskId");
   const queryClient = useQueryClient();
 
-  // Nhận từ RecordSpeech qua navigate state: câu + các bản ghi { cs?: { url, blob }, vi?: { url, blob } }
-  const { scriptId, csContent, viPlain, remainingVariants, recordings } = location.state || {};
+  // Nhận câu và các bản thu đã chọn từ RecordSpeech.
+  const { scriptId, csContent, viPlain, recordings } = location.state || {};
+  const resultsByVariant = useRef({});
+  const packageUrl = `/speaker/record-speech?taskId=${taskId}`;
+  const recordingUrl = `${packageUrl}&scriptId=${encodeURIComponent(scriptId)}`;
 
-  // Chỉ nộp bản backend còn thiếu: bản đã nộp trước đó (đang chờ duyệt / đã đạt) mà gửi lại sẽ bị 409.
-  // Trang vẫn cho ghi và nghe lại đủ 2 câu.
-  const idsToUpload = ["cs", "vi"].filter(
-    (id) => recordings?.[id] && (!remainingVariants || remainingVariants.includes(VARIANT_OF[id])),
-  );
+  const idsToUpload = ["cs", "vi"].filter((id) => recordings?.[id]);
 
   // Nộp lần lượt từng bản (cs rồi vi). Bản trượt kiểm tra tự động vẫn được lưu, chỉ là phải thu lại.
   // Mutation nộp bản ghi (lần lượt từng bản)
   const { mutate: uploadRecordings, isPending: isUploading } = useMutation({
     mutationKey: [UPLOAD_RECORDING_API],
     mutationFn: async () => {
-      const results = [];
       for (const id of idsToUpload) {
-        const result = await uploadRecordingApi({
+        if (resultsByVariant.current[id]) continue;
+        resultsByVariant.current[id] = await uploadRecordingApi({
           audio: recordings[id].blob,
           scriptId,
           variant: VARIANT_OF[id],
           taskId,
         });
-        results.push(result);
       }
-      return results;
+      return Object.values(resultsByVariant.current);
     },
     onSuccess: (results) => {
-      // Tiến độ, câu tiếp theo và lịch sử ghi âm đã đổi -> tải lại
-      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PROGRESS_API] });
-      queryClient.invalidateQueries({ queryKey: [GET_NEXT_SCRIPT_API] });
-      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_RECORDING_HISTORY_API] });
-      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_STATS_API] });
-      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_CURRENT_ROUND_API] });
-      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_REJECTED_RECORDINGS_API] });
-
       const failed = results.filter((r) => !r.qcPassed);
       if (failed.length) {
         // Hiện đúng câu hướng dẫn của backend (quá ngắn, quá nhỏ, im lặng quá lâu...) rồi quay lại thu bản trượt
         toast.error("Bản ghi chưa đạt kiểm tra tự động", {
           description: failed.flatMap((r) => r.qcIssues.map((issue) => issue.message)).join(" "),
         });
-        navigate(`/speaker/record-speech?taskId=${taskId}`, { replace: true });
+        navigate(recordingUrl, { replace: true });
         return;
       }
-      const skippedCs = recordings.cs && !idsToUpload.includes("cs");
-      const skippedVi = recordings.vi && !idsToUpload.includes("vi");
       toast.success("Đã gửi bản ghi!", {
-        description:
-          skippedCs || skippedVi
-            ? `Bản ${skippedCs ? "Việt-Anh" : "tiếng Việt"} đã nộp trước đó nên chỉ gửi bản còn lại. Bản ghi đang chờ kiểm duyệt.`
-            : "Bản ghi đang chờ đội ngũ kiểm duyệt chất lượng.",
+        description: "Bản ghi đang chờ đội ngũ kiểm duyệt chất lượng.",
       });
-      navigate(`/speaker/review-text?taskId=${taskId}`, { replace: true });
+      navigate(packageUrl, { replace: true });
     },
     onError: (error) => {
-      // Có thể một bản đã lên trước khi lỗi -> tải lại để biết còn thiếu bản nào
-      queryClient.invalidateQueries({ queryKey: [GET_NEXT_SCRIPT_API] });
       toast.error(error.message);
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PROGRESS_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_NEXT_SCRIPT_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PACKAGE_API, Number(taskId)] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_RECORDING_HISTORY_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_STATS_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_CURRENT_ROUND_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_REJECTED_RECORDINGS_API] });
     },
   });
 
   // Vào thẳng trang (không qua bước Ghi âm) thì không có bản ghi để gửi -> về bước 1
-  if (!scriptId || !recordings) return <Navigate to="/speaker/review-text" replace />;
+  if (!taskId || !scriptId || !idsToUpload.length) return <Navigate to="/speaker/review-text" replace />;
 
   return (
     <div className="space-y-5 pb-6 text-left max-w-3xl mx-auto font-sans">
@@ -203,7 +198,7 @@ export default function SubmitTask() {
               "<CodeSwitchText transcript={csContent} accent={ACCENT} />"
             </p>
           </div>
-          <AudioBlock label="Bản ghi Việt-Anh" src={recordings.cs.url} />
+          <AudioBlock label="Bản ghi Việt-Anh" blob={recordings.cs.blob} />
         </div>
         )}
 
@@ -216,7 +211,7 @@ export default function SubmitTask() {
               "{viPlain}"
             </p>
           </div>
-          <AudioBlock label="Bản ghi tiếng Việt" src={recordings.vi.url} />
+          <AudioBlock label="Bản ghi tiếng Việt" blob={recordings.vi.blob} />
         </div>
         )}
       </div>
@@ -224,7 +219,8 @@ export default function SubmitTask() {
       {/* Hành động */}
       <div className="flex gap-3">
         <button
-          onClick={() => navigate(`/speaker/record-speech?taskId=${taskId}`)}
+          onClick={() => navigate(recordingUrl)}
+          disabled={isUploading}
           className="flex-1 py-4 rounded-2xl text-ui font-label flex items-center justify-center gap-2 transition-all"
           style={{
             background: "#FFFFFF",

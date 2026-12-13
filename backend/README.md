@@ -264,7 +264,7 @@ phiếu **lệch nhau** máy mới vào làm **phiếu thứ ba** — gọi `POS
 
 ## Đề xuất câu (yêu cầu 2.5)
 
-Speaker **báo lỗi (gắn cờ)** hoặc **đề xuất sửa** một câu đã duyệt nội dung
+Speaker **báo lỗi nội dung** hoặc **đề xuất sửa** một câu đã duyệt nội dung
 — đề xuất vào thẳng hàng chờ của Reviewer (`script_proposal`), không cần giao việc.
 `Edit` chỉ dành cho câu **chưa có bản ghi âm**; `Report` gửi được cả khi câu đã thu:
 

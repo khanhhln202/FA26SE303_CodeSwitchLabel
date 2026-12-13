@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import AssignedTaskList from "./AssignedTaskList";
 import { toast } from "sonner";
 import { ArrowRight, Calendar, Check, ChevronDown, Clapperboard, MessageSquarePlus, Mic, Search, X } from "lucide-react";
-import { ADMIN_ACCENT, CHIP_SUCCESS_TEXT, DANGER } from "../../../constants/theme";
+import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
 import { topicName } from "../AdminRecordingBatches/batchHelpers";
@@ -263,7 +263,6 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
   useEffect(() => {
     if (type !== "Video") return;
     let cancelled = false;
-    setLoadingVideos(true);
     taskService
       .getAssignableVideos()
       .then((res) => {
@@ -286,6 +285,7 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const changeType = (key) => {
+    if (key !== type) setLoadingVideos(key === "Video");
     setType(key);
     setRecordingSource("wave");
     setForm((f) => ({ ...f, batchId: "", freeDomain: "", targetQty: "100", videoIds: [] }));
@@ -1257,6 +1257,7 @@ export default function AdminAssignTasks() {
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
     loadAll();
     const refreshId = window.setInterval(() => {
       if (document.visibilityState === "visible") loadAll();

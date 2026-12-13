@@ -195,54 +195,53 @@ public class AuthService(
                    ?? throw new NotFoundException("user_not_found", $"Không tìm thấy tài khoản #{userId}.");
 
         var phienBan = await ResolveConsentVersionAsync(version, ct);
-        var signatureKey = string.IsNullOrWhiteSpace(signatureDataUrl)
-            ? null
-            : await ConsentEvidence.SaveSignatureAsync(storage, signatureDataUrl, ct);
         var snapshot = ConsentEvidence.CreateProfileSnapshot(user);
+        string? signatureKey = null;
         string? key = null;
         string? storedName = null;
-        var stored = false;
-
-        if (document is not null && !string.IsNullOrWhiteSpace(documentName))
-        {
-            var safeName = Path.GetFileName(documentName);
-            var extension = string.Equals(
-                Path.GetExtension(safeName),
-                ".pdf",
-                StringComparison.OrdinalIgnoreCase)
-                ? ".pdf"
-                : string.Empty;
-            storedName = extension.Length == 0
-                ? $"{Path.GetFileNameWithoutExtension(safeName)}.pdf"
-                : safeName;
-            var tempPath = Path.Combine(Path.GetTempPath(), $"consent-{Guid.NewGuid():N}.pdf");
-
-            try
-            {
-                await using (var file = File.Create(tempPath))
-                {
-                    await document.CopyToAsync(file, ct);
-                }
-
-                key = $"consent/{user.UserId}/{Guid.NewGuid():N}.pdf";
-                await storage.UploadAsync(
-                    key, tempPath, "application/pdf", ct);
-                stored = true;
-            }
-            finally
-            {
-                try { File.Delete(tempPath); } catch (IOException) { }
-            }
-        }
 
         try
         {
+            if (!string.IsNullOrWhiteSpace(signatureDataUrl))
+                signatureKey = await ConsentEvidence.SaveSignatureAsync(storage, signatureDataUrl, ct);
+
+            if (document is not null && !string.IsNullOrWhiteSpace(documentName))
+            {
+                var safeName = Path.GetFileName(documentName);
+                var extension = string.Equals(
+                    Path.GetExtension(safeName),
+                    ".pdf",
+                    StringComparison.OrdinalIgnoreCase)
+                    ? ".pdf"
+                    : string.Empty;
+                storedName = extension.Length == 0
+                    ? $"{Path.GetFileNameWithoutExtension(safeName)}.pdf"
+                    : safeName;
+                var tempPath = Path.Combine(Path.GetTempPath(), $"consent-{Guid.NewGuid():N}.pdf");
+
+                try
+                {
+                    await using (var file = File.Create(tempPath))
+                    {
+                        await document.CopyToAsync(file, ct);
+                    }
+
+                    key = $"consent/{user.UserId}/{Guid.NewGuid():N}.pdf";
+                    await storage.UploadAsync(
+                        key, tempPath, "application/pdf", ct);
+                }
+                finally
+                {
+                    try { File.Delete(tempPath); } catch (IOException) { }
+                }
+            }
+
             await users.UpsertConsentAsync(
                 userId, phienBan, clock.GetUtcNow(), key, storedName, signatureKey, snapshot, ct);
         }
         catch
         {
-            if (stored && key is not null)
+            if (key is not null)
             {
                 try
                 {

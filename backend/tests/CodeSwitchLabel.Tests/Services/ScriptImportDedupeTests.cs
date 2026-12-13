@@ -66,9 +66,9 @@ public sealed class ScriptImportDedupeTests
         {
             id = i.ToString(),
             domain = "IT/Technology",
-            // Cùng nội dung lõi; lẻ thì đổi hoa thường, chẵn thì đổi khoảng trắng.
+            // Cùng nội dung lõi; biến thể tự động không có dấu chấm cuối câu.
             cs_transcript = i % 2 == 0
-                ? $"  {stored}\t"
+                ? $"  {stored.TrimEnd('.')}\t"
                 : $" {stored.Replace("Nội dung", "NỘI DUNG").Replace("dedupe", "DEDUPE")}  ",
             vi_equivalent = $"[vi]Nội dung trùng mười nghìn dòng {i}."
         });

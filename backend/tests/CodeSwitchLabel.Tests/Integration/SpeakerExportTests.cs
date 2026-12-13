@@ -3,12 +3,15 @@ using System.IO.Compression;
 using System.Text.Json;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Storage;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
+using CodeSwitchLabel.Services.Implementations;
 using CodeSwitchLabel.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace CodeSwitchLabel.Tests.Integration;
@@ -113,6 +116,33 @@ public sealed class SpeakerExportTests : IntegrationTestBase
             TestContext.Current.CancellationToken);
 
         Assert.Equal(2, Assert.Single(khongLoc.Items, x => x.UserId == SpeakerUserId).ApprovedPairs);
+    }
+
+    [Fact]
+    public async Task ExportSpeakers_MissingAudio_FailsInsteadOfReturningEmptyZip()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var script = await CreateScriptWithWordAsync(
+            "[vi]Em nên [en]scan [vi]tài liệu này.",
+            "[vi]Em nên quét tài liệu này.");
+        var cs = await CreateApprovedRecordingAsync(script.ScriptId, SentenceVariant.CodeSwitching, null);
+        var vi = await CreateApprovedRecordingAsync(script.ScriptId, SentenceVariant.PureVietnamese, null);
+        cs.CloudLink = "s3://test/cs.wav";
+        vi.CloudLink = "s3://test/vi.wav";
+        await Db.SaveChangesAsync(ct);
+
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(s => s.GetObjectKey(cs.CloudLink)).Returns("cs.wav");
+        storage.Setup(s => s.GetObjectKey(vi.CloudLink)).Returns("vi.wav");
+        storage.Setup(s => s.OpenReadAsync("cs.wav", ct)).ReturnsAsync(new MemoryStream([1]));
+        storage.Setup(s => s.OpenReadAsync("vi.wav", ct)).ThrowsAsync(new IOException("Missing WAV"));
+        var service = new DatasetService(Db, storage.Object, TimeProvider.System, Mock.Of<ILogger<DatasetService>>());
+
+        var error = await Assert.ThrowsAsync<ServiceUnavailableException>(() => service.ExportSpeakersAsync(
+            new ExportSpeakerDataRequest { RecordingIds = [cs.RecordingId, vi.RecordingId] }, ct));
+
+        Assert.Equal("export_audio_unavailable", error.Code);
+        Assert.Contains(vi.RecordingId, error.Message);
     }
 
     [Fact]

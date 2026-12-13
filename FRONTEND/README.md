@@ -10,7 +10,7 @@ React 19 + Vite + react-router-dom 7, TanStack Query 5, axios, TailwindCSS 4 + s
 
 ## Yêu cầu
 
-- Node 18+
+- Node 20.19+ (20.x), 22.13+ (22.x), hoặc 24+
 - Backend đang chạy (dev `http://localhost:5053` hoặc URL prod)
 
 ## Chạy

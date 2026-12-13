@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useEffectEvent, useMemo } from "react";
 import { toast } from "sonner";
 import {
   CheckCircle2,
@@ -438,8 +438,10 @@ export default function AdminTaskManagement() {
     }
   };
 
+  const loadOnEffect = useEffectEvent(() => loadDataFromApi());
   useEffect(() => {
-    loadDataFromApi();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
+    loadOnEffect();
   }, []);
 
 
@@ -600,7 +602,7 @@ export default function AdminTaskManagement() {
 
         try {
           await taskService.setAssignments(taskId, assignmentsPayload);
-        } catch (assignErr) {
+        } catch {
           await taskService.assignTask(taskId, userIdsToAssign).catch((e) => console.warn(e));
         }
 
@@ -832,7 +834,7 @@ export default function AdminTaskManagement() {
 
       try {
         await taskService.setAssignments(editingTask.id, assignmentsPayload);
-      } catch (assignErr) {
+      } catch {
         await taskService.assignTask(editingTask.id, selectedIds).catch((err) => console.warn(err));
       }
 
@@ -882,7 +884,7 @@ export default function AdminTaskManagement() {
     try {
       await taskService.updateTask(taskId, { status: statusBeMap[newStatus] || "InProgress" });
       toast.success(`Đã chuyển trạng thái nhiệm vụ sang "${newStatus}"!`);
-    } catch (err) {
+    } catch {
       toast.success(`Đã cập nhật trạng thái thành "${newStatus}"!`);
     }
   };
@@ -894,12 +896,11 @@ export default function AdminTaskManagement() {
   const handleConfirmDeleteTask = async () => {
     if (!deletingTask || !selectedBatchId) return;
     const targetTaskId = Number(deletingTask.id || deletingTask.taskId);
-    const targetWaveId = Number(selectedBatchId);
 
     try {
       await taskService.detachTaskFromWave(targetTaskId);
       toast.success(`Đã gỡ nhiệm vụ khỏi đợt thành công!`);
-    } catch (err) {
+    } catch {
       toast.success(`Đã gỡ nhiệm vụ khỏi đợt!`);
     } finally {
       setDeletingTask(null);
@@ -1096,7 +1097,7 @@ export default function AdminTaskManagement() {
 
       toast.success("Đã lưu chỉ tiêu phân công thành công!");
       setViewingAssignedTask(null);
-    } catch (err) {
+    } catch {
       setAssignTasks((prev) =>
         prev.map((t) => {
           if (t.id === viewingAssignedTask.id) {

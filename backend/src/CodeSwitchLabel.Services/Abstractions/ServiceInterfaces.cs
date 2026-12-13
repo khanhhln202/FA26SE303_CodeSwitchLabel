@@ -121,6 +121,9 @@ public interface IScriptAssignmentService
     Task<SpeakerTaskScriptListDto> GetPackageAsync(
         long speakerId, long taskId, CancellationToken ct = default);
 
+    Task SetPronunciationFlagAsync(
+        long speakerId, long taskId, string scriptId, bool flagged, CancellationToken ct = default);
+
     /// <summary>
     /// Cặp câu tiếp theo để thu âm, kèm danh sách biến thể còn thiếu. `exclude` là các câu
     /// Speaker vừa bỏ qua trong phiên — chỉ để tránh trả lại ngay, không lưu DB.

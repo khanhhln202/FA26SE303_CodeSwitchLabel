@@ -5,15 +5,6 @@ import Pagination from "../../../components/Pagination/Pagination";
 import WaveformInline from "../../../components/AudioPlayer/WaveformInline";
 import {
   ADMIN_ACCENT,
-  BORDER_LIGHT,
-  CHIP_SUCCESS_BG,
-  CHIP_SUCCESS_BORDER,
-  CHIP_DANGER_BG,
-  CHIP_DANGER_BORDER,
-  CHIP_WARNING_BG,
-  CHIP_WARNING_BORDER,
-  CHIP_WARNING_TEXT,
-  CHIP_SUCCESS_TEXT,
   AUDIO_PRIMARY
 } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
@@ -238,6 +229,7 @@ export default function AdminRecordings() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
     fetchRecordings();
   }, []);
 
@@ -835,7 +827,7 @@ export default function AdminRecordings() {
 
                   {Array.from({ length: emptyRowsCount }).map((_, idx) => (
                     <tr key={`empty-${idx}`} className="border-b border-transparent">
-                      <td colSpan={isSelectMode ? 7 : 6} className="py-0.5"> </td>
+                      <td colSpan={isSelectMode ? 7 : 6} className="py-0.5"> </td>
                     </tr>
                   ))}
                 </>

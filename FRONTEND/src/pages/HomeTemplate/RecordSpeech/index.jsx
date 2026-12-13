@@ -18,10 +18,11 @@ import {
 import Loading from '../../../components/Loading/Loading';
 import ErrorState from '../../../components/ErrorState/ErrorState';
 import EmptyState from '../../../components/EmptyState/EmptyState';
-import { getNextScriptApi, getSpeakerRejectedRecordingsApi } from '../../../services/speakerApi';
+import { getSpeakerPackageApi, getSpeakerRejectedRecordingsApi, setPronunciationFlagApi } from '../../../services/speakerApi';
 import { uploadRecordingApi } from '../../../services/recordingApi';
 import {
   GET_NEXT_SCRIPT_API,
+  GET_SPEAKER_PACKAGE_API,
   GET_SPEAKER_REJECTED_RECORDINGS_API,
   GET_SPEAKER_RECORDING_HISTORY_API,
   GET_SPEAKER_STATS_API,
@@ -55,6 +56,7 @@ function SentenceCard({ id, label, contentNode, recordingCardId, setRecordingCar
   const mediaRecorderRef = useRef(null);
   const chunksRef = useRef([]);
   const waveContainerRef = useRef(null);
+  const mounted = useRef(false);
 
   const canStart = recordingCardId === null; // chỉ 1 card được ghi cùng lúc
 
@@ -63,24 +65,34 @@ function SentenceCard({ id, label, contentNode, recordingCardId, setRecordingCar
     if (audioContextRef.current) audioContextRef.current.close();
     if (waveIntervalRef.current) clearInterval(waveIntervalRef.current);
     if (timerRef.current) clearInterval(timerRef.current);
+    streamRef.current = null;
+    audioContextRef.current = null;
+    waveIntervalRef.current = null;
+    timerRef.current = null;
   };
 
   const startRecording = async () => {
     if (!canStart) return;
+    setRecordingCardId(id);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mounted.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       const audioContext = new AudioContextClass();
+      audioContextRef.current = audioContext;
       if (audioContext.state === 'suspended') await audioContext.resume();
+      if (!mounted.current) return;
 
       const analyser = audioContext.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.55;
       const source = audioContext.createMediaStreamSource(stream);
       source.connect(analyser);
-      audioContextRef.current = audioContext;
 
       const mediaRecorder = new MediaRecorder(stream);
       chunksRef.current = [];
@@ -90,7 +102,6 @@ function SentenceCard({ id, label, contentNode, recordingCardId, setRecordingCar
       mediaRecorder.start();
       mediaRecorderRef.current = mediaRecorder;
 
-      setRecordingCardId(id);
       setStatus('recording');
       setRecordingTime(0);
       setWaveHistory(Array(HISTORY_LEN).fill(3));
@@ -114,6 +125,9 @@ function SentenceCard({ id, label, contentNode, recordingCardId, setRecordingCar
         setWaveHistory((prev) => [...prev.slice(1), level]);
       }, WAVEFORM_INTERVAL_MS);
     } catch (err) {
+      if (!mounted.current) return;
+      cleanupRecordingResources();
+      setRecordingCardId(null);
       alert('Không thể kết nối Microphone! Vui lòng cho phép trình duyệt truy cập Micro.');
       console.error(err);
     }
@@ -123,6 +137,7 @@ function SentenceCard({ id, label, contentNode, recordingCardId, setRecordingCar
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state !== 'inactive') {
       recorder.onstop = () => {
+        if (!mounted.current) return;
         // Giữ đúng định dạng trình duyệt ghi ra (Chrome: audio/webm, Safari: audio/mp4) - backend tự chuyển sang WAV
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         const url = URL.createObjectURL(blob);
@@ -130,14 +145,13 @@ function SentenceCard({ id, label, contentNode, recordingCardId, setRecordingCar
         setRecordingCardId(null);
         setStatus('recorded');
         setAudioUrl(url);
-        onRecordedChange(id, { url, blob });
+        onRecordedChange(id, { blob });
       };
       recorder.stop();
     }
   };
 
   const reRecord = () => {
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
     setAudioUrl(null);
     setStatus('idle');
     onRecordedChange(id, null);
@@ -157,7 +171,17 @@ function SentenceCard({ id, label, contentNode, recordingCardId, setRecordingCar
     },
   );
 
-  useEffect(() => () => cleanupRecordingResources(), []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      cleanupRecordingResources();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (audioUrl) return () => URL.revokeObjectURL(audioUrl);
+  }, [audioUrl]);
 
   return (
     <div
@@ -326,6 +350,8 @@ function RerecordView({ recordingId }) {
         return;
       }
       queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_REJECTED_RECORDINGS_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PACKAGE_API] });
+      queryClient.invalidateQueries({ queryKey: [GET_NEXT_SCRIPT_API] });
       queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_RECORDING_HISTORY_API] });
       queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_STATS_API] });
       queryClient.invalidateQueries({ queryKey: [GET_SPEAKER_PROGRESS_API] });
@@ -400,20 +426,83 @@ function RerecordView({ recordingId }) {
 }
 
 export default function RecordSpeech() {
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const taskId = searchParams.get('taskId');
+  const scriptId = searchParams.get('scriptId');
   const rerecordId = searchParams.get('rerecord');
+  const queryClient = useQueryClient();
+  const packageKey = [GET_SPEAKER_PACKAGE_API, Number(taskId)];
 
-  // Cùng key với trang Câu chờ ghi âm -> có sẵn trong cache, không gọi lại API
-  // Call API lấy cặp câu đang ghi (cùng key với trang Câu chờ ghi âm -> có sẵn trong cache)
-  const { data: sentence, isLoading, isError, error, refetch } = useQuery({
-    queryKey: [GET_NEXT_SCRIPT_API, Number(taskId)],
-    queryFn: () => getNextScriptApi(taskId),
+  const { data: recordingPackage, isLoading, isError, error, refetch } = useQuery({
+    queryKey: packageKey,
+    queryFn: () => getSpeakerPackageApi(taskId),
     enabled: Boolean(taskId) && !rerecordId,
   });
+  const { mutate: setPronunciationFlag, isPending: isFlagging } = useMutation({
+    mutationFn: setPronunciationFlagApi,
+    onSuccess: (_, { taskId: changedTaskId }) => queryClient.invalidateQueries({
+      queryKey: [GET_SPEAKER_PACKAGE_API, Number(changedTaskId)],
+    }),
+    onError: (err) => toast.error(err.message),
+  });
 
-  // Bản ghi của từng card: { url, blob } hoặc null (chưa ghi / ghi lại)
+  if (rerecordId) return <RerecordView key={rerecordId} recordingId={rerecordId} />;
+  if (!taskId) return <Navigate to="/speaker/review-text" replace />;
+  if (isLoading) return <Loading />;
+  if (isError) return <ErrorState message={error.message} onRetry={refetch} />;
+
+  const items = recordingPackage?.items ?? [];
+  const sentence = items.find((item) => item.scriptId === scriptId);
+  const labels = { Pending: 'Chưa thu đủ', Recorded: 'Đã thu đủ', Skipped: 'Đã bỏ qua', Reported: 'Chờ xử lý báo lỗi nội dung' };
+
+  return (
+    <div className="space-y-4 text-left max-w-3xl mx-auto font-sans">
+      <TaskStepper currentStep={2} />
+      {items.length === 0 ? (
+        <EmptyState title="Gói thu âm chưa có câu" />
+      ) : (
+        <label className="block text-ui font-label">
+          Gói thu âm · {items.length} cặp câu
+          <select
+            className="mt-2 block w-full rounded-xl border bg-white p-3"
+            value={sentence?.scriptId ?? ''}
+            onChange={(event) => setSearchParams(event.target.value
+              ? { taskId, scriptId: event.target.value }
+              : { taskId })}
+          >
+            <option value="">Chọn cặp câu để thu hoặc thu lại</option>
+            {items.map((item, index) => (
+              <option key={item.scriptId} value={item.scriptId}>
+                {index + 1}. {item.csPlain} · {labels[item.status]}{item.pronunciationFlagged ? ' · Cần kiểm tra phát âm' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {sentence && (
+        <>
+          <button
+            type="button"
+            className="rounded-xl border bg-white px-4 py-2 text-ui font-label disabled:opacity-50"
+            aria-pressed={sentence.pronunciationFlagged}
+            disabled={isFlagging}
+            onClick={() => setPronunciationFlag({ taskId, scriptId, flagged: !sentence.pronunciationFlagged })}
+          >
+            {sentence.pronunciationFlagged ? 'Gỡ cờ kiểm tra phát âm' : 'Gắn cờ kiểm tra phát âm'}
+          </button>
+          {sentence.status === 'Reported' ? (
+            <p role="status">Câu đang chờ xử lý báo lỗi nội dung.</p>
+          ) : (
+            <PackageRecording key={`${taskId}/${scriptId}`} taskId={taskId} sentence={sentence} />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function PackageRecording({ taskId, sentence }) {
+  const navigate = useNavigate();
   const [recordings, setRecordings] = useState({ cs: null, vi: null });
   const [recordingCardId, setRecordingCardId] = useState(null);
 
@@ -421,27 +510,15 @@ export default function RecordSpeech() {
     setRecordings((prev) => ({ ...prev, [id]: recording }));
   }, []);
 
-  // Mở từ mục "Cần ghi lại" ở trang chủ -> chỉ ghi lại bản bị từ chối
-  if (rerecordId) return <RerecordView key={rerecordId} recordingId={rerecordId} />;
-  // Vào thẳng trang mà không chọn nhiệm vụ -> quay về bước 1
-  if (!taskId) return <Navigate to="/speaker/review-text" replace />;
-  if (isLoading) return <Loading />;
-  if (isError) return <ErrorState message={error.message} onRetry={refetch} />;
-  if (!sentence) {
-    return <EmptyState title="Đã hết câu trong nhiệm vụ này" description="Quay lại Câu chờ ghi âm để chọn nhiệm vụ khác." />;
-  }
-
-  // Luôn ghi đủ cả 2 câu của cặp
-  const bothDone = Boolean(recordings.cs && recordings.vi);
+  const canContinue = Boolean((recordings.cs || recordings.vi) && !recordingCardId);
+  const hasTake = (variant) => sentence.variants.some((take) => take.variant === variant && take.recordingId);
 
   return (
     <div className="space-y-3 [@media(min-height:900px)]:space-y-4 text-left [@media(min-height:900px)]:pb-6 max-w-3xl mx-auto font-sans">
-      <TaskStepper currentStep={2} />
-
       {/* 2 card độc lập */}
       <SentenceCard
         id="cs"
-        label="Câu Việt-Anh"
+        label={hasTake('CodeSwitching') ? 'Câu Việt-Anh · Thu lại' : 'Câu Việt-Anh'}
         contentNode={<CodeSwitchText transcript={sentence.csContent} accent={ACCENT} />}
         recordingCardId={recordingCardId}
         setRecordingCardId={setRecordingCardId}
@@ -449,7 +526,7 @@ export default function RecordSpeech() {
       />
       <SentenceCard
         id="vi"
-        label="Câu tiếng Việt"
+        label={hasTake('PureVietnamese') ? 'Câu tiếng Việt · Thu lại' : 'Câu tiếng Việt'}
         contentNode={sentence.viPlain}
         recordingCardId={recordingCardId}
         setRecordingCardId={setRecordingCardId}
@@ -479,31 +556,29 @@ export default function RecordSpeech() {
       >
         <button
           onClick={() =>
-            bothDone &&
+            canContinue &&
             navigate(`/speaker/submit-task?taskId=${taskId}`, {
               state: {
                 scriptId: sentence.scriptId,
                 csContent: sentence.csContent,
                 viPlain: sentence.viPlain,
-                viContent: sentence.viContent,
-                remainingVariants: sentence.remainingVariants, // bản backend còn thiếu - chỉ nộp những bản này
-                recordings, // { cs: { url, blob }, vi: { url, blob } } - Blob giữ được qua state của router
+                recordings,
               },
             })
           }
-          disabled={!bothDone}
+          disabled={!canContinue}
           className="w-full py-3 [@media(min-height:900px)]:py-4 rounded-2xl font-label text-body flex items-center justify-center gap-2 transition-all disabled:cursor-not-allowed"
           style={{
-            background: bothDone ? ACCENT : SURFACE_MUTED,
-            color: bothDone ? '#FFFFFF' : TEXT_FAINT,
-            boxShadow: bothDone ? `0 10px 24px ${ACCENT}40` : 'none',
+            background: canContinue ? ACCENT : SURFACE_MUTED,
+            color: canContinue ? '#FFFFFF' : TEXT_FAINT,
+            boxShadow: canContinue ? `0 10px 24px ${ACCENT}40` : 'none',
           }}
         >
           <Check className="w-4 h-4" /> Tiếp tục <ArrowRight className="w-4 h-4" />
         </button>
-        {!bothDone && (
+        {!canContinue && (
           <p className="text-caption text-center mt-1.5 [@media(min-height:900px)]:mt-2" style={{ color: TEXT_FAINT }}>
-            Ghi xong cả 2 câu để tiếp tục
+            Ghi ít nhất một biến thể để tiếp tục
           </p>
         )}
       </div>

@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
-import { Users, UserPlus, Search, Filter, Ban, CheckCircle2, Lock, Unlock, X, Copy, Check, KeyRound, Download } from "lucide-react";
+import { UserPlus, Search, Filter, Ban, CheckCircle2, Lock, Unlock, X, Copy, Check, KeyRound, Download } from "lucide-react";
 import { toast } from "sonner";
 import Pagination from "../../../components/Pagination/Pagination";
 
@@ -73,6 +73,7 @@ export default function AdminUserManagement() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
     fetchUsers();
   }, []); // Bỏ currentPage khỏi dependency array để không gọi lại API mỗi lần đổi trang
 

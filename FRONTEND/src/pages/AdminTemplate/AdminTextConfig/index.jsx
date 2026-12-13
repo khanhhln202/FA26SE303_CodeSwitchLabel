@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { 
-  FileText, 
   Sliders,
   Save
 } from "lucide-react";
@@ -16,32 +15,14 @@ export default function AdminTextConfig() {
     return saved ? parseInt(saved, 10) : 5;
   });
 
-  const fetchConfig = async () => {
-    try {
-      if (typeof adminService.getTextConfig === "function") {
-        // Đúng key của Backend: "script.max_english_words"
-        const data = await adminService.getTextConfig("script.max_english_words");
-        if (data) {
-          const rawVal = data.value ?? data.configValue ?? data.val;
-          const val = parseInt(rawVal, 10);
-          if (!isNaN(val)) {
-            setMaxEnglishWords(val);
-            localStorage.setItem("maxEnglishWords", val.toString());
-            return;
-          }
-        }
-      }
-    } catch (err) {
-      console.error("Lỗi lấy cấu hình từ API Backend:", err);
-    }
-
-    // Fallback lấy từ localStorage nếu API chưa khởi tạo dữ liệu
-    const saved = localStorage.getItem("maxEnglishWords");
-    if (saved) setMaxEnglishWords(parseInt(saved, 10));
-  };
-
   useEffect(() => {
-    fetchConfig();
+    adminService.getTextConfig("script.max_english_words").then((data) => {
+      const value = Number.parseInt(data?.value ?? data?.configValue ?? data?.val, 10);
+      if (!Number.isNaN(value)) {
+        setMaxEnglishWords(value);
+        localStorage.setItem("maxEnglishWords", String(value));
+      }
+    }).catch((error) => console.error("Lỗi lấy cấu hình từ API Backend:", error));
   }, []);
 
   const handleSaveConfig = async () => {

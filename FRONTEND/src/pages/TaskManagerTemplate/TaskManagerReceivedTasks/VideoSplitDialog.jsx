@@ -168,11 +168,6 @@ export default function VideoSplitDialog({ task, reviewersPool = [], workload = 
   const [flash, setFlash] = useState(null); // giỏ vừa nhận video -> nháy nhẹ
 
   useEffect(() => {
-    setAssign(Object.fromEntries(videosList.map((v) => [v.sourceVideoId, v.reviewerId ?? null])));
-    setOrder([...new Set(videosList.map((v) => v.reviewerId).filter(Boolean))]);
-  }, [task.taskId, videosList.length]);
-
-  useEffect(() => {
     const esc = (e) => e.key === "Escape" && onClose();
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);

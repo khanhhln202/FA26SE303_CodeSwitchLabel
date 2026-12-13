@@ -242,10 +242,7 @@ public class ScriptService(
         var pairs = await RawScriptTextParser.ParseAsync(textFile, ct);
         if (progress is not null) await progress(0, pairs.Count, ct);
 
-        // AutoLabelAsync chạy luật trước, chỉ gọi LLM khi luật thiếu nghĩa hoặc nghi lệch nghĩa.
-        // Luật có thể để trống nghĩa tiếng Việt (hết từ tương ứng) nên vẫn cho qua như trước
-        // cho người duyệt điền. Khi LLM lỗi, AutoLabelAsync giữ kết quả luật; lúc đó IsConfigured
-        // vẫn true nên không thể dựa vào nó để quyết định — luôn cho phép nghĩa rỗng ở đường .txt.
+        // Giữ các câu thiếu nghĩa tiếng Việt để Reviewer điền trong bước duyệt.
         const bool allowEmptyTargets = true;
 
         var items = new List<ImportScriptItem>(pairs.Count);
@@ -254,13 +251,14 @@ public class ScriptService(
         // Tuần tự từng cặp: endpoint local thường chịu tải kém khi bắn song song,
         // và cần biết chính xác cặp nào hỏng để báo lại.
         var learnedWords = await LearnedWordStore.LoadDictionaryAsync(_db, ct);
+        using var modelBudget = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         for (var i = 0; i < pairs.Count; i++)
         {
             var id = $"pair-{i + 1}";
 
             try
             {
-                var labeled = await labeling.AutoLabelAsync(pairs[i].Cs, pairs[i].Vi, ct, learnedWords);
+                var labeled = await labeling.AutoLabelAsync(pairs[i].Cs, pairs[i].Vi, ct, learnedWords, modelBudget.Token);
 
                 items.Add(new ImportScriptItem
                 {
@@ -316,8 +314,9 @@ public class ScriptService(
         // Dedupe trong file + so với DB theo khoá chuẩn hoá (bỏ nhãn, gộp khoảng trắng,
         // hạ chữ thường). Gom khoá trước nên 10.000 dòng biến thể chỉ tốn một lượt tra.
         var keys = items
-            .Select(i => CodeSwitchText.ComparisonKey(i.CsTranscript ?? string.Empty))
-            .Where(k => k.Length > 0)
+            .Select(i => i.CsTranscript)
+            .Where(text => !string.IsNullOrWhiteSpace(text))
+            .Select(text => CodeSwitchText.ComparisonKey(ScriptPairRules.NormalizePunctuation(text!)))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         var existing = await repository.FindExistingContentsAsync(keys, ct);
@@ -1182,7 +1181,7 @@ public class ScriptService(
             // Luật có thể để trống nghĩa tiếng Việt; câu chờ duyệt cho qua như luồng
             // import .txt để người duyệt điền sau. Admin tạo câu vào thẳng Validated
             // nên vẫn bắt buộc đủ nghĩa, không có bước duyệt nào điền hộ.
-            allowEmptyTargets = !labeling.IsConfigured && status == ScriptStatus.PendingValidation;
+            allowEmptyTargets = status == ScriptStatus.PendingValidation;
         }
         else
         {

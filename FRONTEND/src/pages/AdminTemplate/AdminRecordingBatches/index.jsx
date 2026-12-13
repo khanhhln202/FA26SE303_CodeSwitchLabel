@@ -390,7 +390,6 @@ function FreeBatchDetailModal({ item, onClose }) {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     const req = item.type === "freeDomain"
       ? taskService.getDomainPoolScripts(item.domain, { page, pageSize: 10 })
       : taskService.getFreeBatchScripts(item.id, { page, pageSize: 10 });
@@ -443,7 +442,11 @@ function FreeBatchDetailModal({ item, onClose }) {
             <Pagination
               currentPage={page}
               totalPages={result.totalPages}
-              onPageChange={setPage}
+              onPageChange={(nextPage) => {
+                if (nextPage === page) return;
+                setLoading(true);
+                setPage(nextPage);
+              }}
               pageSize={10}
               showPageSize={false}
               accent={ADMIN_ACCENT}

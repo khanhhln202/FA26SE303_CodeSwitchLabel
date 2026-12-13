@@ -1667,6 +1667,7 @@ public class TaskService(
                 if (need == 0) break;
                 if (taken.Contains(item.TaskScriptId) || scripts.Contains(item.ScriptId)) continue;
 
+                if (item.AssigneeUserId != userId) item.PronunciationFlagged = false;
                 item.AssigneeUserId = userId;
                 scripts.Add(item.ScriptId);
                 taken.Add(item.TaskScriptId);
@@ -1686,6 +1687,7 @@ public class TaskService(
                 var userId = assignments[(next + k) % assignments.Count].UserId;
                 if (currentScripts[userId].Contains(item.ScriptId)) continue;
 
+                if (item.AssigneeUserId != userId) item.PronunciationFlagged = false;
                 item.AssigneeUserId = userId;
                 currentScripts[userId].Add(item.ScriptId);
                 taken.Add(item.TaskScriptId);
@@ -1704,7 +1706,10 @@ public class TaskService(
             foreach (var item in group)
             {
                 if (ReferenceEquals(item, keep))
+                {
                     item.AssigneeUserId = null;
+                    item.PronunciationFlagged = false;
+                }
                 else
                     tasks.Remove(item);
             }
