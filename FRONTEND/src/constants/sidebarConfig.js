@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, CheckSquare, Headphones,
   History, PlusCircle, Mic, FileText, FileSearch, FolderKanban, Users, Sliders,
-  ListTodo, Trophy, Clapperboard, Boxes, ClipboardList, Inbox
+  ListTodo, Trophy, Clapperboard, Boxes, ClipboardList, Inbox, BookOpen
 } from 'lucide-react';
 import {
   SIDEBAR_BG_SPEAKER,
@@ -65,6 +65,8 @@ export const SIDEBAR_CONFIG = {
         ],
       },
     ],
+    // Mục trợ giúp ở chân sidebar, ngay trên "Trung tâm hỗ trợ"
+    footerItems: [{ name: 'Hướng dẫn', to: '/speaker/guide', icon: BookOpen }],
     promo: {
       icon: Mic,
       title: 'Vì sao giọng nói của bạn quan trọng',
@@ -115,6 +117,8 @@ export const SIDEBAR_CONFIG = {
         ],
       },
     ],
+    // Mục trợ giúp ở chân sidebar, ngay trên "Trung tâm hỗ trợ"
+    footerItems: [{ name: 'Hướng dẫn', to: '/reviewer/guide', icon: BookOpen }],
     promo: null,
   },
 

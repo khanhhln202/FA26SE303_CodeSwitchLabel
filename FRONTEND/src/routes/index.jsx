@@ -42,6 +42,10 @@ const routes = [
         element: SpeakerIndexRedirect,
       },
       {
+        path: "guide",
+        element: lazy(() => import("../pages/HomeTemplate/SpeakerGuide/index")),
+      },
+      {
         path: "leaderboard",
         element: lazy(() => import("../pages/HomeTemplate/Home/index")),
       },
@@ -147,6 +151,11 @@ const routes = [
         ),
       },
       // Lịch sử kiểm duyệt
+      {
+        // Hướng dẫn duyệt ghi âm (nội dung tĩnh)
+        path: "guide",
+        element: lazy(() => import("../pages/ReviewerTemplate/ReviewerGuide/index")),
+      },
       {
         path: "history-recording",
         element: lazy(

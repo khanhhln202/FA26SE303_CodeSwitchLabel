@@ -11,13 +11,13 @@ import {
   BORDER_LIGHT,
   DANGER,
 } from "../../../constants/theme";
-import LiveWave from "./LiveWave";
-import ReportDialog from "./ReportDialog";
-import SentenceList from "./SentenceList";
-import TaskHeader from "./TaskHeader";
-import useRecorder from "./useRecorder";
-import { STATUS, isPending, nextPendingIndex, stripTags } from "./sentenceStatus";
-import { MOCK_TASKS } from "./mockData";
+import LiveWave from "../ReviewText/LiveWave";
+import ReportDialog from "../ReviewText/ReportDialog";
+import SentenceList from "../ReviewText/SentenceList";
+import TaskHeader from "../ReviewText/TaskHeader";
+import useRecorder from "../ReviewText/useRecorder";
+import { STATUS, isPending, matchesFilter, nextPendingIndex, stripTags } from "../ReviewText/sentenceStatus";
+import { MOCK_REPORT_REASONS, MOCK_TASKS } from "./mockData";
 
 /**
  * TRANG MẪU "Câu chờ ghi âm (mẫu)" kiểu phòng thu: danh sách câu bên trái, đọc và ghi âm ngay bên phải.
@@ -80,7 +80,7 @@ export default function ReviewTextSample() {
 
   const items = scripts
     .map((s, i) => ({ ...s, i }))
-    .filter((s) => filter === "all" || s.status === filter);
+    .filter((s) => matchesFilter(s, filter));
 
   // Mở câu xong bỏ chọn nút vừa bấm -> phím Space / Enter dùng được ngay
   const openSentence = (i) => {
@@ -125,7 +125,7 @@ export default function ReviewTextSample() {
 
   const stopPart = async ({ keep }) => {
     const key = recorder.part;
-    const url = await recorder.stop();
+    const url = (await recorder.stop())?.url;
     setReadyPart(null);
     if (!url) return;
     if (keep) setTake(key, url);
@@ -191,7 +191,17 @@ export default function ReviewTextSample() {
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3" onClick={releaseButton}>
         <SentenceList
           className="order-2 lg:order-1 h-[480px] lg:h-auto lg:w-[340px] shrink-0"
-          header={<TaskHeader tasks={tasks} task={task} onChange={handleTaskChange} />}
+          header={
+            <TaskHeader
+              tasks={tasks}
+              taskId={task.taskId}
+              title={task.description}
+              deadline={task.deadline}
+              recorded={scripts.filter((s) => s.status === "recorded").length}
+              total={scripts.length}
+              onChange={handleTaskChange}
+            />
+          }
           scripts={scripts}
           items={items}
           index={index}
@@ -356,6 +366,7 @@ export default function ReviewTextSample() {
       {showReport && (
         <ReportDialog
           number={index + 1}
+          reasons={MOCK_REPORT_REASONS}
           onClose={closeReport}
           onSubmit={() => {
             closeReport();
