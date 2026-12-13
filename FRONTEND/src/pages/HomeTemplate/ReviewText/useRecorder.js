@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
- * Ghi âm từ micro, mỗi lúc 1 bản. Bản ghi chỉ nằm trong trình duyệt (blob URL), không gửi đi đâu.
+ * Ghi âm từ micro, mỗi lúc 1 bản. Bản ghi nằm trong trình duyệt cho tới khi trang gọi API gửi.
  * - part: phần đang ghi ("cs" | "vi") hoặc null.
  * - analyser: nguồn vẽ sóng trực tiếp khi đang ghi.
- * - start(part) trả về false nếu không mở được micro; stop() trả về blob URL.
+ * - start(part) trả về false nếu không mở được micro; stop() trả về { url, blob } (null nếu không ghi gì).
  */
 export default function useRecorder() {
   const [part, setPart] = useState(null);
@@ -72,7 +72,8 @@ export default function useRecorder() {
         release();
         setPart(null);
         setAnalyser(null);
-        resolve(URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType || "audio/webm" })));
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        resolve({ url: URL.createObjectURL(blob), blob });
       };
       recorder.stop();
     });

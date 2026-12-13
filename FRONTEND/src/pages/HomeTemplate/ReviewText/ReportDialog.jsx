@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Flag, X } from "lucide-react";
 import { BORDER_LIGHT, CHIP_DANGER_BG, DANGER, TEXT_BODY, TEXT_HEADING } from "../../../constants/theme";
-import { MOCK_REPORT_REASONS } from "./mockData";
 
-/** Popup báo lỗi câu, cùng giao diện với trang Câu chờ ghi âm thật. */
-export default function ReportDialog({ number, onClose, onSubmit }) {
+/**
+ * Popup báo lỗi nội dung câu.
+ * reasons = [{ reasonCode, description }] (GET /api/script-error-reasons); onSubmit({ reason, comment }).
+ */
+export default function ReportDialog({ number, reasons = [], loading = false, submitting = false, onClose, onSubmit }) {
   const [reason, setReason] = useState(null);
   const [other, setOther] = useState("");
 
@@ -66,7 +68,8 @@ export default function ReportDialog({ number, onClose, onSubmit }) {
           </p>
 
           <div className="flex flex-col gap-2">
-            {MOCK_REPORT_REASONS.map((r) => (
+            {loading && <p className="text-meta py-3" style={{ color: TEXT_BODY }}>Đang tải lý do...</p>}
+            {reasons.map((r) => (
               <button
                 key={r.reasonCode}
                 type="button"
@@ -99,7 +102,7 @@ export default function ReportDialog({ number, onClose, onSubmit }) {
             ))}
           </div>
 
-          {reason === "other" && (
+          {/other/i.test(reason ?? "") && (
             <textarea
               value={other}
               onChange={(e) => setOther(e.target.value)}
@@ -135,15 +138,15 @@ export default function ReportDialog({ number, onClose, onSubmit }) {
               Hủy
             </button>
             <button
-              onClick={onSubmit}
-              disabled={!reason}
+              onClick={() => onSubmit({ reason, comment: other.trim() || null })}
+              disabled={!reason || submitting}
               className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full text-white type-button disabled:opacity-40 disabled:cursor-not-allowed transition-all"
               style={{
                 background: DANGER,
                 boxShadow: `0 4px 10px ${DANGER}4D`,
               }}
             >
-              <Flag className="w-4 h-4" /> Gửi báo lỗi
+              <Flag className="w-4 h-4" /> {submitting ? "Đang gửi..." : "Gửi báo lỗi"}
             </button>
           </div>
         </div>

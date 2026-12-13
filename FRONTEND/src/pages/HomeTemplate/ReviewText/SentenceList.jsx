@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
+import { Volume2 } from "lucide-react";
 import { SPEAKER_ACCENT as ACCENT, BORDER_LIGHT, TEXT_BODY, TEXT_FAINT, TEXT_HEADING } from "../../../constants/theme";
-import { STATUS, stripTags } from "./sentenceStatus";
+import { STATUS, isPending, matchesFilter, stripTags } from "./sentenceStatus";
 
 const FILTERS = [
   { key: "all", label: "Tất cả" },
@@ -28,7 +29,7 @@ export default function SentenceList({ header, scripts, items, index, drafts, fi
     if (outside) box.scrollTop = top - box.clientHeight / 3;
   }, [index, filter, scripts]);
 
-  const countOf = (key) => (key === "all" ? scripts.length : scripts.filter((s) => s.status === key).length);
+  const countOf = (key) => scripts.filter((s) => matchesFilter(s, key)).length;
 
   return (
     <aside
@@ -64,7 +65,7 @@ export default function SentenceList({ header, scripts, items, index, drafts, fi
           const st = STATUS[s.status];
           const active = s.i === index;
           const draft = drafts[s.scriptId];
-          const hasDraft = s.status === "pending" && Boolean(draft?.cs || draft?.vi);
+          const hasDraft = isPending(s) && Boolean(draft?.cs || draft?.vi);
           const draftLabel = draft?.cs && draft?.vi ? "Chưa gửi" : "Ghi dở";
           return (
             <button
@@ -86,9 +87,11 @@ export default function SentenceList({ header, scripts, items, index, drafts, fi
               </span>
               <span className="w-7 shrink-0 text-right text-meta tabular-nums" style={{ color: active ? ACCENT : TEXT_FAINT }}>{s.i + 1}</span>
               {/* Một dòng, một màu chữ để lướt nhanh; từ tiếng Anh chỉ tô màu ở câu đang đọc */}
-              <span className={`flex-1 min-w-0 truncate ${active ? "font-label" : ""}`} style={{ color: s.status === "pending" || active ? TEXT_HEADING : TEXT_BODY }}>
+              <span className={`flex-1 min-w-0 truncate ${active ? "font-label" : ""}`} style={{ color: isPending(s) || active ? TEXT_HEADING : TEXT_BODY }}>
                 {stripTags(s.csContent)}
               </span>
+              {/* Câu Speaker tự đánh dấu cần xem lại phát âm */}
+              {s.pronunciationFlagged && <Volume2 className="w-3.5 h-3.5 shrink-0" style={{ color: "#B7791F" }} aria-label="Đã đánh dấu phát âm" />}
               {hasDraft && <span className="shrink-0 text-caption font-label" style={{ color: ACCENT }}>{draftLabel}</span>}
             </button>
           );

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import {
   CheckCircle2,
   XCircle,
@@ -8,6 +8,11 @@ import {
   X,
   ArrowLeft,
   ClipboardCheck,
+  Info,
+  Languages,
+  Pause,
+  Type,
+  VolumeX,
 } from "lucide-react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,6 +23,8 @@ import Loading from "../../../../components/Loading/Loading";
 import ErrorState from "../../../../components/ErrorState/ErrorState";
 import EmptyState from "../../../../components/EmptyState/EmptyState";
 import Pagination from "../../../../components/Pagination/Pagination";
+import GuidePopover from "../../../../components/Guide/GuidePopover";
+import GuideTour from "../../../../components/Guide/GuideTour";
 import {
   SPEAKER_ACCENT_ACTIVE_ICON as ACCENT, // xanh lá thương hiệu
   AUDIO_PRIMARY,
@@ -41,6 +48,34 @@ import {
 
 // API duyệt mù chỉ trả speakerId, không có tên người đọc
 const speakerLabel = (speakerId) => `Người đọc #${speakerId}`;
+
+// Hướng dẫn trên trang: lưu ý trong bảng nổi "Cách duyệt" + các bước tô sáng phần thật (lần đầu vào trang tự chạy)
+const GUIDE_SEEN_KEY = "csl_reviewer_recording_tour_seen";
+const GUIDE_TIPS = [
+  { Icon: Type, text: "Sai, thiếu hoặc dư từ so với câu chữ, kể cả đọc thành tiếng nhãn [vi], [en]." },
+  { Icon: Languages, text: "Phát âm tiếng Anh sai. Từ viết tắt đọc theo cách phổ biến là được." },
+  { Icon: VolumeX, text: "Nói nhỏ, có tiếng ồn, rè hoặc có từ nghe không rõ." },
+  { Icon: Pause, text: "Đọc vấp, ngắt quãng hoặc thêm từ đệm." },
+  { Icon: Info, text: "Một bản có lỗi là từ chối cả cặp.", color: "#B7791F" },
+];
+const GUIDE_STEPS = [
+  { target: "review-pair", title: "Nghe cả hai bản", text: "Phát bản VI-EN rồi bản VI. Dò từng từ người đọc nói với câu chữ trên màn hình." },
+  { target: "review-actions", title: "Duyệt hoặc từ chối", text: "Cả hai bản đều đạt thì bấm “Duyệt”. Chỉ cần một lỗi là bấm “Từ chối”. Các lỗi phải từ chối xem ở nút “Cách duyệt”." },
+];
+
+// Lý do từ chối: giải thích ngắn + gợi ý ô mô tả + tiêu chí checklist tự đánh "không đạt" (popup không hỏi tiêu chí).
+// Lý do mới từ backend chưa có ở đây vẫn hiện đúng mô tả backend trả về, tiêu chí lấy mục đầu checklist.
+const REASON_EXTRA = {
+  content_mismatch: { hint: "Thiếu, dư hoặc đổi từ; đọc thành tiếng nhãn [vi], [en].", example: "Ví dụ: Thiếu từ “trước” ở bản VI-EN", criterion: "transcript_match" },
+  mispronunciation: { hint: "Từ tiếng Anh đọc chưa chuẩn.", example: "Ví dụ: “deadline” bị nuốt âm cuối", criterion: "pronunciation" },
+  background_noise: { hint: "Quạt, xe, chuông điện thoại lẫn vào bản ghi.", example: "Ví dụ: Tiếng xe máy ở giây thứ 2", criterion: "background_noise" },
+  other: { hint: "Nói nhỏ, rè, vấp, ngắt quãng… Ghi rõ ở ô mô tả.", example: "Ghi rõ lỗi gì, ví dụ: Đọc vấp ở giữa câu", criterion: "audio_qc", needsComment: true },
+};
+// "Đọc thiếu / Sai văn bản — phần đọc ..." -> tên lý do + phần giải thích
+const splitReason = (description = "") => {
+  const [title, ...rest] = description.split(" — ");
+  return { title, detail: rest.join(" — ") };
+};
 
 // Vì sao một bản không duyệt được (blocker của API)
 const BLOCKER_TEXT = {
@@ -113,8 +148,12 @@ export default function ReviewRecording() {
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [rejectComment, setRejectComment] = useState("");
-  // Tiêu chí không đạt (chọn trong popup Từ chối) - backend bắt buộc phiếu từ chối có ít nhất 1 tiêu chí trượt
-  const [failedItem, setFailedItem] = useState("");
+  // Hướng dẫn từng bước: lần đầu vào trang tự chạy (khi đã có cặp câu duyệt được), sau đó mở lại từ bảng "Cách duyệt"
+  const [showTour, setShowTour] = useState(() => !localStorage.getItem(GUIDE_SEEN_KEY));
+  const closeTour = useCallback(() => {
+    localStorage.setItem(GUIDE_SEEN_KEY, "1");
+    setShowTour(false);
+  }, []);
 
   // Call API lấy nhiệm vụ duyệt đang giao - chọn theo ?taskId= trên URL, mặc định nhiệm vụ đầu tiên
   const {
@@ -206,10 +245,8 @@ export default function ReviewRecording() {
     enabled: showRejectModal,
     staleTime: Infinity,
   });
-  const reasonGroups = reasons.reduce((groups, r) => {
-    (groups[r.category] ??= []).push(r);
-    return groups;
-  }, {});
+  const reasonExtra = REASON_EXTRA[rejectReason];
+  const commentRequired = Boolean(reasonExtra?.needsComment);
 
   // Mutation duyệt CẢ CẶP: gọi POST /api/recordings/{id}/reviews lần lượt cho từng bản của cặp
   const { mutate: submitPair, isPending: isSubmitting } = useMutation({
@@ -263,6 +300,11 @@ export default function ReviewRecording() {
     queryFn: getReviewerChecklistApi,
     staleTime: 5 * 60 * 1000,
   });
+  // Tiêu chí "không đạt" suy từ lý do đã chọn - backend bắt buộc phiếu từ chối có ít nhất 1 tiêu chí trượt
+  const checklistIds = (checklist?.items ?? []).map((item) => item.id);
+  const failedItem = rejectReason
+    ? (checklistIds.includes(reasonExtra?.criterion) ? reasonExtra.criterion : checklistIds[0] ?? "")
+    : "";
   const checklistPayload = (failedId) =>
     checklist
       ? {
@@ -283,6 +325,7 @@ export default function ReviewRecording() {
   const handleRejectSubmit = (e) => {
     e.preventDefault();
     if (!pairReady || !rejectReason || !failedItem || !checklist || isSubmitting) return;
+    if (commentRequired && !rejectComment.trim()) return;
     submitPair(
       pairTargets.map((t) => ({
         recordingId: t.recordingId,
@@ -298,7 +341,6 @@ export default function ReviewRecording() {
           setShowRejectModal(false);
           setRejectReason("");
           setRejectComment("");
-          setFailedItem("");
         },
       },
     );
@@ -355,9 +397,22 @@ export default function ReviewRecording() {
             {speakerIds.map((id) => <option key={id} value={id}>{speakerLabel(id)}</option>)}
           </select>
         </div>
+        <div className="ml-auto">
+          <GuidePopover
+            label="Cách duyệt"
+            title="Từ chối khi"
+            items={GUIDE_TIPS}
+            accent={ACCENT}
+            onTour={() => setShowTour(true)}
+            guideTo="/reviewer/guide"
+            tourId="help"
+            buttonClassName="h-7 px-2.5 rounded-lg type-label flex items-center gap-1.5 whitespace-nowrap border transition-colors cursor-pointer"
+            buttonStyle={(open) => (open ? { color: ACCENT, background: `${ACCENT}1A`, borderColor: `${ACCENT}66` } : { color: ACCENT, borderColor: "#E5E2D8" })}
+          />
+        </div>
         <button
           onClick={() => navigate("/reviewer/task")}
-          className="ml-auto type-label flex items-center gap-1.5 hover:underline shrink-0 whitespace-nowrap cursor-pointer"
+          className="type-label flex items-center gap-1.5 hover:underline shrink-0 whitespace-nowrap cursor-pointer"
           style={{ color: ACCENT }}
         >
           <ArrowLeft className="w-3.5 h-3.5" />
@@ -452,7 +507,7 @@ export default function ReviewRecording() {
                 ) : !current.canReview ? (
                   <span className="type-label shrink-0 text-[#6E7078]">{BLOCKER_TEXT[current.blocker] ?? "Không duyệt được"}</span>
                 ) : (
-                  <div className="shrink-0 flex items-center gap-1.5">
+                  <div data-tour="review-actions" className="shrink-0 flex items-center gap-1.5">
                     <button onClick={() => setShowRejectModal(true)} disabled={!pairReady || isSubmitting || isLoadingSibling} className="h-7 px-2.5 rounded-lg type-label flex items-center gap-1 bg-white border border-[#E5E2D8] text-[#C63B3B] hover:bg-[#FDEAEA] hover:border-[#F3C9C9] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
                       <XCircle className="w-3.5 h-3.5" /> Từ chối
                     </button>
@@ -463,7 +518,7 @@ export default function ReviewRecording() {
                 )}
               </div>
 
-              <div className="flex-1 px-5 py-5 flex flex-col gap-3">
+              <div data-tour="review-pair" className="flex-1 px-5 py-5 flex flex-col gap-3">
                 {canReviewCurrent && isLoadingDetail ? (
                   <Loading variant="inline" />
                 ) : canReviewCurrent && isDetailError ? (
@@ -524,6 +579,9 @@ export default function ReviewRecording() {
         )}
       </div>
 
+      {/* Hướng dẫn từng bước - chỉ chạy khi có cặp câu duyệt được, để tô sáng đúng phần thật */}
+      {showTour && canReviewCurrent && <GuideTour steps={GUIDE_STEPS} accent={ACCENT} onClose={closeTour} />}
+
       {/* ================= MODAL TỪ CHỐI ================= */}
       {showRejectModal && current && (
         <div
@@ -560,61 +618,64 @@ export default function ReviewRecording() {
               </div>
 
               <form onSubmit={handleRejectSubmit} className="space-y-4">
-                {/* Lý do từ chối - lấy từ API, chia nhóm theo category, hiện đúng mô tả backend trả về */}
-                <div>
-                  <label className="block text-meta font-label text-[#16171C] mb-1.5">
+                {/* Nhắc luật dễ quên nhất: lỗi ở một bản là từ chối cả cặp */}
+                <p className="flex items-start gap-2 rounded-xl px-3 py-2.5 bg-[#FFF6E0] text-meta text-[#8A5A00]">
+                  <Info className="w-4 h-4 mt-0.5 shrink-0" />
+                  Một bản có lỗi là từ chối cả cặp, kể cả bản còn lại đọc tốt.
+                </p>
+
+                {/* Lý do từ chối - lấy từ API, mỗi lý do một thẻ có giải thích ngắn để chọn đúng */}
+                <fieldset>
+                  <legend className="block text-meta font-label text-[#16171C] mb-1.5">
                     Lý do từ chối
-                  </label>
+                  </legend>
                   {isLoadingReasons ? (
                     <Loading text="Đang tải lý do..." className="py-4" />
                   ) : isReasonsError ? (
                     <ErrorState message={reasonsError.message} onRetry={refetchReasons} className="py-4" />
                   ) : (
-                    <select
-                      required
-                      value={rejectReason}
-                      onChange={(e) => setRejectReason(e.target.value)}
-                      className="w-full text-meta border border-[#E5E2D8] rounded-xl p-2.5 bg-white text-[#16171C] font-label outline-none focus:border-[#C63B3B] focus:ring-4 focus:ring-[#C63B3B]/10 transition-all"
-                    >
-                      <option value="" disabled>Chọn lý do...</option>
-                      {Object.entries(reasonGroups).map(([category, items]) => (
-                        <optgroup key={category} label={category}>
-                          {items.map((r) => <option key={r.reasonCode} value={r.reasonCode}>{r.description}</option>)}
-                        </optgroup>
-                      ))}
-                    </select>
+                    <div className="flex flex-col gap-1.5">
+                      {reasons.map((r) => {
+                        const { title, detail } = splitReason(r.description);
+                        const checked = rejectReason === r.reasonCode;
+                        return (
+                          <label
+                            key={r.reasonCode}
+                            className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 cursor-pointer transition-colors has-[:focus-visible]:ring-4 has-[:focus-visible]:ring-[#C63B3B]/15 ${checked ? "border-[#C63B3B] bg-[#FDEAEA]" : "border-[#E5E2D8] hover:bg-[#F7F5EF]"}`}
+                          >
+                            <input
+                              type="radio"
+                              name="reject-reason"
+                              required
+                              value={r.reasonCode}
+                              checked={checked}
+                              onChange={() => setRejectReason(r.reasonCode)}
+                              className="mt-1 accent-[#C63B3B] shrink-0"
+                            />
+                            <span className="min-w-0">
+                              <span className="block text-meta font-label text-[#16171C]">{title}</span>
+                              <span className="block type-caption text-[#6E7078] mt-0.5">{REASON_EXTRA[r.reasonCode]?.hint ?? detail}</span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   )}
-                </div>
+                </fieldset>
 
-                {/* Tiêu chí không đạt - backend cần ít nhất 1 tiêu chí trượt cho phiếu từ chối */}
+                {/* Mô tả: bắt buộc với "Lỗi khác", gợi ý đổi theo lý do */}
                 <div>
-                  <label className="block text-meta font-label text-[#16171C] mb-1.5">
-                    Tiêu chí không đạt
-                  </label>
-                  <select
-                    required
-                    value={failedItem}
-                    onChange={(e) => setFailedItem(e.target.value)}
-                    className="w-full text-meta border border-[#E5E2D8] rounded-xl p-2.5 bg-white text-[#16171C] font-label outline-none focus:border-[#C63B3B] focus:ring-4 focus:ring-[#C63B3B]/10 transition-all"
-                  >
-                    <option value="" disabled>Chọn tiêu chí...</option>
-                    {(checklist?.items ?? []).map((item) => (
-                      <option key={item.id} value={item.id}>{item.title}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Ghi chú thêm (tuỳ chọn) */}
-                <div>
-                  <label className="block text-meta font-label text-[#16171C] mb-1.5">
-                    Mô tả chi tiết <span className="font-regular text-[#9A9CA3]">· tuỳ chọn</span>
+                  <label htmlFor="reject-comment" className="block text-meta font-label text-[#16171C] mb-1.5">
+                    Mô tả chi tiết <span className="font-regular text-[#9A9CA3]">· {commentRequired ? "bắt buộc" : "tuỳ chọn"}</span>
                   </label>
 
                   <textarea
+                    id="reject-comment"
                     rows={3}
+                    required={commentRequired}
                     value={rejectComment}
                     onChange={(e) => setRejectComment(e.target.value)}
-                    placeholder="Ví dụ: Phát âm từ 'deadline' chưa rõ, bị nuốt âm đuôi..."
+                    placeholder={reasonExtra?.example ?? "Ví dụ: Phát âm từ 'deadline' chưa rõ, bị nuốt âm đuôi..."}
                     className="w-full text-meta border border-[#E5E2D8] rounded-xl p-3 outline-none resize-none focus:border-[#C63B3B] focus:ring-4 focus:ring-[#C63B3B]/10 transition-all"
                   />
                 </div>
@@ -631,7 +692,7 @@ export default function ReviewRecording() {
 
                   <button
                     type="submit"
-                    disabled={!rejectReason || !failedItem || isSubmitting}
+                    disabled={!rejectReason || !failedItem || (commentRequired && !rejectComment.trim()) || isSubmitting}
                     className="flex-1 py-2.5 bg-[#C63B3B] text-white rounded-xl type-button hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {isSubmitting ? "Đang gửi..." : "Xác nhận từ chối"}
