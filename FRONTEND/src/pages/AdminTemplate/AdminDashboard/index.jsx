@@ -1,6 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
 import { 
-  BarChart3, 
   User, 
   Clock, 
   AlertTriangle 
@@ -16,6 +15,7 @@ import {
   WARNING
 } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
+import { getRejectionReasonsApi } from "../../../services/reviewerApi";
 
 // Helper parse trạng thái backend
 const parseBeRecordingStatus = (statusFromBe) => {
@@ -29,129 +29,61 @@ const parseBeRecordingStatus = (statusFromBe) => {
   return "Pending";
 };
 
-const getAudioDurationSec = async (url) => {
-  if (!url) return null;
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const arrayBuffer = await res.arrayBuffer();
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
-    const ctx = new AudioCtx();
-    try {
-      const decoded = await ctx.decodeAudioData(arrayBuffer);
-      return Number.isFinite(decoded.duration) ? Math.floor(decoded.duration) : null;
-    } finally {
-      await ctx.close().catch(() => {});
-    }
-  } catch {
-    return null;
-  }
-};
-
 export default function AdminDashboard() {
-  const [users, setUsers] = useState([]);
+  const [roleCounts, setRoleCounts] = useState({});
   const [pairedRecordingsDataset, setPairedRecordingsDataset] = useState([]);
-  const [rejectionReasonsApiMap, setRejectionReasonsApiMap] = useState({});
+  const [rejectionStats, setRejectionStats] = useState([]);
+  const [reasonLabels, setReasonLabels] = useState({});
 
-  const fetchDashboardData = async () => {
-    try {
-      const [usersRes, rejectionStatsRes] = await Promise.allSettled([
-        adminService.getUsers({ pageSize: 1000 }),
-        adminService.getRejectionStats()
-      ]);
+  useEffect(() => {
+    let active = true;
+    const reportError = (error) => console.error("Lỗi khi tải dữ liệu dashboard:", error);
 
-      if (usersRes.status === "fulfilled" && usersRes.value) {
-        const list = usersRes.value.items || usersRes.value || [];
-        setUsers(list.map((u) => ({
-          role: u.role,
-        })));
-      }
+    for (const role of ["TaskManager", "Reviewer", "Speaker"]) {
+      adminService.getUsers({ role, pageSize: 1 }).then(({ total }) => {
+        if (active) setRoleCounts((counts) => ({ ...counts, [role]: total }));
+      }).catch(reportError);
+    }
 
-      if (rejectionStatsRes.status === "fulfilled" && rejectionStatsRes.value) {
-        const rejStats = rejectionStatsRes.value;
-        const map = {};
-        if (Array.isArray(rejStats)) {
-          rejStats.forEach((item) => {
-            const label = item.reason || item.reasonName || item.description || item.code || "Lỗi nội dung";
-            if (item.count || item.total) {
-              map[label] = item.count || item.total || 0;
-            }
-          });
-        } else if (typeof rejStats === "object") {
-          Object.entries(rejStats).forEach(([key, val]) => {
-            const count = typeof val === "number" ? val : (val?.count || 0);
-            if (count > 0) map[key] = count;
-          });
-        }
-        setRejectionReasonsApiMap(map);
-      }
+    adminService.getRejectionStats().then((stats) => {
+      if (active) setRejectionStats(stats);
+    }).catch(reportError);
 
-      // Tải cặp bản ghi từ BE: trạng thái cặp đã được BE chốt, FE chỉ đếm.
-      let allPairs = [];
+    getRejectionReasonsApi({ activeOnly: false }).then((reasons) => {
+      if (active) setReasonLabels(Object.fromEntries(
+        reasons.map(({ reasonCode, description }) => [reasonCode, description]),
+      ));
+    }).catch(reportError);
+
+    async function loadPairs() {
+      const pairs = [];
       let page = 1;
-      let totalPages = 1;
+      let totalPages;
       do {
-        const recRes = await adminService.getAdminRecordingPairs({ page, pageSize: 100 });
-        allPairs = [...allPairs, ...(recRes.items || [])];
-        totalPages = recRes.totalPages || 1;
+        const result = await adminService.getAdminRecordingPairs({ page, pageSize: 100 });
+        if (!active) return;
+        pairs.push(...result.items.map((pair) => ({
+          durationSec: pair.totalDurationSec,
+          status: parseBeRecordingStatus(pair.status),
+        })).filter((pair) => pair.status !== "QcFailed"));
+        totalPages = result.totalPages;
         page++;
       } while (page <= totalPages);
 
-      const validPairs = allPairs
-        .map((pair) => ({
-          id: pair.id,
-          csAudioUrl: pair.csAudioUrl,
-          viAudioUrl: pair.viAudioUrl,
-          durationSec: pair.totalDurationSec ?? pair.durationSec ?? 0,
-          status: parseBeRecordingStatus(pair.status),
-          reviews: pair.reviews || [],
-        }))
-        .filter((pair) => pair.status !== "QcFailed");
-
-      const pairsWithRealDuration = await Promise.all(
-        validPairs.map(async (pair) => {
-          const [csDur, viDur] = await Promise.all([
-            getAudioDurationSec(pair.csAudioUrl),
-            getAudioDurationSec(pair.viAudioUrl),
-          ]);
-          const hasRealAudio = csDur !== null || viDur !== null;
-          const realDurationSec = hasRealAudio
-            ? (csDur || 0) + (viDur || 0)
-            : pair.durationSec;
-          return {
-            ...pair,
-            durationSec: realDurationSec,
-          };
-        })
-      );
-
-      setPairedRecordingsDataset(pairsWithRealDuration);
-    } catch (err) {
-      console.error("Lỗi khi tải dữ liệu dashboard:", err);
+      setPairedRecordingsDataset(pairs);
     }
-  };
 
-  useEffect(() => {
-    fetchDashboardData();
+    loadPairs().catch(reportError);
+    return () => { active = false; };
   }, []);
 
-  const taskManagersCount = users.filter((u) => u.role === "TaskManager" || u.role === "Task Manager").length;
-  const reviewersCount = users.filter((u) => u.role === "Reviewer").length;
-  const speakersCount = users.filter((u) => u.role === "Speaker").length;
-
-  const getRateColor = (percent) => {
-    if (percent < 50) return DANGER;
-    if (percent < 80) return WARNING;
-    return SUCCESS;
-  };
+  const { TaskManager: taskManagersCount = 0, Reviewer: reviewersCount = 0, Speaker: speakersCount = 0 } = roleCounts;
 
   const qualityStats = useMemo(() => {
     let totalDuration = 0;
     let approvedCount = 0;
     let rejectedCount = 0;
     let pendingCount = 0;
-    const reasonMap = { ...rejectionReasonsApiMap };
 
     pairedRecordingsDataset.forEach((rec) => {
       totalDuration += rec.durationSec || 0;
@@ -161,16 +93,6 @@ export default function AdminDashboard() {
       else if (status === "Rejected") rejectedCount++;
       else pendingCount++;
 
-      (rec.reviews || []).forEach((rev) => {
-        const isReject = rev.decision === "Rejected" || String(rev.status).toLowerCase().includes("rejected");
-        const reasonText = (rev.reasons && rev.reasons.length > 0 
-          ? rev.reasons.map(rs => rs.description || rs.code).join(" • ") 
-          : rev.reason) || rev.comment || "";
-
-        if (isReject && reasonText) {
-          reasonMap[reasonText] = (reasonMap[reasonText] || 0) + 1;
-        }
-      });
     });
 
     const totalRecs = pairedRecordingsDataset.length;
@@ -188,9 +110,8 @@ export default function AdminDashboard() {
       rejectedCount,
       pendingCount,
       approvalRate,
-      reasonMap,
     };
-  }, [pairedRecordingsDataset, rejectionReasonsApiMap]);
+  }, [pairedRecordingsDataset]);
 
   const reviewR = 20;
   const reviewCIRC = 2 * Math.PI * reviewR;
@@ -311,8 +232,8 @@ export default function AdminDashboard() {
             </h3>
             <p className="type-caption mt-0.5 whitespace-nowrap">
               <span style={{ color: SUCCESS }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.approvedCount}</span> <span className="text-[#6E7078] dark:text-gray-400">đã duyệt</span>{' '}
-               <span style={{ color: DANGER }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.rejectedCount}</span> <span className="text-[#6E7078] dark:text-gray-400">từ chối</span>{' '}
-               <span style={{ color: WARNING }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.pendingCount}</span> <span className="text-[#6E7078] dark:text-gray-400">chờ duyệt</span>
+               <span style={{ color: DANGER }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.rejectedCount}</span> <span className="text-[#6E7078] dark:text-gray-400">từ chối</span>{' '}
+               <span style={{ color: WARNING }}>●</span> <span className="font-bold text-[#16171C] dark:text-gray-100">{qualityStats.pendingCount}</span> <span className="text-[#6E7078] dark:text-gray-400">chờ duyệt</span>
             </p>
           </div>
         </div>
@@ -326,14 +247,14 @@ export default function AdminDashboard() {
         </h3>
 
         <div className="space-y-2 pt-1">
-          {Object.keys(qualityStats.reasonMap).length > 0 ? (
-            Object.entries(qualityStats.reasonMap).map(([reason, count], idx) => {
+          {rejectionStats.length > 0 ? (
+            rejectionStats.map(({ reasonCode, timesUsed }) => {
               return (
-                <div key={idx} className="p-3 bg-[#F7F5EF] dark:bg-[#25272E] rounded-xl border border-[#E5E2D8]/80 dark:border-gray-700/60 transition-colors">
+                <div key={reasonCode} className="p-3 bg-[#F7F5EF] dark:bg-[#25272E] rounded-xl border border-[#E5E2D8]/80 dark:border-gray-700/60 transition-colors">
                   <div className="flex justify-between items-center type-ui">
-                    <span className="text-[#16171C] dark:text-gray-200 truncate pr-2 font-medium">{reason}</span>
+                    <span className="text-[#16171C] dark:text-gray-200 truncate pr-2 font-medium">{reasonLabels[reasonCode] ?? reasonCode}</span>
                     <span className="font-bold font-sans shrink-0 type-label" style={{ color: DANGER }}>
-                      {count} lần
+                      {timesUsed} lần
                     </span>
                   </div>
                 </div>

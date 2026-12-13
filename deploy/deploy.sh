@@ -20,7 +20,11 @@
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+else
+  ROOT="$(git rev-parse --show-toplevel)"
+fi
 cd "$ROOT"
 
 COMPOSE=(docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env)
@@ -139,9 +143,20 @@ docker exec csl-postgres pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1 \
 # 2. KÉO CODE
 # -----------------------------------------------------------------------------
 STEP="keo code"
-say "git pull --ff-only"
-# --ff-only: không bao giờ tạo merge commit trên máy chủ.
-git pull --ff-only
+if [ -n "${DEPLOY_SHA:-}" ]; then
+  [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] || die "Invalid DEPLOY_SHA."
+  git fetch origin main
+  git merge-base --is-ancestor "$DEPLOY_SHA" FETCH_HEAD || die "DEPLOY_SHA is outside origin/main."
+  if [ "$OLD_SHA" != "$DEPLOY_SHA" ] && git merge-base --is-ancestor "$DEPLOY_SHA" "$OLD_SHA"; then
+    say "Skipping $DEPLOY_SHA because the checkout is newer."
+    exit 0
+  fi
+  git merge --ff-only "$DEPLOY_SHA"
+  [ "$(git rev-parse HEAD)" = "$DEPLOY_SHA" ] || die "Checkout does not match DEPLOY_SHA."
+else
+  say "git pull --ff-only"
+  git pull --ff-only
+fi
 NEW_SHA="$(git rev-parse HEAD)"
 [ "$NEW_SHA" != "$OLD_SHA" ] && say "Code moi: $OLD_SHA -> $NEW_SHA" || say "Khong co code moi."
 
@@ -158,14 +173,6 @@ say "Chuan bi sổ schema_migration"
 # Hỏi TRƯỚC khi tạo bảng: sổ chưa tồn tại nghĩa là deploy.sh chưa từng chạy trên
 # database này.
 LEDGER_EXISTED="$(psql_q -c "SELECT 1 FROM pg_class WHERE relname = 'schema_migration' AND relnamespace = 'public'::regnamespace")"
-psql_q <<'SQL'
-CREATE TABLE IF NOT EXISTS schema_migration (
-    version      TEXT PRIMARY KEY,
-    checksum     TEXT        NOT NULL,
-    applied_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    duration_ms  INTEGER     NOT NULL
-);
-SQL
 
 # -----------------------------------------------------------------------------
 # 3b. GHI SỔ LẦN ĐẦU — máy chủ vừa dựng
@@ -212,7 +219,7 @@ Moc BASELINE trong $SCHEMA_DUMP tro vao mot file khong ton tai. Sua moc cho dung
 
   say "Sổ trống -> database vừa sinh ra từ $SCHEMA_DUMP (đã gộp tới $BASELINE)"
 
-  # Một câu INSERT duy nhất: hỏng thì không ghi dòng nào.
+  # Tạo bảng và ghi mốc trong cùng transaction để lần sau có thể thử lại.
   baseline_values=""
   for f in "${baseline_files[@]}"; do
     base="$(basename "$f")"
@@ -220,7 +227,17 @@ Moc BASELINE trong $SCHEMA_DUMP tro vao mot file khong ton tai. Sua moc cho dung
     # duration_ms = 0: không chạy file nào, chỉ ghi nhận nó đã nằm trong lược đồ.
     baseline_values="$baseline_values${baseline_values:+, }('${base%%__*}', '$sum', 0)"
   done
-  psql_q -c "INSERT INTO schema_migration (version, checksum, duration_ms) VALUES $baseline_values"
+  psql_q <<SQL
+BEGIN;
+CREATE TABLE schema_migration (
+    version      TEXT PRIMARY KEY,
+    checksum     TEXT        NOT NULL,
+    applied_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    duration_ms  INTEGER     NOT NULL
+);
+INSERT INTO schema_migration (version, checksum, duration_ms) VALUES $baseline_values;
+COMMIT;
+SQL
 
   say "Da ghi ${#baseline_files[@]} migration (toi $BASELINE) la DA AP. Khong chay lai file nao."
 fi
@@ -256,7 +273,7 @@ fi
 # Script đang chạy là bản bash đã nạp TRƯỚC `git pull`. Nếu chính deploy.sh
 # vừa đổi trong lần kéo này thì nó không chạy logic mới. Code mới đã nằm
 # trên đĩa, nên dừng và yêu cầu chạy lại thay vì áp migration bằng logic cũ.
-if [ "${#pending_files[@]}" -gt 0 ] && [ "$NEW_SHA" != "$OLD_SHA" ] \
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${#pending_files[@]}" -gt 0 ] && [ "$NEW_SHA" != "$OLD_SHA" ] \
    && ! git diff --quiet "$OLD_SHA" "$NEW_SHA" -- deploy/deploy.sh; then
   warn "Lần kéo này vừa đổi deploy/deploy.sh vừa có migration mới."
   warn "Tiến trình bash đang chạy vẫn là bản CŨ (nạp trước git pull)."
@@ -286,15 +303,23 @@ for f in "${pending_files[@]}"; do
   sum="$(sha256sum "$f" | cut -d' ' -f1)"
 
   say "Ap migration $version ($base)"
-  t0="$(date +%s%3N)"
-  # File migration tu viet BEGIN/COMMIT nen psql o -v ON_ERROR_STOP=1 thi
-  # fail -> rollback toan bo thay doi cua file do.
-  docker exec -i csl-postgres psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 < "$f"
+  [[ "$version" =~ ^V[0-9]+$ ]] || die "Invalid migration version: $base"
+  # PostgreSQL must commit new enum values before a constraint can use them.
+  # These standalone additions can safely be replayed even after an interruption.
+  enum_pattern="^[[:space:]]*ALTER TYPE [a-z_][a-z0-9_]* ADD VALUE (IF NOT EXISTS )?'[a-z_][a-z0-9_]*';[[:space:]]*$"
+  enum_additions="$(sed -nE "/$enum_pattern/p" "$f" | sed "s/ ADD VALUE '/ ADD VALUE IF NOT EXISTS '/")"
+  if [ -n "$enum_additions" ]; then
+    printf '%s\n' "$enum_additions" | psql_q
+  fi
+
+  # Preserve historical checksums. The outer transaction replaces standalone
+  # SQL transaction markers and also commits the ledger entry.
+  {
+    printf 'BEGIN;\n'
+    sed -E "/$enum_pattern/d; /^[[:space:]]*(BEGIN|COMMIT);[[:space:]]*$/d" "$f" || exit 1
+    printf "\nINSERT INTO schema_migration (version, checksum, duration_ms) VALUES ('%s', '%s', GREATEST(0, floor(EXTRACT(EPOCH FROM (clock_timestamp() - transaction_timestamp())) * 1000))::integer);\nCOMMIT;\n" "$version" "$sum"
+  } | psql_q
   SCHEMA_CHANGED=1
-  t1="$(date +%s%3N)"
-  # Chi ghi vao sổ khi migration đã xong. Fail o tren -> trap ERR -> dung,
-  # va file do se chay lai o lan deploy sau.
-  psql_q -c "INSERT INTO schema_migration (version, checksum, duration_ms) VALUES ('$version', '$sum', $((t1 - t0)))"
   APPLIED_COUNT=$((APPLIED_COUNT + 1))
 done
 [ "$APPLIED_COUNT" -gt 0 ] && say "Da ap $APPLIED_COUNT migration." || say "Khong co migration moi."

@@ -939,10 +939,16 @@ public class SourceVideoService(
         if (pending.Length == 0) return false;
 
         var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
+        var savedDrafts = retry
+            ? pending.Where(segment => segment.LabelSuggestionSource == SourceVideoLabelPipeline.InitialOnly &&
+                    !string.IsNullOrWhiteSpace(segment.TaggedText))
+                .ToDictionary(segment => segment.Position, segment => new SourceVideoLabelPipeline.SavedDraft(
+                    segment.TaggedText!, DeserializeAlignment(segment.Alignment) ?? []))
+            : null;
         // Leave time for the database write and response before the client's 30-second timeout.
         using var modelBudget = background ? null : new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var suggestions = await labeling.SuggestAsync(pending.Select(s => (s.Position, s.Text)), learned, ct,
-            modelBudget?.Token ?? default);
+            modelBudget?.Token ?? default, savedDrafts);
         var updated = false;
         foreach (var segment in pending)
         {

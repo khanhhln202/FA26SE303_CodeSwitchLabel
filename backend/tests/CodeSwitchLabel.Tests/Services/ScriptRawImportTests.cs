@@ -30,8 +30,8 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
 
         labeling.Setup(l => l.AutoLabelAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
-            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? _) => new LabeledPair(
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? _, CancellationToken _) => new LabeledPair(
                 "[vi]" + cs.Replace("scan ", "[en]scan [vi]"),
                 [new AlignmentItem { Source = "scan", Target = "quét" }]));
 
@@ -59,7 +59,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
         var (service, _, labeling) = CreateService(Db);
         labeling.Setup(l => l.AutoLabelAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new LabeledPair(
                 "[vi]Em nên [en]scan [vi]tài liệu này.",
                 [new AlignmentItem { Source = "scan", Target = "quét" }]));
@@ -109,7 +109,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
 
         labeling.SetupSequence(l => l.AutoLabelAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new UnprocessableException("llm_parse_error", "LLM trả về sai."))
             .ReturnsAsync(new LabeledPair(
                 "[vi]Em nên [en]scan [vi]hợp đồng.",
@@ -143,8 +143,8 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
 
         labeling.Setup(l => l.AutoLabelAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
-            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? learnedWords) =>
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? learnedWords, CancellationToken _) =>
                 RuleBasedLabeler.Label(cs, vi, learnedWords));
 
         using var stream = Of("""
@@ -168,7 +168,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
 
         labeling.Verify(l => l.AutoLabelAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-            It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()), Times.Once);
+            It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -187,8 +187,8 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
         var added = CaptureAdded(repo);
         labeling.Setup(l => l.AutoLabelAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
-            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? learnedWords) =>
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string cs, string vi, CancellationToken _, IReadOnlyDictionary<string, LearnedWordRole>? learnedWords, CancellationToken _) =>
                 RuleBasedLabeler.Label(cs, vi, learnedWords));
 
         using var stream = Of("Mình cần ship package.\nMình cần ship package.");
@@ -201,7 +201,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
             It.Is<IReadOnlyDictionary<string, LearnedWordRole>?>(words =>
                 words != null && words.ContainsKey("ship") &&
-                words["ship"] == LearnedWordRole.Vietnamese)), Times.Once);
+                words["ship"] == LearnedWordRole.Vietnamese), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -215,7 +215,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
 
         labeling.Setup(l => l.AutoLabelAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new LabeledPair(
                 "[vi]Em nên [en]scan [vi]tài liệu này.",
                 [new AlignmentItem { Source = "scan", Target = "" }]));
@@ -260,7 +260,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
 
         labeling.Setup(l => l.AutoLabelAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()))
+                It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new LabeledPair(
                 "[vi]Em nên [en]scan [vi]tài liệu này.",
                 [new AlignmentItem { Source = "scan", Target = "quét" }]));
@@ -293,7 +293,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
         Assert.Equal("domain_required", ex.Code);
         labeling.Verify(l => l.AutoLabelAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
-            It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>()), Times.Never);
+            It.IsAny<IReadOnlyDictionary<string, LearnedWordRole>?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     private static (

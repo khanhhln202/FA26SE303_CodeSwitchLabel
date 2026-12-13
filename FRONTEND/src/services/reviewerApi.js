@@ -89,9 +89,9 @@ export const getReviewerChecklistApi = async () => {
 
 // Lý do từ chối bản ghi âm: GET /api/rejection-reasons
 // Trả về [{ reasonId, reasonCode, category, description, isActive }]
-export const getRejectionReasonsApi = async () => {
+export const getRejectionReasonsApi = async ({ activeOnly = true } = {}) => {
   try {
-    const response = await httpClient.get("/api/rejection-reasons");
+    const response = await httpClient.get("/api/rejection-reasons", { params: { activeOnly } });
     return response.data;
   } catch (error) {
     const message =

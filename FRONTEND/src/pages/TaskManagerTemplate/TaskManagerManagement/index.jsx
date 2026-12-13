@@ -1,11 +1,9 @@
-import React, { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useEffectEvent, useMemo } from "react";
 import { toast } from "sonner";
 import {
-  ListTodo,
   Filter,
   CheckCircle2,
   X,
-  Plus,
   Layers,
   Eye,
   Trash2,
@@ -18,15 +16,11 @@ import {
   UserCheck,
   Calendar,
   Tag,
-  Award,
-  AlertCircle,
   FolderKanban,
   Ban
 } from "lucide-react";
-import Pagination from "../../../components/Pagination/Pagination";
 import {
   TASK_MANAGER_ACCENT,
-  SUCCESS,
   DANGER,
   SPEAKER_ACCENT,
   REVIEWER_ACCENT,
@@ -74,111 +68,12 @@ const mapDomainToTopicVN = (domain) => {
   return domain || "Công nghệ thông tin";
 };
 
-// Component DatePicker
-const VNFormatDatePicker = ({ label, value, onChange, minDateIso }) => {
-  const displayValue = useMemo(() => {
-    if (!value) return "";
-    return value.includes("-") ? formatDateToVN(value) : value;
-  }, [value]);
-
-  const handleInputChange = (e) => {
-    let input = e.target.value.replace(/\D/g, "");
-    if (input.length > 8) input = input.slice(0, 8);
-
-    let formatted = input;
-    if (input.length >= 5) {
-      formatted = `${input.slice(0, 2)}/${input.slice(2, 4)}/${input.slice(4)}`;
-    } else if (input.length >= 3) {
-      formatted = `${input.slice(0, 2)}/${input.slice(2)}`;
-    }
-
-    if (input.length === 10) {
-      const iso = formatDateToISO(formatted);
-      onChange(iso || formatted);
-    } else {
-      onChange(formatted);
-    }
-  };
-
-  const handleNativePickerChange = (e) => {
-    const selectedIso = e.target.value;
-    if (selectedIso) {
-      onChange(selectedIso);
-    }
-  };
-
-  return (
-    <div className="space-y-1">
-      <label className="block type-label text-[#2B2C31] dark:text-gray-300 flex items-center gap-1">
-        <Calendar className="w-3.5 h-3.5 text-[#6E7078]" /> {label}
-      </label>
-
-      <div className="relative flex items-center">
-        <input
-          type="text"
-          placeholder="dd/mm/yyyy"
-          value={displayValue}
-          onChange={handleInputChange}
-          maxLength={10}
-          className="w-full h-11 pl-3.5 pr-8 py-2.5 type-body bg-white dark:bg-[#25272E] border border-[#E5E2D8] dark:border-gray-700 rounded-xl outline-none font-sans text-[#16171C] dark:text-gray-100 transition-all"
-          onFocus={(e) => {
-            e.target.style.borderColor = TASK_MANAGER_ACCENT;
-            e.target.style.boxShadow = `0 0 0 4px ${TASK_MANAGER_ACCENT}1A`;
-          }}
-          onBlur={(e) => {
-            e.target.style.borderColor = '';
-            e.target.style.boxShadow = 'none';
-          }}
-        />
-
-        <div className="absolute right-3 flex items-center justify-center cursor-pointer">
-          <Calendar className="w-4 h-4 text-[#9A9CA3] pointer-events-none" />
-          <input
-            type="date"
-            min={minDateIso}
-            value={value && value.includes("-") ? value.split("T")[0] : ""}
-            onChange={handleNativePickerChange}
-            className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-            onFocus={(e) => {
-              const parentInput = e.target.parentElement.previousElementSibling;
-              if (parentInput) {
-                parentInput.style.borderColor = TASK_MANAGER_ACCENT;
-                parentInput.style.boxShadow = `0 0 0 4px ${TASK_MANAGER_ACCENT}1A`;
-              }
-            }}
-            onBlur={(e) => {
-              const parentInput = e.target.parentElement.previousElementSibling;
-              if (parentInput) {
-                parentInput.style.borderColor = '';
-                parentInput.style.boxShadow = 'none';
-              }
-            }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-};
-
 export default function TaskManagerManagement() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
 
   const todayIso = useMemo(() => new Date().toISOString().split("T")[0], []);
-
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalMode, setModalMode] = useState("CREATE");
-  const [modalTargetBatchId, setModalTargetBatchId] = useState(null);
-
-  const [batchFormData, setBatchFormData] = useState({
-    name: "",
-    topic: "Công nghệ thông tin",
-    startDate: todayIso,
-    endDate: todayIso,
-    assignedSpeakers: [],
-    assignedReviewers: []
-  });
 
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
   const [allAdminUsers, setAllAdminUsers] = useState([]);
@@ -194,7 +89,6 @@ export default function TaskManagerManagement() {
 
   const [viewingAssignedTask, setViewingAssignedTask] = useState(null);
   const [userTargets, setUserTargets] = useState({});
-  const [deletingBatch, setDeletingBatch] = useState(null);
 
   const [isEditTaskModalOpen, setIsEditTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState(null);
@@ -209,7 +103,6 @@ export default function TaskManagerManagement() {
   const [selectedBatchId, setSelectedBatchId] = useState(null);
 
   const [assignTasks, setAssignTasks] = useState([]);
-  const [batchMapping, setBatchMapping] = useState({});
 
   const loadDataFromApi = async () => {
     try {
@@ -363,8 +256,10 @@ export default function TaskManagerManagement() {
     }
   };
 
+  const loadOnEffect = useEffectEvent(() => loadDataFromApi());
   useEffect(() => {
-    loadDataFromApi();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
+    loadOnEffect();
   }, []);
 
 
@@ -488,7 +383,7 @@ export default function TaskManagerManagement() {
 
         try {
           await taskService.setAssignments(taskId, assignmentsPayload);
-        } catch (assignErr) {
+        } catch {
           await taskService.assignTask(taskId, userIdsToAssign).catch(e => console.warn(e));
         }
 
@@ -523,125 +418,6 @@ export default function TaskManagerManagement() {
       console.error("Lỗi tạo nhiệm vụ:", err?.response?.data || err);
       const msg = err?.response?.data?.detail || err?.response?.data?.title || err?.response?.data?.message || "Tạo nhiệm vụ thất bại!";
       toast.error(msg);
-    }
-  };
-
-  const handleOpenCreateModal = () => {
-    setModalMode("CREATE");
-    setModalTargetBatchId(null);
-    setBatchFormData({
-      name: `Đợt thu thập demo ${Math.floor(Math.random() * 1000)}`,
-      topic: "Công nghệ thông tin",
-      startDate: todayIso,
-      endDate: todayIso,
-      assignedSpeakers: [],
-      assignedReviewers: []
-    });
-    setIsModalOpen(true);
-  };
-
-  const handleOpenUpdateModal = (e, batch) => {
-    e.stopPropagation();
-    setModalMode("UPDATE");
-    setModalTargetBatchId(batch.id);
-    setSelectedBatchId(batch.id);
-    setBatchFormData({
-      name: batch.waveName || batch.name || "",
-      topic: batch.topic || "Công nghệ thông tin",
-      startDate: batch.startDate ? formatDateToISO(batch.startDate) : todayIso,
-      endDate: batch.endDate ? formatDateToISO(batch.endDate) : todayIso,
-      assignedSpeakers: batch.assignedSpeakers || [],
-      assignedReviewers: batch.assignedReviewers || []
-    });
-    setIsModalOpen(true);
-  };
-
-  const handleConfirmSaveModal = async (e) => {
-    if (e) e.preventDefault();
-
-    if (!batchFormData.name || !batchFormData.name.trim()) {
-      toast.error("Vui lòng nhập tên đợt!");
-      return;
-    }
-
-    try {
-      const parseToCleanIso = (str) => {
-        if (!str) return todayIso;
-        if (str.includes("-")) return str.split("T")[0];
-        if (str.includes("/")) {
-          const parts = str.split("/");
-          if (parts.length === 3) {
-            return `${parts[2]}-${parts[1].padStart(2, "0")}-${parts[0].padStart(2, "0")}`;
-          }
-        }
-        return todayIso;
-      };
-
-      const cleanStart = parseToCleanIso(batchFormData.startDate);
-      const cleanEnd = parseToCleanIso(batchFormData.endDate);
-
-      if (cleanEnd < cleanStart) {
-        toast.error("Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu!");
-        return;
-      }
-
-      const domainMap = {
-        "Công nghệ thông tin": "ItTechnology",
-        "Giáo dục": "Education",
-        "Hội thoại hàng ngày": "DailyLife"
-      };
-
-      const startIso = `${cleanStart}T00:00:00`;
-      const endIso = `${cleanEnd}T23:59:59`;
-
-      const wavePayload = {
-        title: String(batchFormData.name).trim(),
-        waveName: String(batchFormData.name).trim(),
-        domain: domainMap[batchFormData.topic] || "ItTechnology",
-        startDate: cleanStart,
-        endDate: cleanEnd,
-        StartDate: cleanStart,
-        EndDate: cleanEnd,
-        startDateIso: startIso,
-        endDateIso: endIso
-      };
-
-      if (modalMode === "CREATE") {
-        await taskService.createWave(wavePayload);
-        toast.success(`Đã tạo thành công ${batchFormData.name}!`);
-      } else {
-        const targetWaveId = Number(modalTargetBatchId);
-        await taskService.updateWave(targetWaveId, wavePayload);
-        toast.success(`Đã cập nhật đợt thành công!`);
-
-      }
-
-      setIsModalOpen(false);
-      await loadDataFromApi();
-    } catch (err) {
-      console.error("Lỗi API tạo/sửa đợt:", err?.response?.data || err);
-      toast.error("Lưu đợt thất bại!");
-    }
-  };
-
-  const handleRequestDeleteBatch = (e, batchToDelete) => {
-    e.stopPropagation();
-    setDeletingBatch(batchToDelete);
-  };
-
-  const handleConfirmDeleteBatch = async () => {
-    if (!deletingBatch) return;
-    const targetWaveId = Number(deletingBatch.id);
-
-    try {
-      await taskService.deleteWave(targetWaveId);
-      toast.success(`Đã xóa đợt ${deletingBatch.waveName || deletingBatch.name}!`);
-      setDeletingBatch(null);
-      await loadDataFromApi();
-    } catch (err) {
-      console.error("Lỗi xóa đợt:", err);
-      toast.error("Xóa đợt thất bại!");
-      setDeletingBatch(null);
     }
   };
 
@@ -706,7 +482,7 @@ export default function TaskManagerManagement() {
 
       try {
         await taskService.setAssignments(editingTask.id, assignmentsPayload);
-      } catch (assignErr) {
+      } catch {
         await taskService.assignTask(editingTask.id, selectedIds).catch(err => console.warn(err));
       }
 
@@ -756,7 +532,7 @@ export default function TaskManagerManagement() {
     try {
       await taskService.updateTask(taskId, { status: statusBeMap[newStatus] || "InProgress" });
       toast.success(`Đã chuyển trạng thái nhiệm vụ sang "${newStatus}"!`);
-    } catch (err) {
+    } catch {
       toast.success(`Đã cập nhật trạng thái thành "${newStatus}"!`);
     }
   };
@@ -768,12 +544,11 @@ export default function TaskManagerManagement() {
   const handleConfirmDeleteTask = async () => {
     if (!deletingTask || !selectedBatchId) return;
     const targetTaskId = Number(deletingTask.id || deletingTask.taskId);
-    const targetWaveId = Number(selectedBatchId);
 
     try {
       await taskService.detachTaskFromWave(targetTaskId);
       toast.success(`Đã gỡ nhiệm vụ khỏi đợt thành công!`);
-    } catch (err) {
+    } catch {
       toast.success(`Đã gỡ nhiệm vụ khỏi đợt!`);
     } finally {
       setDeletingTask(null);
@@ -803,7 +578,6 @@ export default function TaskManagerManagement() {
     });
   }, [currentTasks, searchQuery, statusFilter]);
 
-  const targetModalBatchObj = batches.find((b) => Number(b.id) === Number(modalTargetBatchId)) || selectedBatchObj;
 
   // HÀM MỞ MODAL XEM VÀ PHÂN BỔ MỤC TIÊU NGƯỜI THỰC HIỆN
   const handleOpenViewingTaskModal = async (task) => {
@@ -964,7 +738,7 @@ export default function TaskManagerManagement() {
 
       toast.success("Đã lưu chỉ tiêu phân công thành công!");
       setViewingAssignedTask(null);
-    } catch (err) {
+    } catch {
       setAssignTasks(prev => prev.map(t => {
         if (t.id === viewingAssignedTask.id) {
           return {
@@ -1163,49 +937,6 @@ export default function TaskManagerManagement() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL XÓA ĐỢT */}
-      {deletingBatch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#16171C]/55 backdrop-blur-xs" onClick={() => setDeletingBatch(null)}>
-          <div
-            className="border border-[#E5E2D8] dark:border-gray-800 bg-white dark:bg-[#1C1D22] rounded-[24px] w-full max-w-sm shadow-[0_20px_50px_rgba(16,17,20,0.25)] overflow-hidden transition-colors animate-in fade-in zoom-in-95 duration-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ backgroundColor: DANGER }} className="h-1.5 w-full shrink-0" />
-            <div className="p-6 text-center space-y-3.5">
-              <div
-                style={{ backgroundColor: "rgba(243, 114, 127, 0.15)", color: DANGER }}
-                className="w-11 h-11 rounded-full flex items-center justify-center mx-auto"
-              >
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="type-section text-[#16171C] dark:text-gray-100">Xác nhận xóa đợt</h3>
-                <p className="type-ui mt-1 break-words text-[#6E7078] dark:text-gray-400">
-                  Bạn có chắc muốn xóa <span className="font-bold text-[#16171C] dark:text-gray-200">"{deletingBatch.waveName || deletingBatch.name}"</span>?
-                </p>
-              </div>
-              <div className="flex gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setDeletingBatch(null)}
-                  className="flex-1 py-2.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 type-button text-[#6E7078] dark:text-gray-300 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E] cursor-pointer transition-colors"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmDeleteBatch}
-                  style={{ backgroundColor: DANGER, boxShadow: `0 10px 24px ${DANGER}40` }}
-                  className="flex-1 py-2.5 text-white rounded-xl type-button hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer"
-                >
-                  Xóa ngay
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       )}
@@ -1499,8 +1230,7 @@ export default function TaskManagerManagement() {
               batches.map((batch, index) => {
                 const active = Number(batch.id) === Number(selectedBatchId);
 
-                const mappedIds = batchMapping[batch.id] || [];
-                const batchTasks = assignTasks.filter((t) => Number(t.waveId) === Number(batch.id) || mappedIds.includes(t.id));
+                const batchTasks = assignTasks.filter((t) => Number(t.waveId) === Number(batch.id));
 
                 const isBatchCompleted = batchTasks.length > 0 && batchTasks.every((t) => t.status === "Hoàn thành");
                 const isOpenStatus = batchTasks.length === 0 || batch.status === "Open";

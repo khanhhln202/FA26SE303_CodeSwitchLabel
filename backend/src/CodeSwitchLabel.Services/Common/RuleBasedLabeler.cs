@@ -298,7 +298,7 @@ internal static class RuleBasedLabeler
             var tokenLanguage = IsEnglishToken(match.Value, viFolded, learned, firstToken);
             hasUncertainLanguage |= IsUncertainToken(
                 match.Value, viFolded, learned, firstToken, hasVietnameseLetters);
-            var isEnglish = tokenLanguage ?? currentIsEnglish ?? false;
+            var isEnglish = tokenLanguage ?? (!match.Value.Any(char.IsLetter) && currentIsEnglish == true);
             firstToken = false;
 
             if (currentIsEnglish != isEnglish)
@@ -375,7 +375,7 @@ internal static class RuleBasedLabeler
         if (UnaccentedVietnameseAbbreviations.Contains(word)) return null;
 
         // Latin spelling alone is not evidence of English. Names, acronyms, IDs and
-        // Vietnamese homographs inherit the current span and stay visible for review.
+        // Vietnamese homographs stay uncertain until a model or reviewer resolves them.
         var isNameOrCode = IsNameOrCode(token, word);
         if (isNameOrCode && viFolded.Contains(word)) return false;
         if (isSentenceStarter && EnglishSentenceStarters.Contains(word) && !viFolded.Contains(word)) return true;
@@ -473,7 +473,8 @@ internal static class RuleBasedLabeler
         || VietnameseSyllables.Contains(word)
         || EnglishSentenceStarters.Contains(word);
 
-    public static bool LlmRespectsLanguagePolicy(string csRaw, string viRaw, string csTagged)
+    public static bool LlmRespectsLanguagePolicy(string csRaw, string viRaw, string csTagged,
+        IReadOnlyDictionary<string, LearnedWordRole>? learned = null)
     {
         var viFolded = CodeSwitchText.Tokenize(viRaw)
             .Select(TranscriptComparison.FoldDiacritics)
@@ -488,6 +489,14 @@ internal static class RuleBasedLabeler
         for (var index = 0; index < input.Length; index++)
         {
             if (!string.Equals(input[index], labeled[index].Word, StringComparison.Ordinal)) return false;
+            if (learned?.TryGetValue(input[index], out var role) == true &&
+                (role == LearnedWordRole.English && !labeled[index].IsEnglish ||
+                 role == LearnedWordRole.Vietnamese && labeled[index].IsEnglish))
+                return false;
+            if (labeled[index].IsEnglish &&
+                IsEnglishToken(input[index], viFolded, learned, index == 0) == false)
+                return false;
+
             var letters = new string(input[index].Where(char.IsLetter).ToArray());
             if (letters.Length > 0 && letters.All(ch => ch <= 127) &&
                 (IsNameOrCode(input[index], letters) ||

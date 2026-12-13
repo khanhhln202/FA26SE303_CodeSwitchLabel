@@ -7,8 +7,10 @@ import TaskManagerTemplate from "../pages/TaskManagerTemplate/index";
 import AdminTemplate from "../pages/AdminTemplate/index";
 import ProtectedRoute from "../components/Auth/ProtectedRoute";
 
+// eslint-disable-next-line react-refresh/only-export-components -- This component is used only in the route factory below.
 const SpeakerIndexRedirect = () => <Navigate to="/speaker/review-text" replace />;
 
+// eslint-disable-next-line react-refresh/only-export-components -- This lazy route is shared by several layouts.
 const HelpCenterLazy = lazy(() => import("../pages/HelpCenter/HelpCenter"));
 
 const routes = [

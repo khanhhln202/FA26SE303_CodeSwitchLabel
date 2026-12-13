@@ -33,6 +33,27 @@ public sealed class LabelingServiceTests
     }
 
     [Fact]
+    public async Task AutoLabel_ExpiredModelBudgetUsesRulesAndFlagsManualReview()
+    {
+        using var budget = new CancellationTokenSource();
+        budget.Cancel();
+        var handler = new StubHandler(() => Ok(ChatResponse(ValidContent)));
+        var service = CreateService(handler, crossCheck: new LlmOptions
+        {
+            Endpoint = "http://llm.test/v1",
+            Model = "cross-check-model"
+        });
+
+        var result = await service.AutoLabelAsync(
+            "Em nên scan tài liệu này.", "Em nên quét tài liệu này.",
+            TestContext.Current.CancellationToken, modelBudget: budget.Token);
+
+        Assert.Contains("[en]scan", result.CsTagged);
+        Assert.True(result.HasUncertainLanguage);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
     public async Task Loi5xx_ThuLaiMotLan()
     {
         var handler = new StubHandler(
@@ -115,7 +136,7 @@ public sealed class LabelingServiceTests
             "Em nên scan tài liệu này.", "Em nên quét tài liệu này.",
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này.", result.CsTagged);
+        Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này", result.CsTagged);
         var word = Assert.Single(result.Alignment);
         Assert.Equal("scan", word.Source);
         Assert.Equal("quét", word.Target);
@@ -137,7 +158,7 @@ public sealed class LabelingServiceTests
             "Mình cần ship hàng.", "Mình cần ship hàng.",
             TestContext.Current.CancellationToken, learnedWords);
 
-        Assert.Equal("[vi]Mình cần ship hàng.", result.CsTagged);
+        Assert.Equal("[vi]Mình cần ship hàng", result.CsTagged);
         Assert.Equal(0, handler.Calls);
     }
 
@@ -151,7 +172,7 @@ public sealed class LabelingServiceTests
             "Em nên scan tài liệu này.", "Em nên quét tài liệu này.",
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này.", result.CsTagged);
+        Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này", result.CsTagged);
         Assert.Equal("quét", Assert.Single(result.Alignment).Target);
         Assert.Equal(0, handler.Calls);
     }
@@ -168,7 +189,7 @@ public sealed class LabelingServiceTests
             "Em ban cần update.", "Em đang cần cập nhật.",
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("[vi]Em ban cần [en]update.", result.CsTagged);
+        Assert.Equal("[vi]Em ban cần [en]update", result.CsTagged);
         Assert.Equal(1, handler.Calls);
     }
 
@@ -184,7 +205,7 @@ public sealed class LabelingServiceTests
             "Em ăn cơm rồi code.", "Em ăn cơm rồi.",
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("[vi]Em ăn cơm rồi [en]code.", result.CsTagged);
+        Assert.Equal("[vi]Em ăn cơm rồi [en]code", result.CsTagged);
         Assert.Equal("lập trình", Assert.Single(result.Alignment).Target);
         Assert.Equal(1, handler.Calls);
     }
@@ -201,25 +222,55 @@ public sealed class LabelingServiceTests
             "Em nên scan hồ sơ này.", "Em nên quét tài liệu này.",
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("[vi]Em nên [en]scan [vi]hồ sơ này.", result.CsTagged);
+        Assert.Equal("[vi]Em nên [en]scan [vi]hồ sơ này", result.CsTagged);
         Assert.Equal(1, handler.Calls);
     }
 
-    [Fact]
-    public async Task AutoLabel_LlmTraSaiDinhDang_GiuKetQuaLuat()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutoLabel_LlmTraSaiDinhDang_GiuKetQuaLuat(bool emptyChoices)
     {
-        var handler = new StubHandler(() => Ok(ChatResponse("không phải json")));
+        var handler = new StubHandler(() => Ok(emptyChoices ? """{"choices":[]}""" : ChatResponse("không phải json")));
         var service = CreateService(handler);
 
         var result = await service.AutoLabelAsync(
             "Em ăn cơm rồi code.", "Em ăn cơm rồi.",
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("[vi]Em ăn cơm rồi [en]code.", result.CsTagged);
+        Assert.Equal("[vi]Em ăn cơm rồi [en]code", result.CsTagged);
         var word = Assert.Single(result.Alignment);
         Assert.Equal("code", word.Source);
         Assert.Equal(string.Empty, word.Target);
         Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task AutoLabel_CrossChecksCanonicalSpansAndFlagsDisagreement()
+    {
+        var handler = new StubHandler(
+            () => Ok(ChatResponse("""
+                {"cs_tagged":"[vi]Em cần [en]scan [en]file","alignment":[{"source":"scan","target":"quét"},{"source":"file","target":"tệp"}]}
+                """)),
+            () => Ok(ChatResponse("""[{"id":1,"labels":["vi","vi","vi","en"]}]""")));
+        var service = CreateService(handler, crossCheck: new LlmOptions
+        {
+            Endpoint = "https://cross.example/v1", Model = "cross"
+        });
+
+        var result = await service.AutoLabelAsync("Em cần, scan file!", "Em cần quét tệp.",
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("[vi]Em cần [en]scan file", result.CsTagged);
+        Assert.Equal(2, result.Alignment.Count);
+        Assert.Equal(2, handler.Calls);
+        Assert.True(result.HasUncertainLanguage);
+        Assert.Contains("Cần kiểm tra lại nhãn", result.SemanticWarning);
+        using var request = JsonDocument.Parse(handler.LastBody);
+        using var payload = JsonDocument.Parse(request.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+        Assert.Equal("Em cần quét tệp", payload.RootElement[0].GetProperty("vietnameseReference").GetString());
+        Assert.Equal(["Em", "cần", "scan", "file"],
+            payload.RootElement[0].GetProperty("tokens").EnumerateArray().Select(token => token.GetString()));
     }
 
     [Fact]
@@ -265,18 +316,6 @@ public sealed class LabelingServiceTests
     }
 
     [Fact]
-    public async Task SuggestLanguages_ReturnsOneValidatedLanguagePerSegment()
-    {
-        var service = CreateService(new StubHandler(
-            () => Ok(ChatResponse("""{"languages":["vi","en"]}"""))));
-
-        var result = await service.SuggestLanguagesAsync(
-            ["Xin chào", "Hello there"], TestContext.Current.CancellationToken);
-
-        Assert.Equal(["vi", "en"], result);
-    }
-
-    [Fact]
     public async Task TagVideoSegments_PreservesWordsAndAddsInlineLanguageTags()
     {
         const string sentence = "Hãy record lại cho tôi bài thuyết trình này.";
@@ -304,7 +343,7 @@ public sealed class LabelingServiceTests
     }
 
     private static LabelingService CreateService(
-        StubHandler handler, LlmOptions? options = null)
+        StubHandler handler, LlmOptions? options = null, LlmOptions? crossCheck = null)
     {
         var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         var llm = options ?? new LlmOptions
@@ -315,8 +354,12 @@ public sealed class LabelingServiceTests
             TimeoutSeconds = 5
         };
 
-        return new LabelingService(
-            http, Options.Create(llm), Mock.Of<ILogger<LabelingService>>());
+        var primary = Options.Create(llm);
+        var monitor = new Mock<IOptionsMonitor<LlmOptions>>();
+        monitor.Setup(value => value.Get(LlmOptions.CrossCheckSectionName)).Returns(crossCheck ?? new LlmOptions());
+        var pipeline = new SourceVideoLabelPipeline(http, primary, monitor.Object,
+            Mock.Of<ILogger<SourceVideoLabelPipeline>>());
+        return new LabelingService(http, primary, Mock.Of<ILogger<LabelingService>>(), pipeline);
     }
 
     private static string ChatResponse(string content) =>

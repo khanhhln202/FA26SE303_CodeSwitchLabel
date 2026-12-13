@@ -583,6 +583,17 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var pair = Assert.Single(labeled.Segments[0].Alignment!);
         Assert.Equal(("Jira", "Jira", "proper_noun"), (pair.Source, pair.Target, pair.Relation));
 
+        segments[0].LabelSuggestionSource = SourceVideoLabelPipeline.InitialOnly;
+        segments[0].LabelNeedsReview = true;
+        await Db.SaveChangesAsync(ct);
+        _labeling.OnInitialRequest = _ => throw new InvalidDataException("The saved draft should bypass the first model.");
+
+        var retried = await _corpus.SuggestLabelsAsync(video.SourceVideoId, ReviewerUserId, ct);
+        Assert.Equal(["Mình dùng Jira"], _labeling.CrossCheckSegments);
+        Assert.Equal(SourceVideoLabelPipeline.Verified, retried.Segments[0].LabelSuggestionSource);
+        Assert.False(retried.Segments[0].LabelNeedsReview);
+        Assert.Equal(pair, Assert.Single(retried.Segments[0].Alignment!));
+
         await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
         var reopened = await _corpus.GetAsync(video.SourceVideoId, SpeakerUserId, isAdmin: false, ct);
         Assert.Equal(pair, Assert.Single(reopened.Segments[0].Alignment!));

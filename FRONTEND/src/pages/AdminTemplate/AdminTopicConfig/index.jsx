@@ -1,6 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
 import { 
-  FolderKanban, 
   Plus, 
   Search, 
   Trash2, 
@@ -59,6 +58,7 @@ export default function AdminTopicConfig() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
     fetchTopics();
   }, []);
 

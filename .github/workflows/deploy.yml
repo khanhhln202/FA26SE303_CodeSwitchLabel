@@ -55,6 +55,8 @@ jobs:
       # dữ liệu thật, tin bất kỳ thứ gì tên miền đó là bằng chứng giả mạo.
       - name: Chạy deploy/deploy.sh trên máy chủ
         env:
+          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          DEPLOY_SCRIPT_SHA: ${{ github.workflow_sha }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
           DEPLOY_REPO_DIR: ${{ vars.DEPLOY_REPO_DIR }}
@@ -73,6 +75,11 @@ jobs:
           # Không có -t: deploy.sh in hướng dẫn lỗi bằng printf, không cần TTY.
           # HEALTH_* nâng mặc định 120s của deploy.sh lên 10 phút: B2s build xong
           # còn lạnh, lần chạy đầu tiên thường hụt mặc định và deploy fail oan.
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$DEPLOY_SCRIPT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
               -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" \
-              "cd '$DEPLOY_REPO_DIR' && HEALTH_MAX_TRIES=120 HEALTH_INTERVAL=5 ./deploy/deploy.sh"
+              "cd '$DEPLOY_REPO_DIR' && git fetch origin main &&
+               git merge-base --is-ancestor '$DEPLOY_SHA' FETCH_HEAD &&
+               deploy_script=\$(git show '$DEPLOY_SCRIPT_SHA:deploy/deploy.sh') &&
+               DEPLOY_SHA='$DEPLOY_SHA' HEALTH_MAX_TRIES=120 HEALTH_INTERVAL=5 bash -c \"\$deploy_script\""

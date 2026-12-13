@@ -300,6 +300,11 @@ function DraftEditor({ original, draft, onChange, showOriginal, maxWords }) {
 function SentenceView({ sentence }) {
   return (
     <>
+      {sentence.semanticWarning && (
+        <p className="type-ui rounded-md bg-amber-50 px-3 py-2 text-amber-900">
+          {sentence.semanticWarning}
+        </p>
+      )}
       <div>
         <p className="type-label text-[#16171C] mb-2">Nội dung</p>
         {/* Cùng khung với phần Báo lỗi nhưng chỉ xem */}

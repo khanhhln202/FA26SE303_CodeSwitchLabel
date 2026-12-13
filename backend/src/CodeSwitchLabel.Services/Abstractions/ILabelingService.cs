@@ -3,7 +3,7 @@ using CodeSwitchLabel.Services.Dtos;
 
 namespace CodeSwitchLabel.Services.Abstractions;
 
-/// <summary>Gán nhãn [vi]/[en] cho một cặp câu thô bằng luật, dùng LLM khi luật không đủ.</summary>
+/// <summary>Gán nhãn [vi]/[en] cho một cặp câu thô và kiểm tra chéo khi có model thứ hai.</summary>
 public interface ILabelingService
 {
     /// <summary>False khi thiếu Llm:Endpoint hoặc Llm:Model.</summary>
@@ -17,19 +17,12 @@ public interface ILabelingService
     Task<LabeledPair> LabelAsync(string csRaw, string viRaw, CancellationToken ct = default);
 
     /// <summary>
-    /// Gán nhãn tự động: chạy luật trước; chỉ gọi LLM (nếu đã cấu hình) khi luật để trống
-    /// nghĩa tiếng Việt, có từ ASCII có thể là tiếng Việt nhưng câu đối chiếu không xác nhận,
-    /// hoặc báo hai câu lệch nghĩa. LLM lỗi hoặc trả kết quả không đọc
-    /// được thì giữ kết quả luật. Vai trò đã học từ các nhãn Reviewer duyệt được áp dụng
-    /// trước khi quyết định có cần gọi LLM hay không.
+    /// Bỏ dấu câu trước khi gán nhãn, áp dụng luật ngôn ngữ và kiểm tra kết quả với model thứ hai
+    /// nếu đã cấu hình. Câu cần người duyệt kiểm tra có cảnh báo trong kết quả.
     /// </summary>
     Task<LabeledPair> AutoLabelAsync(
         string csRaw, string viRaw, CancellationToken ct = default,
-        IReadOnlyDictionary<string, LearnedWordRole>? learnedWords = null);
-
-    /// <summary>Gợi ý vi/en cho từng segment video bằng LLM.</summary>
-    Task<IReadOnlyList<string>> SuggestLanguagesAsync(
-        IReadOnlyList<string> segments, CancellationToken ct = default);
+        IReadOnlyDictionary<string, LearnedWordRole>? learnedWords = null, CancellationToken modelBudget = default);
 
     /// <summary>Chèn nhãn [vi]/[en] và trả alignment từng từ cho mỗi segment video.</summary>
     Task<IReadOnlyList<VideoTaggedSegment>> TagVideoSegmentsAsync(
@@ -46,5 +39,5 @@ public record VideoTaggedSegment
 }
 
 /// <summary>Câu đã gán nhãn và alignment tương ứng, sẵn sàng đưa vào luồng import hiện có.</summary>
-/// <param name="SemanticWarning">Cảnh báo lệch nghĩa: LLM trả khi hai câu lệch nghĩa; luật trả khi từ [vi] của câu trộn không khớp câu thuần Việt. Null khi khớp.</param>
+/// <param name="SemanticWarning">Cảnh báo cần kiểm tra nhãn tự động hoặc sự tương đương nghĩa của cặp câu.</param>
 public record LabeledPair(string CsTagged, List<AlignmentItem> Alignment, string? SemanticWarning = null, bool HasUncertainLanguage = false);

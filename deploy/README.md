@@ -303,8 +303,8 @@ Dán nguyên kết quả vào `DEPLOY_HOST_KEY`. Workflow ghi cứng dòng này 
 Một khoá công khai là thứ **có thể** công khai; để workflow tin bất kỳ thứ gì
 tự giới thiệu tên miền đó thì mất luôn ý nghĩa của việc kiểm tra khoá.
 
-**5. Kiểm tra máy chủ `git pull` được không cần bàn phím.** `deploy.sh` chạy
-`git pull --ff-only`, mà workflow không cấp TTY cho nó:
+**5. Kiểm tra máy chủ lấy code từ GitHub được không cần bàn phím.** Workflow không cấp TTY.
+Khi CI thành công, workflow triển khai đúng commit đã được kiểm thử trên nhánh chính.
 
 ```bash
 ssh <máy-chủ> 'git -C /đường/dẫn/repo fetch --dry-run'
@@ -331,7 +331,7 @@ snapshot ngoài quy trình deploy nếu cần điểm khôi phục.
 ### Cập nhật bằng `deploy/deploy.sh` (đường chạy tay)
 
 Đường này giờ là **dự phòng** cho auto deploy: dùng khi workflow hỏng, hoặc khi
-cần deploy thử một thứ gì đó không lên `main`. Một lệnh duy nhất, chạy từ thư
+cần triển khai đầu nhánh `main` bằng tay. Một lệnh duy nhất, chạy từ thư
 mục gốc của repo trên máy chủ. Script làm theo đúng thứ tự này:
 
 | Bước | Việc | Dừng ngay nếu |
@@ -339,7 +339,7 @@ mục gốc của repo trên máy chủ. Script làm theo đúng thứ tự này
 | 1. Kiểm tra | Có `deploy/.env`? đang ở nhánh `main`? thư mục làm việc sạch? volume `pg-data` còn không? | sai nhánh, có file sửa chưa commit, **mất volume** |
 | 2. Chờ | `pg_isready` (tối đa 30 giây) | postgres không dậy |
 | 3. Kéo code | `git pull --ff-only` | git lỗi |
-| 4. Migration | Có file mới thì dựng image, dừng API, chạy file `migrations/V*.sql` **chưa có** trong bảng `schema_migration` | migration lỗi trước commit (file tự rollback; API cũ được bật lại) |
+| 4. Migration | Có file mới thì dựng image, dừng API, chạy file `migrations/V*.sql` **chưa có** trong bảng `schema_migration` | migration lỗi trước commit (transaction rollback và API cũ được bật lại nếu chưa áp migration nào) |
 | 5. Dựng lại | `docker compose up -d --build` | — |
 | 6. Kiểm tra | `/health`, đăng nhập `admin@`, `GET /api/auth/me`; ghi commit vào `deploy/.deployed-sha` | API không lên, sai mật khẩu |
 
@@ -354,15 +354,17 @@ không trùng `V27__speaker_region`) đổi enum `script_domain` thành bảng `
 V29 có guard: database nào đã chạy bản chủ đề động dưới số V27 cũ (bảng `domain` đã tồn tại) thì file
 tự bỏ qua, `deploy.sh` vẫn ghi nhận V29 — không có lần chạy nào bị kẹt vì trùng số.
 
-**Bảng `schema_migration`** là sổ ghi những migration đã chạy, do script tự tạo ở bước 5. Nhờ đó
+**Bảng `schema_migration`** là sổ ghi những migration đã chạy, do script tự tạo ở bước migration. Nhờ đó
 "migration nào đã áp rồi" trả lời bằng truy vấn thay vì đọc lại tài liệu:
 
 ```bash
 docker exec csl-postgres psql -U csl -d codeswitchlabel -c "SELECT * FROM schema_migration ORDER BY applied_at;"
 ```
 
-Lần chạy đầu tiên bảng còn trống nên các migration sẽ chạy theo thứ tự phiên bản. Mỗi file tự quản lý
-transaction; nếu một file lỗi, script dừng và chỉ ghi nhận migration sau khi chạy thành công.
+Với database mới, script ghi nhận các phiên bản đã có trong lược đồ hợp nhất theo mốc `BASELINE`.
+Sau đó script chạy các phiên bản còn thiếu theo thứ tự. Mỗi migration và dòng ghi nhận của nó
+commit trong cùng một transaction. Riêng các lệnh bổ sung giá trị enum độc lập được commit trước
+để PostgreSQL cho phép dùng giá trị mới trong ràng buộc. Các lệnh đó có thể chạy lại an toàn.
 
 Điều chỉnh được bằng biến môi trường:
 
@@ -385,11 +387,6 @@ chính nó.
 > cột/đổi kiểu không cần viết theo kiểu expand/contract; đổi lại có downtime ngắn trong lúc áp
 > migration và khởi động lại. Nếu migration commit rồi API mới không lên, sửa tiến bằng migration
 > mới; code cũ có thể không chạy được với schema mới.
->
-> **Lần đầu đổi chính `deploy/deploy.sh`:** push riêng một commit chỉ có `deploy/**` trước, chờ
-> deploy xanh, rồi mới push commit có migration. Tiến trình bash đang chạy luôn là bản đã nạp trước
-> `git pull`; push chung thì script cũ sẽ áp migration. Script mới có lớp bảo vệ: thấy `deploy.sh`
-> đổi cùng migration thì dừng và yêu cầu chạy lại.
 
 File âm thanh nằm trong volume `codeswitchlabel_minio-data`; deploy không dừng hay thay đổi volume này.
 
@@ -401,30 +398,13 @@ và `DatabaseSeeder.EnsureSchemaAsync` chỉ tự vá bảng `wave_registration`
 trong `migrations/` phải chạy đúng một lần. **Không bao giờ `down -v` trên máy deploy**
 (vì xoá sạch `pg-data` + metadata bản ghi).
 
-`deploy/deploy.sh` lo hết phần này: nó chạy mỗi file chưa có trong bảng `schema_migration` rồi ghi
-lại, nên bình thường không phải làm gì tay. Mục này giữ lại để hiểu script đang làm gì và để chạy
-tay khi cần (ví dụ muốn xem trước migration trước khi deploy).
+`deploy/deploy.sh` áp migration trên máy chủ và ghi lại phiên bản trong cùng transaction.
+Dùng truy vấn đọc để xác nhận thay đổi sau khi deploy, ví dụ với V15.
 
 ```bash
-# 1. Trên máy deploy: kéo code mới (phải thấy file migration, ví dụ migrations/V15__recording_queue_assignee.sql)
-git pull
-ls -lh migrations/
-
-# 2. Ví dụ áp V15 thủ công — deploy.sh bình thường tự áp migration chưa chạy
-cat migrations/V15__recording_queue_assignee.sql | docker exec -i csl-postgres psql -U csl -d codeswitchlabel -v ON_ERROR_STOP=1
-
-# 3. Kiểm tra cột và index đã có
 docker exec csl-postgres psql -U csl -d codeswitchlabel -c "SELECT column_name FROM information_schema.columns WHERE table_name='task_script' AND column_name='assignee_user_id';"
 docker exec csl-postgres psql -U csl -d codeswitchlabel -c "SELECT indexname FROM pg_indexes WHERE tablename='task_script' AND indexname='idx_task_script_assignee';"
-
-# 4. Ghi vào sổ để deploy.sh không chạy lại V15, rồi rebuild API
-docker exec -i csl-postgres psql -U csl -d codeswitchlabel -v ON_ERROR_STOP=1 \
-  -c "INSERT INTO schema_migration (version, checksum, duration_ms) SELECT 'V15', '', 0 WHERE NOT EXISTS (SELECT 1 FROM schema_migration WHERE version='V15');"
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
-docker compose -f deploy/docker-compose.prod.yml logs -f api
 ```
-
-V15 thay hàm `fn_queue_claim_next` để tôn trọng `task_script.assignee_user_id`. Nếu phải rollback thủ công, dừng API trước rồi chạy lại migration V15 cũ; thao tác này làm mất phân công câu theo Speaker và hàng đợi ghi âm sẽ phát chung như cũ.
 
 ### Khắc phục lỗi sau migration
 

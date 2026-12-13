@@ -22,7 +22,7 @@ public sealed class ScriptAutoLabelApiTests(DatabaseFixture fixture) : ApiTestBa
 
         var response = await PostAsync("/api/scripts/auto-label", new
         {
-            csRaw = $"Em nên scan tài liệu số {suffix} này.",
+            csRaw = $"Em nên scan, tài liệu số {suffix} này!",
             viRaw = $"Em nên quét tài liệu số {suffix} này."
         }, admin);
 
@@ -31,7 +31,7 @@ public sealed class ScriptAutoLabelApiTests(DatabaseFixture fixture) : ApiTestBa
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(
             JsonOptions, TestContext.Current.CancellationToken);
 
-        Assert.Equal($"[vi]Em nên [en]scan [vi]tài liệu số {suffix} này.",
+        Assert.Equal($"[vi]Em nên [en]scan [vi]tài liệu số {suffix} này",
             body.GetProperty("csTagged").GetString());
 
         var item = body.GetProperty("alignment").EnumerateArray().Single();

@@ -480,10 +480,9 @@ public class DatasetService(
 
                     if (csAudio is null || viAudio is null)
                     {
-                        logger.LogWarning(
-                            "Bỏ cặp {ScriptId} của speaker {SpeakerId} khỏi ZIP vì thiếu file audio.",
-                            pair.Script.ScriptId, pair.Speaker.UserId);
-                        continue;
+                        var missingId = csAudio is null ? pair.Cs!.RecordingId : pair.Vi!.RecordingId;
+                        throw new ServiceUnavailableException("export_audio_unavailable",
+                            $"Không đọc được tệp âm thanh của bản ghi {missingId}. Vui lòng thử xuất lại.");
                     }
 
                     // Chỉ mã Speaker trong tên thư mục: dữ liệu bàn giao không mang danh tính.

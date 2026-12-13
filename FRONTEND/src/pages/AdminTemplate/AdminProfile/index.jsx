@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Save, ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
@@ -44,7 +44,7 @@ export default function AdminProfile() {
           const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
           const jsonPayload = decodeURIComponent(atob(base64).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
           return JSON.parse(jsonPayload);
-        } catch (e) {
+        } catch {
           return null;
         }
       };
@@ -74,7 +74,7 @@ export default function AdminProfile() {
               if (!fetchedName) fetchedName = obj.fullName || obj.name || obj.userName || obj.displayName || obj.unique_name;
               if (!fetchedEmail) fetchedEmail = obj.email || obj.userEmail || obj.emailAddress || obj.sub;
               if (obj.id || obj.userId) fetchedId = obj.id || obj.userId;
-            } catch (e) {
+            } catch {
               // Nếu item là chuỗi JWT Token
               if (typeof item === "string" && item.includes(".")) {
                 const decoded = parseJwt(item);
@@ -118,6 +118,7 @@ export default function AdminProfile() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
     fetchProfile();
   }, []);
 

@@ -503,6 +503,7 @@ export default function TaskManagerReceivedTasks() {
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
     loadAll();
     const refreshId = window.setInterval(() => {
       if (document.visibilityState === "visible") loadAll();
@@ -825,6 +826,10 @@ export default function TaskManagerReceivedTasks() {
     }
   };
 
+  const videoTask = splitting?.taskType === "Video"
+    ? tasks.find((item) => item.taskId === splitting.taskId) ?? splitting
+    : null;
+
   return (
     <div className="w-full h-full min-h-0 flex flex-col gap-3 text-left font-sans p-1">
       <style>{POP_CSS}</style>
@@ -1087,9 +1092,10 @@ export default function TaskManagerReceivedTasks() {
       )}
 
       {splitting &&
-        (splitting.taskType === "Video" ? (
+        (videoTask ? (
           <VideoSplitDialog
-            task={tasks.find((item) => item.taskId === splitting.taskId) || splitting}
+            key={`${videoTask.taskId}:${videoTask.videos?.length ?? 0}`}
+            task={videoTask}
             reviewersPool={reviewersPool}
             minimumReviewers={minimumReviewers}
             workload={workloadExcept(splitting.taskId)}

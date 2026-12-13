@@ -40,6 +40,21 @@ public sealed class SourceVideoLabelPipeline(
         IReadOnlyList<AlignmentItem> Alignment);
     private sealed record Segment(int Id, string[] Tokens);
     private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment);
+    internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment);
+
+    private LlmOptions? CrossCheck
+    {
+        get
+        {
+            var config = options.Get(LlmOptions.CrossCheckSectionName);
+            return config is not null && !string.IsNullOrWhiteSpace(config.Endpoint) &&
+                !string.IsNullOrWhiteSpace(config.Model) &&
+                !string.Equals(initial.Value.Model.Trim(), config.Model.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? config : null;
+        }
+    }
+
+    internal bool CanCrossCheck => CrossCheck is not null;
 
     internal static string Normalize(string text)
     {
@@ -62,10 +77,23 @@ public sealed class SourceVideoLabelPipeline(
         return builder.ToString();
     }
 
-    internal static string Canonicalize(string tagged) =>
-        Render(CodeSwitchText.Parse(tagged)
+    internal static string Canonicalize(string tagged) => Render(TaggedWords(tagged));
+
+    private static IEnumerable<(string Token, string Label)> TaggedWords(string tagged) =>
+        CodeSwitchText.Parse(tagged)
             .SelectMany(span => Normalize(span.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Select(token => (token, span.IsEnglish ? "en" : "vi"))));
+                .Select(token => (token, span.IsEnglish ? "en" : "vi")));
+
+    internal async Task<bool> CheckScriptAsync(string tagged, string vietnamese, CancellationToken ct, CancellationToken modelBudget)
+    {
+        var crossCheck = CrossCheck;
+        if (crossCheck is null) return false;
+        var words = TaggedWords(tagged).ToArray();
+        var labels = words.Select(word => word.Label).ToArray();
+        var segment = new Segment(1, words.Select(word => word.Token).ToArray());
+        var check = await RequestAsync(crossCheck, [segment], new() { [1] = labels }, ct, modelBudget, vietnamese);
+        return check.TryGetValue(1, out var answer) && Agrees(segment, labels, answer.Labels);
+    }
 
     private static string Render(IEnumerable<(string Token, string Label)> words)
     {
@@ -84,23 +112,39 @@ public sealed class SourceVideoLabelPipeline(
     internal async Task<IReadOnlyDictionary<int, Suggestion>> SuggestAsync(
         IEnumerable<(int Position, string Text)> input,
         IReadOnlyDictionary<string, LearnedWordRole> learned, CancellationToken ct,
-        CancellationToken modelBudget = default)
+        CancellationToken modelBudget = default,
+        IReadOnlyDictionary<int, SavedDraft>? savedDrafts = null)
     {
         var results = new Dictionary<int, Suggestion>();
-        var crossCheck = options.Get(LlmOptions.CrossCheckSectionName);
+        var crossCheck = CrossCheck;
         var primary = initial.Value;
         var segments = input.Select(item => new Segment(item.Position,
             Normalize(item.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries)))
-            .Where(segment => segment.Tokens.Length > 0);
+            .Where(segment => segment.Tokens.Length > 0).ToArray();
+        var saved = new Dictionary<int, Answer>();
+        foreach (var segment in segments)
+        {
+            if (savedDrafts is null || !savedDrafts.TryGetValue(segment.Id, out var draft)) continue;
+            try
+            {
+                var words = TaggedWords(draft.TaggedText).ToArray();
+                if (segment.Tokens.SequenceEqual(words.Select(word => word.Token)))
+                    saved.Add(segment.Id, new Answer(words.Select(word => word.Label).ToArray(), draft.Alignment));
+            }
+            catch (FormatException) { /* Regenerate legacy drafts whose tags cannot be read. */ }
+        }
 
-        foreach (var batch in segments.Chunk(BatchSize))
+        foreach (var batch in segments.GroupBy(segment => saved.ContainsKey(segment.Id))
+                     .OrderByDescending(group => group.Key).SelectMany(group => group.Chunk(BatchSize)))
         {
             ct.ThrowIfCancellationRequested();
-            var first = await RequestAsync(primary, batch, null, ct, modelBudget);
+            var first = saved.ContainsKey(batch[0].Id)
+                ? saved
+                : await RequestAsync(primary, batch, null, ct, modelBudget);
             var evidence = batch.ToDictionary(segment => segment.Id, segment => RuleLabels(segment, learned));
             var proposed = batch.ToDictionary(segment => segment.Id, segment =>
                 Resolve(segment, evidence[segment.Id], first.GetValueOrDefault(segment.Id)?.Labels));
-            var second = string.Equals(primary.Model.Trim(), crossCheck.Model.Trim(), StringComparison.OrdinalIgnoreCase)
+            var second = crossCheck is null
                 ? new Dictionary<int, Answer>()
                 : await RequestAsync(crossCheck, batch, proposed, ct, modelBudget);
 
@@ -110,7 +154,7 @@ public sealed class SourceVideoLabelPipeline(
                 var check = second.GetValueOrDefault(segment.Id);
                 var labels = proposed[segment.Id];
                 var checkedLabels = check is null ? null : Resolve(segment, evidence[segment.Id], check.Labels);
-                var agreed = draft is not null && checkedLabels is not null && labels.SequenceEqual(checkedLabels);
+                var agreed = draft is not null && check is not null && Agrees(segment, labels, check.Labels);
                 if (draft is null && checkedLabels is not null) labels = checkedLabels;
                 var source = agreed ? Verified : draft is not null ? InitialOnly : check is not null ? CrossCheckOnly : Fallback;
                 var tagged = Render(segment.Tokens.Zip(labels));
@@ -122,6 +166,10 @@ public sealed class SourceVideoLabelPipeline(
         }
         return results;
     }
+
+    private static bool Agrees(Segment segment, string[] proposed, string[] checkedLabels) =>
+        segment.Tokens.Select((token, index) =>
+            !token.EnumerateRunes().Any(Rune.IsLetter) || proposed[index] == checkedLabels[index]).All(match => match);
 
     private static IReadOnlyList<AlignmentItem> ResolveAlignment(string[] tokens, string[] labels,
         IEnumerable<AlignmentItem> candidates)
@@ -195,7 +243,7 @@ public sealed class SourceVideoLabelPipeline(
         {
             var token = segment.Tokens[i];
             if (token.EnumerateRunes().Any(Rune.IsLetter))
-                labels[i] = rules[i] ?? model?[i] ?? (RuleBasedLabeler.IsClearEnglishWord(token) ? "en" : null);
+                labels[i] = rules[i] ?? model?[i] ?? (RuleBasedLabeler.IsClearEnglishWord(token) ? "en" : "vi");
         }
 
         var current = labels.FirstOrDefault(label => label is not null) ?? "vi";
@@ -203,7 +251,8 @@ public sealed class SourceVideoLabelPipeline(
     }
 
     private async Task<Dictionary<int, Answer>> RequestAsync(LlmOptions config, Segment[] batch,
-        Dictionary<int, string[]>? proposed, CancellationToken ct, CancellationToken budget)
+        Dictionary<int, string[]>? proposed, CancellationToken ct, CancellationToken budget,
+        string? vietnameseReference = null)
     {
         if (budget.IsCancellationRequested ||
             string.IsNullOrWhiteSpace(config.Endpoint) || string.IsNullOrWhiteSpace(config.Model))
@@ -221,7 +270,8 @@ public sealed class SourceVideoLabelPipeline(
             Return an empty alignment array when there are no applicable words. Never change or skip input tokens.
             """;
         var prompt = proposed is null ? instructions : instructions +
-            "\nIndependently verify the proposed labels and return the full label array, correcting any mistakes.";
+            "\nIndependently verify the proposed labels and return the full label array, correcting any mistakes. " +
+            "When provided, vietnameseReference is the equivalent Vietnamese sentence and may clarify ambiguous words.";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, budget);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, config.TimeoutSeconds)));
         try
@@ -239,7 +289,8 @@ public sealed class SourceVideoLabelPipeline(
                     new { role = "system", content = prompt },
                     new { role = "user", content = JsonSerializer.Serialize(batch.Select(segment => new
                     {
-                        id = segment.Id, tokens = segment.Tokens, proposedLabels = proposed?.GetValueOrDefault(segment.Id)
+                        id = segment.Id, tokens = segment.Tokens, proposedLabels = proposed?.GetValueOrDefault(segment.Id),
+                        vietnameseReference
                     })) }
                 }
             });

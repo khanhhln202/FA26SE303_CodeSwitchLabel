@@ -101,7 +101,7 @@ Tài liệu chi tiết:
 | Test | xunit.v3 + Moq + Testcontainers.PostgreSql + coverlet, E2E Node 18+ (`fetch`/`FormData`, không cần cài gói) |
 | AI (tuỳ chọn) | LLM OpenAI-compatible (`/chat/completions`) để gán nhãn `[vi]`/`[en]`, alignment từ-với-nghĩa cho segment video và sinh nghĩa từ khi nhập `.txt`; ASR Whisper self-host (`/v1/audio/transcriptions`) cung cấp timestamp từng từ cho video và có thể làm máy duyệt bản ghi (WER) |
 
-Video nguồn dùng model `Llm` để gợi ý nhãn và model `LlmCrossCheck` để kiểm tra chéo sau bước áp dụng luật. Trong Docker Compose, khai báo `LLM_CROSS_CHECK_ENDPOINT`, `LLM_CROSS_CHECK_MODEL`, `LLM_CROSS_CHECK_API_KEY` (nếu cần) và `LLM_CROSS_CHECK_TIMEOUT_SECONDS` (mặc định 60). Endpoint là URL gốc của API OpenAI-compatible. Chọn model khác `LLM_MODEL`. Khi một model chưa được cấu hình hoặc không trả kết quả hợp lệ, Reviewer nhận gợi ý hiện có kèm cờ cần kiểm tra.
+Video nguồn và gán nhãn script tự động dùng model `Llm` để gợi ý nhãn và model `LlmCrossCheck` để kiểm tra chéo sau bước áp dụng luật. Trong Docker Compose, khai báo `LLM_CROSS_CHECK_ENDPOINT`, `LLM_CROSS_CHECK_MODEL`, `LLM_CROSS_CHECK_API_KEY` (nếu cần) và `LLM_CROSS_CHECK_TIMEOUT_SECONDS` (mặc định 60). Endpoint là URL gốc của API OpenAI-compatible. Chọn model khác `LLM_MODEL`. Nếu nhãn cần kiểm tra thủ công, video nguồn có cờ `labelNeedsReview` và API chi tiết script trả cảnh báo trong `semanticWarning`.
 
 Quy ước API: JSON `camelCase` (trừ `alignment` giữ `snake_case`), enum dạng string, thời gian UTC ISO8601, phân trang `?page&pageSize` (max 100) kèm sắp xếp `?sort=<cột>&dir=asc|desc` (bỏ `sort` là thứ tự mặc định của endpoint, sai tên cột cũng vậy), `204` = hết việc, lỗi nghiệp vụ trả `code + title + traceId`.
 
@@ -114,7 +114,7 @@ Quy ước API: JSON `camelCase` (trừ `alignment` giữ `snake_case`), enum d�
 | .NET SDK **10.0** | `dotnet --version` |
 | Docker Desktop đang chạy | `docker info` |
 | ffmpeg trong PATH | `ffmpeg -version` |
-| Node 18+ (chạy FE / E2E) | `node --version` |
+| Node 20.19+ (20.x), 22.13+ (22.x), hoặc 24+ cho frontend. Node 18+ cho E2E. | `node --version` |
 
 ```bash
 winget install --id Microsoft.DotNet.SDK.10 -e

@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useEffectEvent } from "react";
 import { 
   Plus, 
   Search, 
@@ -345,8 +345,10 @@ export default function AdminTextData() {
     }
   };
 
+  const loadOnEffect = useEffectEvent(() => fetchTexts());
   useEffect(() => {
-    fetchTexts();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
+    loadOnEffect();
   }, [currentPage, pageSize, activeSearchTerm, selectedTopic]);
 
   const handleSearch = () => {
