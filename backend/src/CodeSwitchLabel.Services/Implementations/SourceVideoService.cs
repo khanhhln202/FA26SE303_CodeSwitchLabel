@@ -944,7 +944,7 @@ public class SourceVideoService(
             ? pending.Where(segment => segment.LabelSuggestionSource is LabelingPipeline.InitialOnly or LabelingPipeline.RulesUnchecked &&
                     !string.IsNullOrWhiteSpace(segment.TaggedText))
                 .ToDictionary(segment => segment.Position, segment => new LabelingPipeline.SavedDraft(
-                    segment.TaggedText!, DeserializeAlignment(segment.Alignment) ?? []))
+                    segment.TaggedText!, AlignmentItem.Deserialize(segment.Alignment) ?? []))
             : null;
         // Leave time for the database write and response before the client's 30-second timeout.
         using var modelBudget = background ? null : new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -2094,7 +2094,7 @@ public class SourceVideoService(
             .Select(s => new SourceSegmentDto(
                 s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
                 s.TranscriptReviewedBy, s.LabelsReviewedBy, s.LabelSuggestionSource, s.LabelNeedsReview,
-                DeserializeAlignment(s.Alignment)))
+                AlignmentItem.Deserialize(s.Alignment)))
             .ToList();
 
         string? audioUrl = null;
@@ -2148,14 +2148,7 @@ public class SourceVideoService(
     }
 
     private static bool SameAlignment(string? stored, IReadOnlyList<AlignmentItem> requested) =>
-        (DeserializeAlignment(stored) ?? []).SequenceEqual(requested);
-
-    private static IReadOnlyList<AlignmentItem>? DeserializeAlignment(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        try { return JsonSerializer.Deserialize<List<AlignmentItem>>(value); }
-        catch (JsonException) { return null; }
-    }
+        (AlignmentItem.Deserialize(stored) ?? []).SequenceEqual(requested);
 
     private static IReadOnlyDictionary<string, bool?>? DeserializeChecklist(string? value)
     {

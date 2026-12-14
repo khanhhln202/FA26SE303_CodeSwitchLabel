@@ -105,7 +105,8 @@ public class WavesController(
 
     /// <summary>Tạo Wave mới từ các nguồn đã chọn, chuyển câu sẵn sàng và task của các Wave nguồn.</summary>
     /// <remarks>
-    /// Chọn ít nhất hai nguồn tổng cộng trong `waveIds`, `batchIds` và `freeBatchIds`. Chỉ câu đã duyệt,
+    /// Chọn ít nhất hai nguồn tổng cộng từ `waveIds`, `batchIds`, `freeBatchIds` và kho tự do cùng chủ đề.
+    /// Dùng `includeDomainPool: true` để tính kho tự do là một nguồn. Chỉ câu đã duyệt,
     /// chưa ghi âm, chưa bị giữ trong task và chưa thuộc Free Batch khác được chuyển sang Wave mới.
     /// Chủ đề phải khớp. Nguồn không có câu sẵn sàng vẫn được gộp; task của Wave nguồn chuyển sang Wave mới.
     /// </remarks>
@@ -113,6 +114,7 @@ public class WavesController(
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<WaveDto>> MergeRecordingBatches(
         [FromBody] MergeWavesRequest request, CancellationToken ct)
@@ -186,9 +188,10 @@ public class WavesController(
     }
 
     /// <summary>Gộp từ hai nguồn cùng chủ đề trở lên thành một đợt mới.</summary>
-    /// <remarks>Admin có thể chọn các đợt, batch nhập và Free Batch. Task Manager có thể chọn các đợt mình phụ trách. Hệ thống chuyển các câu đủ điều kiện và các task của đợt nguồn vào đợt mới.</remarks>
+    /// <remarks>Admin có thể chọn các đợt, batch nhập và Free Batch. Task Manager có thể chọn các đợt mình phụ trách. Dùng <c>includeDomainPool: true</c> để tính kho tự do cùng chủ đề là một nguồn và chuyển toàn bộ câu sẵn sàng từ kho đó. Hệ thống chuyển các câu đủ điều kiện và các task của đợt nguồn vào đợt mới.</remarks>
     [HttpPost("merge")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<WaveDto>> Merge(MergeWavesRequest request, CancellationToken ct)
     {
         var created = await waveService.MergeAsync(request, User.GetUserId(), ct, User.IsInRole("Admin"));

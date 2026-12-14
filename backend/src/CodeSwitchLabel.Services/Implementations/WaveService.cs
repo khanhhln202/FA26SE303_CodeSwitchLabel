@@ -166,10 +166,23 @@ public class WaveService(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var wave = await CreateAsync(request, createdById, ct);
-        var moved = await db.Database.SqlQuery<string>($"""
+        var movedCount = await MoveDomainPoolScriptsAsync(wave.WaveId, wave.Domain, request.Count, ct);
+        if (movedCount == 0 || (request.Count.HasValue && movedCount < request.Count.Value))
+            throw new UnprocessableException("domain_pool_insufficient_scripts",
+                $"Kho tự do hiện chỉ còn {movedCount} câu sẵn sàng. Vui lòng tải lại kho.");
+
+        await transaction.CommitAsync(ct);
+        return wave;
+    }
+
+    private async Task<int> MoveDomainPoolScriptsAsync(
+        long waveId, string domain, int? count, CancellationToken ct, bool requireAll = false)
+    {
+        var lockMode = requireAll ? "NOWAIT" : "SKIP LOCKED";
+        var sql = $"""
             WITH candidates AS (
                 SELECT s.script_id FROM script s
-                WHERE s.status = 'validated' AND s.domain = {wave.Domain}
+                WHERE s.status = 'validated' AND s.domain = @domain
                   AND s.wave_id IS NULL AND s.contribution_task_id IS NULL
                   AND (s.import_batch_id IS NULL OR EXISTS (
                       SELECT 1 FROM free_batch_script f WHERE f.script_id = s.script_id))
@@ -180,20 +193,19 @@ public class WaveService(
                       WHERE ts.script_id = s.script_id AND t.task_type = 'recording' AND t.status <> 'cancelled'
                         AND ts.status IN ('pending', 'buffer', 'reported', 'skipped'))
                 ORDER BY s.created_at, s.script_id
-                LIMIT {request.Count}
-                FOR UPDATE OF s SKIP LOCKED
+                LIMIT @count
+                FOR UPDATE OF s {lockMode}
             )
-            UPDATE script s SET wave_id = {wave.WaveId}, updated_at = now()
+            UPDATE script s SET wave_id = @waveId, updated_at = now()
             FROM candidates c WHERE s.script_id = c.script_id
             RETURNING s.script_id AS "Value"
-            """).ToListAsync(ct);
-        if (moved.Count == 0 || (request.Count.HasValue && moved.Count < request.Count.Value))
-            throw new UnprocessableException("domain_pool_insufficient_scripts",
-                $"Kho tự do hiện chỉ còn {moved.Count} câu sẵn sàng. Vui lòng tải lại kho.");
-
+            """;
+        var moved = await db.Database.SqlQueryRaw<string>(sql,
+            new NpgsqlParameter("domain", domain),
+            new NpgsqlParameter("count", NpgsqlTypes.NpgsqlDbType.Integer) { Value = (object?)count ?? DBNull.Value },
+            new NpgsqlParameter("waveId", waveId)).ToListAsync(ct);
         await db.FreeBatchScripts.Where(s => moved.Contains(s.ScriptId)).ExecuteDeleteAsync(ct);
-        await transaction.CommitAsync(ct);
-        return wave;
+        return moved.Count;
     }
 
     public async Task<WaveDto> MergeAsync(
@@ -203,10 +215,11 @@ public class WaveService(
         var batchIds = request.BatchIds.Distinct().Order().ToArray();
         var freeBatchIds = request.FreeBatchIds.Distinct().Order().ToArray();
         if (!isAdmin && (batchIds.Length > 0 || freeBatchIds.Length > 0 || request.AssignedToUserId.HasValue))
-            throw new ForbiddenException("wave_merge_forbidden", "Bạn chỉ được gộp các đợt do mình phụ trách.");
-        if (waveIds.Length + batchIds.Length + freeBatchIds.Length < 2 ||
+            throw new ForbiddenException("wave_merge_forbidden", "Bạn có thể gộp các đợt do mình phụ trách và kho tự do cùng chủ đề.");
+        var sourceCount = waveIds.Length + batchIds.Length + freeBatchIds.Length + (request.IncludeDomainPool ? 1 : 0);
+        if (sourceCount < 2 ||
             waveIds.Length > 100 || batchIds.Length > 100 || freeBatchIds.Length > 100)
-            throw new UnprocessableException("wave_merge_sources_invalid", "Chọn ít nhất hai nguồn Wave, batch nhập hoặc Free Batch để gộp.");
+            throw new UnprocessableException("wave_merge_sources_invalid", "Chọn ít nhất hai nguồn để gộp.");
 
         var domain = await domains.ResolveActiveAsync(request.Domain!, ct);
 
@@ -346,6 +359,18 @@ public class WaveService(
         }
         db.AuditUserId = createdById;
         await waves.SaveChangesAsync(ct);
+        if (request.IncludeDomainPool)
+        {
+            try
+            {
+                await MoveDomainPoolScriptsAsync(wave.WaveId, wave.Domain, count: null, ct, requireAll: true);
+            }
+            catch (Exception ex) when (ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable })
+            {
+                throw new ConflictException("wave_merge_domain_pool_busy",
+                    "Có câu trong kho tự do đang được cập nhật. Vui lòng thử gộp đợt lại sau.");
+            }
+        }
         foreach (var sourceWave in sourceWaves)
             await waves.RefreshStatusAsync(sourceWave.WaveId, ct);
         await waves.RefreshStatusAsync(wave.WaveId, ct);

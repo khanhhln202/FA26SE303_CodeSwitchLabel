@@ -90,6 +90,9 @@ public record CreateWaveFromDomainPoolRequest : CreateWaveRequest
 
 public record MergeWavesRequest : CreateWaveRequest
 {
+    /// <summary>Thêm các câu sẵn sàng từ kho tự do của chủ đề đã chọn vào đợt mới.</summary>
+    public bool IncludeDomainPool { get; init; }
+
     [Required, MaxLength(100)]
     public List<long> WaveIds { get; init; } = [];
 

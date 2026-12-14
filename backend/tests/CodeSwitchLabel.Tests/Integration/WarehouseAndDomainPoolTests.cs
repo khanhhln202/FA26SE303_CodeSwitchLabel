@@ -127,12 +127,22 @@ public sealed class WarehouseAndDomainPoolTests : IntegrationTestBase
             using var adminOwned = await admin.PostAsJsonAsync("/api/waves", new { WaveName = "Admin only", Domain = domain }, ct);
             var privateWave = (await adminOwned.Content.ReadFromJsonAsync<WaveDto>(ApiJson, ct))!;
             using var denied = await manager.PostAsJsonAsync("/api/waves/merge",
-                new { WaveName = "Denied", Domain = domain, WaveIds = new[] { source.WaveId, privateWave.WaveId } }, ct);
+                new { WaveName = "Denied", Domain = domain, WaveIds = new[] { privateWave.WaveId }, IncludeDomainPool = true }, ct);
             Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
 
-            using var second = await manager.PostAsJsonAsync("/api/waves", new { WaveName = "Second", Domain = domain }, ct);
-            var secondWave = (await second.Content.ReadFromJsonAsync<WaveDto>(ApiJson, ct))!;
-            var mergeRequest = new { WaveName = "Merged", Domain = domain, WaveIds = new[] { source.WaveId, secondWave.WaveId } };
+            Script freeScript;
+            await using (var seed = await Db.Database.BeginTransactionAsync(ct))
+            {
+                freeScript = await CreateValidatedScriptAsync("[vi]Bạn viết [en]code.", "[vi]Bạn viết mã.", domain, SpeakerUserId);
+                Db.ScriptWords.Add(new ScriptWord
+                {
+                    ScriptId = freeScript.ScriptId, WordPosition = 1, EnWord = "code", ViWord = "mã",
+                    Relation = ScriptWordRelation.SemanticEquivalent
+                });
+                await Db.SaveChangesAsync(ct);
+                await seed.CommitAsync(ct);
+            }
+            var mergeRequest = new { WaveName = "Merged", Domain = domain, WaveIds = new[] { source.WaveId }, IncludeDomainPool = true };
             var assignedManager = Assert.IsType<long>(source.AssignedTo);
             var task = new WorkTask
             {
@@ -152,15 +162,39 @@ public sealed class WarehouseAndDomainPoolTests : IntegrationTestBase
                 Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
                 var problem = await busy.Content.ReadFromJsonAsync<JsonElement>(ct);
                 Assert.Equal("wave_merge_tasks_busy", problem.GetProperty("code").GetString());
+                Assert.Null(await Db.Scripts.Where(s => s.ScriptId == freeScript.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
 
                 await TaskService.UpdateAsync(task.TaskId, new UpdateTaskRequest { Description = "Saved during merge" }, ct, assignedManager);
                 await edit.CommitAsync(ct);
             }
 
+            await using (var poolEdit = await Db.Database.BeginTransactionAsync(ct))
+            {
+                await Db.Scripts.FromSqlInterpolated($"SELECT * FROM script WHERE script_id = {freeScript.ScriptId} FOR UPDATE")
+                    .SingleAsync(ct);
+                using var mergeTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                mergeTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                using var busy = await manager.PostAsJsonAsync("/api/waves/merge", mergeRequest, mergeTimeout.Token);
+                Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+                var problem = await busy.Content.ReadFromJsonAsync<JsonElement>(ct);
+                Assert.Equal("wave_merge_domain_pool_busy", problem.GetProperty("code").GetString());
+                Assert.Null(await Db.Waves.Where(w => w.WaveId == source.WaveId)
+                    .Select(w => w.MergedIntoWaveId).SingleAsync(ct));
+                Assert.False(await Db.Waves.AnyAsync(w => w.Domain == domain && w.WaveName == "Merged", ct));
+                Assert.Equal(source.WaveId, await Db.Scripts.Where(s => s.ScriptId == ready.ScriptId)
+                    .Select(s => s.WaveId).SingleAsync(ct));
+                Assert.Equal(source.WaveId, await Db.WorkTasks.Where(t => t.TaskId == task.TaskId)
+                    .Select(t => t.WaveId).SingleAsync(ct));
+                await poolEdit.RollbackAsync(ct);
+            }
+
             using var merged = await manager.PostAsJsonAsync("/api/waves/merge", mergeRequest, ct);
             Assert.Equal(HttpStatusCode.Created, merged.StatusCode);
             var destination = (await merged.Content.ReadFromJsonAsync<WaveDto>(ApiJson, ct))!;
+            Assert.Equal(assignedManager, destination.AssignedTo);
             Assert.Equal(destination.WaveId, await Db.Scripts.Where(s => s.ScriptId == ready.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            Assert.Equal(destination.WaveId, await Db.Scripts.Where(s => s.ScriptId == freeScript.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            Assert.Null(await Db.Scripts.Where(s => s.ScriptId == pending.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
             var movedTask = await Db.WorkTasks.AsNoTracking().SingleAsync(t => t.TaskId == task.TaskId, ct);
             Assert.Equal(destination.WaveId, movedTask.WaveId);
             Assert.Equal("Saved during merge", movedTask.Description);
@@ -173,13 +207,13 @@ public sealed class WarehouseAndDomainPoolTests : IntegrationTestBase
 
             var list = await manager.GetFromJsonAsync<PagedResult<WaveListItemDto>>("/api/waves?pageSize=100", ApiJson, ct);
             Assert.Contains(list!.Items, w => w.WaveId == source.WaveId && w.MergedIntoWaveId == destination.WaveId && w.ScriptCount == 0);
-            Assert.Contains(list.Items, w => w.WaveId == destination.WaveId && w.ScriptCount == 1);
+            Assert.Contains(list.Items, w => w.WaveId == destination.WaveId && w.ScriptCount == 2);
             var pools = await manager.GetFromJsonAsync<DomainPoolDto[]>("/api/free-batches/domain-pools", ct);
             Assert.Contains(pools!, p => p.Domain == domain && p.PendingCount == 1 && p.AvailableCount == 0);
         }
         finally
         {
-            await Db.ScriptReviews.Where(r => r.ScriptId == ready.ScriptId).ExecuteDeleteAsync(ct);
+            await Db.ScriptReviews.Where(r => r.Script.Domain == domain).ExecuteDeleteAsync(ct);
             await Db.Scripts.Where(s => s.Domain == domain).ExecuteDeleteAsync(ct);
             await Db.WorkTasks.Where(t => t.Domain == domain).ExecuteDeleteAsync(ct);
             await Db.Waves.Where(w => w.Domain == domain).ExecuteDeleteAsync(ct);

@@ -29,26 +29,28 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
         var items = await query.OrderByDescending(v => v.Video.CreatedAt).ThenByDescending(v => v.Video.SourceVideoId)
             .Skip((page.Page - 1) * page.PageSize).Take(page.PageSize)
             .Select(v => new WarehouseVideoDto(v.Video.SourceVideoId, v.Video.YoutubeUrl, v.Video.Title,
-                v.Video.Status, v.Video.Segments.Count, v.Video.CreatedAt, v.IsAssignable))
+                v.Video.Status, v.Video.Segments.Count, v.Video.CreatedAt, v.IsAssignable, v.Video.DurationSec))
             .ToListAsync(ct);
         return new(items, page.Page, page.PageSize, total);
     }
 
     /// <summary>Xem chi tiết video nguồn và các đoạn transcript.</summary>
-    /// <remarks>Trả thông tin video, cờ sẵn sàng giao, văn bản và mốc thời gian của từng đoạn theo thứ tự. Trả 404 nếu video không có trong kho người gọi được xem.</remarks>
+    /// <remarks>Trả văn bản, mốc thời gian, nhãn ngôn ngữ, nghĩa từ và tiến độ duyệt của từng đoạn theo thứ tự. Trả 404 nếu video không có trong kho người gọi được xem.</remarks>
     [HttpGet("source-videos/{id:long}")]
     public async Task<ActionResult<WarehouseVideoDetailDto>> Video(long id, CancellationToken ct)
     {
         var video = await VisibleVideos().Where(v => v.SourceVideoId == id)
             .Select(v => new WarehouseVideoDto(v.SourceVideoId, v.YoutubeUrl, v.Title, v.Status,
-                v.Segments.Count, v.CreatedAt, AssignableVideos().Any(p => p.SourceVideoId == id)))
+                v.Segments.Count, v.CreatedAt, AssignableVideos().Any(p => p.SourceVideoId == id), v.DurationSec))
             .SingleOrDefaultAsync(ct);
         if (video is null) return NotFound();
 
         var segments = await VisibleVideos().Where(v => v.SourceVideoId == id)
             .SelectMany(v => v.Segments)
             .OrderBy(s => s.Position)
-            .Select(s => new WarehouseVideoSegmentDto(s.Position, s.StartSec, s.EndSec, s.Text))
+            .Select(s => new WarehouseVideoSegmentDto(s.Position, s.StartSec, s.EndSec, s.Text,
+                s.SourceSegmentId, s.Language, s.TaggedText, AlignmentItem.Deserialize(s.Alignment),
+                s.TranscriptReviewedBy != null, s.LabelsReviewedBy != null, s.LabelNeedsReview))
             .ToListAsync(ct);
         return Ok(new WarehouseVideoDetailDto(video with { SegmentCount = segments.Count }, segments));
     }
@@ -85,10 +87,12 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
 }
 
 public record WarehouseVideoDto(long SourceVideoId, string YoutubeUrl, string? Title, SourceVideoStatus Status,
-    int SegmentCount, DateTimeOffset CreatedAt, bool IsAssignable);
+    int SegmentCount, DateTimeOffset CreatedAt, bool IsAssignable, decimal? DurationSec);
 
 public record WarehouseVideoDetailDto(WarehouseVideoDto Video, IReadOnlyList<WarehouseVideoSegmentDto> Segments);
 
-public record WarehouseVideoSegmentDto(int Position, decimal StartSec, decimal EndSec, string Text);
+public record WarehouseVideoSegmentDto(int Position, decimal StartSec, decimal EndSec, string Text,
+    long SourceSegmentId, string? Language, string? TaggedText, IReadOnlyList<AlignmentItem>? Alignment,
+    bool TranscriptCompleted, bool LabelsCompleted, bool LabelNeedsReview);
 
 public record WarehouseScriptDto(string ScriptId, string CsContent, string ViContent);

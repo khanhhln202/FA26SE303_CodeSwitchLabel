@@ -1404,7 +1404,17 @@ Kết quả có `segmentCount` và `segments` theo thứ tự, gồm `position`,
 
 Manager xem kho Admin qua `GET /api/task-manager/source-videos?page=1&pageSize=20`.
 Mỗi mục có `isAssignable`. Thêm `assignableOnly=true` để lọc bộ chọn.
-`GET /api/task-manager/source-videos/{id}` trả `{ video, segments }`.
+`GET /api/task-manager/source-videos/{id}` trả `{ video, segments }`. Mỗi đoạn
+có `sourceSegmentId`, `text`, `startSec`, `endSec`, `language`, `taggedText`,
+`alignment` (nghĩa từ), `transcriptCompleted`, `labelsCompleted` và
+`labelNeedsReview`. Các trường nhãn và nghĩa từ có thể là `null` khi chưa có dữ liệu.
+
+Để gộp đợt với kho tự do cùng chủ đề, gọi `POST /api/waves/merge` với
+`{ "waveName": "Kho mới", "domain": "ItTechnology", "waveIds": [12], "includeDomainPool": true }`.
+Task Manager chỉ được chọn đợt mình phụ trách. Backend chuyển toàn bộ câu sẵn
+sàng từ kho tự do và chuyển các nhiệm vụ từ đợt đã chọn trong cùng giao dịch.
+Nếu một câu sẵn sàng trong kho đang bị khóa bởi giao dịch khác, API trả
+`409 wave_merge_domain_pool_busy`. Có thể gửi lại yêu cầu sau.
 
 Gửi `POST /api/tasks` để tạo nhiệm vụ video và giao mỗi video cho một Reviewer trong cùng giao dịch.
 
