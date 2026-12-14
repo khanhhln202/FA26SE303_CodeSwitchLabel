@@ -218,6 +218,11 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 // và dò email trên endpoint công khai.
 builder.Services.AddRateLimiter(options =>
 {
+    options.AddConcurrencyLimiter("dataset-export", limiter =>
+    {
+        limiter.PermitLimit = 1;
+        limiter.QueueLimit = 0;
+    });
     options.AddPolicy("auth", httpContext =>
         RateLimitPartition.GetFixedWindowLimiter(
             httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -234,7 +239,6 @@ builder.Services.AddRateLimiter(options =>
 var app = builder.Build();
 
 app.UseForwardedHeaders();
-app.UseRateLimiter();
 
 // Lược đồ database rỗng nhận docs/FA26SE303_CodeSwitchLabel.sql; database đang chạy nhận
 // migrations/V*.sql qua deploy/deploy.sh. API chỉ kiểm tra lược đồ, không tự sửa.
@@ -301,6 +305,7 @@ catch (Exception ex)
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 // Sau xác thực: từ đây mọi thay đổi dữ liệu đều được nhật ký ghi kèm người thực hiện.
 app.UseMiddleware<AuditUserMiddleware>();
@@ -320,5 +325,25 @@ app.MapGet("/health", async (CodeSwitchLabelDbContext db, CancellationToken ct) 
    .WithTags(ApiTags.Health)
    .WithSummary("Kiểm tra kết nối cơ sở dữ liệu của API")
    .WithDescription("Trả 200 cùng trạng thái và thời gian UTC khi API kết nối được PostgreSQL. Trả 503 khi không thể kết nối.");
+
+app.MapGet("/ready", async (CodeSwitchLabelDbContext db, IObjectStorage storage, CancellationToken ct) =>
+{
+    if (!await db.Database.CanConnectAsync(ct))
+        return Results.Json(new { status = "unavailable", dependency = "database" }, statusCode: 503);
+
+    try
+    {
+        await storage.CheckBucketAccessAsync(ct);
+    }
+    catch (Exception ex) when (!ct.IsCancellationRequested)
+    {
+        app.Logger.LogWarning(ex, "Object storage readiness check failed.");
+        return Results.Json(new { status = "unavailable", dependency = "storage" }, statusCode: 503);
+    }
+
+    return Results.Ok(new { status = "ok" });
+})
+   .WithTags(ApiTags.Health)
+   .WithSummary("Kiểm tra PostgreSQL và quyền truy cập kho âm thanh");
 
 app.Run();

@@ -106,6 +106,39 @@ public sealed class ScriptImportJobTests(DatabaseFixture fixture) : IntegrationT
     }
 
     [Fact]
+    public async Task ImportJob_FailedPayloadDeletionKeepsKeyForRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(x => x.UploadAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), ct))
+            .Returns(Task.CompletedTask);
+        storage.SetupSequence(x => x.DeleteAsync(It.IsAny<string>(), ct))
+            .ThrowsAsync(new IOException("Storage temporarily unavailable"))
+            .Returns(Task.CompletedTask);
+        var clock = new Mock<TimeProvider>();
+        var now = DateTimeOffset.UtcNow;
+        clock.Setup(x => x.GetUtcNow()).Returns(() => now);
+        var service = new ScriptImportJobService(Db, storage.Object,
+            Services.GetRequiredService<IServiceScopeFactory>(), clock.Object, Mock.Of<ILogger<ScriptImportJobService>>());
+
+        await using var file = new MemoryStream(Encoding.UTF8.GetBytes("[]"));
+        var job = await service.EnqueueAsync(file, "input.json", AdminUserId, null, null, null, null, ct);
+        await Db.ScriptImportJobs.Where(x => x.JobId == job.JobId)
+            .ExecuteUpdateAsync(update => update.SetProperty(x => x.Status, "Completed"), ct);
+        Db.ChangeTracker.Clear();
+
+        now = now.AddMinutes(2);
+        await service.RetryPayloadCleanupAsync(ct);
+        var key = await Db.ScriptImportJobs.Where(x => x.JobId == job.JobId).Select(x => x.FileKey).SingleAsync(ct);
+        Assert.NotEmpty(key);
+
+        now = now.AddMinutes(2);
+        await service.RetryPayloadCleanupAsync(ct);
+        Assert.Empty(await Db.ScriptImportJobs.Where(x => x.JobId == job.JobId).Select(x => x.FileKey).SingleAsync(ct));
+        storage.Verify(x => x.DeleteAsync(key, ct), Times.Exactly(2));
+    }
+
+    [Fact]
     public async Task ImportJob_RecoveryRequeuesInterruptedWork()
     {
         var storage = new Mock<IObjectStorage>();

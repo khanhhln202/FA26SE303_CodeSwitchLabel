@@ -111,6 +111,7 @@ public interface IScriptImportJobService
     Task<IReadOnlyList<ScriptImportJobDto>> ListAsync(long submittedBy, CancellationToken ct = default);
     Task<ScriptImportJobDetailDto> GetAsync(long jobId, long submittedBy, CancellationToken ct = default);
     Task RecoverInterruptedAsync(CancellationToken ct = default);
+    Task RetryPayloadCleanupAsync(CancellationToken ct = default);
     Task<bool> ProcessNextAsync(CancellationToken ct = default);
     Task UpdateProgressAsync(long jobId, int processed, int total, CancellationToken ct = default);
 }

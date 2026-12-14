@@ -59,6 +59,8 @@ public sealed class DatabaseFixture : IAsyncLifetime
     /// <summary>HTTP client for API calls (no auth).</summary>
     public HttpClient Client { get; private set; } = null!;
 
+    public bool ObjectStorageAvailable { get; set; } = true;
+
     /// <summary>Fake ffprobe duration; tests can override to exercise QC pass/fail branches.</summary>
     /// <remarks>Khóa khi đọc/ghi vì E2E đổi qua lại giữa các test chạy tuần tự.</remarks>
     public decimal ProbeDurationSec
@@ -196,6 +198,10 @@ public sealed class DatabaseFixture : IAsyncLifetime
                     var mockStorage = new Mock<IObjectStorage>();
                     mockStorage.Setup(s => s.EnsureBucketAsync(It.IsAny<CancellationToken>()))
                         .Returns(Task.CompletedTask);
+                    mockStorage.Setup(s => s.CheckBucketAccessAsync(It.IsAny<CancellationToken>()))
+                        .Returns(() => ObjectStorageAvailable
+                            ? Task.CompletedTask
+                            : Task.FromException(new IOException("Object storage unavailable")));
                     mockStorage.Setup(s => s.UploadAsync(
                             It.IsAny<string>(),
                             It.IsAny<string>(),

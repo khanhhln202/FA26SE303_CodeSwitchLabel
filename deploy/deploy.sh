@@ -386,23 +386,23 @@ PY
 fi
 
 # -----------------------------------------------------------------------------
-# 6. KIỂM TRA — API phai tra /health truoc khi coi la xong
+# 6. KIỂM TRA — API phai tra /ready truoc khi coi la xong
 # -----------------------------------------------------------------------------
 STEP="kiem tra API"
 say "Cho API san sang ( toi da $((HEALTH_MAX_TRIES * HEALTH_INTERVAL)) giay )"
 ok=0
 for i in $(seq 1 "$HEALTH_MAX_TRIES"); do
-  if curl -fsS --max-time 5 "$BASE_URL/health" >/dev/null 2>&1; then ok=1; break; fi
+  if curl -fsS --max-time 5 "$BASE_URL/ready" >/dev/null 2>&1; then ok=1; break; fi
   sleep "$HEALTH_INTERVAL"
 done
-[ "$ok" -eq 1 ] || die "API khong tra /health sau $((HEALTH_MAX_TRIES * HEALTH_INTERVAL)) giay. Xem huong dan kiem tra o tren."
+[ "$ok" -eq 1 ] || die "API khong san sang sau $((HEALTH_MAX_TRIES * HEALTH_INTERVAL)) giay. Kiem tra PostgreSQL, kho am thanh va log API."
 
 say "Kiem tra dang nhap va doc du lieu"
 SEED_PASSWORD="$(read_env SEED_PASSWORD)"
 if [ -z "$SEED_PASSWORD" ]; then
   # Ban chay thật bo trong SEED_PASSWORD (deploy/README.md) -> khong co tai khoan mau
-  # de thu. Chi kiem tra /health o day, nói ro ra cho khong phai loi.
-  warn "SEED_PASSWORD rong -> bo qua buoc dang nhap. API van tra /health OK."
+  # de thu. API da ket noi PostgreSQL va kho am thanh qua /ready.
+  warn "SEED_PASSWORD rong -> bo qua buoc dang nhap. API tra /ready OK."
 else
   # Mat khau truyen qua STDIN chu khong phai -d: trong truong doi so lenh thi
   # moi nguoi tren may deu thay duoc qua `ps aux`. Khong ghi ra log.
@@ -428,6 +428,6 @@ git rev-parse HEAD > deploy/.deployed-sha
 trap - ERR
 say "XONG — dang chay $NEW_SHA"
 printf 'Kiem nhan nhanh:\n'
-printf '  curl -s %s/health\n' "$BASE_URL"
+printf '  curl -s %s/ready\n' "$BASE_URL"
 printf '  curl -s %s/swagger/v1/swagger.json | head -c 200\n' "$BASE_URL"
 printf '  git -C %s diff HEAD~1 --stat backend/  # thay doi moi nhat\n' "$ROOT"

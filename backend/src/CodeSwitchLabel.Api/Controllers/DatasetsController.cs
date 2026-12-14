@@ -3,6 +3,7 @@ using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Dtos;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace CodeSwitchLabel.Api.Controllers;
 
@@ -100,12 +101,16 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// Gửi `recordingIds` để chỉ lấy đúng các bản đã chọn; nếu không thì gửi `speakerIds`,
     /// hoặc bỏ trống cả hai rồi gửi `waveId` để lấy cả đợt.
     /// Mỗi cặp một thư mục `speaker_{id}_{ngày Bangkok}` gồm `text/{scriptId}.json` (đúng schema nhập)
-    /// và `audio/{scriptId}-cs.wav`, `audio/{scriptId}-vi.wav`. Cặp thiếu một bản hoặc thiếu audio bị bỏ.
+    /// và `audio/{scriptId}-cs.wav`, `audio/{scriptId}-vi.wav`. Chỉ xuất cặp có đủ hai bản đã duyệt.
+    /// Tối đa 500 cặp mỗi lần. Nếu không đọc được tệp âm thanh, trả 503 để có thể thử lại.
     /// </remarks>
     [HttpPost("export")]
+    [EnableRateLimiting("dataset-export")]
     [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> ExportSpeakers(
         [FromBody] ExportSpeakerDataRequest request, CancellationToken ct)
     {
@@ -140,10 +145,14 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// `?includeAudio=false`: chỉ lấy metadata kèm link nghe tạm 15 phút.
     /// </remarks>
     [HttpGet("{id:long}/download")]
+    [EnableRateLimiting("dataset-export")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Download(
         long id, [FromQuery] bool includeAudio = true, CancellationToken ct = default)
     {
