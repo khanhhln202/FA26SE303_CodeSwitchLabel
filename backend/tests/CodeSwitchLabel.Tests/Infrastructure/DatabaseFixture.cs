@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Api.BackgroundJobs;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -16,6 +17,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -189,6 +191,13 @@ public sealed class DatabaseFixture : IAsyncLifetime
                     services.RemoveAll(typeof(IObjectStorage));
                     services.RemoveAll(typeof(IAudioProcessor));
                     services.RemoveAll(typeof(TimeProvider));
+
+                    // Job integration tests drive the queue with their own storage mock.
+                    var scriptImportWorker = services.SingleOrDefault(service =>
+                        service.ServiceType == typeof(IHostedService) &&
+                        service.ImplementationType == typeof(ScriptImportWorker));
+                    if (scriptImportWorker is not null)
+                        services.Remove(scriptImportWorker);
 
                     // KHÔNG tắt AccountStateValidator ở đây. Nó là chỗ thực thi luật "khoá tài khoản,
                     // đổi vai hay đổi mật khẩu có hiệu lực ngay"; tắt đi thì luật đó không còn test nào phủ,
