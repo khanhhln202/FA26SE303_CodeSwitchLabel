@@ -19,6 +19,14 @@ export const MOCK_BATCHES = [
   { batchId: 1, domain: "TECH", batchName: "Đợt ghi âm tháng 1", fileName: "thang1.json", createdAt: "2026-01-05", counts: { available: 0, inTask: 0, recorded: 1000, locked: 0 } },
 ];
 
+// Kho tự do theo Domain: câu đóng góp tự do đã duyệt, mỗi chủ đề 1 kho (không có file nhập, không gộp được)
+export const MOCK_FREE_POOLS = [
+  // Kho tự do luôn mở nhận câu: available = câu đã duyệt, sẵn sàng tạo đợt; pending = câu đóng góp đang chờ duyệt
+  { batchId: "free-TECH", kind: "free", domain: "TECH", batchName: "Kho tự do · Công nghệ", counts: { available: 180, inTask: 0, recorded: 0, locked: 0 }, pending: 36 },
+  { batchId: "free-DAILY", kind: "free", domain: "DAILY", batchName: "Kho tự do · Đời sống", counts: { available: 260, inTask: 0, recorded: 0, locked: 0 }, pending: 27 },
+  { batchId: "free-EDU", kind: "free", domain: "EDU", batchName: "Kho tự do · Giáo dục", counts: { available: 0, inTask: 0, recorded: 0, locked: 0 }, pending: 15 },
+];
+
 export const MOCK_MANAGERS = [
   { userId: 21, fullName: "Nguyễn Văn An" },
   { userId: 22, fullName: "Trần Thị Bình" },

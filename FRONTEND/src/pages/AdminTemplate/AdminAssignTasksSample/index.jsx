@@ -288,7 +288,7 @@ function CreateTaskForm({ onCreate, onCancel }) {
               <VideoPicker value={form.videoIds} onChange={(ids) => setForm((f) => ({ ...f, videoIds: ids }))} error={show("videoIds")} />
             ) : type === "Recording" ? (
               <Field
-                label="Lấy câu từ đợt"
+                label="Lấy câu từ kho"
                 error={show("batchId")}
                 hint="Chỉ hiện đợt không đang ghi âm. Cần nhiều câu hơn thì gộp đợt ở trang Kho câu trước."
               >

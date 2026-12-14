@@ -41,6 +41,7 @@ export const PAGE_TITLES = {
   // --- TASK MANAGER ---
   '/task-manager': 'Tổng quan',
   '/task-manager/received-tasks': 'Điều phối nhiệm vụ',
+  '/task-manager/received-tasks-sample': 'Điều phối nhiệm vụ (mẫu)',
   '/task-manager/data-intake': 'Kho dữ liệu và phân công',
   '/task-manager/source-videos-sample': 'Video hội thoại (mẫu)',
   '/task-manager/recording-batches-sample': 'Kho câu (mẫu)',
@@ -56,6 +57,7 @@ export const PAGE_TITLES = {
   '/admin/source-videos': 'Quản lý video hội thoại',
   '/admin/recording-batches': 'Kho câu & đợt ghi âm',
   '/admin/assign-tasks': 'Giao nhiệm vụ',
+  '/admin/assign-tasks-new-sample': 'Giao nhiệm vụ (mẫu)',
   '/admin/configuration/topic': 'Chủ đề',
   '/admin/configuration/text': 'Câu đóng góp',
   '/admin/profile': 'Hồ sơ cá nhân',

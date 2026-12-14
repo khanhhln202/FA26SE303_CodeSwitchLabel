@@ -144,7 +144,7 @@ export const SIDEBAR_CONFIG = {
       // Trang mẫu (dữ liệu minh hoạ, không gọi API), dùng chung giao diện với Admin
       { name: "Video hội thoại (mẫu)", to: "/task-manager/source-videos-sample", icon: Clapperboard },
       { name: "Kho câu (mẫu)", to: "/task-manager/recording-batches-sample", icon: Boxes },
-      { name: "Giao nhiệm vụ (mẫu)", to: "/task-manager/assign-tasks-sample", icon: ClipboardList },
+      { name: "Điều phối nhiệm vụ (mẫu)", to: "/task-manager/received-tasks-sample", icon: Inbox },
     ],
     promo: null,
   },
@@ -174,6 +174,8 @@ export const SIDEBAR_CONFIG = {
       { name: "Video hội thoại (mẫu)", to: "/admin/source-videos-sample", icon: Clapperboard },
       { name: "Kho câu", to: "/admin/recording-batches", icon: Boxes },
       { name: "Giao nhiệm vụ", to: "/admin/assign-tasks", icon: ClipboardList },
+      // Trang mẫu: form tạo nhiệm vụ gọn hơn (vẫn gọi API thật)
+      { name: "Giao nhiệm vụ (mẫu)", to: "/admin/assign-tasks-new-sample", icon: ClipboardList },
       {
         name: "Thiết lập cấu hình",
         icon: Sliders,

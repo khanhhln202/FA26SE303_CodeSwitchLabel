@@ -45,40 +45,27 @@ const fakePlay = (e) => {
   toast.info("Giao diện mẫu: chưa có audio thật.");
 };
 
-function PersonCell({ s }) {
-  const muted = "block type-caption text-[#9A9CA3]";
-  switch (s.status) {
-    case "waiting":
-      return (
-        <span>
-          Task {s.task}
-          <span className={muted}>{s.speaker ? `${s.speaker} đã nhận` : "chưa có người nhận"}</span>
+// 2 dòng VI-EN / VI giống trang chi tiết kho thật của Admin
+function PairLines({ cs, vi }) {
+  return (
+    <div className="space-y-0.5">
+      <div className="flex items-start gap-2">
+        <span
+          style={{ background: `${ADMIN_ACCENT}1A`, color: ADMIN_ACCENT }}
+          className="w-11 shrink-0 rounded text-center text-caption leading-4 font-label mt-0.5"
+        >
+          VI-EN
         </span>
-      );
-    case "pendingReview":
-      return (
-        <span>
-          {s.speaker} · {s.task}
-          <span className={muted}>{s.attempt > 1 ? `ghi lại lần ${s.attempt}` : "ghi lần 1"}</span>
+        <p className="break-words type-ui text-[#16171C] dark:text-gray-100 leading-snug">{cs}</p>
+      </div>
+      <div className="flex items-start gap-2">
+        <span className="w-11 shrink-0 rounded text-center text-caption leading-4 font-label mt-0.5 bg-[#F0EEE6] text-[#6E7078] dark:bg-[#25272E] dark:text-gray-400">
+          VI
         </span>
-      );
-    case "recorded":
-      return (
-        <span>
-          {s.speaker}
-          <span className={muted}>duyệt bởi {s.reviewer}</span>
-        </span>
-      );
-    case "locked":
-      return (
-        <span>
-          Báo lỗi: {s.reason.toLowerCase()}
-          <span className={muted}>chờ reviewer duyệt</span>
-        </span>
-      );
-    default:
-      return <span className="text-[#9A9CA3]">—</span>;
-  }
+        <p className="break-words type-ui text-[#16171C] dark:text-gray-300 leading-snug">{vi}</p>
+      </div>
+    </div>
+  );
 }
 
 function Expanded({ s }) {
@@ -240,13 +227,13 @@ export default function AdminRecordingBatchDetail() {
         </div>
 
         <div className="flex-1 min-h-0 overflow-auto">
-          <table className="w-full min-w-[860px] text-left border-collapse type-ui">
+          <table className="w-full min-w-[1080px] text-left border-collapse type-ui">
             <thead>
               <tr className="bg-[#F7F5EF] dark:bg-[#25272E] type-label text-[#9A9CA3] dark:text-gray-400 border-b border-[#E5E2D8] dark:border-gray-800 sticky top-0 z-10">
                 <th className="pl-4 pr-2 py-2 w-[88px]">Mã</th>
-                <th className="px-2 py-2">Câu</th>
-                <th className="px-2 py-2 w-[140px]">Trạng thái</th>
-                <th className="px-2 py-2 w-[200px]">Người / task</th>
+                <th className="px-2 py-2 w-[35%]">Nội dung câu</th>
+                <th className="px-2 py-2 w-[35%]">Gắn nhãn [vi] [en]</th>
+                <th className="px-2 py-2 w-[110px]">Trạng thái</th>
                 <th className="pr-4 py-2 w-[48px]" aria-label="Thao tác" />
               </tr>
             </thead>
@@ -264,17 +251,19 @@ export default function AdminRecordingBatchDetail() {
                       }`}
                     >
                       <td className="pl-4 pr-2 py-2.5 tabular-nums text-[#9A9CA3] type-meta">#{s.id}</td>
-                      <td className="px-2 py-2.5 text-[#16171C] dark:text-gray-100">
-                        <CodeSwitchText transcript={s.tagged} accent={ADMIN_ACCENT} />
+                      {/* Cặp câu dạng đọc (từ tiếng Anh tô màu) */}
+                      <td className="px-2 py-2.5 align-middle">
+                        <PairLines cs={<CodeSwitchText transcript={s.tagged} accent={ADMIN_ACCENT} />} vi={s.vi} />
+                      </td>
+                      {/* Cặp câu đầy đủ thẻ [vi] [en] */}
+                      <td className="px-2 py-2.5 align-middle">
+                        <PairLines cs={s.tagged} vi={`[vi]${s.vi}`} />
                       </td>
                       <td className="px-2 py-2.5">
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md type-caption font-label whitespace-nowrap ${CHIP[s.status]}`}>
                           {s.status === "locked" && <Lock className="w-3 h-3" />}
                           {SENTENCE_STATUS[s.status].label}
                         </span>
-                      </td>
-                      <td className="px-2 py-2.5 type-meta text-[#4A4C53] dark:text-gray-300">
-                        <PersonCell s={s} />
                       </td>
                       <td className="pr-4 py-2.5 text-right">
                         {playable && !open ? (
