@@ -37,6 +37,8 @@ const youtubeId = (value) => {
 export default function AdminSourceVideoSampleList() {
   const navigate = useNavigate();
   const base = useSampleBase();
+  // Tải dữ liệu (corpus) chỉ dành cho Admin; Task Manager không thấy nút này
+  const canDownload = base === "/admin";
   const [statusFilter, setStatusFilter] = useState("");
   const [videos, setVideos] = useState(INITIAL_VIDEOS);
   const [urlInput, setUrlInput] = useState("");
@@ -101,14 +103,18 @@ export default function AdminSourceVideoSampleList() {
           >
             Gửi
           </button>
-          <span className="hidden sm:block w-px h-6 bg-[#E5E2D8] dark:bg-gray-700 mx-1" aria-hidden="true" />
-          <button
-            type="button"
-            onClick={() => toast.info("Trang mẫu chưa có dữ liệu thật để tải.")}
-            className="h-9 px-3.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] transition-colors cursor-pointer shrink-0"
-          >
-            <Download className="w-4 h-4" /> Tải dữ liệu
-          </button>
+          {canDownload && (
+            <>
+              <span className="hidden sm:block w-px h-6 bg-[#E5E2D8] dark:bg-gray-700 mx-1" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => toast.info("Trang mẫu chưa có dữ liệu thật để tải.")}
+                className="h-9 px-3.5 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#25272E] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] transition-colors cursor-pointer shrink-0"
+              >
+                <Download className="w-4 h-4" /> Tải dữ liệu
+              </button>
+            </>
+          )}
         </div>
         <p className="mt-1 flex flex-wrap items-center gap-2 type-caption text-[#9A9CA3]">
           Hệ thống tự tải và phiên âm video, thường mất vài phút. Video đã duyệt được gom vào corpus.

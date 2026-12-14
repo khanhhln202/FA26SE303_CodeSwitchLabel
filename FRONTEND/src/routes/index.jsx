@@ -211,6 +211,10 @@ const routes = [
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerDataIntake/index")),
       },
       {
+        path: "received-tasks-sample",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerReceivedTasksSample/index")),
+      },
+      {
         path: "received-tasks",
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerReceivedTasks/index")),
       },     
@@ -327,6 +331,10 @@ const routes = [
       {
         path: "assign-tasks",
         element: lazy(() => import("../pages/AdminTemplate/AdminAssignTasks/index")),
+      },
+      {
+        path: "assign-tasks-new-sample",
+        element: lazy(() => import("../pages/AdminTemplate/AdminAssignTasksNewSample/index")),
       },    
       // ROUTE MỚI: Quản lý Chủ đề tiêu chuẩn
       {
