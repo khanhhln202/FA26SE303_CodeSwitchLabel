@@ -86,6 +86,7 @@ public class WavesController(
     }
 
     /// <summary>Danh sách Wave cho trang Kho câu theo đợt.</summary>
+    /// <remarks>Admin có thể phân trang, sắp xếp và lọc các đợt theo trạng thái.</remarks>
     [HttpGet("/api/admin/recording-batches")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
@@ -94,6 +95,7 @@ public class WavesController(
         => Ok(await waveService.SearchAsync(request, User.GetUserId(), RoleName.Admin, ct));
 
     /// <summary>Chi tiết Wave trong kho câu theo đợt.</summary>
+    /// <remarks>Admin truyền mã đợt để xem thông tin đợt, người phụ trách và trạng thái tính theo tiến độ các task. Trả 404 nếu đợt không tồn tại.</remarks>
     [HttpGet("/api/admin/recording-batches/{id:long}")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
@@ -119,7 +121,8 @@ public class WavesController(
         return CreatedAtAction(nameof(Get), new { id = wave.WaveId }, wave);
     }
 
-    /// <summary>Bổ sung script đang rảnh cùng chủ đề vào Wave; có thể giới hạn số lượng qua query count.</summary>
+    /// <summary>Bổ sung câu sẵn sàng cùng chủ đề vào đợt.</summary>
+    /// <remarks>Admin có thể đặt số câu tối đa bằng `count`. Khi bỏ trống, hệ thống lấy mọi câu đủ điều kiện trong kho chung. Phản hồi cho biết số câu đã thêm và tổng số câu trong đợt.</remarks>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
@@ -129,7 +132,8 @@ public class WavesController(
         long id, [FromQuery, Range(1, 10_000)] int? count, CancellationToken ct)
         => Ok(await waveService.FillAvailableScriptsAsync(id, ct, count));
 
-    /// <summary>Bổ sung script từ các Free Batch đã chọn vào Wave còn thiếu câu.</summary>
+    /// <summary>Chuyển câu từ các Free Batch đã chọn vào đợt.</summary>
+    /// <remarks>Admin gửi `freeBatchIds`. Các câu đủ điều kiện cùng chủ đề chuyển vào đợt và được gỡ khỏi Free Batch. Đợt đã hoàn thành trả 422.</remarks>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill-from-free-batches")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
@@ -140,6 +144,7 @@ public class WavesController(
         => Ok(await waveService.FillAvailableScriptsFromFreeBatchesAsync(id, request, ct));
 
     /// <summary>Danh sách script thuộc Wave, có trạng thái và lịch sử.</summary>
+    /// <remarks>Admin truyền mã đợt để tra cứu các cặp câu và lịch sử xử lý theo trang, kể cả câu hiện chưa sẵn sàng giao.</remarks>
     [HttpGet("/api/admin/recording-batches/{id:long}/scripts")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
@@ -165,6 +170,28 @@ public class WavesController(
     {
         var assignedTo = User.IsInRole("Admin") ? request.AssignedToUserId : User.GetUserId();
         var created = await waveService.CreateAsync(request with { AssignedToUserId = assignedTo }, User.GetUserId(), ct);
+        return CreatedAtAction(nameof(Get), new { id = created.WaveId }, created);
+    }
+
+    /// <summary>Tạo đợt từ kho câu tự do của một chủ đề.</summary>
+    /// <remarks>Hệ thống chuyển các câu sẵn sàng của chủ đề vào đợt mới. `count` là số câu yêu cầu. Bỏ trống để lấy toàn bộ câu đủ điều kiện. Nếu không đủ câu, trả 422. Đợt do Task Manager tạo được giao cho chính người tạo.</remarks>
+    [HttpPost("from-domain-pool")]
+    [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
+    public async Task<ActionResult<WaveDto>> CreateFromDomainPool(CreateWaveFromDomainPoolRequest request, CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        var created = await waveService.CreateFromDomainPoolAsync(
+            User.IsInRole("Admin") ? request : request with { AssignedToUserId = userId }, userId, ct);
+        return CreatedAtAction(nameof(Get), new { id = created.WaveId }, created);
+    }
+
+    /// <summary>Gộp từ hai nguồn cùng chủ đề trở lên thành một đợt mới.</summary>
+    /// <remarks>Admin có thể chọn các đợt, batch nhập và Free Batch. Task Manager có thể chọn các đợt mình phụ trách. Hệ thống chuyển các câu đủ điều kiện và các task của đợt nguồn vào đợt mới.</remarks>
+    [HttpPost("merge")]
+    [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
+    public async Task<ActionResult<WaveDto>> Merge(MergeWavesRequest request, CancellationToken ct)
+    {
+        var created = await waveService.MergeAsync(request, User.GetUserId(), ct, User.IsInRole("Admin"));
         return CreatedAtAction(nameof(Get), new { id = created.WaveId }, created);
     }
 
@@ -235,6 +262,17 @@ public class WavesController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<WaveDto>> Get(long id, CancellationToken ct)
         => Ok(await waveService.GetAsync(id, User.GetUserId(), User.IsInRole("Admin"), ct));
+
+    /// <summary>Liệt kê cặp câu và lịch sử xử lý trong một đợt.</summary>
+    /// <remarks>Trả danh sách có phân trang, kèm trạng thái kho của từng câu. Admin xem được mọi đợt. Task Manager chỉ xem được đợt được giao cho mình.</remarks>
+    [HttpGet("{id:long}/scripts")]
+    [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> WaveScripts(
+        long id, [FromQuery] PageRequest page, CancellationToken ct)
+    {
+        await waveService.GetAsync(id, User.GetUserId(), User.IsInRole("Admin"), ct);
+        return Ok(await scriptService.GetWaveScriptsAsync(id, page, ct));
+    }
 
     /// <summary>Dashboard chiến dịch: quy mô câu, thời lượng audio và nhân khẩu Speaker.</summary>
     /// <remarks>

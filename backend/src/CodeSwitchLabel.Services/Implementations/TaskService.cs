@@ -77,7 +77,8 @@ internal static class TaskMapper
             r.ManagerName,
             r.BatchId,
             r.BatchName,
-            r.Reviewers?.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed)).ToList());
+            r.Reviewers?.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed)).ToList(),
+            r.RecordingTaskId, r.ContributionTaskId);
     }
 
     // Speaker thấy task của chính mình nên không cần thời điểm tạo.
@@ -130,6 +131,16 @@ public class TaskService(
         // locks candidate script rows until commit so another create cannot pick them.
         await using var transaction = await BeginTransactionIfNeededAsync(ct);
         var now = clock.GetUtcNow();
+        if (request.CreateWaveFromTaskName && (request.TaskType != TaskType.Contribution || request.WaveId.HasValue ||
+            string.IsNullOrWhiteSpace(request.Domain) || Clean(request.Description) is not { Length: >= 1 and <= 255 }))
+            throw new UnprocessableException("task_wave_input_invalid", "Cần tên nhiệm vụ từ 1 đến 255 ký tự và chủ đề để tạo đợt đóng góp.");
+        if (request.CreateWaveFromTaskName && !isAdmin)
+            request = request with { ManagerId = createdById };
+        if (request.CreateWaveFromTaskName && !request.ManagerId.HasValue)
+            throw new UnprocessableException("manager_required", "Chọn Task Manager phụ trách đợt đóng góp.");
+        if (request.WarehouseWaveOnly && (request.TaskType != TaskType.Recording || !request.WaveId.HasValue ||
+            request.FreePoolOnly || request.BatchId.HasValue || request.SourceContributionTaskId.HasValue))
+            throw new UnprocessableException("task_wave_source_required", "Chọn một đợt nguồn cho nhiệm vụ ghi âm.");
 
         var videoAssignments = request.VideoAssignments;
         if (videoAssignments is not null &&
@@ -143,6 +154,9 @@ public class TaskService(
 
         var reviewerByVideo = videoAssignments?.ToDictionary(a => a.SourceVideoId, a => a.ReviewerUserId);
         var videoIds = reviewerByVideo?.Keys.ToList() ?? request.VideoIds?.Distinct().ToList() ?? [];
+        if (request.WarehouseVideoOnly && (request.TaskType != TaskType.Video || videoIds.Count == 0 ||
+            (request.TargetQty.HasValue && request.TargetQty.Value != videoIds.Count)))
+            throw new UnprocessableException("warehouse_video_selection_required", "Chọn video cụ thể từ kho video.");
         var excludedVideoIds = request.ExcludedVideoIds?.Distinct().ToList() ?? [];
         if (request.TaskType != TaskType.Video && excludedVideoIds.Count > 0)
             throw new UnprocessableException("video_exclusions_only_for_video_task", "Chỉ task Video mới dùng được excludedVideoIds.");
@@ -236,12 +250,15 @@ public class TaskService(
         {
             var waveId = request.WaveId.Value;
 
-            wave = await waves.GetAsync(waveId, ct)
+            wave = await (request.WarehouseWaveOnly ? waves.GetForUpdateAsync(waveId, ct) : waves.GetAsync(waveId, ct))
                 ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");
 
             // ERD — Task Manager chỉ tạo được task trong chiến dịch Admin đã giao cho chính
             // mình; Admin tạo được trong mọi đợt. Chiến dịch chưa giao thì chưa nhận task.
             // Trigger trg_task_creator_assigned của database chặn lần nữa ở tầng sâu.
+            if (request.WarehouseWaveOnly && (!wave.AssignedTo.HasValue ||
+                (request.ManagerId.HasValue && request.ManagerId != wave.AssignedTo)))
+                throw new UnprocessableException("wave_manager_mismatch", "Chọn quản lý đang phụ trách đợt nguồn. Có thể giao đợt trong kho câu.");
             if (!isAdmin && wave.AssignedTo != createdById)
             {
                 throw new UnprocessableException(
@@ -331,7 +348,22 @@ public class TaskService(
                 .Distinct(StringComparer.Ordinal)
                 .ToList() ?? [];
 
-            if (selected.Count > 0)
+            if (request.WarehouseWaveOnly)
+            {
+                var found = await tasks.GetWarehouseWaveScriptIdsAsync(wave!.WaveId, taskDomain, targetQty,
+                    selected.Count > 0 ? [.. selected] : null, ct);
+                if (found.Count < targetQty || (selected.Count > 0 && found.Count != selected.Count))
+                    throw new UnprocessableException("wave_insufficient_scripts",
+                        $"Đợt chỉ có {found.Count} câu phù hợp với lựa chọn hiện tại. Vui lòng tải lại đợt.");
+                var ordered = selected.Count > 0 ? selected : found;
+                var activeScripts = ordered.Take(targetQty).ToList();
+                recordingBufferScripts = ordered.Skip(targetQty).ToList();
+                if (assigneeUserIds.Count > 0)
+                    recordingScriptsByUser = SplitScripts(activeScripts, assignmentQuotas!);
+                else
+                    unassignedRecordingScripts = activeScripts;
+            }
+            else if (selected.Count > 0)
             {
                 // Chọn từ kho Admin: chỉ nhận câu đã duyệt nội dung, đúng chủ đề task.
                 var found = await tasks.GetAvailableSelectedScriptIdsAsync(
@@ -409,7 +441,9 @@ public class TaskService(
         List<SourceVideo>? assignableVideos = null;
         if (request.TaskType == TaskType.Video && videoIds.Count > 0)
         {
-            assignableVideos = await tasks.GetAssignableVideosByIdsAsync(videoIds, ct, adminImportsOnly: reviewerByVideo is not null && !isAdmin);
+            assignableVideos = await tasks.GetAssignableVideosByIdsAsync(videoIds, ct,
+                warehouseOnly: request.WarehouseVideoOnly || (reviewerByVideo is not null && !isAdmin),
+                managerId: isAdmin ? null : createdById);
             if (reviewerByVideo is not null && assignableVideos.Any(v =>
                 v.ClaimedBy != null || v.TranscriptAssignedTo != null || v.LabelsAssignedTo != null))
                 throw new ConflictException("video_already_assigned", "Video đang được Reviewer khác xử lý.");
@@ -433,9 +467,25 @@ public class TaskService(
                 $"Task duyệt video cần đủ {targetQty} video sẵn sàng; số video tìm được không đủ.");
         }
 
+        if (request.CreateWaveFromTaskName)
+        {
+            wave = new Wave
+            {
+                WaveName = Clean(request.Description)!,
+                Domain = taskDomain,
+                CreatedBy = createdById,
+                AssignedTo = request.ManagerId,
+                Status = WaveStatus.Open,
+                CreatedAt = now
+            };
+            waves.Add(wave);
+            await waves.SaveChangesAsync(ct);
+        }
+
         var task = new WorkTask
         {
-            WaveId = request.WaveId,
+            WaveId = wave?.WaveId,
+            WarehouseWaveOnly = request.WarehouseWaveOnly,
             CreatedBy = createdById,
             AssignedManagerId = request.ManagerId,
             ImportBatchId = request.BatchId,
@@ -572,6 +622,8 @@ public class TaskService(
         // đợt cũ cũng phải được tính lại — rút task ra khỏi đợt xong thì đợt có
         // thể hết nhiệm vụ (về lại Open) hoặc mọi task còn lại đều xong (về Completed).
         var previousWaveId = task.WaveId;
+        if (task.WarehouseWaveOnly && waveId != previousWaveId)
+            throw new UnprocessableException("task_wave_source_required", "Nhiệm vụ ghi âm phải giữ đợt nguồn đã chọn.");
 
         if (waveId.HasValue)
         {
@@ -647,7 +699,7 @@ public class TaskService(
 
         // Speaker/Reviewer nhận task và Task Manager quản lý phải không còn nhìn task đã quá hạn.
         // Admin vẫn xem được để gia hạn hoặc xử lý. explicit overdue=true vẫn ưu tiên cho luồng quản trị.
-        if (callerId.HasValue && !isAdmin && overdue is null)
+        if (callerId.HasValue && !isAdmin && overdue is null && !request.IncludeOverdue)
             overdue = false;
 
         // Truyền request.Domain xuống repository
@@ -943,7 +995,18 @@ public class TaskService(
 
         if (task.TaskType == TaskType.Recording)
         {
-            if (hasIds)
+            if (task.WarehouseWaveOnly)
+            {
+                if (!task.WaveId.HasValue)
+                    throw new UnprocessableException("task_wave_source_required", "Nhiệm vụ ghi âm cần đợt nguồn.");
+                var ids = hasIds ? request.Ids.Distinct().ToArray() : null;
+                var count = ids?.Length ?? request.AutoFill!.Count;
+                accepted = await tasks.GetWarehouseWaveScriptIdsAsync(
+                    task.WaveId.Value, task.Domain, count, ids, ct, excludeTaskId: taskId);
+                if (accepted.Count < count)
+                    throw new UnprocessableException("wave_insufficient_scripts", "Đợt không còn đủ câu sẵn sàng để bổ sung.");
+            }
+            else if (hasIds)
             {
                 accepted = await FilterScriptsAsync(
                     taskId, task.Domain, [.. request.Ids.Distinct()], skipped, ct);

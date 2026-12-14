@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -30,6 +32,11 @@ namespace CodeSwitchLabel.Tests.Infrastructure;
 /// </summary>
 public abstract class IntegrationTestBase : IAsyncLifetime
 {
+    protected static readonly JsonSerializerOptions ApiJson = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
     protected readonly IServiceScope Scope;
     protected readonly CodeSwitchLabelDbContext Db;
     protected readonly IServiceProvider Services;

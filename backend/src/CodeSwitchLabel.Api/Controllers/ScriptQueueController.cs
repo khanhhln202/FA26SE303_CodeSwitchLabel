@@ -71,6 +71,7 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
         => Ok(await queue.ListPendingContributionsAsync(User.GetUserId(), request, ct));
 
     /// <summary>Danh sách câu đóng góp gắn với task Review được giao cho Reviewer.</summary>
+    /// <remarks>Truyền mã task Review để lấy các câu đang chờ duyệt trong task đóng góp ghép cặp. Hỗ trợ lọc theo chủ đề và phân trang.</remarks>
     [HttpGet("api/reviewer/tasks/{id:long}/contributions")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(PagedResult<ContributionReviewItemDto>), StatusCodes.Status200OK)]

@@ -17,12 +17,14 @@ public class AdminSourceCorpusController(
     ISourceVideoQualityService quality) : ControllerBase
 {
     /// <summary>Tổng hợp kết quả checklist chất lượng của video đã được đánh giá.</summary>
+    /// <remarks>Chỉ tính các kết quả đã lưu theo phiên bản checklist hiện hành. Mỗi tiêu chí có số lượt đạt, không đạt và chưa trả lời.</remarks>
     [HttpGet("source-video-quality")]
     [ProducesResponseType(typeof(SourceVideoQualitySummaryDto), StatusCodes.Status200OK)]
     public Task<SourceVideoQualitySummaryDto> QualitySummary(CancellationToken ct)
         => quality.GetSummaryAsync(ct);
 
     /// <summary>So sánh nhãn LLM và luật với tập chuẩn do hai Reviewer gán độc lập.</summary>
+    /// <remarks>Gửi từ 1 đến 200 câu, mỗi câu có văn bản gốc và hai bản gán nhãn độc lập. Kết quả gồm chỉ số Cohen’s kappa giữa hai Reviewer và độ chính xác của hai phương pháp so với nhãn chuẩn.</remarks>
     [HttpPost("source-video-quality/evaluate")]
     [ProducesResponseType(typeof(SourceVideoLabelEvaluationDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
@@ -32,7 +34,7 @@ public class AdminSourceCorpusController(
 
     /// <summary>Danh sách video nguồn, có lọc theo trạng thái và phân trang.</summary>
     /// <remarks>
-    /// Chỉ Admin và Reviewer mới xem được. `?sort=` nhận `sourceVideoId`, `url`, `status`, `createdAt`;
+    /// Chỉ Admin được xem. `?sort=` nhận `sourceVideoId`, `url`, `status`, `createdAt`;
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra video mới nhất trước.
     /// </remarks>
     [HttpGet("source-videos")]
@@ -77,6 +79,7 @@ public class AdminSourceCorpusController(
     }
 
     /// <summary>ZIP chứa transcript, audio và các clip của một video đã duyệt.</summary>
+    /// <remarks>Truyền mã video nguồn để tải riêng video đó. Trả 404 nếu video không tồn tại hoặc 409 nếu video chưa đủ điều kiện xuất.</remarks>
     [HttpGet("source-videos/{id:long}/export")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

@@ -95,6 +95,7 @@ public class ConsentController(IConsentService consent) : ControllerBase
     }
 
     /// <summary>Admin tải nguyên bản PDF cam kết do Speaker nộp.</summary>
+    /// <remarks>Trả 422 nếu tài khoản chưa đồng ý bản cam kết nào, hoặc 404 nếu đã đồng ý nhưng chưa nộp PDF.</remarks>
     [HttpGet("api/admin/users/{userId:long}/consent/document")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]

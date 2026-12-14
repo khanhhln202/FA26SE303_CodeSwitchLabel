@@ -206,7 +206,9 @@ public interface IWaveService
     Task<WaveDto> CreateAsync(
         CreateWaveRequest request, long createdById, CancellationToken ct = default);
 
-    Task<WaveDto> MergeAsync(MergeWavesRequest request, long createdById, CancellationToken ct = default);
+    Task<WaveDto> CreateFromDomainPoolAsync(CreateWaveFromDomainPoolRequest request, long createdById, CancellationToken ct = default);
+
+    Task<WaveDto> MergeAsync(MergeWavesRequest request, long createdById, CancellationToken ct = default, bool isAdmin = true);
 
     Task<WaveScriptFillResultDto> FillAvailableScriptsAsync(long waveId, CancellationToken ct = default, int? count = null);
 

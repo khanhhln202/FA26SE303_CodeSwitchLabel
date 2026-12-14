@@ -318,6 +318,7 @@ app.MapGet("/health", async (CodeSwitchLabelDbContext db, CancellationToken ct) 
     return result;
 })
    .WithTags(ApiTags.Health)
-   .WithSummary("Kiểm tra API và database đã sẵn sàng");
+   .WithSummary("Kiểm tra kết nối cơ sở dữ liệu của API")
+   .WithDescription("Trả 200 cùng trạng thái và thời gian UTC khi API kết nối được PostgreSQL. Trả 503 khi không thể kết nối.");
 
 app.Run();

@@ -12,6 +12,8 @@ namespace CodeSwitchLabel.Api.Controllers;
 public sealed class LlmController(LlmTransport transport, IOptions<LlmOptions> initial,
     IOptionsMonitor<LlmOptions> options) : ControllerBase
 {
+    /// <summary>Xem hạn mức sử dụng của các mô hình LLM đang cấu hình.</summary>
+    /// <remarks>Dành cho Admin. Trả hạn mức request và token, thời điểm có thể thử lại và ngân sách còn lại khi nhà cung cấp có báo cáo các giá trị này. Kết quả bao gồm cả bước gán nhãn ban đầu và bước kiểm tra chéo.</remarks>
     [HttpGet("usage")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public Task<LlmTransport.UsageRow[]> Usage(CancellationToken cancellationToken) =>

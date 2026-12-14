@@ -93,14 +93,10 @@ public class ScriptsController(
         return CreatedAtAction(nameof(Get), new { id = created.ScriptId }, created);
     }
 
-    /// <summary>Gán nhãn [vi]/[en] và sinh alignment cho một cặp câu thô.</summary>
-    /// <remarks>
-    /// Luật chạy trước; chỉ gọi LLM (nếu đã cấu hình `Llm:Endpoint`/`Model`) khi luật thiếu
-    /// nghĩa tiếng Việt hoặc báo hai câu lệch nghĩa. LLM lỗi thì giữ kết quả luật.
-    /// Trả về câu đã chèn nhãn và alignment, sẵn sàng gửi vào luồng đóng góp hiện có.
-    /// </remarks>
     // shortcut: Admin-only vì mỗi lần gọi có thể tốn quota LLM và chưa có UI nào cần cho role khác,
     // mở lại kèm rate limit theo user khi có UI cho Speaker.
+    /// <summary>Gợi ý nhãn vi/en và liên kết từ tương ứng cho một cặp câu cs/vi.</summary>
+    /// <remarks>Admin gửi văn bản thô trong `csRaw` và `viRaw`. Phản hồi chứa cặp câu đã gắn nhãn và dữ liệu `alignment` để kiểm tra trước khi lưu.</remarks>
     [HttpPost("auto-label")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(LabeledPair), StatusCodes.Status200OK)]
@@ -244,6 +240,8 @@ public class ScriptsController(
         return Ok(result);
     }
 
+    /// <summary>Đưa tệp câu vào hàng đợi nhập dữ liệu.</summary>
+    /// <remarks>Tải lên tệp JSON hoặc TXT bằng multipart/form-data. Tệp TXT cần có mã chủ đề đang hoạt động. Phản hồi 202 chứa `jobId` để theo dõi tiến độ trong khi tác vụ chạy nền.</remarks>
     [HttpPost("import/jobs")]
     [Authorize(Roles = "Admin,TaskManager")]
     [Consumes("multipart/form-data")]
@@ -287,12 +285,16 @@ public class ScriptsController(
         return AcceptedAtAction(nameof(GetImportJob), new { jobId = job.JobId }, job);
     }
 
+    /// <summary>Liệt kê các tác vụ nhập dữ liệu gần đây của tôi.</summary>
+    /// <remarks>Trả tối đa 20 tác vụ do tài khoản hiện tại gửi, mới nhất trước, kèm trạng thái, tiến độ và mã batch nếu đã có.</remarks>
     [HttpGet("import/jobs")]
     [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(IReadOnlyList<ScriptImportJobDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<ScriptImportJobDto>>> ListImportJobs(CancellationToken ct) =>
         Ok(await importJobs.ListAsync(User.GetUserId(), ct));
 
+    /// <summary>Xem tiến độ và kết quả của một tác vụ nhập dữ liệu.</summary>
+    /// <remarks>Truyền `jobId` trả về lúc gửi tệp. Dùng endpoint này để kiểm tra trạng thái, số câu đã xử lý, lỗi hoặc kết quả nhập khi có. Trả 404 nếu tác vụ không thuộc tài khoản hiện tại hoặc không tồn tại.</remarks>
     [HttpGet("import/jobs/{jobId:long}")]
     [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(ScriptImportJobDetailDto), StatusCodes.Status200OK)]
@@ -321,6 +323,7 @@ public class ScriptsController(
         => Ok(await scriptService.GetBatchAsync(batchId, ct));
 
     /// <summary>Danh sách câu trong một batch, kèm trạng thái kho và lịch sử xử lý.</summary>
+    /// <remarks>Truyền mã batch nhập để tra cứu các cặp câu theo trang. Trả 404 nếu batch không tồn tại.</remarks>
     [HttpGet("import/batches/{batchId:long}/scripts")]
     [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
@@ -330,6 +333,7 @@ public class ScriptsController(
         => Ok(await scriptService.GetBatchScriptsAsync(batchId, request, ct));
 
     /// <summary>Gộp câu sẵn sàng của nhiều đợt nhập cùng chủ đề thành một đợt mới.</summary>
+    /// <remarks>Admin gửi ít nhất hai mã batch trong `batchIds` và tên lô mới trong `batchName`. Phản hồi 201 chứa thông tin batch vừa tạo.</remarks>
     [HttpPost("import/batches/merge")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(ImportBatchDto), StatusCodes.Status201Created)]

@@ -45,7 +45,8 @@ public record FreeBatchScriptDto(
     long? ContributionTaskId,
     long? WaveId,
     DateTimeOffset CreatedAt,
-    bool IsAvailable);
+    bool IsAvailable,
+    bool IsPending = false);
 
 public record FreeBatchDto(
     long FreeBatchId,
@@ -76,7 +77,8 @@ public record DomainPoolDto(
     int InTaskCount,
     int RecordedCount,
     int LockedCount,
-    int MigratedFreeBatchCount = 0);
+    int MigratedFreeBatchCount = 0,
+    int PendingCount = 0);
 
 public record TaskPoolDto(
     long TaskId,

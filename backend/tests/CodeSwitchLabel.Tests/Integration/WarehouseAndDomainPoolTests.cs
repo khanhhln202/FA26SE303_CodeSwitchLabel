@@ -1,8 +1,13 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Services.Abstractions;
+using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Tests.Infrastructure;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -10,8 +15,12 @@ namespace CodeSwitchLabel.Tests.Integration;
 
 [Collection("Database")]
 [Trait("Category", "Integration")]
-public sealed class WarehouseAndDomainPoolTests(DatabaseFixture fixture) : IntegrationTestBase(fixture)
+public sealed class WarehouseAndDomainPoolTests : IntegrationTestBase
 {
+    private readonly DatabaseFixture fixture;
+
+    public WarehouseAndDomainPoolTests(DatabaseFixture fixture) : base(fixture) => this.fixture = fixture;
+
     [Fact]
     public async Task DomainFreePool_SeparatesFreeContributionAndMigratedFreeBatchFromTaskPool()
     {
@@ -80,6 +89,174 @@ public sealed class WarehouseAndDomainPoolTests(DatabaseFixture fixture) : Integ
 
         Assert.Contains(taskPools, p => p.TaskId == contributionTask.TaskId);
         Assert.Contains(taskPoolScripts.Items, s => s.ScriptId == taskScript.ScriptId);
+    }
+
+    [Fact]
+    public async Task DomainPoolExtractionMovesReadyScriptOnceAndMergeKeepsHistory()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var domain = $"Warehouse{Guid.NewGuid():N}";
+        Db.Domains.Add(new Domain { Code = domain, Name = domain, IdDigit = "9", IsActive = true });
+        Db.UserDomains.Add(new UserDomain { UserId = ReviewerUserId, Domain = domain, AssignedAt = DateTimeOffset.UtcNow });
+        await Db.SaveChangesAsync(ct);
+        var ready = await CreateValidatedScriptAsync("[vi]Một câu có [en]code.", "[vi]Một câu có mã.", domain, SpeakerUserId);
+        var pending = await CreateScriptAsync("[vi]Một câu có [en]test.", "[vi]Một câu có bài thử.", domain, SpeakerUserId);
+        Db.ScriptWords.AddRange(
+            new ScriptWord { ScriptId = ready.ScriptId, WordPosition = 1, EnWord = "code", ViWord = "mã", Relation = ScriptWordRelation.SemanticEquivalent },
+            new ScriptWord { ScriptId = pending.ScriptId, WordPosition = 1, EnWord = "test", ViWord = "bài thử", Relation = ScriptWordRelation.SemanticEquivalent });
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+
+        try
+        {
+            using var manager = fixture.CreateClientWithAuth(await fixture.GetManagerTokenAsync());
+            using var admin = fixture.CreateClientWithAuth(await fixture.GetAdminTokenAsync());
+            var pool = await manager.GetFromJsonAsync<PagedResult<FreeBatchScriptDto>>(
+                $"/api/free-batches/domain-pools/{domain}/scripts", ct);
+            Assert.Contains(pool!.Items, s => s.ScriptId == pending.ScriptId && s.IsPending && !s.IsAvailable);
+
+            var responses = await Task.WhenAll(
+                manager.PostAsJsonAsync("/api/waves/from-domain-pool", new { WaveName = "Extract A", Domain = domain }, ct),
+                manager.PostAsJsonAsync("/api/waves/from-domain-pool", new { WaveName = "Extract B", Domain = domain }, ct));
+            using var success = Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Created);
+            using var shortage = Assert.Single(responses, response => response.StatusCode == HttpStatusCode.UnprocessableEntity);
+            var source = (await success.Content.ReadFromJsonAsync<WaveDto>(ApiJson, ct))!;
+            Assert.Equal(1, await Db.Waves.CountAsync(w => w.Domain == domain, ct));
+            Assert.Null(await Db.Scripts.Where(s => s.ScriptId == pending.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+
+            using var adminOwned = await admin.PostAsJsonAsync("/api/waves", new { WaveName = "Admin only", Domain = domain }, ct);
+            var privateWave = (await adminOwned.Content.ReadFromJsonAsync<WaveDto>(ApiJson, ct))!;
+            using var denied = await manager.PostAsJsonAsync("/api/waves/merge",
+                new { WaveName = "Denied", Domain = domain, WaveIds = new[] { source.WaveId, privateWave.WaveId } }, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+            using var second = await manager.PostAsJsonAsync("/api/waves", new { WaveName = "Second", Domain = domain }, ct);
+            var secondWave = (await second.Content.ReadFromJsonAsync<WaveDto>(ApiJson, ct))!;
+            var mergeRequest = new { WaveName = "Merged", Domain = domain, WaveIds = new[] { source.WaveId, secondWave.WaveId } };
+            var assignedManager = Assert.IsType<long>(source.AssignedTo);
+            var task = new WorkTask
+            {
+                TaskType = TaskType.Contribution, Domain = domain, WaveId = source.WaveId,
+                TargetQty = 1, CreatedBy = assignedManager, Deadline = DateTimeOffset.UtcNow.AddDays(2)
+            };
+            Db.WorkTasks.Add(task);
+            await Db.SaveChangesAsync(ct);
+
+            await using (var edit = await Db.Database.BeginTransactionAsync(ct))
+            {
+                await Db.WorkTasks.FromSqlInterpolated($"SELECT * FROM task WHERE task_id = {task.TaskId} FOR UPDATE")
+                    .SingleAsync(ct);
+                using var mergeTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                mergeTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                using var busy = await manager.PostAsJsonAsync("/api/waves/merge", mergeRequest, mergeTimeout.Token);
+                Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+                var problem = await busy.Content.ReadFromJsonAsync<JsonElement>(ct);
+                Assert.Equal("wave_merge_tasks_busy", problem.GetProperty("code").GetString());
+
+                await TaskService.UpdateAsync(task.TaskId, new UpdateTaskRequest { Description = "Saved during merge" }, ct, assignedManager);
+                await edit.CommitAsync(ct);
+            }
+
+            using var merged = await manager.PostAsJsonAsync("/api/waves/merge", mergeRequest, ct);
+            Assert.Equal(HttpStatusCode.Created, merged.StatusCode);
+            var destination = (await merged.Content.ReadFromJsonAsync<WaveDto>(ApiJson, ct))!;
+            Assert.Equal(destination.WaveId, await Db.Scripts.Where(s => s.ScriptId == ready.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
+            var movedTask = await Db.WorkTasks.AsNoTracking().SingleAsync(t => t.TaskId == task.TaskId, ct);
+            Assert.Equal(destination.WaveId, movedTask.WaveId);
+            Assert.Equal("Saved during merge", movedTask.Description);
+
+            using var retry = await manager.PostAsJsonAsync("/api/waves/merge", mergeRequest, ct);
+            Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+            var retryProblem = await retry.Content.ReadFromJsonAsync<JsonElement>(ct);
+            Assert.Equal("wave_already_merged", retryProblem.GetProperty("code").GetString());
+            Assert.Equal(1, await Db.Waves.CountAsync(w => w.Domain == domain && w.WaveName == "Merged", ct));
+
+            var list = await manager.GetFromJsonAsync<PagedResult<WaveListItemDto>>("/api/waves?pageSize=100", ApiJson, ct);
+            Assert.Contains(list!.Items, w => w.WaveId == source.WaveId && w.MergedIntoWaveId == destination.WaveId && w.ScriptCount == 0);
+            Assert.Contains(list.Items, w => w.WaveId == destination.WaveId && w.ScriptCount == 1);
+            var pools = await manager.GetFromJsonAsync<DomainPoolDto[]>("/api/free-batches/domain-pools", ct);
+            Assert.Contains(pools!, p => p.Domain == domain && p.PendingCount == 1 && p.AvailableCount == 0);
+        }
+        finally
+        {
+            await Db.ScriptReviews.Where(r => r.ScriptId == ready.ScriptId).ExecuteDeleteAsync(ct);
+            await Db.Scripts.Where(s => s.Domain == domain).ExecuteDeleteAsync(ct);
+            await Db.WorkTasks.Where(t => t.Domain == domain).ExecuteDeleteAsync(ct);
+            await Db.Waves.Where(w => w.Domain == domain).ExecuteDeleteAsync(ct);
+            await Db.UserDomains.Where(d => d.Domain == domain).ExecuteDeleteAsync(ct);
+            await Db.Domains.Where(d => d.Code == domain).ExecuteDeleteAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task ContributionCreatesItsOwnWaveAndStrictRecordingRejectsOtherStock()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var name = $"Đóng góp {Guid.NewGuid():N}";
+        var contribution = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Contribution,
+            CreateWaveFromTaskName = true,
+            Description = name,
+            Domain = "ItTechnology",
+            StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            Deadline = DateTimeOffset.UtcNow.AddDays(2),
+            TargetQty = 3
+        }, ManagerUserId, false, ct);
+        var waveId = Assert.IsType<long>(contribution.Summary.WaveId);
+        var wave = await Db.Waves.SingleAsync(w => w.WaveId == waveId, ct);
+        Assert.Equal(name, wave.WaveName);
+        Assert.Equal(ManagerUserId, wave.AssignedTo);
+        var outside = await CreateValidatedScriptAsync("[vi]Bên ngoài có [en]code.", "[vi]Bên ngoài có mã.", wave.Domain, SpeakerUserId);
+        var request = new CreateTaskRequest
+        {
+            TaskType = TaskType.Recording, WarehouseWaveOnly = true, WaveId = waveId, Domain = wave.Domain,
+            TargetQty = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow), Deadline = DateTimeOffset.UtcNow.AddDays(2)
+        };
+
+        var shortage = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(request, ManagerUserId, false, ct));
+        Assert.Equal("wave_insufficient_scripts", shortage.Code);
+        var inside = await CreateValidatedScriptAsync("[vi]Trong đợt có [en]test.", "[vi]Trong đợt có bài thử.", wave.Domain, SpeakerUserId);
+        inside.WaveId = waveId;
+        await Db.SaveChangesAsync(ct);
+        var recording = await TaskService.CreateAsync(request, ManagerUserId, false, ct);
+        Assert.Equal(inside.ScriptId, Assert.Single(recording.Items).Id);
+        await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.AddItemsAsync(
+            recording.Summary.TaskId, new AddTaskItemsRequest { Ids = [outside.ScriptId] }, ct, ManagerUserId));
+        Assert.False(await Db.TaskScripts.AnyAsync(s => s.ScriptId == outside.ScriptId, ct));
+    }
+
+    [Fact]
+    public async Task StrictRecordingUsesOnlyScriptsMatchingTheWaveTopic()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var wave = await WaveService.CreateAsync(new CreateWaveRequest
+        {
+            WaveName = "Changed warehouse topic", Domain = "Education", AssignedToUserId = ManagerUserId
+        }, ManagerUserId, ct);
+        var oldTopic = await CreateValidatedScriptAsync("[vi]Một câu có [en]quiz.", "[vi]Một câu có bài kiểm tra.", "Education", SpeakerUserId);
+        oldTopic.WaveId = wave.WaveId;
+        await Db.SaveChangesAsync(ct);
+        await WaveService.UpdateAsync(wave.WaveId, new UpdateWaveRequest { Domain = "ItTechnology" }, ManagerUserId, false, ct);
+
+        var request = new CreateTaskRequest
+        {
+            TaskType = TaskType.Recording, WarehouseWaveOnly = true, WaveId = wave.WaveId,
+            TargetQty = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow), Deadline = DateTimeOffset.UtcNow.AddDays(2)
+        };
+        var shortage = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(request, ManagerUserId, false, ct));
+        Assert.Equal("wave_insufficient_scripts", shortage.Code);
+
+        var newTopic = await CreateValidatedScriptAsync("[vi]Một câu có [en]code.", "[vi]Một câu có mã.", "ItTechnology", SpeakerUserId);
+        newTopic.WaveId = wave.WaveId;
+        await Db.SaveChangesAsync(ct);
+        var recording = await TaskService.CreateAsync(request, ManagerUserId, false, ct);
+        Assert.Equal(newTopic.ScriptId, Assert.Single(recording.Items).Id);
+
+        var topUp = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.AddItemsAsync(
+            recording.Summary.TaskId, new AddTaskItemsRequest { Ids = [oldTopic.ScriptId] }, ct, ManagerUserId));
+        Assert.Equal("wave_insufficient_scripts", topUp.Code);
+        Assert.False(await Db.TaskScripts.AnyAsync(s => s.ScriptId == oldTopic.ScriptId, ct));
     }
 
     [Fact]

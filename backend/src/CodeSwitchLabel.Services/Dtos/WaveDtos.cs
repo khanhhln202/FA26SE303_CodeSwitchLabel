@@ -13,7 +13,8 @@ public record WaveDto(
     long? AssignedTo,
     DateTimeOffset CreatedAt,
     int BufferQty,
-    int ImportedQty);
+    int ImportedQty,
+    long? MergedIntoWaveId = null);
 
 public record AvailableScriptsDto(string Domain, string TopicName, int ValidatedTotal, int RecordedPairs, int AvailablePairs);
 
@@ -34,7 +35,9 @@ public record WaveListItemDto(
     long? AssignedTo,
     int BufferQty = 0,
     int ImportedQty = 0,
-    WaveScriptCountsDto? Counts = null);
+    WaveScriptCountsDto? Counts = null,
+    long? MergedIntoWaveId = null,
+    int ScriptCount = 0);
 
 public record WaveScriptCountsDto(int Available, int InTask, int Recorded, int Locked);
 
@@ -77,6 +80,12 @@ public record CreateWaveRequest
     /// </summary>
     [Range(1, long.MaxValue, ErrorMessage = "Người nhận không hợp lệ.")]
     public long? AssignedToUserId { get; init; }
+}
+
+public record CreateWaveFromDomainPoolRequest : CreateWaveRequest
+{
+    [Range(1, int.MaxValue)]
+    public int? Count { get; init; }
 }
 
 public record MergeWavesRequest : CreateWaveRequest

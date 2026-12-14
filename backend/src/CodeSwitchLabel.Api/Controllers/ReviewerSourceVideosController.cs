@@ -19,6 +19,7 @@ public class ReviewerSourceVideosController(
     ISourceVideoQualityService quality) : ControllerBase
 {
     /// <summary>Tiêu chí và phiên bản checklist cần xác nhận khi duyệt video kết hợp.</summary>
+    /// <remarks>Dùng mã tiêu chí và phiên bản trả về khi gửi kết quả checklist ở bước lưu hoặc duyệt video.</remarks>
     [HttpGet("checklist")]
     [ProducesResponseType(typeof(SourceVideoQualityChecklistDto), StatusCodes.Status200OK)]
     public SourceVideoQualityChecklistDto GetChecklist() => quality.GetChecklist();
@@ -59,6 +60,7 @@ public class ReviewerSourceVideosController(
     }
 
     /// <summary>Đánh dấu hoặc bỏ dấu câu đã kiểm tra để tiếp tục duyệt video sau này.</summary>
+    /// <remarks>Reviewer đang giữ video gửi `stage` và `completed` cho đoạn cần cập nhật. Trả về video cùng tiến độ đã lưu.</remarks>
     [HttpPatch("{id:long}/segments/{segmentId:long}/progress")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -91,6 +93,7 @@ public class ReviewerSourceVideosController(
         => await sourceVideos.SaveLabelsAsync(id, User.GetUserId(), request, ct);
 
     /// <summary>Lưu đồng thời transcript và nhãn trong lượt duyệt kết hợp.</summary>
+    /// <remarks>Gửi danh sách đoạn theo thứ tự vị trí liên tục từ 1 và có thể kèm kết quả checklist đang làm. Video vẫn ở bước duyệt kết hợp để Reviewer tiếp tục chỉnh sửa.</remarks>
     [HttpPut("{id:long}/review")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -100,6 +103,7 @@ public class ReviewerSourceVideosController(
         => await sourceVideos.SaveCombinedReviewAsync(id, User.GetUserId(), request, ct);
 
     /// <summary>Gợi ý hoặc kiểm tra lại nhãn vi/en cho các segment chưa được Reviewer duyệt.</summary>
+    /// <remarks>Reviewer đang giữ video gọi sau khi cập nhật transcript. Phản hồi trả về video cùng các nhãn gợi ý để Reviewer kiểm tra.</remarks>
     [HttpPost("{id:long}/suggest-labels")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -122,6 +126,7 @@ public class ReviewerSourceVideosController(
     }
 
     /// <summary>Hoàn tất transcript, nhãn và checklist trong một lượt duyệt.</summary>
+    /// <remarks>Reviewer đang giữ video gửi kết quả checklist để duyệt. Mọi đoạn đã lưu phải có nhãn và văn bản gắn nhãn hợp lệ. Khi duyệt thành công, hệ thống cắt clip từ audio nguồn.</remarks>
     [HttpPost("{id:long}/approve-combined")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]

@@ -36,6 +36,7 @@ public class SpeakerController(
         => Ok(await assignmentService.GetPackageAsync(User.GetUserId(), taskId, ct));
 
     /// <summary>Đặt hoặc gỡ cờ kiểm tra phát âm của riêng Speaker trong gói.</summary>
+    /// <remarks>Gửi giá trị JSON `true` để đánh dấu câu cần kiểm tra lại phát âm, hoặc `false` để gỡ cờ. Thành công trả 204.</remarks>
     [HttpPut("tasks/{taskId:long}/scripts/{scriptId}/pronunciation-flag")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> SetPronunciationFlag(
@@ -205,16 +206,17 @@ public class SpeakerController(
     }
 
     /// <summary>Các đợt đang mở đăng ký.</summary>
+    /// <remarks>Trả tối đa ba đợt ở trạng thái `Open` gần đây nhất, kèm cờ cho biết Speaker hiện tại đã đăng ký hay chưa.</remarks>
     [HttpGet("rounds/upcoming")]
     [ProducesResponseType(typeof(IEnumerable<UpcomingRoundDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<UpcomingRoundDto>>> UpcomingRounds(CancellationToken ct)
         => Ok(await roundsService.GetUpcomingAsync(User.GetUserId(), ct));
 
-    /// <summary>
-    /// Bảng xếp hạng của một đợt, xếp theo số bản đã nộp (không tính bản trượt kiểm tra tự động).
-    /// Mỗi dòng kèm <c>targetQty</c> — quota riêng của người đó trên các lượt giao trong đợt,
-    /// 0 nếu không còn nhiệm vụ — và <c>submittedCapped</c> để vẽ tiến độ.
-    /// </summary>
+    /// <summary>Xếp hạng Speaker trong đợt theo số bản ghi đã nộp.</summary>
+    /// <remarks>
+    /// Bảng xếp hạng loại các bản trượt kiểm tra tự động. Mỗi dòng có `targetQty` là chỉ tiêu riêng
+    /// và `submittedCapped` là số bản đã nộp tính theo chỉ tiêu. `top` mặc định là 5, giới hạn từ 1 đến 50.
+    /// </remarks>
     [HttpGet("rounds/{waveId:long}/leaderboard")]
     [ProducesResponseType(typeof(LeaderboardDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -223,6 +225,7 @@ public class SpeakerController(
         => Ok(await roundsService.GetLeaderboardAsync(waveId, User.GetUserId(), top, ct));
 
     /// <summary>Đăng ký tham gia một đợt.</summary>
+    /// <remarks>Ghi nhận đăng ký của Speaker hiện tại và trả thông tin đợt. Trả 404 nếu đợt không tồn tại hoặc 409 nếu Speaker đã đăng ký.</remarks>
     [HttpPost("rounds/{waveId:long}/register")]
     [ProducesResponseType(typeof(SpeakerRoundDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -232,6 +235,7 @@ public class SpeakerController(
         => Ok(await roundsService.RegisterAsync(waveId, User.GetUserId(), ct));
 
     /// <summary>Huỷ đăng ký một đợt.</summary>
+    /// <remarks>Xóa đăng ký của Speaker hiện tại trong đợt. Thành công trả 204. Trả 404 nếu Speaker chưa đăng ký đợt đó.</remarks>
     [HttpDelete("rounds/{waveId:long}/registration")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

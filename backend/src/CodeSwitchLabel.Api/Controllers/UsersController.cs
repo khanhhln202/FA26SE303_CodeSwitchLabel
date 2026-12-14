@@ -236,6 +236,7 @@ public class MeController(IUserService userService, IConsentService consentServi
     }
 
     /// <summary>Tải nguyên bản PDF cam kết đã ký của chính mình.</summary>
+    /// <remarks>Trả 422 nếu tài khoản chưa đồng ý bản cam kết nào, hoặc 404 nếu đã đồng ý nhưng chưa nộp PDF.</remarks>
     [HttpGet("consent/document")]
     [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

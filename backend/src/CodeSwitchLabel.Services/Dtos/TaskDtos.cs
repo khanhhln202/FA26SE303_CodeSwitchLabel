@@ -10,6 +10,15 @@ public record CreateTaskRequest
     [Range(1, long.MaxValue, ErrorMessage = "Chiến dịch không hợp lệ.")]
     public long? WaveId { get; init; }
 
+    /// <summary>Tạo đợt cùng tên trong giao dịch tạo nhiệm vụ đóng góp.</summary>
+    public bool CreateWaveFromTaskName { get; init; }
+
+    /// <summary>Chỉ nhận câu từ đợt nguồn, kể cả khi bổ sung sau khi tạo.</summary>
+    public bool WarehouseWaveOnly { get; init; }
+
+    /// <summary>Xác thực video đã chọn theo điều kiện giao từ kho video.</summary>
+    public bool WarehouseVideoOnly { get; init; }
+
     /// <summary>Task Review: task Recording tương ứng (tùy chọn; Reviewer cùng duyệt pool này).</summary>
     [Range(1, long.MaxValue)]
     public long? RecordingTaskId { get; init; }
@@ -215,6 +224,10 @@ public record SetTaskAssignmentsRequest
 
     /// <summary>Danh sách Reviewer được chia duyệt cho task Ghi âm / Đóng góp (tùy chọn).</summary>
     public List<AssignmentQuotaRequest>? Reviewers { get; init; }
+
+    /// <summary>Giao Reviewer trên nhiệm vụ duyệt ghép cặp trong cùng giao dịch với Speaker.</summary>
+    [MinLength(1)]
+    public List<AssignmentQuotaRequest>? PairedReviewers { get; init; }
 }
 
 /// <param name="Unit">Đơn vị của chỉ tiêu: cặp câu hay bản ghi.</param>
@@ -279,7 +292,9 @@ public record TaskListItemDto(
     string? ManagerName = null,
     long? BatchId = null,
     string? BatchName = null,
-    IReadOnlyList<TaskAssigneeDto>? Reviewers = null);
+    IReadOnlyList<TaskAssigneeDto>? Reviewers = null,
+    long? RecordingTaskId = null,
+    long? ContributionTaskId = null);
 
 public record TaskAssignmentDto(
     long AssignmentId,
@@ -328,6 +343,7 @@ public record TaskSearchRequest : PageRequest
 
     /// <summary>true: chỉ task còn đang làm mà đã quá hạn.</summary>
     public bool? Overdue { get; init; }
+    public bool IncludeOverdue { get; init; }
 
     /// <summary>Lọc theo Task Manager được giao phụ trách.</summary>
     public long? ManagerId { get; init; }
