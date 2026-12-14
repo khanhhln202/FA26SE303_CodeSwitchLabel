@@ -297,8 +297,7 @@ public class ScriptService(
         var maxEnglishWords = await config.GetIntAsync(ConfigKeys.ScriptMaxEnglishWords, 5, ct);
         var safeName = SanitizeFileName(fileName);
         var safeBatchName = SanitizeBatchName(batchName, safeName);
-        var validateOnImport = await _db.AppUsers.AnyAsync(user =>
-            user.UserId == importedById && user.Role.RoleName == RoleName.Admin, ct);
+        var validateOnImport = await repository.IsAdminImporterAsync(importedById, ct);
 
         await using var transaction = await repository.BeginTransactionAsync(ct);
 

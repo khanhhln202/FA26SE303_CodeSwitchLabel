@@ -44,6 +44,7 @@ public interface IScriptRepository
     /// </summary>
     Task<HashSet<string>> FindExistingContentsAsync(IEnumerable<string> csContents, CancellationToken ct = default);
 
+    Task<bool> IsAdminImporterAsync(long userId, CancellationToken ct = default);
     Task<ImportBatch?> GetBatchAsync(long batchId, CancellationToken ct = default);
 
     Task<(IReadOnlyList<ImportBatch> Items, int Total)> ListBatchesAsync(
@@ -225,6 +226,9 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
 
         return found;
     }
+
+    public Task<bool> IsAdminImporterAsync(long userId, CancellationToken ct = default) =>
+        db.AppUsers.AnyAsync(user => user.UserId == userId && user.Role.RoleName == RoleName.Admin, ct);
 
     public Task<ImportBatch?> GetBatchAsync(long batchId, CancellationToken ct = default) =>
         db.ImportBatches.AsNoTracking().FirstOrDefaultAsync(b => b.BatchId == batchId, ct);

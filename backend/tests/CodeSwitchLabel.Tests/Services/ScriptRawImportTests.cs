@@ -306,6 +306,9 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
         CodeSwitchLabelDbContext db, bool configured = true)
     {
         var repo = new Mock<IScriptRepository>();
+        var databaseRepository = new ScriptRepository(db);
+        repo.Setup(r => r.IsAdminImporterAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Returns((long userId, CancellationToken ct) => databaseRepository.IsAdminImporterAsync(userId, ct));
 
         var transaction = new Mock<IDbContextTransaction>();
         transaction.Setup(t => t.CommitAsync(It.IsAny<CancellationToken>()))
