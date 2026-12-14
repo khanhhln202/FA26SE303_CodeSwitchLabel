@@ -192,6 +192,7 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
     public async Task RecordingReviewWithSelectedWaveScriptsKeepsItsWarehouseSource()
     {
         var ct = TestContext.Current.CancellationToken;
+        var speaker = await CreateUserAsync($"wave-speaker-{Guid.NewGuid():N}@test.local", RoleName.Speaker);
         var wave = await WaveService.CreateAsync(new CreateWaveRequest
         {
             WaveName = $"Recording package {Guid.NewGuid():N}",
@@ -214,7 +215,7 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
             recording = new
             {
                 taskType = "Recording", wave.WaveId, wave.Domain, startDate, deadline,
-                targetQty = 1, scriptIds = new[] { inside.ScriptId }, assigneeUserIds = new[] { SpeakerUserId }
+                targetQty = 1, scriptIds = new[] { inside.ScriptId }, assigneeUserIds = new[] { speaker.UserId }
             },
             review = new { taskType = "Review", wave.WaveId, wave.Domain, startDate, deadline, targetQty = 2 }
         }, ct);
