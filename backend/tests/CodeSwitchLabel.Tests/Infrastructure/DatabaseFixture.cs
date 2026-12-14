@@ -295,10 +295,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
             await File.ReadAllTextAsync(domainWarehouseMigrationPath, TestContext.Current.CancellationToken), connection);
         await domainWarehouseMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
 
-        var contribWaveMigrationPath = FindV68Migration();
-        await using var contribWaveMigration = new NpgsqlCommand(
-            await File.ReadAllTextAsync(contribWaveMigrationPath, TestContext.Current.CancellationToken), connection);
-        await contribWaveMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        // The consolidated schema contains V71; reapply it after the fixture's legacy overrides.
+        var warehouseMigrationPath = FindWarehouseMigration();
+        await using var warehouseMigration = new NpgsqlCommand(
+            await File.ReadAllTextAsync(warehouseMigrationPath, TestContext.Current.CancellationToken), connection);
+        await warehouseMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()
@@ -367,15 +368,15 @@ public sealed class DatabaseFixture : IAsyncLifetime
         throw new FileNotFoundException("V67 migration file not found under the repository.");
     }
 
-    private static string FindV68Migration()
+    private static string FindWarehouseMigration()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            var path = Path.Combine(dir.FullName, "migrations", "V68__contribution_task_scripts_to_wave.sql");
+            var path = Path.Combine(dir.FullName, "migrations", "V71__warehouse_wave_sources.sql");
             if (File.Exists(path)) return path;
         }
 
-        throw new FileNotFoundException("V68 migration file not found under the repository.");
+        throw new FileNotFoundException("V71 migration file not found under the repository.");
     }
 
 private async Task SeedTestDataAsync()

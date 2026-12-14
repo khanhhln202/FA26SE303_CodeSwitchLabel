@@ -7,6 +7,7 @@ using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
@@ -71,7 +72,8 @@ public class WaveService(
                 c.WaveId, c.WaveName, c.Domain, c.TargetQty, status, c.CreatedAt,
                 p?.AllocatedTaskQty ?? 0, (int)(p?.TaskCount ?? 0), (int)(p?.CompletedTaskCount ?? 0), c.AssignedTo,
                 c.BufferQty, c.ImportedQty,
-                new WaveScriptCountsDto(counts.Available, counts.InTask, counts.Recorded, counts.Locked));
+                new WaveScriptCountsDto(counts.Available, counts.InTask, counts.Recorded, counts.Locked),
+                c.MergedIntoWaveId, counts.Available + counts.InTask + counts.Recorded + counts.Locked);
         }).ToList();
 
         return new PagedResult<WaveListItemDto>(mapped, request.Page, request.PageSize, total);
@@ -159,12 +161,49 @@ public class WaveService(
         return ToDto(wave);
     }
 
+    public async Task<WaveDto> CreateFromDomainPoolAsync(
+        CreateWaveFromDomainPoolRequest request, long createdById, CancellationToken ct = default)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var wave = await CreateAsync(request, createdById, ct);
+        var moved = await db.Database.SqlQuery<string>($"""
+            WITH candidates AS (
+                SELECT s.script_id FROM script s
+                WHERE s.status = 'validated' AND s.domain = {wave.Domain}
+                  AND s.wave_id IS NULL AND s.contribution_task_id IS NULL
+                  AND (s.import_batch_id IS NULL OR EXISTS (
+                      SELECT 1 FROM free_batch_script f WHERE f.script_id = s.script_id))
+                  AND NOT EXISTS (SELECT 1 FROM script_proposal p WHERE p.script_id = s.script_id AND p.status = 'pending')
+                  AND NOT EXISTS (SELECT 1 FROM recording r WHERE r.script_id = s.script_id AND r.status IN ('pending_review', 'approved'))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM task_script ts JOIN task t ON t.task_id = ts.task_id
+                      WHERE ts.script_id = s.script_id AND t.task_type = 'recording' AND t.status <> 'cancelled'
+                        AND ts.status IN ('pending', 'buffer', 'reported', 'skipped'))
+                ORDER BY s.created_at, s.script_id
+                LIMIT {request.Count}
+                FOR UPDATE OF s SKIP LOCKED
+            )
+            UPDATE script s SET wave_id = {wave.WaveId}, updated_at = now()
+            FROM candidates c WHERE s.script_id = c.script_id
+            RETURNING s.script_id AS "Value"
+            """).ToListAsync(ct);
+        if (moved.Count == 0 || (request.Count.HasValue && moved.Count < request.Count.Value))
+            throw new UnprocessableException("domain_pool_insufficient_scripts",
+                $"Kho tự do hiện chỉ còn {moved.Count} câu sẵn sàng. Vui lòng tải lại kho.");
+
+        await db.FreeBatchScripts.Where(s => moved.Contains(s.ScriptId)).ExecuteDeleteAsync(ct);
+        await transaction.CommitAsync(ct);
+        return wave;
+    }
+
     public async Task<WaveDto> MergeAsync(
-        MergeWavesRequest request, long createdById, CancellationToken ct = default)
+        MergeWavesRequest request, long createdById, CancellationToken ct = default, bool isAdmin = true)
     {
         var waveIds = request.WaveIds.Distinct().Order().ToArray();
         var batchIds = request.BatchIds.Distinct().Order().ToArray();
         var freeBatchIds = request.FreeBatchIds.Distinct().Order().ToArray();
+        if (!isAdmin && (batchIds.Length > 0 || freeBatchIds.Length > 0 || request.AssignedToUserId.HasValue))
+            throw new ForbiddenException("wave_merge_forbidden", "Bạn chỉ được gộp các đợt do mình phụ trách.");
         if (waveIds.Length + batchIds.Length + freeBatchIds.Length < 2 ||
             waveIds.Length > 100 || batchIds.Length > 100 || freeBatchIds.Length > 100)
             throw new UnprocessableException("wave_merge_sources_invalid", "Chọn ít nhất hai nguồn Wave, batch nhập hoặc Free Batch để gộp.");
@@ -191,19 +230,35 @@ public class WaveService(
                 throw new NotFoundException("free_batch_not_found", $"Không tìm thấy Free Batch #{id}.");
         }
 
-        var sourceWaves = await db.Waves.AsNoTracking().Where(w => waveIds.Contains(w.WaveId)).ToListAsync(ct);
+        var sourceWaves = await db.Waves.Where(w => waveIds.Contains(w.WaveId)).ToListAsync(ct);
+        if (!isAdmin && sourceWaves.Any(w => w.AssignedTo != createdById))
+            throw new ForbiddenException("wave_merge_forbidden", "Bạn chỉ được gộp các đợt do mình phụ trách.");
+        var mergedSource = sourceWaves.FirstOrDefault(w => w.MergedIntoWaveId.HasValue);
+        if (mergedSource is not null)
+            throw new ConflictException("wave_already_merged",
+                $"Đợt #{mergedSource.WaveId} đã được gộp vào đợt #{mergedSource.MergedIntoWaveId}.");
         if (sourceWaves.Any(w => !w.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
             throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
 
-        var sourceTasks = await db.WorkTasks
-            .Where(t => t.WaveId.HasValue && waveIds.Contains(t.WaveId.Value))
-            .ToListAsync(ct);
+        List<WorkTask> sourceTasks;
+        try
+        {
+            // Task edits can hold a task lock while waiting to refresh the wave.
+            sourceTasks = await db.WorkTasks.FromSqlInterpolated($"""
+                SELECT * FROM task WHERE wave_id = ANY({waveIds}) ORDER BY task_id FOR UPDATE NOWAIT
+                """).ToListAsync(ct);
+        }
+        catch (Exception ex) when (ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable })
+        {
+            throw new ConflictException("wave_merge_tasks_busy",
+                "Có nhiệm vụ đang được cập nhật. Vui lòng thử gộp đợt lại sau.");
+        }
         var sourceManagerIds = sourceWaves
             .Where(w => w.AssignedTo.HasValue)
             .Select(w => w.AssignedTo!.Value)
             .Distinct()
             .ToArray();
-        var assignedTo = request.AssignedToUserId;
+        var assignedTo = isAdmin ? request.AssignedToUserId : createdById;
         if (!assignedTo.HasValue && sourceManagerIds.Length == 1 &&
             sourceWaves.All(w => w.AssignedTo == sourceManagerIds[0]))
             assignedTo = sourceManagerIds[0];
@@ -274,6 +329,8 @@ public class WaveService(
         waves.Add(wave);
         await waves.SaveChangesAsync(ct);
 
+        foreach (var source in sourceWaves)
+            source.MergedIntoWaveId = wave.WaveId;
         foreach (var task in sourceTasks)
             task.WaveId = wave.WaveId;
 
@@ -421,6 +478,9 @@ public class WaveService(
     {
         var wave = await waves.GetForUpdateAsync(waveId, ct) ?? throw NotFound(waveId);
         EnsureWaveOwner(wave, callerId, isAdmin);
+        if (await db.WorkTasks.AnyAsync(t => t.WaveId == waveId && t.WarehouseWaveOnly &&
+            t.Status == WorkTaskStatus.InProgress, ct))
+            throw new UnprocessableException("wave_has_recording_tasks", "Đợt đang có nhiệm vụ ghi âm sử dụng kho câu này.");
 
         waves.Remove(wave);
         await waves.SaveChangesAsync(ct);
@@ -461,7 +521,7 @@ public class WaveService(
     }
 
     private static WaveDto ToDto(Wave c) =>
-        new(c.WaveId, c.WaveName, c.Domain, c.TargetQty, c.Status, c.CreatedBy, c.AssignedTo, c.CreatedAt, c.BufferQty, c.ImportedQty);
+        new(c.WaveId, c.WaveName, c.Domain, c.TargetQty, c.Status, c.CreatedBy, c.AssignedTo, c.CreatedAt, c.BufferQty, c.ImportedQty, c.MergedIntoWaveId);
 
     private static NotFoundException NotFound(long waveId) =>
         new("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");

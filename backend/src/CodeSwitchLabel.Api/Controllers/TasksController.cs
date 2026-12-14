@@ -2,6 +2,7 @@ using CodeSwitchLabel.Api.Infrastructure;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Persistence;
+using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
@@ -40,7 +41,8 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "TaskManager,Admin")]
 public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext db) : ControllerBase
 {
-    /// <summary>Số Reviewer người tối thiểu cho task duyệt recording.</summary>
+    /// <summary>Lấy số Reviewer tối thiểu cho task duyệt bản ghi.</summary>
+    /// <remarks>Trả một số nguyên theo cấu hình hiện hành để Task Manager hoặc Admin kiểm tra trước khi phân công.</remarks>
     [HttpGet("recording-review/minimum-reviewers")]
     [Authorize(Roles = "TaskManager,Admin")]
     public async Task<ActionResult<int>> MinimumRecordingReviewers(CancellationToken ct) =>
@@ -149,7 +151,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         var userId = User.GetUserId();
         var isAdmin = User.IsInRole("Admin");
         var contribution = await taskService.CreateAsync(contributionRequest, userId, isAdmin, ct, includeItems);
-        var review = await taskService.CreateAsync(reviewRequest, userId, isAdmin, ct, includeItems);
+        var review = await taskService.CreateAsync(reviewRequest with { WaveId = contribution.Summary.WaveId }, userId, isAdmin, ct, includeItems);
         if (!string.Equals(contribution.Summary.Domain, review.Summary.Domain, StringComparison.OrdinalIgnoreCase))
             throw new CodeSwitchLabel.Services.Common.UnprocessableException(
                 "task_domain_mismatch", "Hai task ghép cặp phải cùng chủ đề.");
@@ -283,6 +285,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// đã gửi; điền đủ tất cả thì tổng phải bằng đúng chỉ tiêu task. Mỗi người ít nhất 1.
     /// Với task thu âm và task duyệt ngoài đợt, tổng quota cũng không được vượt số mục người
     /// nhận làm được.
+    /// Với task thu âm hoặc đóng góp, dùng `pairedReviewers` để đồng thời cập nhật phân công task duyệt ghép cặp.
+    /// Nếu chưa có task duyệt, hệ thống tạo task mới dựa trên task nguồn đã có hạn nộp.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
     /// </remarks>
     [HttpPut("{id:long}/assignments")]
@@ -292,8 +296,56 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<TaskDetailDto>> SetAssignments(
         long id, [FromBody] SetTaskAssignmentsRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
-        => Ok(await taskService.SetAssignmentsAsync(
-            id, request, ct, User.GetUserId(), User.IsInRole("Admin"), includeItems));
+    {
+        var userId = User.GetUserId();
+        var isAdmin = User.IsInRole("Admin");
+        if (request.PairedReviewers is null)
+            return Ok(await taskService.SetAssignmentsAsync(id, request, ct, userId, isAdmin, includeItems));
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var source = await taskService.SetAssignmentsAsync(id, request, ct, userId, isAdmin, includeItems);
+        var summary = source.Summary;
+        if (summary.TaskType is not (TaskType.Recording or TaskType.Contribution) ||
+            request.PairedReviewers.Count == 0 || request.RecordingTaskId.HasValue || request.Reviewers is not null)
+            throw new UnprocessableException("paired_review_assignments_invalid", "Chỉ chia nhiệm vụ duyệt ghép cặp cho nhiệm vụ thu âm hoặc đóng góp.");
+
+        var recording = summary.TaskType == TaskType.Recording;
+        var review = await db.WorkTasks.AsNoTracking().SingleOrDefaultAsync(t =>
+            recording ? t.RecordingTaskId == id : t.ContributionTaskId == id, ct);
+        if (review?.Status == WorkTaskStatus.Cancelled)
+            throw new UnprocessableException("paired_review_cancelled", "Nhiệm vụ duyệt ghép cặp đã bị huỷ.");
+
+        var reviewId = review?.TaskId;
+        if (!reviewId.HasValue)
+        {
+            if (!summary.Deadline.HasValue)
+                throw new UnprocessableException("review_deadline_required", "Đặt hạn cho nhiệm vụ nguồn trước khi giao duyệt.");
+            var name = $"Duyệt · {summary.Description ?? $"#{id}"}";
+            var created = await taskService.CreateAsync(new CreateTaskRequest
+            {
+                TaskType = TaskType.Review,
+                WaveId = summary.WaveId,
+                Domain = summary.Domain,
+                ManagerId = summary.ManagerId,
+                Description = name.Length <= 1000 ? name : name[..1000],
+                TargetQty = recording ? summary.Progress.TargetQty * 2 : summary.Progress.TargetQty,
+                StartDate = summary.StartDate,
+                Deadline = summary.Deadline,
+                RecordingTaskId = recording ? id : null,
+                ContributionTaskId = recording ? null : id
+            }, userId, isAdmin, ct, includeItems: false);
+            reviewId = created.Summary.TaskId;
+        }
+
+        await taskService.SetAssignmentsAsync(reviewId.Value, new SetTaskAssignmentsRequest
+        {
+            Assignments = recording
+                ? request.PairedReviewers.Select(r => r with { TargetQty = null }).ToList()
+                : request.PairedReviewers
+        }, ct, userId, isAdmin, includeItems: false);
+        await transaction.CommitAsync(ct);
+        return Ok(source);
+    }
 
     /// <summary>gỡ một người khỏi task.</summary>
     /// <remarks>
@@ -361,19 +413,17 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         return NoContent();
     }
 
-    /// <summary>Những người giao được một loại task, kèm khối lượng đang nhận.</summary>
-    /// <remarks>
-    /// Chỉ trả người **đang hoạt động** và **đúng vai**:
-    /// task thu âm là Speaker, task duyệt là Reviewer. Kèm số task, tổng quota đang chạy,
-    /// email và số điện thoại để bảng phân công rộng hiển thị đủ cột.
-    /// </remarks>
     /// <summary>Danh sách video đã phiên âm và đang chờ duyệt transcript để đưa vào task video.</summary>
-    /// <remarks>Video chỉ xuất hiện nếu chưa thuộc task video đang chạy.</remarks>
+    /// <remarks>Video chỉ xuất hiện nếu chưa thuộc task video đang chạy. Dùng `warehouseOnly=true` để áp dụng thêm điều kiện sẵn sàng và phạm vi của kho video.</remarks>
     [HttpGet("assignable-videos")]
     [ProducesResponseType(typeof(IReadOnlyList<SourceVideoListItem>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<IReadOnlyList<SourceVideoListItem>>> AssignableVideos(CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<SourceVideoListItem>>> AssignableVideos(
+        CancellationToken ct, [FromQuery] bool warehouseOnly = false)
     {
-        var videos = await db.SourceVideos.AsNoTracking()
+        var source = warehouseOnly
+            ? TaskRepository.AssignableWarehouseVideos(db, User.IsInRole("Admin") ? null : User.GetUserId())
+            : db.SourceVideos;
+        var videos = await source.AsNoTracking()
             .Include(v => v.Submitter)
             .Where(v => v.Status == SourceVideoStatus.ReadyForTranscriptReview)
             .Where(v => !db.TaskVideos.Any(tv =>
@@ -392,7 +442,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     }
 
     /// <summary>Danh sách người có thể giao việc theo loại task.</summary>
-    /// <remarks>Chỉ trả người đang hoạt động và đúng vai: task thu âm là Speaker, task duyệt là Reviewer.</remarks>
+    /// <remarks>Chỉ trả người đang hoạt động và đúng vai. Thông tin gồm liên hệ, số task và chỉ tiêu đang nhận để hỗ trợ phân công.</remarks>
     [HttpGet("assignable-users")]
     [ProducesResponseType(typeof(IReadOnlyList<AssignableUserDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<AssignableUserDto>>> AssignableUsers(

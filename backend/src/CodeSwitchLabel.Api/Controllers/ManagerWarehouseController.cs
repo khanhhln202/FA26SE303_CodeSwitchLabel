@@ -15,11 +15,13 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "TaskManager,Admin")]
 public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : ControllerBase
 {
+    /// <summary>Liệt kê video nguồn trong kho của Task Manager.</summary>
+    /// <remarks>Task Manager thấy video do Admin hoặc chính mình nộp. Admin thấy video do Admin nộp. Danh sách có phân trang và cờ sẵn sàng giao. Dùng `assignableOnly=true` để chỉ lấy video có thể đưa vào task Video.</remarks>
     [HttpGet("source-videos")]
     public async Task<PagedResult<WarehouseVideoDto>> Videos(
         [FromQuery] PageRequest page, [FromQuery] bool assignableOnly, CancellationToken ct)
     {
-        var query = from video in AdminVideos()
+        var query = from video in VisibleVideos()
                     select new { Video = video, IsAssignable = AssignableVideos().Any(v => v.SourceVideoId == video.SourceVideoId) };
         if (assignableOnly) query = query.Where(v => v.IsAssignable);
 
@@ -32,16 +34,18 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
         return new(items, page.Page, page.PageSize, total);
     }
 
+    /// <summary>Xem chi tiết video nguồn và các đoạn transcript.</summary>
+    /// <remarks>Trả thông tin video, cờ sẵn sàng giao, văn bản và mốc thời gian của từng đoạn theo thứ tự. Trả 404 nếu video không có trong kho người gọi được xem.</remarks>
     [HttpGet("source-videos/{id:long}")]
     public async Task<ActionResult<WarehouseVideoDetailDto>> Video(long id, CancellationToken ct)
     {
-        var video = await AdminVideos().Where(v => v.SourceVideoId == id)
+        var video = await VisibleVideos().Where(v => v.SourceVideoId == id)
             .Select(v => new WarehouseVideoDto(v.SourceVideoId, v.YoutubeUrl, v.Title, v.Status,
                 v.Segments.Count, v.CreatedAt, AssignableVideos().Any(p => p.SourceVideoId == id)))
             .SingleOrDefaultAsync(ct);
         if (video is null) return NotFound();
 
-        var segments = await AdminVideos().Where(v => v.SourceVideoId == id)
+        var segments = await VisibleVideos().Where(v => v.SourceVideoId == id)
             .SelectMany(v => v.Segments)
             .OrderBy(s => s.Position)
             .Select(s => new WarehouseVideoSegmentDto(s.Position, s.StartSec, s.EndSec, s.Text))
@@ -49,6 +53,8 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
         return Ok(new WarehouseVideoDetailDto(video with { SegmentCount = segments.Count }, segments));
     }
 
+    /// <summary>Liệt kê câu sẵn sàng giao ghi âm trong kho của một đợt.</summary>
+    /// <remarks>Trả các cặp câu cs/vi có phân trang để chọn khi tạo task ghi âm. Task Manager chỉ xem được đợt được giao cho mình. Trả 404 nếu đợt không tồn tại hoặc nằm ngoài phạm vi truy cập.</remarks>
     [HttpGet("waves/{id:long}/scripts")]
     public async Task<ActionResult<PagedResult<WarehouseScriptDto>>> WaveScripts(
         long id, [FromQuery] PageRequest page, CancellationToken ct)
@@ -66,14 +72,16 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
         return Ok(new PagedResult<WarehouseScriptDto>(items, page.Page, page.PageSize, total));
     }
 
-    private IQueryable<SourceVideo> AdminVideos() =>
-        db.SourceVideos.AsNoTracking().Where(v => v.Submitter.Role.RoleName == RoleName.Admin);
+    private long? ManagerId => User?.IsInRole("TaskManager") == true ? User.GetUserId() : null;
 
-    private IQueryable<SourceVideo> AssignableVideos() =>
-        db.SourceVideos.Where(v => v.Status == SourceVideoStatus.ReadyForTranscriptReview &&
-            v.Segments.Any() && v.ClaimedBy == null && v.TranscriptAssignedTo == null && v.LabelsAssignedTo == null &&
-            !db.TaskVideos.Any(tv => tv.SourceVideoId == v.SourceVideoId &&
-                (tv.Status == TaskVideoStatus.Queued || tv.Status == TaskVideoStatus.InReview)));
+    private IQueryable<SourceVideo> VisibleVideos()
+    {
+        var managerId = ManagerId;
+        return db.SourceVideos.AsNoTracking().Where(v => v.Submitter.Role.RoleName == RoleName.Admin ||
+            (managerId.HasValue && v.SubmittedBy == managerId.Value));
+    }
+
+    private IQueryable<SourceVideo> AssignableVideos() => TaskRepository.AssignableWarehouseVideos(db, ManagerId);
 }
 
 public record WarehouseVideoDto(long SourceVideoId, string YoutubeUrl, string? Title, SourceVideoStatus Status,

@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using CodeSwitchLabel.Api.Controllers;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.WorkTasks;
@@ -113,15 +114,19 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
     public async Task ConcurrentVideoAssignment_OnlyOneRequestCommitsAndWarehouseRequiresManagerRole()
     {
         var ct = TestContext.Current.CancellationToken;
-        var video = AddVideo(AdminUserId);
+        var video = AddVideo(ManagerUserId);
+        var otherManager = await CreateUserAsync($"manager-{Guid.NewGuid():N}@test.local", RoleName.TaskManager);
+        var privateVideo = AddVideo(otherManager.UserId);
         await Db.SaveChangesAsync(ct);
         await CommitTestTransactionAsync();
 
-        using var manager = fixture.CreateClientWithAuth(await fixture.GetManagerTokenAsync());
+        using var manager = fixture.CreateClientWithAuth(await CreateAccessTokenAsync(ManagerUserId, RoleName.TaskManager));
         using var speaker = fixture.CreateClientWithAuth(await fixture.GetSpeakerTokenAsync());
         using var reviewer = fixture.CreateClientWithAuth(await fixture.GetReviewerTokenAsync());
         var videoPath = $"/api/task-manager/source-videos/{video.SourceVideoId}";
         using var allowed = await manager.GetAsync(videoPath, ct);
+        using var otherManagerVideo = await manager.GetAsync($"/api/task-manager/source-videos/{privateVideo.SourceVideoId}", ct);
+        Assert.Equal(HttpStatusCode.NotFound, otherManagerVideo.StatusCode);
         using var speakerDenied = await speaker.GetAsync(videoPath, ct);
         using var reviewerDenied = await reviewer.GetAsync(videoPath, ct);
         Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
@@ -181,6 +186,84 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
         Assert.EndsWith("/assignee_role_mismatch", error?.Type);
         Assert.False(await Db.WorkTasks.AnyAsync(t => t.Description == description, ct));
         Assert.False(await Db.TaskScripts.AnyAsync(s => s.ScriptId == script.ScriptId, ct));
+    }
+
+    [Fact]
+    public async Task PairedAssignmentRollsBackSpeakerChangesWhenReviewerIsInvalid()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var description = $"Contribution {Guid.NewGuid():N}";
+        await CommitTestTransactionAsync();
+        using var manager = fixture.CreateClientWithAuth(await fixture.GetManagerTokenAsync());
+        var contribution = new
+        {
+            taskType = "Contribution", createWaveFromTaskName = true, description,
+            domain = "ItTechnology", targetQty = 1, startDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            deadline = DateTimeOffset.UtcNow.AddDays(2)
+        };
+        using var failedCreate = await manager.PostAsJsonAsync("/api/tasks/contribution-review", new
+        {
+            contribution,
+            review = new
+            {
+                taskType = "Review", domain = "ItTechnology", targetQty = 1, contribution.startDate,
+                contribution.deadline, assigneeUserIds = new[] { SpeakerUserId }
+            }
+        }, ct);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, failedCreate.StatusCode);
+        Assert.False(await Db.WorkTasks.AnyAsync(t => t.Description == description, ct));
+        Assert.False(await Db.Waves.AnyAsync(w => w.WaveName == description, ct));
+
+        using var created = await manager.PostAsJsonAsync("/api/tasks", contribution, ct);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var task = (await created.Content.ReadFromJsonAsync<TaskDetailDto>(ApiJson, ct))!.Summary;
+
+        try
+        {
+            using var invalid = await manager.PutAsJsonAsync($"/api/tasks/{task.TaskId}/assignments", new
+            {
+                assignments = new[] { new { userId = SpeakerUserId, targetQty = 1 } },
+                pairedReviewers = new[] { new { userId = SpeakerUserId, targetQty = 1 } }
+            }, ct);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+            Assert.False(await Db.TaskAssignments.AnyAsync(a => a.TaskId == task.TaskId, ct));
+            Assert.False(await Db.WorkTasks.AnyAsync(t => t.ContributionTaskId == task.TaskId, ct));
+
+            using var valid = await manager.PutAsJsonAsync($"/api/tasks/{task.TaskId}/assignments", new
+            {
+                assignments = new[] { new { userId = SpeakerUserId, targetQty = 1 } },
+                pairedReviewers = new[] { new { userId = ReviewerUserId, targetQty = 1 } }
+            }, ct);
+            Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
+            var review = await Db.WorkTasks.SingleAsync(t => t.ContributionTaskId == task.TaskId, ct);
+            Assert.Equal(task.WaveId, review.WaveId);
+            Assert.True(await Db.TaskAssignments.AnyAsync(a => a.TaskId == review.TaskId && a.UserId == ReviewerUserId, ct));
+        }
+        finally
+        {
+            await Db.WorkTasks.Where(t => t.ContributionTaskId == task.TaskId).ExecuteDeleteAsync(ct);
+            await Db.WorkTasks.Where(t => t.TaskId == task.TaskId).ExecuteDeleteAsync(ct);
+            await Db.Waves.Where(w => w.WaveId == task.WaveId).ExecuteDeleteAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task AdminAndManagerCanSubmitYouTubeVideos()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sourceVideos = Services.GetRequiredService<ISourceVideoService>();
+        foreach (var userId in new[] { AdminUserId, ManagerUserId })
+        {
+            var videoId = Guid.NewGuid().ToString("N")[..11];
+            var result = await sourceVideos.SubmitAsync(new SubmitSourceVideoRequest
+            {
+                YoutubeUrl = $"https://www.youtube.com/watch?v={videoId}"
+            }, userId, ct);
+
+            var saved = await Db.SourceVideos.SingleAsync(v => v.SourceVideoId == result.SourceVideoId, ct);
+            Assert.Equal(userId, saved.SubmittedBy);
+            Assert.Equal(SourceVideoStatus.Queued, saved.Status);
+        }
     }
 
     private SourceVideo AddVideo(long submitter)

@@ -15,7 +15,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBase
 {
     /// <summary>Danh sách Free Batch và số câu hiện còn sẵn sàng giao.</summary>
-    /// <remarks>Có lọc theo trạng thái và phân trang. Mọi vai được xem, ghi chỉ Task Manager/Admin.</remarks>
+    /// <remarks>Task Manager và Admin có thể lọc theo trạng thái và phân trang.</remarks>
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<FreeBatchDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchDto>>> List(
@@ -25,20 +25,22 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.SearchAsync(request, status, ct));
 
     /// <summary>Câu Speaker đóng góp ngoài task, đã được duyệt và còn sẵn sàng theo chủ đề.</summary>
-    /// <remarks>Reviewer và Speaker dùng để xem câu có thể ghi âm. Có lọc theo chủ đề và phân trang.</remarks>
+    /// <remarks>Task Manager và Admin dùng để xem câu có thể giao ghi âm. Có lọc theo chủ đề và phân trang.</remarks>
     [HttpGet("contribution-pool")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> ContributionPool(
         [FromQuery] ContributionPoolQuery query, CancellationToken ct)
         => Ok(await freeBatches.GetContributionPoolAsync(query, ct));
 
-    /// <summary>Danh sách kho câu tự do theo từng Domain (bao gồm câu đóng góp tự do đã duyệt và dữ liệu FreeBatch đã di trú).</summary>
+    /// <summary>Liệt kê kho câu tự do theo từng chủ đề.</summary>
+    /// <remarks>Mỗi chủ đề đang hoạt động có số câu sẵn sàng, đã vào task, đã có bản ghi, đang bị khóa, chờ duyệt hoặc có nguồn Free Batch.</remarks>
     [HttpGet("domain-pools")]
     [ProducesResponseType(typeof(IReadOnlyList<DomainPoolDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<DomainPoolDto>>> DomainPools(CancellationToken ct)
         => Ok(await freeBatches.GetDomainPoolsAsync(ct));
 
     /// <summary>Danh sách câu trong kho tự do của một Domain.</summary>
+    /// <remarks>Truyền mã chủ đề để xem câu có phân trang. Mỗi câu có nội dung cs/vi, nguồn và cờ cho biết câu sẵn sàng giao hoặc đang chờ duyệt.</remarks>
     [HttpGet("domain-pools/{domain}/scripts")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> DomainPoolScripts(
@@ -46,12 +48,14 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.GetDomainPoolScriptsAsync(domain, request, ct));
 
     /// <summary>Danh sách kho câu theo từng Task đóng góp.</summary>
+    /// <remarks>Trả tổng số câu và số câu theo từng trạng thái sử dụng. Task Manager thấy các task mình tạo hoặc phụ trách. Admin thấy toàn bộ.</remarks>
     [HttpGet("task-pools")]
     [ProducesResponseType(typeof(IReadOnlyList<TaskPoolDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<TaskPoolDto>>> TaskPools(CancellationToken ct)
         => Ok(await freeBatches.GetTaskPoolsAsync(User.GetUserId(), User.IsInRole("Admin"), ct));
 
     /// <summary>Danh sách câu thuộc kho của một Task đóng góp.</summary>
+    /// <remarks>Trả nội dung cs/vi và trạng thái sẵn sàng giao của từng câu, có phân trang. Trả 404 nếu task đóng góp không tồn tại hoặc nằm ngoài phạm vi của người gọi.</remarks>
     [HttpGet("task-pools/{taskId:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -60,7 +64,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.GetTaskPoolScriptsAsync(taskId, request, User.GetUserId(), User.IsInRole("Admin"), ct));
 
     /// <summary>Chi tiết câu trong Free Batch, giữ mã và nguồn gốc của từng script.</summary>
-    /// <remarks>Trả 404 nếu câu không tồn tại hoặc đã không còn sẵn sàng.</remarks>
+    /// <remarks>Trả chi tiết lô và trạng thái sẵn sàng của các câu. Trả 404 nếu Free Batch không tồn tại.</remarks>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(FreeBatchDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -68,6 +72,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.GetAsync(id, ct));
 
     /// <summary>Câu trong Free Batch, có phân trang.</summary>
+    /// <remarks>Truyền mã Free Batch để xem nội dung cs/vi, nguồn và trạng thái sẵn sàng của từng câu trong lô.</remarks>
     [HttpGet("{id:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

@@ -229,6 +229,9 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
             })
             .ToListAsync(ct);
 
+        var pending = await PendingFreeDomainScripts()
+            .GroupBy(s => s.Domain).Select(g => new { Domain = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Domain, g => g.Count, ct);
         var byDomain = rows.ToLookup(r => r.Domain);
         return domains.Select(d =>
         {
@@ -236,7 +239,8 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
             var (available, inTask, recorded, locked) = CountPoolStates(
                 group, _ => true, x => x.HasRecorded, x => x.HasReported, x => x.HasActiveTask);
             var migrated = group.Count(x => x.HasFreeBatch);
-            return new DomainPoolDto(d.Code, d.Name, group.Count, available, inTask, recorded, locked, migrated);
+            return new DomainPoolDto(d.Code, d.Name, group.Count + pending.GetValueOrDefault(d.Code), available, inTask, recorded, locked,
+                migrated, pending.GetValueOrDefault(d.Code));
         }).ToList();
     }
 
@@ -244,7 +248,8 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         string domain, PageRequest request, CancellationToken ct = default)
     {
         var code = domain.Trim();
-        var query = FreeDomainPoolQuery(code).OrderBy(s => s.ScriptId);
+        var query = FreeDomainPoolQuery(code).Concat(PendingFreeDomainScripts().Where(s => s.Domain == code))
+            .OrderBy(s => s.ScriptId);
         var total = await query.CountAsync(ct);
         var page = Math.Max(1, request.Page);
         var pageSize = Math.Clamp(request.PageSize, 1, 100);
@@ -260,7 +265,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
                 !s.TaskScripts.Any(ts =>
                     (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Reported || ts.Status == TaskScriptStatus.Skipped) &&
                     ts.Task.TaskType == TaskType.Recording &&
-                    ts.Task.Status != WorkTaskStatus.Cancelled)))
+                    ts.Task.Status != WorkTaskStatus.Cancelled), s.Status == ScriptStatus.PendingValidation))
             .ToListAsync(ct);
         return new PagedResult<FreeBatchScriptDto>(items, page, pageSize, total);
     }
@@ -362,6 +367,10 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         }
         return (available, inTask, recorded, locked);
     }
+
+    private IQueryable<Script> PendingFreeDomainScripts() => db.Scripts.AsNoTracking().Where(s =>
+        s.Status == ScriptStatus.PendingValidation && s.ContributionTaskId == null &&
+        s.WaveId == null && s.ImportBatchId == null);
 
     private IQueryable<Script> FreeDomainPoolQuery(string? domain)
     {

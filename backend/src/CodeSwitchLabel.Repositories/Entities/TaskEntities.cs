@@ -44,6 +44,7 @@ public class Wave
 
     /// <summary>Số câu đã nhập vào đợt này (dùng khi nhập script gắn wave_id).</summary>
     public int ImportedQty { get; set; }
+    public long? MergedIntoWaveId { get; set; }
 }
 
 public class WorkTask
@@ -52,6 +53,7 @@ public class WorkTask
 
     /// <summary>NULL = task độc lập, chưa gắn chiến dịch nào; gắn sau hoặc gỡ ra đều được.</summary>
     public long? WaveId { get; set; }
+    public bool WarehouseWaveOnly { get; set; }
 
     public long CreatedBy { get; set; }
     public long? AssignedManagerId { get; set; }

@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V70
+-- BASELINE: V71
 -- ============================================================
 
 BEGIN;
@@ -436,7 +436,8 @@ CREATE TABLE wave (
     assigned_to   BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     buffer_qty    INT NOT NULL DEFAULT 0,
-    imported_qty  INT NOT NULL DEFAULT 0
+    imported_qty  INT NOT NULL DEFAULT 0,
+    merged_into_wave_id BIGINT
 );
 
 ALTER TABLE script
@@ -466,6 +467,7 @@ CREATE INDEX idx_wave_registration_speaker ON wave_registration (speaker_id);
 CREATE TABLE task (
     task_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     wave_id  BIGINT REFERENCES wave(wave_id) ON DELETE SET NULL,
+    warehouse_wave_only BOOLEAN NOT NULL DEFAULT FALSE,
     created_by   BIGINT NOT NULL REFERENCES app_user(user_id),
     assigned_manager_id BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,
     import_batch_id BIGINT REFERENCES import_batch(batch_id) ON DELETE SET NULL,
@@ -1011,7 +1013,12 @@ BEGIN
           JOIN role r ON r.role_id = u.role_id
          WHERE u.user_id = NULLIF(current_setting('app.user_id', true), '')::BIGINT;
 
-        IF v_actor_role = 'admin' THEN
+        IF v_actor_role = 'admin' OR (v_actor_role = 'task_manager' AND EXISTS (
+            SELECT 1 FROM wave src JOIN wave dst ON dst.wave_id = NEW.wave_id
+            WHERE src.wave_id = OLD.wave_id
+              AND src.assigned_to = NULLIF(current_setting('app.user_id', true), '')::BIGINT
+              AND dst.assigned_to = src.assigned_to
+        )) THEN
             RETURN NEW;
         END IF;
     END IF;
@@ -2142,10 +2149,10 @@ HAVING COUNT(*) FILTER (WHERE r.sentence_variant = 'code_switching') = 0
 -- trong cùng đợt chưa thu cặp câu này. ON CONFLICT DO NOTHING an toàn dưới cạnh tranh.
 CREATE OR REPLACE FUNCTION fn_backfill_recording_task_from_wave(p_task_id BIGINT, p_count INT)
 RETURNS INT LANGUAGE plpgsql AS $$
-DECLARE v_added INT := 0; v_wave BIGINT; v_domain TEXT;
+DECLARE v_added INT := 0; v_wave BIGINT; v_domain TEXT; v_wave_only BOOLEAN;
 BEGIN
-  SELECT t.wave_id, t.domain
-    INTO v_wave, v_domain
+  SELECT t.wave_id, t.domain, t.warehouse_wave_only
+    INTO v_wave, v_domain, v_wave_only
     FROM task t
    WHERE t.task_id = p_task_id AND t.task_type = 'recording';
   IF NOT FOUND OR v_wave IS NULL OR p_count <= 0 THEN RETURN 0; END IF;
@@ -2154,14 +2161,14 @@ BEGIN
   SELECT p_task_id, s.script_id, 'pending', now(), NULL
   FROM script s
   WHERE s.status = 'validated' AND s.domain = v_domain
-    AND (s.wave_id = v_wave OR (s.wave_id IS NULL AND s.contribution_task_id IS NULL))
+    AND (s.wave_id = v_wave OR (NOT v_wave_only AND s.wave_id IS NULL AND s.contribution_task_id IS NULL))
     AND NOT EXISTS (
       SELECT 1 FROM task_script ts
       JOIN task t2 ON t2.task_id = ts.task_id
       WHERE ts.script_id = s.script_id
         AND t2.task_type = 'recording'
         AND t2.status <> 'cancelled'
-        AND ts.status IN ('pending', 'buffer', 'reported')
+        AND (ts.status IN ('pending', 'buffer', 'reported') OR (v_wave_only AND ts.status = 'skipped'))
     )
     AND NOT EXISTS (
       SELECT 1 FROM task_script ts

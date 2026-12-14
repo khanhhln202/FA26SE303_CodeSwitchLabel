@@ -13,6 +13,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class ReviewsController(IReviewService reviewService, IReviewerStatsService statsService) : ControllerBase
 {
     /// <summary>Checklist duyệt hiện hành và các ngưỡng audio đang cấu hình.</summary>
+    /// <remarks>Reviewer dùng các tiêu chí và ngưỡng này để kiểm tra bản ghi trước khi gửi quyết định duyệt.</remarks>
     [HttpGet("api/reviewer/review-checklist")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewChecklistDto), StatusCodes.Status200OK)]
@@ -105,6 +106,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await reviewService.GetTaskRecordingsAsync(taskId, User.GetUserId(), query, ct));
 
     /// <summary>Lấy thông tin tổng quát và toàn bộ mục của task duyệt được giao cho mình.</summary>
+    /// <remarks>Truyền mã task để mở chi tiết phân công. Trả 403 nếu Reviewer hiện tại không được giao task đó.</remarks>
     [HttpGet("api/reviewer/tasks/{taskId:long}")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -113,6 +115,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await reviewService.GetTaskAsync(taskId, User.GetUserId(), ct));
 
     /// <summary>Liệt kê các task đang được giao cho reviewer hiện tại, gồm Review, Contribution và Video.</summary>
+    /// <remarks>Trả danh sách task đang hoạt động cùng tiến độ của Reviewer trong từng task.</remarks>
     [HttpGet("api/reviewer/tasks")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IReadOnlyList<ReviewTaskProgressDto>), StatusCodes.Status200OK)]
@@ -195,7 +198,8 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     public async Task<ActionResult<ReviewerProgressDto>> Progress(CancellationToken ct)
         => Ok(await reviewService.GetProgressAsync(User.GetUserId(), ct));
 
-    /// <summary>Tổng số bản tôi đã duyệt đạt / từ chối.</summary>
+    /// <summary>Đếm lượt duyệt đạt và lượt từ chối của Reviewer hiện tại.</summary>
+    /// <remarks>Thống kê dựa trên các quyết định duyệt bản ghi do tài khoản đang đăng nhập thực hiện.</remarks>
     [HttpGet("api/reviewer/stats/totals")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewerTotalsDto), StatusCodes.Status200OK)]
@@ -203,6 +207,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await statsService.GetTotalsAsync(User.GetUserId(), ct));
 
     /// <summary>Lý do từ chối tôi dùng nhiều nhất, kèm tỉ lệ.</summary>
+    /// <remarks>Gộp các lý do theo nhóm và tính phần trăm trên tổng số lần Reviewer chọn lý do từ chối.</remarks>
     [HttpGet("api/reviewer/stats/reject-reasons")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<RejectReasonStatDto>), StatusCodes.Status200OK)]
@@ -210,6 +215,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await statsService.GetRejectReasonsAsync(User.GetUserId(), ct));
 
     /// <summary>Các câu tôi từ chối nhiều nhất.</summary>
+    /// <remarks>Xếp theo số lượt từ chối của Reviewer hiện tại và kèm thống kê lý do theo nhóm. `limit` mặc định là 8, giới hạn từ 1 đến 20.</remarks>
     [HttpGet("api/reviewer/stats/top-rejected-sentences")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<TopRejectedSentenceDto>), StatusCodes.Status200OK)]
@@ -218,6 +224,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await statsService.GetTopRejectedSentencesAsync(User.GetUserId(), limit, ct));
 
     /// <summary>Các người đọc có bản ghi tôi từ chối nhiều nhất.</summary>
+    /// <remarks>Xếp Speaker theo số lượt từ chối của Reviewer hiện tại và kèm thống kê lý do theo nhóm. `limit` mặc định là 8, giới hạn từ 1 đến 20.</remarks>
     [HttpGet("api/reviewer/stats/top-rejected-speakers")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<TopRejectedSpeakerDto>), StatusCodes.Status200OK)]

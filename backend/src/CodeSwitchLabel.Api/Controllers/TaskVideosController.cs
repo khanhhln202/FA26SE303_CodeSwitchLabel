@@ -2,6 +2,7 @@ using CodeSwitchLabel.Api.Infrastructure;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
+using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using Microsoft.AspNetCore.Authorization;
@@ -17,7 +18,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider clock) : ControllerBase
 {
     /// <summary>Xem các video đã gắn với task video.</summary>
-    /// <remarks>Reviewer chỉ xem được task video có ít nhất một video đang giao cho mình.</remarks>
+    /// <remarks>Reviewer chỉ thấy video được giao cho mình trong task. Task Manager chỉ xem được task do mình phụ trách.</remarks>
     [HttpGet]
     [Authorize(Roles = "TaskManager,Admin,Reviewer")]
     [ProducesResponseType(typeof(IReadOnlyList<TaskVideoDto>), StatusCodes.Status200OK)]
@@ -44,11 +45,13 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
             return Ok(await LoadTaskVideosAsync(id, reviewerId, ct));
         }
 
+        if (User.IsInRole("TaskManager") && !await ManagerOwnsTask(id, ct))
+            throw new ForbiddenException("task_not_owned", "Bạn không phụ trách nhiệm vụ video này.");
         return Ok(await LoadTaskVideosAsync(id, null, ct));
     }
 
     /// <summary>Gán mỗi video cho một Reviewer chịu trách nhiệm cả transcript và nhãn.</summary>
-    /// <remarks>Tiến độ task chỉ tính video đã hoàn tất cả hai bước.</remarks>
+    /// <remarks>Task Manager chỉ cập nhật được task do mình phụ trách và chỉ thêm được video đủ điều kiện trong kho của mình. Tiến độ task chỉ tính video đã hoàn tất cả hai bước.</remarks>
     [HttpPut]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(IReadOnlyList<TaskVideoDto>), StatusCodes.Status200OK)]
@@ -71,6 +74,9 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
         task = await db.WorkTasks
             .FromSqlInterpolated($"SELECT * FROM task WHERE task_id = {id} FOR UPDATE")
             .SingleAsync(ct);
+        var managerId = User.IsInRole("TaskManager") ? User.GetUserId() : (long?)null;
+        if (managerId.HasValue && !await ManagerOwnsTask(id, ct))
+            throw new ForbiddenException("task_not_owned", "Bạn không phụ trách nhiệm vụ video này.");
         var now = clock.GetUtcNow();
         var requested = request.Videos.ToDictionary(v => v.SourceVideoId);
         var current = await db.TaskVideos
@@ -117,8 +123,10 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
                 throw new UnprocessableException("video_already_assigned", $"Video #{item.SourceVideoId} đã thuộc task Video đang hoạt động.");
 
             var existing = currentById.GetValueOrDefault(item.SourceVideoId);
-            if (existing is null && video.Status != SourceVideoStatus.ReadyForTranscriptReview)
-                throw new UnprocessableException("video_stage_unavailable", $"Video #{item.SourceVideoId} chưa sẵn sàng cho bước transcript.");
+            if (existing is null && (video.Status != SourceVideoStatus.ReadyForTranscriptReview ||
+                (managerId.HasValue && !await TaskRepository.AssignableWarehouseVideos(db, managerId)
+                    .AnyAsync(v => v.SourceVideoId == item.SourceVideoId, ct))))
+                throw new UnprocessableException("video_stage_unavailable", $"Video #{item.SourceVideoId} không khả dụng cho nhiệm vụ này.");
             if (video.ClaimedBy is not null &&
                 (video.TranscriptAssignedTo != (hasReviewer ? reviewerId : null) ||
                  video.LabelsAssignedTo != (hasReviewer ? reviewerId : null)))
@@ -185,6 +193,13 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
         await db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Ok(await LoadTaskVideosAsync(id, null, ct));
+    }
+
+    private Task<bool> ManagerOwnsTask(long taskId, CancellationToken ct)
+    {
+        var managerId = User.GetUserId();
+        return db.WorkTasks.AnyAsync(t => t.TaskId == taskId && (t.WaveId.HasValue
+            ? t.Wave!.AssignedTo == managerId : t.CreatedBy == managerId || t.AssignedManagerId == managerId), ct);
     }
 
     private Task<List<TaskVideoDto>> LoadTaskVideosAsync(long taskId, long? reviewerId, CancellationToken ct)
