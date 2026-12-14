@@ -55,6 +55,8 @@ public interface IObjectStorage
     /// <summary>Tạo bucket nếu chưa có. Gọi một lần lúc khởi động.</summary>
     Task EnsureBucketAsync(CancellationToken ct = default);
 
+    Task CheckBucketAccessAsync(CancellationToken ct = default);
+
     Task UploadAsync(string key, string filePath, string contentType, CancellationToken ct = default);
 
     Task DeleteAsync(string key, CancellationToken ct = default);

@@ -1,11 +1,14 @@
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Storage;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
+using CodeSwitchLabel.Services.Implementations;
 using CodeSwitchLabel.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.IO.Compression;
 using Xunit;
 
@@ -216,6 +219,26 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         var metadata = await csv.ReadToEndAsync(TestContext.Current.CancellationToken);
         Assert.Contains($"audio/{cs}.wav", metadata);
         Assert.Contains($"audio/{vi}.wav", metadata);
+    }
+
+    [Fact]
+    public async Task DownloadAsync_MissingAudioRejectsTheArchive()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (_, cs, vi) = await CreateApprovedPairAsync();
+        await MarkApprovedAsync(cs);
+        await MarkApprovedAsync(vi);
+        var request = await NewRequest(recordingIds: [cs, vi]);
+        var dataset = (await _datasets.CreateAsync(request, AdminUserId, ct)).Dataset;
+        await _datasets.ReleaseAsync(dataset.DatasetId, new ReleaseDatasetRequest(), AdminUserId, ct);
+
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(x => x.GetObjectKey(It.IsAny<string>())).Returns("missing.wav");
+        storage.Setup(x => x.OpenReadAsync("missing.wav", ct)).ThrowsAsync(new IOException("Missing WAV"));
+        var datasets = new DatasetService(Db, storage.Object, TimeProvider.System, NullLogger<DatasetService>.Instance);
+
+        var error = await Assert.ThrowsAsync<ServiceUnavailableException>(() => datasets.DownloadAsync(dataset.DatasetId, true, ct));
+        Assert.Equal("export_audio_unavailable", error.Code);
     }
 
     [Fact]

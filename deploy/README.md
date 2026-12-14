@@ -353,7 +353,7 @@ mục gốc của repo trên máy chủ. Script làm theo đúng thứ tự này
 | 3. Kéo code | `git pull --ff-only` | git lỗi |
 | 4. Migration | Có file mới thì dựng image, dừng API, chạy file `migrations/V*.sql` **chưa có** trong bảng `schema_migration` | migration lỗi trước commit (transaction rollback và API cũ được bật lại nếu chưa áp migration nào) |
 | 5. Dựng lại | `docker compose up -d --build` | — |
-| 6. Kiểm tra | `/health`, đăng nhập `admin@`, `GET /api/auth/me`; ghi commit vào `deploy/.deployed-sha` | API không lên, sai mật khẩu |
+| 6. Kiểm tra | `/ready` kiểm tra PostgreSQL và kho âm thanh, sau đó đăng nhập `admin@` và gọi `GET /api/auth/me` nếu có tài khoản mẫu | API, cơ sở dữ liệu hoặc kho âm thanh chưa sẵn sàng, sai mật khẩu |
 
 V22 đổi tên tại chỗ các bảng, cột, enum, view, hàm và trigger cũ sang Wave. Dữ liệu sẵn có được giữ
 nguyên; client phải dùng route `/api/waves` và các trường JSON mang tên Wave.

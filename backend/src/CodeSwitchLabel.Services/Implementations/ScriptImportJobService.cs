@@ -92,6 +92,17 @@ public sealed class ScriptImportJobService(
                 .SetProperty(x => x.UpdatedAt, clock.GetUtcNow()), ct);
     }
 
+    public async Task RetryPayloadCleanupAsync(CancellationToken ct = default)
+    {
+        var retryBefore = clock.GetUtcNow().AddMinutes(-1);
+        var job = await db.ScriptImportJobs
+            .Where(x => (x.Status == "Completed" || x.Status == "Failed") &&
+                x.FileKey != "" && x.UpdatedAt < retryBefore)
+            .OrderBy(x => x.UpdatedAt).ThenBy(x => x.JobId)
+            .FirstOrDefaultAsync(ct);
+        if (job is not null) await CleanupPayloadAsync(job, ct);
+    }
+
     public async Task<bool> ProcessNextAsync(CancellationToken ct = default)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -125,8 +136,6 @@ public sealed class ScriptImportJobService(
             await db.Entry(job).ReloadAsync(ct);
             if (job.Status != "Completed")
                 throw new InvalidOperationException($"Import job {job.JobId} did not complete with its import transaction.");
-
-            await CleanupPayloadAsync(job, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -138,17 +147,18 @@ public sealed class ScriptImportJobService(
             if (job.Status == "Completed")
             {
                 logger.LogError(ex, "Import job {JobId} committed, but a follow-up step failed.", job.JobId);
-                await CleanupPayloadAsync(job, ct);
             }
             else
             {
                 logger.LogError(ex, "Import job {JobId} failed.", job.JobId);
                 job.Status = "Failed";
                 job.Error = ex is AppException app ? app.Message : "Import thất bại do lỗi xử lý. Vui lòng thử lại.";
-                await CleanupPayloadAsync(job, ct);
+                job.UpdatedAt = clock.GetUtcNow();
+                await db.SaveChangesAsync(ct);
             }
         }
 
+        await CleanupPayloadAsync(job, ct);
         return true;
     }
 
@@ -166,19 +176,19 @@ public sealed class ScriptImportJobService(
 
     private async Task CleanupPayloadAsync(ScriptImportJob job, CancellationToken ct)
     {
-        var key = job.FileKey;
-        job.FileKey = string.Empty;
-        job.UpdatedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(ct);
-        if (string.IsNullOrWhiteSpace(key)) return;
+        if (string.IsNullOrWhiteSpace(job.FileKey)) return;
         try
         {
-            await storage.DeleteAsync(key, ct);
+            await storage.DeleteAsync(job.FileKey, ct);
+            job.FileKey = string.Empty;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Could not delete import payload for job {JobId}.", job.JobId);
         }
+
+        job.UpdatedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(ct);
     }
 
     private static ImportResultDto? ReadResult(ScriptImportJob job) =>

@@ -21,6 +21,9 @@ public class DatasetService(
     TimeProvider clock,
     ILogger<DatasetService> logger) : IDatasetService
 {
+    private const int MaxExportPairs = 500;
+    private const int MaxExportRecordings = MaxExportPairs * 2;
+
     public async Task<CreateDatasetResult> CreateAsync(
         CreateDatasetRequest request, long createdById, CancellationToken ct = default)
     {
@@ -279,83 +282,94 @@ public class DatasetService(
             Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
             FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024,
             FileOptions.DeleteOnClose);
-        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        try
         {
-            // Manifest: mỗi bản ghi kèm câu đối chiếu, file audio trong ZIP và link nghe tạm.
-            // Audio gốc nằm ở kho S3/MinIO; khi includeAudio = true thì đóng gói luôn file nhị phân
-            // vào audio/ để bản tải về dùng được ngay, không phụ thuộc link hết hạn sau 15 phút.
-            var manifest = new List<object>();
-            var csv = new StringBuilder();
-            csv.AppendLine("recording_id,script_id,variant,speaker_id,duration_sec,batch_id,batch_name,audio_file,audio_url");
-
-            foreach (var dr in rows)
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
             {
-                var r = dr.Recording;
-                var key = storage.GetObjectKey(r.CloudLink);
+                // Manifest: mỗi bản ghi kèm câu đối chiếu, file audio trong ZIP và link nghe tạm.
+                // Audio gốc nằm ở kho S3/MinIO; khi includeAudio = true thì đóng gói luôn file nhị phân
+                // vào audio/ để bản tải về dùng được ngay, không phụ thuộc link hết hạn sau 15 phút.
+                var manifest = new List<object>();
+                var csv = new StringBuilder();
+                csv.AppendLine("recording_id,script_id,variant,speaker_id,duration_sec,batch_id,batch_name,audio_file,audio_url");
 
-                string? url = null;
-                if (key is not null)
+                foreach (var dr in rows)
                 {
-                    try { url = (await storage.GetDownloadUrlAsync(key, ct)).Url; }
-                    catch { /* thiếu link thì manifest vẫn có metadata */ }
+                    var r = dr.Recording;
+                    var key = storage.GetObjectKey(r.CloudLink);
+
+                    string? url = null;
+                    if (key is not null)
+                    {
+                        try { url = (await storage.GetDownloadUrlAsync(key, ct)).Url; }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            logger.LogWarning(ex, "Could not sign audio URL for recording {RecordingId}.", r.RecordingId);
+                        }
+                    }
+
+                    var audioFile = includeAudio
+                        ? await AddRecordingAudioAsync(zip, r, $"audio/{r.RecordingId}{AudioExtension(key)}", ct)
+                        : null;
+
+                    manifest.Add(new
+                    {
+                        recordingId = r.RecordingId,
+                        scriptId = r.ScriptId,
+                        variant = r.SentenceVariant.ToString(),
+                        speakerId = r.SpeakerId,
+                        csContent = r.Script.CsContent,
+                        viContent = r.Script.ViContent,
+                        durationSec = r.DurationSec,
+                        batchId = r.Task?.WaveId,
+                        batchName = r.Task?.Wave?.WaveName,
+                        audioFile,
+                        audioUrl = url
+                    });
+
+                    csv.AppendLine(string.Join(",", new[]
+                    {
+                        r.RecordingId, r.ScriptId, r.SentenceVariant.ToString(),
+                        r.SpeakerId.ToString(CultureInfo.InvariantCulture),
+                        r.DurationSec.ToString(CultureInfo.InvariantCulture),
+                        r.Task?.WaveId?.ToString(CultureInfo.InvariantCulture) ?? "",
+                        CsvEscape(r.Task?.Wave?.WaveName),
+                        CsvEscape(audioFile),
+                        CsvEscape(url)
+                    }));
                 }
 
-                var audioFile = includeAudio && key is not null
-                    ? await TryAddAudioAsync(zip, r.RecordingId, key, ct)
-                    : null;
-
-                manifest.Add(new
+                var manifestEntry = zip.CreateEntry("manifest.json");
+                await using (var entry = manifestEntry.Open())
                 {
-                    recordingId = r.RecordingId,
-                    scriptId = r.ScriptId,
-                    variant = r.SentenceVariant.ToString(),
-                    speakerId = r.SpeakerId,
-                    csContent = r.Script.CsContent,
-                    viContent = r.Script.ViContent,
-                    durationSec = r.DurationSec,
-                    batchId = r.Task?.WaveId,
-                    batchName = r.Task?.Wave?.WaveName,
-                    audioFile,
-                    audioUrl = url
-                });
+                    await JsonSerializer.SerializeAsync(entry, new
+                    {
+                        dataset = dataset.DatasetName,
+                        version = dataset.Version,
+                        releasedAt = dataset.ReleasedAt,
+                        recordings = manifest
+                    }, cancellationToken: ct);
+                }
 
-                csv.AppendLine(string.Join(",", new[]
+                var csvEntry = zip.CreateEntry("metadata.csv");
+                await using (var entry = csvEntry.Open())
                 {
-                    r.RecordingId, r.ScriptId, r.SentenceVariant.ToString(),
-                    r.SpeakerId.ToString(CultureInfo.InvariantCulture),
-                    r.DurationSec.ToString(CultureInfo.InvariantCulture),
-                    r.Task?.WaveId?.ToString(CultureInfo.InvariantCulture) ?? "",
-                    CsvEscape(r.Task?.Wave?.WaveName),
-                    CsvEscape(audioFile),
-                    CsvEscape(url)
-                }));
+                    var bytes = Encoding.UTF8.GetBytes(csv.ToString());
+                    await entry.WriteAsync(bytes, ct);
+                }
             }
 
-            var manifestEntry = zip.CreateEntry("manifest.json");
-            await using (var entry = manifestEntry.Open())
-            {
-                await JsonSerializer.SerializeAsync(entry, new
-                {
-                    dataset = dataset.DatasetName,
-                    version = dataset.Version,
-                    releasedAt = dataset.ReleasedAt,
-                    recordings = manifest
-                }, cancellationToken: ct);
-            }
-
-            var csvEntry = zip.CreateEntry("metadata.csv");
-            await using (var entry = csvEntry.Open())
-            {
-                var bytes = Encoding.UTF8.GetBytes(csv.ToString());
-                await entry.WriteAsync(bytes, ct);
-            }
+            stream.Position = 0;
+            return new DatasetFileDto(
+                $"{dataset.DatasetName}-{dataset.Version}.zip",
+                "application/zip",
+                stream);
         }
-
-        stream.Position = 0;
-        return new DatasetFileDto(
-            $"{dataset.DatasetName}-{dataset.Version}.zip",
-            "application/zip",
-            stream);
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
     }
 
     public async Task<DatasetFileDto> ExportSpeakersAsync(
@@ -416,9 +430,6 @@ public class DatasetService(
         }
 
         var query = db.Recordings.AsNoTracking()
-            .Include(r => r.Script).ThenInclude(s => s.Words)
-            .Include(r => r.Speaker)
-            .Include(r => r.Task).ThenInclude(t => t!.Wave)
             .Where(r => r.Status == RecordingStatus.Approved)
             .Where(r => recordingIds.Count == 0 || recordingIds.Contains(r.RecordingId))
             .Where(r => speakerIds.Count == 0 || speakerIds.Contains(r.SpeakerId))
@@ -428,9 +439,30 @@ public class DatasetService(
                 (withoutBatch && (r.Task == null || !r.Task.WaveId.HasValue)))
             .Where(r => string.IsNullOrEmpty(domain) || r.Script.Domain == domain);
 
-        if (filteredByDate) query = query.Include(r => r.Reviews);
+        var candidates = query.Select(r => new
+        {
+            Recording = r,
+            ApprovedAt = filteredByDate ? r.Reviews.Max(review => (DateTimeOffset?)review.ReviewedAt) : null
+        });
+        if (filteredByDate)
+            candidates = candidates.Where(row => row.ApprovedAt != null &&
+                (toExclusiveUtc == null || row.ApprovedAt < toExclusiveUtc));
 
-        var recordings = await query.ToListAsync(ct);
+        // An approved variant is unique per speaker and script. Filter both variants before
+        // paging, so a large backlog of unmatched or older recordings does not fill the limit.
+        var recordings = await candidates.Where(row => candidates.Any(other =>
+                other.Recording.ScriptId == row.Recording.ScriptId &&
+                other.Recording.SpeakerId == row.Recording.SpeakerId &&
+                other.Recording.SentenceVariant != row.Recording.SentenceVariant &&
+                (fromUtc == null || row.ApprovedAt >= fromUtc || other.ApprovedAt >= fromUtc)))
+            .Select(row => row.Recording)
+            .OrderBy(r => r.RecordingId)
+            .Take(MaxExportRecordings + 1)
+            .Include(r => r.Script).ThenInclude(s => s.Words)
+            .Include(r => r.Speaker)
+            .Include(r => r.Task).ThenInclude(t => t!.Wave)
+            .ToListAsync(ct);
+        EnsureExportLimit(recordings.Count);
 
         // Chỉ đóng gói cặp đủ hai bản. Thiếu một bản thì bỏ cả cặp, không để JSON trỏ tới file không có.
         var pairs = recordings
@@ -443,9 +475,6 @@ public class DatasetService(
                 Vi = g.FirstOrDefault(r => r.SentenceVariant == SentenceVariant.PureVietnamese)
             })
             .Where(p => p.Cs is not null && p.Vi is not null)
-            .Where(p => !filteredByDate || PairApprovedAt(p.Cs!, p.Vi!) is { } at &&
-                (fromUtc is null || at >= fromUtc) &&
-                (toExclusiveUtc is null || at < toExclusiveUtc))
             .OrderBy(p => p.Speaker.FullName)
             .ThenBy(p => p.Script.ScriptId)
             .ToList();
@@ -475,16 +504,6 @@ public class DatasetService(
                 var metadataByFolder = new Dictionary<string, StringBuilder>();
                 foreach (var pair in pairs)
                 {
-                    var csAudio = await TryReadAudioAsync(pair.Cs!, ct);
-                    var viAudio = await TryReadAudioAsync(pair.Vi!, ct);
-
-                    if (csAudio is null || viAudio is null)
-                    {
-                        var missingId = csAudio is null ? pair.Cs!.RecordingId : pair.Vi!.RecordingId;
-                        throw new ServiceUnavailableException("export_audio_unavailable",
-                            $"Không đọc được tệp âm thanh của bản ghi {missingId}. Vui lòng thử xuất lại.");
-                    }
-
                     // Chỉ mã Speaker trong tên thư mục: dữ liệu bàn giao không mang danh tính.
                     var folder = $"speaker_{pair.Speaker.UserId}_{date}";
                     if (!metadataByFolder.TryGetValue(folder, out var metadata))
@@ -509,8 +528,8 @@ public class DatasetService(
                     }, ExportJsonOptions);
 
                     await AddZipEntryAsync(zip, $"{folder}/text/{numericId}.json", json, ct);
-                    await AddZipEntryAsync(zip, $"{folder}/audio/{numericId}-cs.wav", csAudio, ct);
-                    await AddZipEntryAsync(zip, $"{folder}/audio/{numericId}-vi.wav", viAudio, ct);
+                    await AddRecordingAudioAsync(zip, pair.Cs!, $"{folder}/audio/{numericId}-cs.wav", ct);
+                    await AddRecordingAudioAsync(zip, pair.Vi!, $"{folder}/audio/{numericId}-vi.wav", ct);
                     foreach (var recording in new[] { pair.Cs!, pair.Vi! })
                     {
                         metadata.AppendLine(string.Join(",", new[]
@@ -556,36 +575,6 @@ public class DatasetService(
     private static string CsvEscape(string? value) =>
         $"\"{(value ?? "").Replace("\"", "\"\"")}\"";
 
-    /// <summary>Mốc chốt cặp = lần duyệt muộn nhất của hai bản; bản chưa có lượt duyệt thì không tính.</summary>
-    private static DateTimeOffset? PairApprovedAt(Recording cs, Recording vi)
-    {
-        var csAt = cs.Reviews.Count == 0 ? (DateTimeOffset?)null : cs.Reviews.Max(r => r.ReviewedAt);
-        var viAt = vi.Reviews.Count == 0 ? (DateTimeOffset?)null : vi.Reviews.Max(r => r.ReviewedAt);
-
-        return csAt is null || viAt is null ? null : csAt > viAt ? csAt : viAt;
-    }
-
-    /// <summary>Đọc trọn file audio trước khi tạo entry, để ZIP không bao giờ có file cụt.</summary>
-    private async Task<byte[]?> TryReadAudioAsync(Recording recording, CancellationToken ct)
-    {
-        var key = storage.GetObjectKey(recording.CloudLink);
-        if (key is null) return null;
-
-        try
-        {
-            await using var source = await storage.OpenReadAsync(key, ct);
-            using var buffer = new MemoryStream();
-            await source.CopyToAsync(buffer, ct);
-            return buffer.ToArray();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(ex,
-                "Không đọc được audio {RecordingId} ({Key}) khi xuất ZIP.", recording.RecordingId, key);
-            return null;
-        }
-    }
-
     private static async Task AddZipEntryAsync(
         ZipArchive zip, string entryName, byte[] content, CancellationToken ct)
     {
@@ -609,38 +598,35 @@ public class DatasetService(
         _ => domain
     };
 
-    /// <summary>
-    /// Chép một file audio từ kho vào ZIP. Lỗi một file thì bỏ file đó, vẫn giữ dòng metadata
-    /// để dataset không hỏng hoàn toàn vì một object thiếu.
-    /// </summary>
-    private async Task<string?> TryAddAudioAsync(
-        ZipArchive zip, string recordingId, string key, CancellationToken ct)
+    private static void EnsureExportLimit(int recordingCount)
     {
-        var ext = Path.GetExtension(key);
-        if (string.IsNullOrWhiteSpace(ext)) ext = ".wav";
+        if (recordingCount > MaxExportRecordings)
+            throw new UnprocessableException("export_too_large",
+                $"Phạm vi xuất vượt quá {MaxExportPairs} cặp câu. Vui lòng chia dữ liệu thành nhiều phần.");
+    }
 
-        var entryName = $"audio/{recordingId}{ext}";
+    private static string AudioExtension(string? key) =>
+        Path.GetExtension(key) is { Length: > 0 } extension ? extension : ".wav";
 
+    private async Task<string> AddRecordingAudioAsync(
+        ZipArchive zip, Recording recording, string entryName, CancellationToken ct)
+    {
+        var key = storage.GetObjectKey(recording.CloudLink);
         try
         {
-            // Đọc xong mới tạo entry: lỗi giữa chừng sẽ không để lại file cụt trong ZIP.
-            await using var source = await storage.OpenReadAsync(key, ct);
-            using var buffer = new MemoryStream();
-            await source.CopyToAsync(buffer, ct);
+            if (key is null) throw new IOException("Recording has no object storage key.");
 
+            await using var source = await storage.OpenReadAsync(key, ct);
             var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
             await using var target = entry.Open();
-            buffer.Position = 0;
-            await buffer.CopyToAsync(target, ct);
-
+            await source.CopyToAsync(target, ct);
             return entryName;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex,
-                "Không đóng gói được audio {RecordingId} ({Key}) vào dataset; bỏ file, giữ metadata.",
-                recordingId, key);
-            return null;
+            logger.LogWarning(ex, "Could not package audio for recording {RecordingId}.", recording.RecordingId);
+            throw new ServiceUnavailableException("export_audio_unavailable",
+                $"Không đọc được tệp âm thanh của bản ghi {recording.RecordingId}. Vui lòng thử xuất lại.");
         }
     }
 

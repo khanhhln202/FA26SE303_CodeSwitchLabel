@@ -59,6 +59,15 @@ public sealed class S3ObjectStorage : IObjectStorage, IDisposable
         _logger.LogInformation("Đã tạo bucket {Bucket}", _options.BucketName);
     }
 
+    public async Task CheckBucketAccessAsync(CancellationToken ct = default)
+    {
+        await _s3.ListObjectsV2Async(new ListObjectsV2Request
+        {
+            BucketName = _options.BucketName,
+            MaxKeys = 1
+        }, ct);
+    }
+
     public async Task UploadAsync(string key, string filePath, string contentType, CancellationToken ct = default)
     {
         await _s3.PutObjectAsync(new PutObjectRequest

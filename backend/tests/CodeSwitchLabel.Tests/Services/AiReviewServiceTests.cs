@@ -482,6 +482,7 @@ public sealed class AiReviewServiceTests
     private sealed class StubStorage : IObjectStorage
     {
         public Task EnsureBucketAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task CheckBucketAccessAsync(CancellationToken ct = default) => Task.CompletedTask;
 
         public Task UploadAsync(string key, string filePath, string contentType, CancellationToken ct = default) =>
             Task.CompletedTask;

@@ -1,4 +1,6 @@
+using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Services.Abstractions;
+using Microsoft.EntityFrameworkCore;
 
 namespace CodeSwitchLabel.Api.BackgroundJobs;
 
@@ -8,25 +10,27 @@ public sealed class ScriptImportWorker(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        try
-        {
-            using var scope = scopes.CreateScope();
-            await scope.ServiceProvider.GetRequiredService<IScriptImportJobService>()
-                .RecoverInterruptedAsync(stoppingToken);
-        }
-        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-        {
-            logger.LogError(ex, "Could not recover interrupted script import jobs.");
-        }
-
         while (!stoppingToken.IsCancellationRequested)
         {
             var worked = false;
             try
             {
-                using var scope = scopes.CreateScope();
-                worked = await scope.ServiceProvider.GetRequiredService<IScriptImportJobService>()
-                    .ProcessNextAsync(stoppingToken);
+                // Keep the import queue single-worker across API instances. Use a separate
+                // connection so the lock survives the job claim and import transactions.
+                await using var lockScope = scopes.CreateAsyncScope();
+                var db = lockScope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+                await using var queueLock = await db.Database.BeginTransactionAsync(stoppingToken);
+                var ownsQueue = await db.Database.SqlQueryRaw<bool>(
+                    "SELECT pg_try_advisory_xact_lock(431509, 1) AS \"Value\"")
+                    .SingleAsync(stoppingToken);
+                if (ownsQueue)
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    var jobs = scope.ServiceProvider.GetRequiredService<IScriptImportJobService>();
+                    await jobs.RecoverInterruptedAsync(stoppingToken);
+                    await jobs.RetryPayloadCleanupAsync(stoppingToken);
+                    worked = await jobs.ProcessNextAsync(stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
