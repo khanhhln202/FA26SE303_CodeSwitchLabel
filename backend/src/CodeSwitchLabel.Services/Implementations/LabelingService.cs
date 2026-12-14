@@ -1,14 +1,10 @@
-using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
-using CodeSwitchLabel.Services.Options;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
@@ -17,8 +13,8 @@ namespace CodeSwitchLabel.Services.Implementations;
 /// Chỉ nhận kết quả khi từ ngữ của hai câu không đổi — LLM chỉ được thêm nhãn, không được viết lại.
 /// </summary>
 public class LabelingService(
-    HttpClient http, IOptions<LlmOptions> options, ILogger<LabelingService> logger,
-    SourceVideoLabelPipeline pipeline) : ILabelingService
+    LlmTransport transport, ILogger<LabelingService> logger,
+    LabelingPipeline pipeline) : ILabelingService
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -54,12 +50,13 @@ public class LabelingService(
         source giữ nguyên từ trong câu; target là nghĩa tiếng Việt (tên riêng thì bằng source); relation là "proper_noun" cho tên riêng, "semantic_equivalent" cho từ tiếng Anh.
         """;
 
-    private LlmOptions Options => options.Value;
+    public bool IsConfigured => pipeline.InitialTargets.Count > 0;
 
-    public bool IsConfigured =>
-        !string.IsNullOrWhiteSpace(Options.Endpoint) && !string.IsNullOrWhiteSpace(Options.Model);
+    public Task<LabeledPair> LabelAsync(string csRaw, string viRaw, CancellationToken ct = default) =>
+        LabelWithInitialModelAsync(csRaw, viRaw, ct);
 
-    public async Task<LabeledPair> LabelAsync(string csRaw, string viRaw, CancellationToken ct = default)
+    private async Task<LabeledPair> LabelWithInitialModelAsync(string csRaw, string viRaw, CancellationToken ct,
+        string? draft = null, string? crossCheck = null)
     {
         if (!IsConfigured)
         {
@@ -68,84 +65,23 @@ public class LabelingService(
                 "Chưa cấu hình Llm:Endpoint và Llm:Model nên không gán nhãn được file .txt.");
         }
 
-        var payload = JsonSerializer.Serialize(new
+        var answer = await transport.CompleteAsync(pipeline.InitialTargets, model => new
         {
-            model = Options.Model,
+            model,
             temperature = 0,
             // OpenRouter giữ chỗ theo max_tokens; model có thể mặc định 131k nên bị 402 dù câu trả lời rất ngắn.
             max_tokens = 2048,
             messages = new object[]
             {
-                new { role = "system", content = SystemPrompt },
-                new { role = "user", content = JsonSerializer.Serialize(new { cs_raw = csRaw, vi_raw = viRaw }) }
+                new { role = "system", content = draft is null ? SystemPrompt : SystemPrompt +
+                    "\nGán nhãn lại từ văn bản gốc. draft và cross_check là hai kết quả đang bất đồng." },
+                new { role = "user", content = draft is null
+                    ? JsonSerializer.Serialize(new { cs_raw = csRaw, vi_raw = viRaw })
+                    : JsonSerializer.Serialize(new { cs_raw = csRaw, vi_raw = viRaw, draft, cross_check = crossCheck }) }
             }
-        });
-
-        var answer = await RequestAsync(
-            $"{Options.Endpoint.TrimEnd('/')}/chat/completions", payload, ct);
+        }, ct, retryTransient: draft is null);
 
         return ParseAnswer(answer, csRaw, viRaw);
-    }
-
-    /// <summary>Một lần thử lại cho lỗi mạng, quá hạn và 5xx; lỗi 4xx là lỗi cấu hình/nội dung, không thử.</summary>
-    private async Task<string> RequestAsync(string url, string payload, CancellationToken ct)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, Options.TimeoutSeconds)));
-
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Post, url)
-                {
-                    Content = new StringContent(payload, Encoding.UTF8, "application/json")
-                };
-
-                if (!string.IsNullOrWhiteSpace(Options.ApiKey))
-                {
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Options.ApiKey);
-                }
-
-                using var response = await http.SendAsync(request, timeout.Token);
-                var body = await response.Content.ReadAsStringAsync(timeout.Token);
-
-                if (response.IsSuccessStatusCode) return body;
-
-                if ((int)response.StatusCode >= 500 && attempt == 1)
-                {
-                    logger.LogWarning("LLM trả {Status}; thử lại một lần.", (int)response.StatusCode);
-                    continue;
-                }
-
-                throw new UnprocessableException(
-                    "llm_failed",
-                    $"Dịch vụ gán nhãn trả lỗi {(int)response.StatusCode}: {Truncate(body)}");
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                if (attempt == 1)
-                {
-                    logger.LogWarning("LLM quá hạn {Seconds}s; thử lại một lần.", Options.TimeoutSeconds);
-                    continue;
-                }
-
-                throw new UnprocessableException(
-                    "llm_failed",
-                    $"Dịch vụ gán nhãn không phản hồi sau {Options.TimeoutSeconds} giây.");
-            }
-            catch (HttpRequestException ex)
-            {
-                if (attempt == 1)
-                {
-                    logger.LogWarning(ex, "Không gọi được LLM; thử lại một lần.");
-                    continue;
-                }
-
-                throw new UnprocessableException(
-                    "llm_failed", $"Không gọi được dịch vụ gán nhãn: {ex.Message}");
-            }
-        }
     }
 
     private static LabeledPair ParseAnswer(string responseJson, string csRaw, string viRaw)
@@ -282,8 +218,8 @@ public class LabelingService(
             viRaw.Contains(CodeSwitchText.ViTag) || viRaw.Contains(CodeSwitchText.EnTag))
             throw new UnprocessableException("invalid_text_format", "Câu thô không được kèm nhãn [vi]/[en].");
 
-        csRaw = SourceVideoLabelPipeline.Normalize(csRaw);
-        viRaw = SourceVideoLabelPipeline.Normalize(viRaw);
+        csRaw = LabelingPipeline.Normalize(csRaw);
+        viRaw = LabelingPipeline.Normalize(viRaw);
         if (csRaw.Length == 0 || viRaw.Length == 0)
             throw new UnprocessableException("empty_content", "Thiếu câu chen tiếng Anh hoặc câu thuần Việt.");
 
@@ -291,7 +227,7 @@ public class LabelingService(
         var result = rules;
         var crossCheck = pipeline.CanCrossCheck;
 
-        var needsLlm = crossCheck || rules.HasUncertainLanguage
+        var needsLlm = rules.HasUncertainLanguage
             || rules.Alignment.Any(a => string.IsNullOrWhiteSpace(a.Target))
             || rules.SemanticWarning is not null;
 
@@ -317,18 +253,40 @@ public class LabelingService(
             }
         }
 
-        var canonical = SourceVideoLabelPipeline.Canonicalize(result.CsTagged);
+        var canonical = LabelingPipeline.Canonicalize(result.CsTagged);
         if (!string.Equals(CodeSwitchText.Strip(canonical), csRaw, StringComparison.Ordinal))
         {
             result = rules;
-            canonical = SourceVideoLabelPipeline.Canonicalize(rules.CsTagged);
+            canonical = LabelingPipeline.Canonicalize(rules.CsTagged);
         }
 
         var uncertain = result.HasUncertainLanguage;
         if (crossCheck)
         {
-            var agrees = await pipeline.CheckScriptAsync(canonical, viRaw, ct, modelBudget);
-            uncertain = !agrees || ReferenceEquals(result, rules);
+            var check = await pipeline.CheckScriptAsync(canonical, viRaw, ct, modelBudget);
+            uncertain = check is null || check.DisputedPositions.Count > 0 || (needsLlm && ReferenceEquals(result, rules));
+            if (check is { DisputedPositions.Count: > 0 } && IsConfigured && !modelBudget.IsCancellationRequested)
+            {
+                try
+                {
+                    var redo = await LabelWithInitialModelAsync(csRaw, viRaw, modelCancellation.Token, canonical, check.TaggedText);
+                    var revised = LabelingPipeline.Canonicalize(redo.CsTagged);
+                    if (string.Equals(CodeSwitchText.Strip(revised), csRaw, StringComparison.Ordinal) &&
+                        RuleBasedLabeler.LlmRespectsLanguagePolicy(csRaw, viRaw, revised, learnedWords, check.DisputedPositions))
+                    {
+                        result = redo;
+                        canonical = revised;
+                    }
+                }
+                catch (OperationCanceledException) when (modelBudget.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    logger.LogWarning("Script labeling redo exceeded the model budget; keeping the prior draft.");
+                }
+                catch (UnprocessableException ex) when (ex.Code is "llm_failed" or "llm_parse_error")
+                {
+                    logger.LogWarning(ex, "Script labeling redo failed; keeping the prior draft.");
+                }
+            }
         }
 
         ct.ThrowIfCancellationRequested();
@@ -353,16 +311,15 @@ public class LabelingService(
         var tagged = new List<VideoTaggedSegment>(segments.Count);
         foreach (var batch in segments.Chunk(100))
         {
-            var payload = JsonSerializer.Serialize(new
+            var answer = await transport.CompleteAsync(pipeline.InitialTargets, model => new
             {
-                model = Options.Model, temperature = 0, max_tokens = Math.Max(256, batch.Length * 96),
+                model, temperature = 0, max_tokens = Math.Max(256, batch.Length * 96),
                 messages = new object[]
                 {
                     new { role = "system", content = VideoTaggingPrompt },
                     new { role = "user", content = JsonSerializer.Serialize(new { segments = batch }) }
                 }
-            });
-            var answer = await RequestAsync($"{Options.Endpoint.TrimEnd('/')}/chat/completions", payload, ct);
+            }, ct, retryTransient: true);
             try
             {
                 using var document = JsonDocument.Parse(answer);
@@ -412,8 +369,6 @@ public class LabelingService(
     private static UnprocessableException ParseError(string message) =>
         new("llm_parse_error", message);
 
-    private static string Truncate(string value) =>
-        value.Length <= 300 ? value : value[..300] + "…";
 
     private sealed record LabelResponse
     {

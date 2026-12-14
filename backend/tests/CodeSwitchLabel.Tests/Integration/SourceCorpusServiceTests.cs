@@ -357,7 +357,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task ApproveTranscript_SendsSegmentsToBothModels()
+    public async Task ApproveTranscript_CrossChecksAllSegmentsAndSendsOnlyIncompleteOnesToInitialModel()
     {
         var ct = TestContext.Current.CancellationToken;
         var video = await SeedReadyVideoAsync("selective001", ct);
@@ -378,7 +378,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var transcript = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
 
         Assert.Equal(["Tiếng Việt", "ban", "Hello"], _labeling.CrossCheckSegments);
-        Assert.Equal(["Tiếng Việt", "ban", "Hello"], _labeling.InitialSegments);
+        Assert.Equal(["ban", "Hello"], _labeling.InitialSegments);
         Assert.Equal(["vi", "vi", "en"], transcript.Segments.Select(segment => segment.Language));
         Assert.Equal(["[vi]Tiếng Việt", "[vi]ban", "[en]Hello"],
             transcript.Segments.Select(segment => segment.TaggedText));
@@ -534,9 +534,25 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
 
         var transcript = await _corpus.ApproveTranscriptAsync(video.SourceVideoId, ReviewerUserId, ct);
 
+        var segment = Assert.Single(transcript.Segments);
+        Assert.Equal("[vi]Mình ko rảnh", segment.TaggedText);
+        Assert.Equal("vi", segment.Language);
+        Assert.Equal(LabelingPipeline.RulesComplete, segment.LabelSuggestionSource);
+        Assert.False(segment.LabelNeedsReview);
+
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Labels);
+        await _corpus.SetSegmentProgressAsync(video.SourceVideoId, segment.SourceSegmentId, ReviewerUserId,
+            new SetSourceSegmentProgressRequest { Stage = SourceVideoReviewStage.Labels, Completed = true }, ct);
+        var reopened = await _corpus.SetSegmentProgressAsync(video.SourceVideoId, segment.SourceSegmentId, ReviewerUserId,
+            new SetSourceSegmentProgressRequest { Stage = SourceVideoReviewStage.Labels, Completed = false }, ct);
+        Assert.False(Assert.Single(reopened.Segments).LabelNeedsReview);
+        var retried = await _corpus.SuggestLabelsAsync(video.SourceVideoId, ReviewerUserId, ct);
+        Assert.Equal(LabelingPipeline.RulesComplete, Assert.Single(retried.Segments).LabelSuggestionSource);
+        Assert.Empty(_labeling.InitialSegments);
         Assert.Equal(["Mình ko rảnh"], _labeling.CrossCheckSegments);
-        Assert.Equal("[vi]Mình ko rảnh", Assert.Single(transcript.Segments).TaggedText);
-        Assert.Equal("vi", Assert.Single(transcript.Segments).Language);
+
+        await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
+        Assert.Equal(2, await Db.LearnedWords.Where(word => word.Word == "ko").Select(word => word.ViVotes).SingleAsync(ct));
     }
 
     [Fact]
@@ -583,14 +599,14 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var pair = Assert.Single(labeled.Segments[0].Alignment!);
         Assert.Equal(("Jira", "Jira", "proper_noun"), (pair.Source, pair.Target, pair.Relation));
 
-        segments[0].LabelSuggestionSource = SourceVideoLabelPipeline.InitialOnly;
+        segments[0].LabelSuggestionSource = LabelingPipeline.InitialOnly;
         segments[0].LabelNeedsReview = true;
         await Db.SaveChangesAsync(ct);
         _labeling.OnInitialRequest = _ => throw new InvalidDataException("The saved draft should bypass the first model.");
 
         var retried = await _corpus.SuggestLabelsAsync(video.SourceVideoId, ReviewerUserId, ct);
         Assert.Equal(["Mình dùng Jira"], _labeling.CrossCheckSegments);
-        Assert.Equal(SourceVideoLabelPipeline.Verified, retried.Segments[0].LabelSuggestionSource);
+        Assert.Equal(LabelingPipeline.Verified, retried.Segments[0].LabelSuggestionSource);
         Assert.False(retried.Segments[0].LabelNeedsReview);
         Assert.Equal(pair, Assert.Single(retried.Segments[0].Alignment!));
 
@@ -945,14 +961,16 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         return controller;
     }
 
-    private SourceVideoLabelPipeline CreateLabelPipeline()
+    private LabelingPipeline CreateLabelPipeline()
     {
         var monitor = new Mock<IOptionsMonitor<LlmOptions>>();
         monitor.Setup(item => item.Get(LlmOptions.CrossCheckSectionName))
             .Returns(new LlmOptions { Endpoint = "https://test.example/v1", Model = "cross-check" });
-        return new SourceVideoLabelPipeline(new HttpClient(_labeling),
+        var transport = new LlmTransport(new HttpClient(_labeling), TimeProvider.System,
+            Services.GetRequiredService<ILogger<LlmTransport>>());
+        return new LabelingPipeline(transport,
             Options.Create(new LlmOptions { Endpoint = "https://test.example/v1", Model = "initial" }),
-            monitor.Object, Services.GetRequiredService<ILogger<SourceVideoLabelPipeline>>());
+            monitor.Object, Services.GetRequiredService<ILogger<LabelingPipeline>>());
     }
 
     private sealed class StubLabelingHandler : HttpMessageHandler

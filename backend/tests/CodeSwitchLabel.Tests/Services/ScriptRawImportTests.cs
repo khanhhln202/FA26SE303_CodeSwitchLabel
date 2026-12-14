@@ -43,11 +43,14 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
             """);
 
         var result = await service.ImportRawAsync(
-            stream, "raw.txt", importedById: 1, domain: "IT/Technology",
+            stream, "raw.txt", importedById: AdminUserId, domain: "IT/Technology",
             TestContext.Current.CancellationToken);
 
         Assert.Equal(2, result.Imported);
         Assert.Empty(result.Skipped);
+        Assert.All(added, script => Assert.Equal(ScriptStatus.Validated, script.Status));
+        repo.Verify(r => r.AddReview(It.Is<ScriptReview>(review =>
+            review.UserId == AdminUserId && review.Action == ScriptReviewAction.Accepted)), Times.Exactly(2));
         Assert.Equal(2, added.Count);
         Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này.", added[0].CsContent);
         Assert.Equal("[vi]Em nên quét tài liệu này.", added[0].ViContent);
@@ -226,12 +229,12 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
             """);
 
         var result = await service.ImportRawAsync(
-            stream, "raw.txt", importedById: 1, domain: "IT/Technology",
+            stream, "raw.txt", importedById: ManagerUserId, domain: "IT/Technology",
             TestContext.Current.CancellationToken);
 
         Assert.Equal(1, result.Imported);
         Assert.Empty(result.Skipped);
-        Assert.Single(added);
+        Assert.Equal(ScriptStatus.PendingValidation, Assert.Single(added).Status);
 
         var word = Assert.Single(words);
         Assert.Equal("scan", word.EnWord);

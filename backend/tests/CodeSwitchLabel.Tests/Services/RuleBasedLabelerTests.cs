@@ -15,6 +15,9 @@ public sealed class RuleBasedLabelerTests
     [InlineData("Hôm nay tôi muốn stay up late.", "Hôm nay tôi muốn thức khuya.", 3)]
     [InlineData("Tôi sẽ hang out with friends vào tối nay.", "Tôi sẽ đi chơi với bạn bè vào tối nay.", 4)]
     [InlineData("Tôi muốn video call cho mẹ.", "Tôi muốn gọi video cho mẹ.", 2)]
+    [InlineData("Mình sẽ do yoga vào sáng mai.", "Mình sẽ tập yoga vào sáng mai.", 2)]
+    [InlineData("Cuối tuần tôi muốn grow strawberries.", "Cuối tuần tôi muốn trồng dâu tây.", 2)]
+    [InlineData("Mọi người thấy pack lunch mang lại lợi ích.", "Mọi người thấy mang theo cơm trưa mang lại lợi ích.", 2)]
     public void GanNhan_NhanDuMoiTuTrongCumTiengAnh(string codeSwitch, string vietnamese, int englishWordCount)
     {
         var result = RuleBasedLabeler.Label(codeSwitch, vietnamese);

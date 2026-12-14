@@ -1,6 +1,10 @@
 import { httpClient } from "../utils/setting";
 
 export const adminService = {
+  getLlmUsage: async (signal) => {
+    const res = await httpClient.get("/api/llm/usage", { signal });
+    return res.data;
+  },
   // 1. Dashboard & Thống kê
   getDashboardStats: async () => {
     const res = await httpClient.get("/api/admin/dashboard");

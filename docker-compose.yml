@@ -114,10 +114,12 @@ services:
       Llm__Model: ${LLM_MODEL:-}
       Llm__ApiKey: ${LLM_API_KEY:-}
       Llm__TimeoutSeconds: ${LLM_TIMEOUT_SECONDS:-60}
+      Llm__FallbacksJson: ${LLM_FALLBACKS_JSON:-}
       LlmCrossCheck__Endpoint: ${LLM_CROSS_CHECK_ENDPOINT:-}
       LlmCrossCheck__Model: ${LLM_CROSS_CHECK_MODEL:-}
       LlmCrossCheck__ApiKey: ${LLM_CROSS_CHECK_API_KEY:-}
       LlmCrossCheck__TimeoutSeconds: ${LLM_CROSS_CHECK_TIMEOUT_SECONDS:-60}
+      LlmCrossCheck__FallbacksJson: ${LLM_CROSS_CHECK_FALLBACKS_JSON:-}
       Asr__Endpoint: ${ASR_ENDPOINT:-}
       Asr__Model: ${ASR_MODEL:-}
       Asr__ApiKey: ${ASR_API_KEY:-}

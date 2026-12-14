@@ -150,20 +150,32 @@ LLM_ENDPOINT=https://api.openai.com/v1
 LLM_MODEL=gpt-4o-mini
 LLM_API_KEY=...
 LLM_TIMEOUT_SECONDS=60
+LLM_FALLBACKS_JSON='[{"name":"openai-backup","endpoint":"https://api.openai.com/v1","model":"gpt-4o-mini","apiKey":"..."},{"name":"openrouter-backup","endpoint":"https://openrouter.ai/api/v1","model":"openai/gpt-4o-mini","apiKey":"...","timeoutSeconds":30}]'
+LLM_CROSS_CHECK_FALLBACKS_JSON='[]'
 ```
 
-`deploy/.env` đã bị gitignore nên khóa không vào git. Để trống `LLM_ENDPOINT`/`LLM_MODEL` thì backend
-gán nhãn bằng luật; `LLM_API_KEY` chỉ cần khi endpoint yêu cầu xác thực. Sau khi sửa, dựng lại API:
+`deploy/.env` đã bị gitignore. Giữ khóa API trong cấu hình trên máy chủ. Backend ưu tiên mô hình chính,
+sau đó thử các mục dự phòng theo thứ tự khi nhà cung cấp báo hết hạn mức. Có thể dùng cùng mã mô hình
+với khóa khác. Mỗi danh sách yêu cầu tên riêng cho từng mục, dành tên `primary` cho cấu hình chính.
+`timeoutSeconds` mặc định theo cấu hình của bước gán nhãn hoặc đối chiếu.
+
+Dùng `LLM_CROSS_CHECK_*` cho mô hình đối chiếu và `LLM_CROSS_CHECK_FALLBACKS_JSON` cho các mục dự phòng
+của bước này. Chọn mã mô hình đối chiếu khác với mọi mã trong danh sách gán nhãn để giữ tính độc lập.
+Nếu không có mô hình gán nhãn nào, hệ thống dùng luật. Với Compose cục bộ, đặt cùng các biến trong
+`.env` ở thư mục gốc. Khi chạy API trực tiếp, có thể cấu hình bằng các biến như
+`Llm__Fallbacks__0__Name`, `Llm__Fallbacks__0__Endpoint`, `Llm__Fallbacks__0__Model` và
+`Llm__Fallbacks__0__ApiKey`, hoặc dùng mảng JSON qua `Llm__FallbacksJson`. JSON được ưu tiên nếu đặt cả hai.
+
+Sau khi sửa, dựng lại API:
 
 ```bash
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d api
 ```
 
-Kiểm tra container đã nhận cấu hình:
-
-```bash
-docker exec csl-api printenv Llm__Model
-```
+Quản trị viên có thể xem danh sách mô hình, số yêu cầu và token còn lại trong **Thiết lập cấu hình → Câu đóng góp**
+hoặc qua `GET /api/llm/usage`. Số yêu cầu và token đến từ lần gọi gần nhất có dữ liệu và phụ thuộc
+vào thông tin nhà cung cấp trả về. Hạn mức USD của OpenRouter áp dụng cho cả khóa. Nút **Làm mới**
+đọc dữ liệu hiện có và kiểm tra hạn mức khóa OpenRouter tối đa một lần mỗi phút cho mỗi khóa.
 
 ### Tải video YouTube khi máy chủ bị chặn (tuỳ chọn)
 
