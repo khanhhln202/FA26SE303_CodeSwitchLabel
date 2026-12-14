@@ -189,6 +189,52 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task RecordingReviewWithSelectedWaveScriptsKeepsItsWarehouseSource()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var speaker = await CreateUserAsync($"wave-speaker-{Guid.NewGuid():N}@test.local", RoleName.Speaker);
+        var wave = await WaveService.CreateAsync(new CreateWaveRequest
+        {
+            WaveName = $"Recording package {Guid.NewGuid():N}",
+            Domain = "ItTechnology",
+            AssignedToUserId = ManagerUserId
+        }, ManagerUserId, ct);
+        var inside = await CreateValidatedScriptAsync("[vi]Gói ghi âm trong đợt có [en]code.", "[vi]Gói ghi âm trong đợt có mã.", wave.Domain, AdminUserId);
+        inside.WaveId = wave.WaveId;
+        var outside = await CreateValidatedScriptAsync("[vi]Gói ghi âm ngoài đợt có [en]code.", "[vi]Gói ghi âm ngoài đợt có mã.", wave.Domain, AdminUserId);
+        foreach (var script in new[] { inside, outside })
+            Db.ScriptWords.Add(new ScriptWord { ScriptId = script.ScriptId, WordPosition = 1, EnWord = "code", ViWord = "mã" });
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+
+        using var manager = fixture.CreateClientWithAuth(await CreateAccessTokenAsync(ManagerUserId, RoleName.TaskManager));
+        var startDate = DateOnly.FromDateTime(DateTime.UtcNow);
+        var deadline = DateTimeOffset.UtcNow.AddDays(2);
+        using var response = await manager.PostAsJsonAsync("/api/tasks/recording-review", new
+        {
+            recording = new
+            {
+                taskType = "Recording", wave.WaveId, wave.Domain, startDate, deadline,
+                targetQty = 1, scriptIds = new[] { inside.ScriptId }, assigneeUserIds = new[] { speaker.UserId }
+            },
+            review = new { taskType = "Review", wave.WaveId, wave.Domain, startDate, deadline, targetQty = 2 }
+        }, ct);
+
+        Assert.True(response.StatusCode == HttpStatusCode.Created, await response.Content.ReadAsStringAsync(ct));
+        var pair = await response.Content.ReadFromJsonAsync<RecordingReviewTasksDto>(ApiJson, ct);
+        Assert.NotNull(pair);
+        Assert.Equal(inside.ScriptId, Assert.Single(pair.Recording.Items).Id);
+        var taskId = pair.Recording.Summary.TaskId;
+        Assert.True(await Db.WorkTasks.AnyAsync(t => t.TaskId == taskId && t.WarehouseWaveOnly, ct));
+
+        using var topUp = await manager.PostAsJsonAsync($"/api/tasks/{taskId}/items",
+            new { ids = new[] { outside.ScriptId } }, ct);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, topUp.StatusCode);
+        var error = await topUp.Content.ReadFromJsonAsync<ProblemDetails>(ct);
+        Assert.EndsWith("/wave_insufficient_scripts", error?.Type);
+    }
+
+    [Fact]
     public async Task PairedAssignmentRollsBackSpeakerChangesWhenReviewerIsInvalid()
     {
         var ct = TestContext.Current.CancellationToken;

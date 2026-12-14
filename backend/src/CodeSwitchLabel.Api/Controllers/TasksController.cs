@@ -90,6 +90,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <remarks>
     /// Gửi hai đối tượng <c>recording</c> và <c>review</c> (mỗi đối tượng dùng schema của POST /api/tasks).
     /// Hai task có cùng <c>waveId</c> hoặc cùng để null, lần lượt có loại Recording và Review.
+    /// Khi chọn câu cụ thể từ một wave mà không chỉ định nguồn kho khác, task Recording chỉ lấy câu từ wave đó.
     /// Task Review được liên kết riêng với task Recording; khi Speaker nộp bản ghi đạt QC,
     /// backend chỉ đưa bản ghi vào hàng chờ Review ghép với task Recording đó.
     /// Hai task được tạo trong một transaction và trả về cùng response.
@@ -110,6 +111,11 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         if (recordingRequest.WaveId != reviewRequest.WaveId)
             throw new CodeSwitchLabel.Services.Common.UnprocessableException(
                 "task_wave_mismatch", "Hai task phải dùng cùng waveId hoặc cùng để trống.");
+
+        if (recordingRequest.WaveId.HasValue && recordingRequest.ScriptIds is { Count: > 0 } &&
+            !recordingRequest.FreePoolOnly && !recordingRequest.BatchId.HasValue &&
+            !recordingRequest.SourceContributionTaskId.HasValue)
+            recordingRequest = recordingRequest with { WarehouseWaveOnly = true };
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var userId = User.GetUserId();
