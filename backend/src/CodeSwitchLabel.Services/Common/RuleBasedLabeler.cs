@@ -23,6 +23,16 @@ public enum LearnedWordRole { Vietnamese, English, Name }
 internal static class RuleBasedLabeler
 {
     private static readonly Regex TokenPattern = new(@"\S+", RegexOptions.Compiled);
+    private static readonly Regex DailyLifeEnglishPhrases = new(
+        @"(?<![\p{L}\p{N}])(?:stay up late|skip breakfast|charge phone|out of battery|pay by card|split the bill|" +
+        @"treat someone|hang out with friends|go to gym|do yoga|take a shower|dry hair|brush teeth|put on shoes|" +
+        @"catch the bus|book a ride|find parking|order coffee|drink milk tea|eat street food|cook dinner|" +
+        @"wash dishes|do laundry|fold clothes|feed the cat|walk the dog|mop the floor|take out trash|" +
+        @"window shopping|try on clothes|ask for discount|return item|unboxing package|watch movie|" +
+        @"listen to music|play video games|take photos|post photo|check notification|video call|" +
+        @"transfer money|stay at home|skincare routine|stuck in traffic|pack lunch|water plants|" +
+        @"buy groceries|read book|send voice message)(?![\p{L}\p{N}])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // shortcut: mốc là từ trùng sau khi bỏ dấu/không phân biệt hoa thường; đoạn không có mốc thì chia theo
     // tỉ lệ vị trí. Câu Việt đổi cả từ xung quanh từ tiếng Anh vẫn có thể lệch — nâng cấp
@@ -290,14 +300,26 @@ internal static class RuleBasedLabeler
         hasUncertainLanguage = false;
         var firstToken = true;
         var hasVietnameseLetters = raw.Any(ch => char.IsLetter(ch) && ch > 127);
+        var phrase = DailyLifeEnglishPhrases.Match(raw);
 
         foreach (Match match in TokenPattern.Matches(raw))
         {
             builder.Append(raw, last, match.Index - last);
 
             var tokenLanguage = IsEnglishToken(match.Value, viFolded, learned, firstToken);
-            hasUncertainLanguage |= IsUncertainToken(
-                match.Value, viFolded, learned, firstToken, hasVietnameseLetters);
+            while (phrase.Success && match.Index >= phrase.Index + phrase.Length)
+                phrase = phrase.NextMatch();
+
+            if (phrase.Success && match.Index >= phrase.Index &&
+                match.Index + match.Value.TrimEnd('.', ',', '!', '?', ';', ':').Length <= phrase.Index + phrase.Length)
+            {
+                tokenLanguage = true;
+            }
+            else
+            {
+                hasUncertainLanguage |= IsUncertainToken(
+                    match.Value, viFolded, learned, firstToken, hasVietnameseLetters);
+            }
             var isEnglish = tokenLanguage ?? (!match.Value.Any(char.IsLetter) && currentIsEnglish == true);
             firstToken = false;
 

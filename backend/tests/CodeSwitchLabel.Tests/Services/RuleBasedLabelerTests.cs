@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 
@@ -10,6 +11,17 @@ namespace CodeSwitchLabel.Tests.Services;
 [Trait("Category", "Unit")]
 public sealed class RuleBasedLabelerTests
 {
+    [Theory]
+    [InlineData("Hôm nay tôi muốn stay up late.", "Hôm nay tôi muốn thức khuya.", 3)]
+    [InlineData("Tôi sẽ hang out with friends vào tối nay.", "Tôi sẽ đi chơi với bạn bè vào tối nay.", 4)]
+    [InlineData("Tôi muốn video call cho mẹ.", "Tôi muốn gọi video cho mẹ.", 2)]
+    public void GanNhan_NhanDuMoiTuTrongCumTiengAnh(string codeSwitch, string vietnamese, int englishWordCount)
+    {
+        var result = RuleBasedLabeler.Label(codeSwitch, vietnamese);
+
+        Assert.Equal(englishWordCount, CodeSwitchText.CountEnglishWords(result.CsTagged));
+    }
+
     [Fact]
     public void GanNhan_CauKhongDau_VanNhanRaTiengViet()
     {

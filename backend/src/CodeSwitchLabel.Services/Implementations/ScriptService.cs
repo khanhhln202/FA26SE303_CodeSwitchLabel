@@ -293,6 +293,7 @@ public class ScriptService(
         string fileName, string? batchName, long importedById, bool allowEmptyTargets, long? waveId, CancellationToken ct,
         Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null)
     {
+        var total = items.Count + skipped.Count;
         var maxEnglishWords = await config.GetIntAsync(ConfigKeys.ScriptMaxEnglishWords, 5, ct);
         var safeName = SanitizeFileName(fileName);
         var safeBatchName = SanitizeBatchName(batchName, safeName);
@@ -447,7 +448,7 @@ public class ScriptService(
             var result = new ImportResultDto(batch.BatchId, safeBatchName, safeName, 0, imported, skipped);
             if (importJobId.HasValue && waveId.HasValue)
                 await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, 0, ct);
-            if (importJobId.HasValue) await CompleteImportJobAsync(importJobId.Value, result, items.Count + skipped.Count, ct);
+            if (importJobId.HasValue) await CompleteImportJobAsync(importJobId.Value, result, total, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
 
             return result;
@@ -467,7 +468,7 @@ public class ScriptService(
         if (importJobId.HasValue && waveId.HasValue)
             await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, imported.Count, ct);
         if (importJobId.HasValue)
-            await CompleteImportJobAsync(importJobId.Value, importResult, items.Count + skipped.Count, ct);
+            await CompleteImportJobAsync(importJobId.Value, importResult, total, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
         return importResult;
