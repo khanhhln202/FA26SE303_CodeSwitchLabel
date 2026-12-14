@@ -1,0 +1,241 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using CodeSwitchLabel.Services.Common;
+using CodeSwitchLabel.Services.Options;
+using Microsoft.Extensions.Logging;
+
+namespace CodeSwitchLabel.Services.Implementations;
+
+public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, ILogger<LlmTransport> logger)
+{
+    private readonly ConcurrentDictionary<(string Endpoint, string Model, string Key), Observation> observations = new();
+    private readonly ConcurrentDictionary<string, KeyBudget> budgets = new();
+
+    public sealed record RateLimit(long Remaining, DateTimeOffset ObservedAt, DateTimeOffset? ResetsAt, bool Stale);
+    public sealed record UsageRow(string Name, string Stage, int Priority, string Model, string? ReportedModel,
+        int? LastHttpStatus, DateTimeOffset? ObservedAt, DateTimeOffset? RetryAt, RateLimit? Requests,
+        RateLimit? Tokens, string? KeyBudgetStatus, decimal? KeyBudgetRemainingUsd, DateTimeOffset? KeyBudgetObservedAt);
+
+    private sealed record Observation(int Status, DateTimeOffset At, DateTimeOffset? RetryAt,
+        string? ReportedModel, RateLimit? Requests, RateLimit? Tokens);
+
+    private sealed class KeyBudget
+    {
+        public SemaphoreSlim Gate { get; } = new(1);
+        public DateTimeOffset CheckedAt { get; set; } = DateTimeOffset.MinValue;
+        public decimal? Remaining { get; set; }
+        public string Status { get; set; } = "unknown";
+    }
+
+    internal async Task<string> CompleteAsync(IEnumerable<LlmTarget> targets, Func<string, object> payload,
+        CancellationToken cancellationToken, bool retryTransient)
+    {
+        foreach (var target in targets)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var identity = Identity(target);
+            if (observations.TryGetValue(identity, out var previous) && previous.RetryAt > clock.GetUtcNow())
+                continue;
+
+            var body = payload(target.Model);
+            var attempts = retryTransient ? 2 : 1;
+            for (var attempt = 1; attempt <= attempts; attempt++)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(target.TimeoutSeconds));
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, identity.Endpoint + "/chat/completions")
+                    {
+                        Content = JsonContent.Create(body)
+                    };
+                    Authorize(request, target.ApiKey);
+                    using var response = await http.SendAsync(request, timeout.Token);
+                    var at = clock.GetUtcNow();
+                    var status = (int)response.StatusCode;
+                    var responseBody = await response.Content.ReadAsStringAsync(timeout.Token);
+                    var retryAt = status == 429 ? GetRetryAt(response.Headers.RetryAfter, at) : null;
+                    var observation = new Observation(status, at, retryAt,
+                        response.IsSuccessStatusCode ? ReadReportedModel(responseBody) : null,
+                        ReadRateLimit(response.Headers, "requests", at),
+                        ReadRateLimit(response.Headers, "tokens", at));
+                    observations.AddOrUpdate(identity, observation, (_, old) => at < old.At ? old : observation with
+                    {
+                        ReportedModel = observation.ReportedModel ?? old.ReportedModel,
+                        Requests = observation.Requests ?? old.Requests,
+                        Tokens = observation.Tokens ?? old.Tokens,
+                        RetryAt = old.RetryAt > at && (retryAt is null || old.RetryAt > retryAt) ? old.RetryAt : retryAt
+                    });
+
+                    if (response.IsSuccessStatusCode) return responseBody;
+                    if (status is 402 or 429 || (status == 403 && IsOpenRouter(target) && HasOpenRouterQuotaError(responseBody)))
+                    {
+                        logger.LogWarning("LLM {Stage}/{Priority} reached a provider limit ({Status}).",
+                            target.Stage, target.Priority, status);
+                        break;
+                    }
+
+                    if (status >= 500 && attempt < attempts) continue;
+                    throw new UnprocessableException("llm_failed", $"Dịch vụ gán nhãn trả lỗi {status}.");
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                    ex is HttpRequestException or OperationCanceledException)
+                {
+                    logger.LogWarning("LLM {Stage}/{Priority} request failed ({ErrorType}).",
+                        target.Stage, target.Priority, ex.GetType().Name);
+                    if (attempt == attempts)
+                        throw new UnprocessableException("llm_failed", "Không nhận được phản hồi từ dịch vụ gán nhãn.");
+                }
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new UnprocessableException("llm_failed", "Các mô hình gán nhãn đã đạt giới hạn sử dụng.");
+    }
+
+    public Task<UsageRow[]> GetUsageAsync(IEnumerable<LlmTarget> targets, CancellationToken cancellationToken) =>
+        Task.WhenAll(targets.Select(target => GetUsageRowAsync(target, cancellationToken)));
+
+    private async Task<UsageRow> GetUsageRowAsync(LlmTarget target, CancellationToken cancellationToken)
+    {
+        var (budgetStatus, remaining, checkedAt) = IsOpenRouter(target) && !string.IsNullOrWhiteSpace(target.ApiKey)
+            ? await GetKeyBudgetAsync(target.ApiKey, cancellationToken)
+            : ((string?)null, (decimal?)null, (DateTimeOffset?)null);
+        observations.TryGetValue(Identity(target), out var observed);
+        var now = clock.GetUtcNow();
+        return new(target.Name, target.Stage, target.Priority, target.Model, observed?.ReportedModel,
+            observed?.Status, observed?.At, observed?.RetryAt > now ? observed.RetryAt : null,
+            MarkStale(observed?.Requests, now), MarkStale(observed?.Tokens, now), budgetStatus, remaining, checkedAt);
+    }
+
+    private async Task<(string?, decimal?, DateTimeOffset?)> GetKeyBudgetAsync(string apiKey, CancellationToken ct)
+    {
+        var budget = budgets.GetOrAdd(apiKey, _ => new());
+        await budget.Gate.WaitAsync(ct);
+        try
+        {
+            if (clock.GetUtcNow() - budget.CheckedAt >= TimeSpan.FromSeconds(60))
+            {
+                budget.Status = "unavailable";
+                budget.Remaining = null;
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, "https://openrouter.ai/api/v1/key");
+                    Authorize(request, apiKey);
+                    using var response = await http.SendAsync(request, timeout.Token);
+                    if (response.IsSuccessStatusCode)
+                    {
+                        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+                        var value = document.RootElement.GetProperty("data").GetProperty("limit_remaining");
+                        budget.Remaining = value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var dollars)
+                            ? dollars : null;
+                        budget.Status = value.ValueKind is JsonValueKind.Null or JsonValueKind.Number
+                            ? "observed" : "unavailable";
+                    }
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is
+                    (HttpRequestException or OperationCanceledException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException))
+                {
+                    logger.LogWarning("OpenRouter key budget lookup failed ({ErrorType}).", ex.GetType().Name);
+                }
+                budget.CheckedAt = clock.GetUtcNow();
+            }
+
+            return (budget.Status, budget.Remaining, budget.CheckedAt);
+        }
+        finally
+        {
+            budget.Gate.Release();
+        }
+    }
+
+    private static (string Endpoint, string Model, string Key) Identity(LlmTarget target) =>
+        (target.Endpoint.TrimEnd('/'), target.Model, target.ApiKey);
+
+    private static bool IsOpenRouter(LlmTarget target) =>
+        target.Endpoint.TrimEnd('/').Equals("https://openrouter.ai/api/v1", StringComparison.OrdinalIgnoreCase);
+
+    private static void Authorize(HttpRequestMessage request, string apiKey)
+    {
+        if (!string.IsNullOrWhiteSpace(apiKey))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+    }
+
+    private static bool HasOpenRouterQuotaError(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.GetProperty("error").GetProperty("metadata").GetProperty("limit_source")
+                .GetString() is "openrouter_key_limit";
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadReportedModel(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String
+                ? model.GetString() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static RateLimit? ReadRateLimit(HttpResponseHeaders headers, string dimension, DateTimeOffset at)
+    {
+        var remaining = Header(headers, $"x-ratelimit-remaining-{dimension}");
+        var reset = ParseReset(Header(headers, $"x-ratelimit-reset-{dimension}"), at);
+        return long.TryParse(remaining, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
+            ? new(count, at, reset, false) : null;
+    }
+
+    private static string? Header(HttpResponseHeaders headers, string name) =>
+        headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
+
+    private static RateLimit? MarkStale(RateLimit? limit, DateTimeOffset now) =>
+        limit is null ? null : limit with { Stale = limit.ResetsAt <= now };
+
+    private static DateTimeOffset? GetRetryAt(RetryConditionHeaderValue? retry, DateTimeOffset at) =>
+        retry?.Delta is { } delta && delta.TotalSeconds <= (DateTimeOffset.MaxValue - at).TotalSeconds
+            ? at.Add(delta) : retry?.Date;
+
+    private static DateTimeOffset? ParseReset(string? value, DateTimeOffset at)
+    {
+        if (string.IsNullOrEmpty(value) || !ResetDuration().IsMatch(value)) return null;
+        var seconds = 0d;
+        foreach (Match part in ResetPart().Matches(value))
+        {
+            var scale = part.Groups[2].Value switch
+            {
+                "d" => 86400d,
+                "h" => 3600d,
+                "m" => 60d,
+                "ms" => 0.001d,
+                _ => 1d
+            };
+            seconds += double.Parse(part.Groups[1].Value, CultureInfo.InvariantCulture) * scale;
+        }
+        return seconds < (DateTimeOffset.MaxValue - at).TotalSeconds ? at.AddSeconds(seconds) : null;
+    }
+
+    [GeneratedRegex(@"\A(?:[0-9]+(?:\.[0-9]+)?(?:ms|[dhms]))+\z")]
+    private static partial Regex ResetDuration();
+
+    [GeneratedRegex(@"([0-9]+(?:\.[0-9]+)?)(ms|[dhms])")]
+    private static partial Regex ResetPart();
+}

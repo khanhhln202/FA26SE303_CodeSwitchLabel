@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeSwitchLabel.Api.BackgroundJobs;
 using CodeSwitchLabel.Api.Infrastructure;
@@ -52,10 +53,29 @@ builder.Services
     .ValidateOnStart();
 
 // Endpoint LLM có thể để trống: API vẫn chạy, import .txt chuyển sang gán nhãn bằng luật.
-builder.Services.Configure<LlmOptions>(
-    builder.Configuration.GetSection(LlmOptions.SectionName));
-builder.Services.Configure<LlmOptions>(LlmOptions.CrossCheckSectionName,
-    builder.Configuration.GetSection(LlmOptions.CrossCheckSectionName));
+foreach (var sectionName in new[] { LlmOptions.SectionName, LlmOptions.CrossCheckSectionName })
+{
+    var section = builder.Configuration.GetSection(sectionName);
+    var optionsName = sectionName == LlmOptions.SectionName ? Options.DefaultName : sectionName;
+    builder.Services.AddOptions<LlmOptions>(optionsName)
+        .Bind(section)
+        .Configure(options =>
+        {
+            var json = section["FallbacksJson"];
+            if (string.IsNullOrWhiteSpace(json)) return;
+            try
+            {
+                options.Fallbacks = JsonSerializer.Deserialize<List<LlmFallbackOptions>>(json, JsonSerializerOptions.Web)
+                    ?? throw new JsonException();
+            }
+            catch (JsonException)
+            {
+                throw new InvalidOperationException($"{sectionName}:FallbacksJson must be a JSON array.");
+            }
+        })
+        .Validate(options => options.HasValidFallbacks(), $"Invalid {sectionName} fallback configuration.")
+        .ValidateOnStart();
+}
 
 // Endpoint ASR cũng vậy: để trống thì API vẫn chạy, chỉ máy duyệt báo `asr_not_configured`.
 builder.Services.Configure<AsrOptions>(

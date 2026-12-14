@@ -23,16 +23,6 @@ public enum LearnedWordRole { Vietnamese, English, Name }
 internal static class RuleBasedLabeler
 {
     private static readonly Regex TokenPattern = new(@"\S+", RegexOptions.Compiled);
-    private static readonly Regex DailyLifeEnglishPhrases = new(
-        @"(?<![\p{L}\p{N}])(?:stay up late|skip breakfast|charge phone|out of battery|pay by card|split the bill|" +
-        @"treat someone|hang out with friends|go to gym|do yoga|take a shower|dry hair|brush teeth|put on shoes|" +
-        @"catch the bus|book a ride|find parking|order coffee|drink milk tea|eat street food|cook dinner|" +
-        @"wash dishes|do laundry|fold clothes|feed the cat|walk the dog|mop the floor|take out trash|" +
-        @"window shopping|try on clothes|ask for discount|return item|unboxing package|watch movie|" +
-        @"listen to music|play video games|take photos|post photo|check notification|video call|" +
-        @"transfer money|stay at home|skincare routine|stuck in traffic|pack lunch|water plants|" +
-        @"buy groceries|read book|send voice message)(?![\p{L}\p{N}])",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // shortcut: mốc là từ trùng sau khi bỏ dấu/không phân biệt hoa thường; đoạn không có mốc thì chia theo
     // tỉ lệ vị trí. Câu Việt đổi cả từ xung quanh từ tiếng Anh vẫn có thể lệch — nâng cấp
@@ -107,8 +97,6 @@ internal static class RuleBasedLabeler
         var viFolded = viWords
             .Select(TranscriptComparison.FoldDiacritics)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var tagged = Tag(csRaw, viFolded, learned, out var hasUncertainLanguage);
-        var englishWords = EnglishWords(tagged);
         var csWords = CodeSwitchText.Tokenize(csRaw);
 
         // LCS tốn O(n*m) bộ nhớ; câu dài bất thường thì bỏ mốc và lùi về cách lấy theo vị trí.
@@ -116,6 +104,9 @@ internal static class RuleBasedLabeler
             ? new List<(int Cs, int Vi)>()
             : LongestCommonSubsequence(csWords, viWords);
 
+        var inferredEnglish = InferEnglishFromTranslation(csRaw, csWords, viWords, anchors, learned);
+        var tagged = Tag(csRaw, viFolded, learned, inferredEnglish, out var hasUncertainLanguage);
+        var englishWords = EnglishWords(tagged);
         var anchorVi = anchors.ToDictionary(a => a.Cs, a => a.Vi);
         var alignment = new List<AlignmentItem>(englishWords.Count);
 
@@ -187,11 +178,22 @@ internal static class RuleBasedLabeler
     {
         var csKeys = cs.Select(TranscriptComparison.FoldDiacritics).ToArray();
         var viKeys = vi.Select(TranscriptComparison.FoldDiacritics).ToArray();
-        var lengths = new int[cs.Length + 1, vi.Length + 1];
-
-        for (var i = cs.Length - 1; i >= 0; i--)
+        var csEnd = cs.Length;
+        var viEnd = vi.Length;
+        // Match the common ending first so a repeated word inside the translation does
+        // not pull the anchor away from the unchanged ending of the sentence.
+        while (csEnd > 0 && viEnd > 0 &&
+            string.Equals(csKeys[csEnd - 1], viKeys[viEnd - 1], StringComparison.OrdinalIgnoreCase))
         {
-            for (var j = vi.Length - 1; j >= 0; j--)
+            csEnd--;
+            viEnd--;
+        }
+
+        var lengths = new int[csEnd + 1, viEnd + 1];
+
+        for (var i = csEnd - 1; i >= 0; i--)
+        {
+            for (var j = viEnd - 1; j >= 0; j--)
             {
                 lengths[i, j] = string.Equals(csKeys[i], viKeys[j], StringComparison.OrdinalIgnoreCase)
                     ? lengths[i + 1, j + 1] + 1
@@ -201,7 +203,7 @@ internal static class RuleBasedLabeler
 
         var anchors = new List<(int, int)>();
 
-        for (int i = 0, j = 0; i < cs.Length && j < vi.Length;)
+        for (int i = 0, j = 0; i < csEnd && j < viEnd;)
         {
             if (string.Equals(csKeys[i], viKeys[j], StringComparison.OrdinalIgnoreCase))
             {
@@ -212,6 +214,9 @@ internal static class RuleBasedLabeler
             else if (lengths[i + 1, j] >= lengths[i, j + 1]) i++;
             else j++;
         }
+
+        for (int i = csEnd, j = viEnd; i < cs.Length; i++, j++)
+            anchors.Add((i, j));
 
         return anchors;
     }
@@ -282,9 +287,63 @@ internal static class RuleBasedLabeler
         }
     }
 
+    private static HashSet<int> InferEnglishFromTranslation(
+        string raw, string[] csWords, string[] viWords, List<(int Cs, int Vi)> anchors,
+        IReadOnlyDictionary<string, LearnedWordRole>? learned)
+    {
+        var inferred = new HashSet<int>();
+        if (anchors.Count == 0) return inferred;
+
+        var tokens = TokenPattern.Matches(raw).Where(match => CodeSwitchText.Tokenize(match.Value).Length > 0)
+            .ToArray();
+        // A shared loanword can be part of a translated phrase, as in "do yoga" / "tập yoga".
+        var vietnameseAnchors = anchors.Where(anchor =>
+        {
+            var word = LettersOnly(tokens[anchor.Cs].Value);
+            return !word.All(char.IsAsciiLetterLower) || VietnameseSyllables.Contains(word) ||
+                VietnameseStopWords.Contains(word) ||
+                (learned?.TryGetValue(word, out var role) == true && role == LearnedWordRole.Vietnamese);
+        }).ToArray();
+        if (vietnameseAnchors.Length == 0) return inferred;
+
+        var previousCs = -1;
+        var previousVi = -1;
+        foreach (var (nextCs, nextVi) in vietnameseAnchors.Append((csWords.Length, viWords.Length)))
+        {
+            var csStart = previousCs + 1;
+            var viStart = previousVi + 1;
+            previousCs = nextCs;
+            previousVi = nextVi;
+            if (csStart == nextCs || viStart == nextVi) continue;
+
+            // A translated span needs evidence beyond unaccented spelling. Short English
+            // words in that span can also spell Vietnamese syllables.
+            if (!viWords[viStart..nextVi].Any(word => word.Any(ch => char.IsLetter(ch) && ch > 127)) ||
+                !csWords[csStart..nextCs].Any(word => !VietnameseSyllables.Contains(word)))
+                continue;
+
+            var original = tokens[csStart..nextCs];
+            if (original.All(match =>
+            {
+                var word = LettersOnly(match.Value);
+                return word.Length > 0 && word.All(char.IsAsciiLetterLower) &&
+                    !match.Value.Any(char.IsDigit) &&
+                    !VietnameseStopWords.Contains(word) &&
+                    !UnaccentedVietnameseAbbreviations.Contains(word) &&
+                    (learned?.TryGetValue(word, out var role) != true || role == LearnedWordRole.English);
+            }))
+            {
+                foreach (var match in original)
+                    inferred.Add(match.Index);
+            }
+        }
+
+        return inferred;
+    }
+
     private static string Tag(
         string raw, HashSet<string> viFolded,
-        IReadOnlyDictionary<string, LearnedWordRole>? learned,
+        IReadOnlyDictionary<string, LearnedWordRole>? learned, HashSet<int> inferredEnglish,
         out bool hasUncertainLanguage)
     {
         if (raw.Contains(CodeSwitchText.ViTag) || raw.Contains(CodeSwitchText.EnTag))
@@ -300,26 +359,16 @@ internal static class RuleBasedLabeler
         hasUncertainLanguage = false;
         var firstToken = true;
         var hasVietnameseLetters = raw.Any(ch => char.IsLetter(ch) && ch > 127);
-        var phrase = DailyLifeEnglishPhrases.Match(raw);
 
         foreach (Match match in TokenPattern.Matches(raw))
         {
             builder.Append(raw, last, match.Index - last);
 
             var tokenLanguage = IsEnglishToken(match.Value, viFolded, learned, firstToken);
-            while (phrase.Success && match.Index >= phrase.Index + phrase.Length)
-                phrase = phrase.NextMatch();
-
-            if (phrase.Success && match.Index >= phrase.Index &&
-                match.Index + match.Value.TrimEnd('.', ',', '!', '?', ';', ':').Length <= phrase.Index + phrase.Length)
-            {
+            if (inferredEnglish.Contains(match.Index))
                 tokenLanguage = true;
-            }
-            else
-            {
-                hasUncertainLanguage |= IsUncertainToken(
-                    match.Value, viFolded, learned, firstToken, hasVietnameseLetters);
-            }
+            hasUncertainLanguage |= IsUncertainToken(
+                match.Value, viFolded, learned, firstToken, hasVietnameseLetters);
             var isEnglish = tokenLanguage ?? (!match.Value.Any(char.IsLetter) && currentIsEnglish == true);
             firstToken = false;
 
@@ -496,7 +545,7 @@ internal static class RuleBasedLabeler
         || EnglishSentenceStarters.Contains(word);
 
     public static bool LlmRespectsLanguagePolicy(string csRaw, string viRaw, string csTagged,
-        IReadOnlyDictionary<string, LearnedWordRole>? learned = null)
+        IReadOnlyDictionary<string, LearnedWordRole>? learned = null, IReadOnlySet<int>? disputed = null)
     {
         var viFolded = CodeSwitchText.Tokenize(viRaw)
             .Select(TranscriptComparison.FoldDiacritics)
@@ -511,12 +560,13 @@ internal static class RuleBasedLabeler
         for (var index = 0; index < input.Length; index++)
         {
             if (!string.Equals(input[index], labeled[index].Word, StringComparison.Ordinal)) return false;
-            if (learned?.TryGetValue(input[index], out var role) == true &&
+            var wordRoles = disputed?.Contains(index) == true ? null : learned;
+            if (wordRoles?.TryGetValue(input[index], out var role) == true &&
                 (role == LearnedWordRole.English && !labeled[index].IsEnglish ||
                  role == LearnedWordRole.Vietnamese && labeled[index].IsEnglish))
                 return false;
             if (labeled[index].IsEnglish &&
-                IsEnglishToken(input[index], viFolded, learned, index == 0) == false)
+                IsEnglishToken(input[index], viFolded, wordRoles, index == 0) == false)
                 return false;
 
             var letters = new string(input[index].Where(char.IsLetter).ToArray());

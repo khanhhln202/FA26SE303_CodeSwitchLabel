@@ -27,7 +27,7 @@ public class SourceVideoService(
     IObjectStorage storage,
     IAudioProcessor audio,
     ITimedAsrClient asr,
-    SourceVideoLabelPipeline labeling,
+    LabelingPipeline labeling,
     ITaskProgressTracker taskProgress,
     IOptions<SourceCorpusOptions> options,
     TimeProvider clock,
@@ -525,7 +525,8 @@ public class SourceVideoService(
             else if (segment.LabelsReviewedBy == reviewerId || video.Status == SourceVideoStatus.CombinedInReview)
             {
                 segment.LabelsReviewedBy = null;
-                if (segment.LabelSuggestionSource is not (null or "reviewer" or SourceVideoLabelPipeline.Verified))
+                if (segment.LabelSuggestionSource is not (null or "reviewer" or LabelingPipeline.Verified
+                    or LabelingPipeline.RulesComplete))
                     segment.LabelNeedsReview = true;
             }
         }
@@ -890,9 +891,9 @@ public class SourceVideoService(
     {
         try
         {
-            var canonical = SourceVideoLabelPipeline.Canonicalize(taggedText);
+            var canonical = LabelingPipeline.Canonicalize(taggedText);
             if (canonical.Length == 0 ||
-                !string.Equals(CodeSwitchText.Strip(canonical), SourceVideoLabelPipeline.Normalize(text), StringComparison.Ordinal))
+                !string.Equals(CodeSwitchText.Strip(canonical), LabelingPipeline.Normalize(text), StringComparison.Ordinal))
                 throw new FormatException("Bản có nhãn phải giữ nguyên các từ trong transcript.");
             return canonical;
         }
@@ -905,7 +906,7 @@ public class SourceVideoService(
 
     private static void RequireLabelableText(SourceSegment segment)
     {
-        if (SourceVideoLabelPipeline.Normalize(segment.Text).Length == 0)
+        if (LabelingPipeline.Normalize(segment.Text).Length == 0)
             throw new UnprocessableException("source_segment_text_required", $"Câu {segment.Position} cần nội dung để gán nhãn.");
     }
 
@@ -934,15 +935,15 @@ public class SourceVideoService(
             (segment.LabelSuggestionSource != "reviewer" || string.IsNullOrWhiteSpace(segment.TaggedText)) &&
             (segment.Language is null || string.IsNullOrWhiteSpace(segment.TaggedText) ||
              segment.LabelSuggestionSource == "llm" ||
-             (retry && segment.LabelSuggestionSource is SourceVideoLabelPipeline.InitialOnly
-                 or SourceVideoLabelPipeline.CrossCheckOnly or SourceVideoLabelPipeline.Fallback))).ToArray();
+             (retry && segment.LabelSuggestionSource is LabelingPipeline.InitialOnly
+                 or LabelingPipeline.CrossCheckOnly or LabelingPipeline.Fallback or LabelingPipeline.RulesUnchecked))).ToArray();
         if (pending.Length == 0) return false;
 
         var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
         var savedDrafts = retry
-            ? pending.Where(segment => segment.LabelSuggestionSource == SourceVideoLabelPipeline.InitialOnly &&
+            ? pending.Where(segment => segment.LabelSuggestionSource is LabelingPipeline.InitialOnly or LabelingPipeline.RulesUnchecked &&
                     !string.IsNullOrWhiteSpace(segment.TaggedText))
-                .ToDictionary(segment => segment.Position, segment => new SourceVideoLabelPipeline.SavedDraft(
+                .ToDictionary(segment => segment.Position, segment => new LabelingPipeline.SavedDraft(
                     segment.TaggedText!, DeserializeAlignment(segment.Alignment) ?? []))
             : null;
         // Leave time for the database write and response before the client's 30-second timeout.
@@ -954,10 +955,10 @@ public class SourceVideoService(
         {
             if (!suggestions.TryGetValue(segment.Position, out var result)) continue;
             if (segment.TaggedText is not null && segment.Language is not null &&
-                (segment.LabelSuggestionSource == SourceVideoLabelPipeline.InitialOnly &&
-                 result.Source is SourceVideoLabelPipeline.Fallback or SourceVideoLabelPipeline.CrossCheckOnly ||
-                 segment.LabelSuggestionSource == SourceVideoLabelPipeline.CrossCheckOnly &&
-                 result.Source == SourceVideoLabelPipeline.Fallback)) continue;
+                (segment.LabelSuggestionSource == LabelingPipeline.InitialOnly &&
+                 result.Source is LabelingPipeline.Fallback or LabelingPipeline.CrossCheckOnly or LabelingPipeline.RulesUnchecked ||
+                 segment.LabelSuggestionSource == LabelingPipeline.CrossCheckOnly &&
+                 result.Source == LabelingPipeline.Fallback)) continue;
 
             segment.Language = result.Language;
             segment.TaggedText = result.TaggedText;
@@ -1011,7 +1012,7 @@ public class SourceVideoService(
 
         foreach (var segment in segments)
         {
-            if (segment.LabelSuggestionSource != SourceVideoLabelPipeline.Verified || segment.TaggedText is null) continue;
+            if (segment.LabelSuggestionSource != LabelingPipeline.Verified || segment.TaggedText is null) continue;
 
             List<AlignmentItem> alignment = [];
             if (segment.Alignment is not null)
@@ -1028,7 +1029,7 @@ public class SourceVideoService(
                 }
             }
 
-            votes.AddRange(RuleBasedLabeler.LlmWordVotes(SourceVideoLabelPipeline.Normalize(segment.Text), segment.TaggedText, alignment));
+            votes.AddRange(RuleBasedLabeler.LlmWordVotes(LabelingPipeline.Normalize(segment.Text), segment.TaggedText, alignment));
         }
 
         if (votes.Count == 0) return;

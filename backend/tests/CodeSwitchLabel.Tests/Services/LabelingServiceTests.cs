@@ -45,7 +45,7 @@ public sealed class LabelingServiceTests
         });
 
         var result = await service.AutoLabelAsync(
-            "Em nên scan tài liệu này.", "Em nên quét tài liệu này.",
+            "Em nên scan tài liệu này.", "Em nên tài liệu này.",
             TestContext.Current.CancellationToken, modelBudget: budget.Token);
 
         Assert.Contains("[en]scan", result.CsTagged);
@@ -143,11 +143,20 @@ public sealed class LabelingServiceTests
         Assert.Equal(0, handler.Calls);
     }
 
-    [Fact]
-    public async Task AutoLabel_AppliesLearnedWordRole()
+    [Theory]
+    [InlineData("vi", false)]
+    [InlineData("en", true)]
+    public async Task AutoLabel_CrossChecksLearnedWordRole(string checkedRole, bool needsReview)
     {
-        var handler = new StubHandler(() => Ok(ChatResponse(ValidContent)));
-        var service = CreateService(handler);
+        var handler = new StubHandler(
+            () => Ok(ChatResponse($$"""[{"id":1,"labels":["vi","vi","{{checkedRole}}","vi"]}]""")),
+            () => Ok(ChatResponse("""
+                {"cs_tagged":"[vi]Mình cần [en]ship [vi]hàng","alignment":[{"source":"ship","target":"giao"}]}
+                """)));
+        var service = CreateService(handler, crossCheck: new LlmOptions
+        {
+            Endpoint = "https://cross.example/v1", Model = "cross"
+        });
         IReadOnlyDictionary<string, LearnedWordRole> learnedWords =
             new Dictionary<string, LearnedWordRole>(StringComparer.OrdinalIgnoreCase)
             {
@@ -158,8 +167,18 @@ public sealed class LabelingServiceTests
             "Mình cần ship hàng.", "Mình cần ship hàng.",
             TestContext.Current.CancellationToken, learnedWords);
 
-        Assert.Equal("[vi]Mình cần ship hàng", result.CsTagged);
-        Assert.Equal(0, handler.Calls);
+        Assert.Equal(needsReview ? "[vi]Mình cần [en]ship [vi]hàng" : "[vi]Mình cần ship hàng", result.CsTagged);
+        Assert.Equal(needsReview, result.HasUncertainLanguage);
+        Assert.Equal(needsReview, result.SemanticWarning is not null);
+        Assert.Equal(needsReview ? 2 : 1, handler.Calls);
+        using var request = JsonDocument.Parse(handler.LastBody);
+        if (needsReview)
+        {
+            using var payload = JsonDocument.Parse(request.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            Assert.Equal("[vi]Mình cần ship hàng", payload.RootElement.GetProperty("draft").GetString());
+            Assert.Equal("[vi]Mình cần [en]ship [vi]hàng", payload.RootElement.GetProperty("cross_check").GetString());
+        }
+        else Assert.Equal("cross", request.RootElement.GetProperty("model").GetString());
     }
 
     [Fact]
@@ -252,25 +271,25 @@ public sealed class LabelingServiceTests
             () => Ok(ChatResponse("""
                 {"cs_tagged":"[vi]Em cần [en]scan [en]file","alignment":[{"source":"scan","target":"quét"},{"source":"file","target":"tệp"}]}
                 """)),
-            () => Ok(ChatResponse("""[{"id":1,"labels":["vi","vi","vi","en"]}]""")));
+            () => Ok(ChatResponse("""[{"id":1,"labels":["vi","vi","vi","en"]}]""")),
+            () => Ok(ChatResponse("""{"cs_tagged":"[vi]changed"}""")));
         var service = CreateService(handler, crossCheck: new LlmOptions
         {
             Endpoint = "https://cross.example/v1", Model = "cross"
         });
 
-        var result = await service.AutoLabelAsync("Em cần, scan file!", "Em cần quét tệp.",
+        var result = await service.AutoLabelAsync("Em cần, scan file!", "Em cần quét.",
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[vi]Em cần [en]scan file", result.CsTagged);
         Assert.Equal(2, result.Alignment.Count);
-        Assert.Equal(2, handler.Calls);
+        Assert.Equal(3, handler.Calls);
         Assert.True(result.HasUncertainLanguage);
         Assert.Contains("Cần kiểm tra lại nhãn", result.SemanticWarning);
         using var request = JsonDocument.Parse(handler.LastBody);
         using var payload = JsonDocument.Parse(request.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
-        Assert.Equal("Em cần quét tệp", payload.RootElement[0].GetProperty("vietnameseReference").GetString());
-        Assert.Equal(["Em", "cần", "scan", "file"],
-            payload.RootElement[0].GetProperty("tokens").EnumerateArray().Select(token => token.GetString()));
+        Assert.Equal("Em cần quét", payload.RootElement.GetProperty("vi_raw").GetString());
+        Assert.Equal("[vi]Em cần [en]scan file", payload.RootElement.GetProperty("draft").GetString());
     }
 
     [Fact]
@@ -357,9 +376,10 @@ public sealed class LabelingServiceTests
         var primary = Options.Create(llm);
         var monitor = new Mock<IOptionsMonitor<LlmOptions>>();
         monitor.Setup(value => value.Get(LlmOptions.CrossCheckSectionName)).Returns(crossCheck ?? new LlmOptions());
-        var pipeline = new SourceVideoLabelPipeline(http, primary, monitor.Object,
-            Mock.Of<ILogger<SourceVideoLabelPipeline>>());
-        return new LabelingService(http, primary, Mock.Of<ILogger<LabelingService>>(), pipeline);
+        var transport = new LlmTransport(http, TimeProvider.System, Mock.Of<ILogger<LlmTransport>>());
+        var pipeline = new LabelingPipeline(transport, primary, monitor.Object,
+            Mock.Of<ILogger<LabelingPipeline>>());
+        return new LabelingService(transport, Mock.Of<ILogger<LabelingService>>(), pipeline);
     }
 
     private static string ChatResponse(string content) =>

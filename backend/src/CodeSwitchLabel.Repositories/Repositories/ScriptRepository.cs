@@ -44,6 +44,7 @@ public interface IScriptRepository
     /// </summary>
     Task<HashSet<string>> FindExistingContentsAsync(IEnumerable<string> csContents, CancellationToken ct = default);
 
+    Task<bool> IsAdminImporterAsync(long userId, CancellationToken ct = default);
     Task<ImportBatch?> GetBatchAsync(long batchId, CancellationToken ct = default);
 
     Task<(IReadOnlyList<ImportBatch> Items, int Total)> ListBatchesAsync(
@@ -96,15 +97,6 @@ public interface IScriptRepository
     void Remove(Script script);
     void AddWords(IEnumerable<ScriptWord> words);
     void RemoveWords(IEnumerable<ScriptWord> words);
-
-    /// <summary>
-    /// Ghi lượt duyệt Accepted của người nhập cho từng câu rồi chốt Validated.
-    /// Tách hai lần lưu vì trigger trg_script_validated_domain đòi lượt duyệt nằm sẵn
-    /// trong database trước khi status đổi.
-    /// </summary>
-    Task AutoValidateAsync(
-        IReadOnlyList<string> scriptIds, long reviewerId, DateTimeOffset reviewedAt,
-        CancellationToken ct = default);
 
     /// <summary>
     /// Xoá các bảng con của câu không có ON DELETE CASCADE: script_review, script_proposal
@@ -234,6 +226,9 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
 
         return found;
     }
+
+    public Task<bool> IsAdminImporterAsync(long userId, CancellationToken ct = default) =>
+        db.AppUsers.AnyAsync(user => user.UserId == userId && user.Role.RoleName == RoleName.Admin, ct);
 
     public Task<ImportBatch?> GetBatchAsync(long batchId, CancellationToken ct = default) =>
         db.ImportBatches.AsNoTracking().FirstOrDefaultAsync(b => b.BatchId == batchId, ct);
@@ -419,27 +414,6 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
     public void AddWords(IEnumerable<ScriptWord> words) => db.ScriptWords.AddRange(words);
     public void RemoveWords(IEnumerable<ScriptWord> words) => db.ScriptWords.RemoveRange(words);
     public void ClearTracked() => db.ChangeTracker.Clear();
-
-    public async Task AutoValidateAsync(
-        IReadOnlyList<string> scriptIds, long reviewerId, DateTimeOffset reviewedAt,
-        CancellationToken ct = default)
-    {
-        if (scriptIds.Count == 0) return;
-
-        db.ScriptReviews.AddRange(scriptIds.Select(id => new ScriptReview
-        {
-            ScriptId = id,
-            UserId = reviewerId,
-            Action = ScriptReviewAction.Accepted,
-            Comment = "Tự động duyệt khi Admin nhập câu.",
-            ReviewedAt = reviewedAt
-        }));
-        await db.SaveChangesAsync(ct);
-
-        await db.Scripts
-            .Where(s => scriptIds.Contains(s.ScriptId) && s.Status == ScriptStatus.PendingValidation)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ScriptStatus.Validated), ct);
-    }
 
     public async Task DeleteRelatedAsync(string scriptId, CancellationToken ct = default)
     {

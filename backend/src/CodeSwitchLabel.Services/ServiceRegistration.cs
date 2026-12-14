@@ -71,10 +71,11 @@ public static class ServiceRegistration
         services.AddSingleton<IObjectStorage, S3ObjectStorage>();
         services.AddSingleton<IAudioProcessor, FfmpegAudioProcessor>();
 
-        // Timeout đặt theo từng request trong LabelingService; client dùng chung thì không tự cắt.
+        // Timeout đặt theo từng request; client dùng chung thì không tự cắt.
         services.AddSingleton(_ => new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
+        services.AddSingleton<LlmTransport>();
         services.AddScoped<ILabelingService, LabelingService>();
-        services.AddScoped<SourceVideoLabelPipeline>();
+        services.AddScoped<LabelingPipeline>();
 
         // Máy duyệt bản ghi: dùng chung HttpClient ở trên, timeout cũng đặt theo từng request.
         //

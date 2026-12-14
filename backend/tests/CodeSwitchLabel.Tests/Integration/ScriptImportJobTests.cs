@@ -1,4 +1,5 @@
 using System.Text;
+using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Storage;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Implementations;
@@ -74,6 +75,14 @@ public sealed class ScriptImportJobTests(DatabaseFixture fixture) : IntegrationT
             Assert.Equal("Completed", completed.Job.Status);
             Assert.Equal(importedBefore + 1, wave!.ImportedQty);
             Assert.Equal(7, wave.BufferQty);
+
+            var script = await Db.Scripts.AsNoTracking().SingleAsync(
+                s => s.CsContent.Contains(uid), TestContext.Current.CancellationToken);
+            Assert.Equal(ScriptStatus.Validated, script.Status);
+            var review = Assert.Single(await Db.ScriptReviews.AsNoTracking()
+                .Where(r => r.ScriptId == script.ScriptId).ToListAsync(TestContext.Current.CancellationToken));
+            Assert.Equal(AdminUserId, review.UserId);
+            Assert.Equal(ScriptReviewAction.Accepted, review.Action);
         }
         finally
         {

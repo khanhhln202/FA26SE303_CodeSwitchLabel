@@ -297,6 +297,7 @@ public class ScriptService(
         var maxEnglishWords = await config.GetIntAsync(ConfigKeys.ScriptMaxEnglishWords, 5, ct);
         var safeName = SanitizeFileName(fileName);
         var safeBatchName = SanitizeBatchName(batchName, safeName);
+        var validateOnImport = await repository.IsAdminImporterAsync(importedById, ct);
 
         await using var transaction = await repository.BeginTransactionAsync(ct);
 
@@ -353,7 +354,7 @@ public class ScriptService(
                 }
 
                 var domain = await domains.ResolveActiveAsync(item.Domain ?? string.Empty, ct);
-                var words = ScriptPairRules.BuildWords(item.Alignment ?? [], enWordCount, allowEmptyTargets);
+                var words = ScriptPairRules.BuildWords(item.Alignment ?? [], enWordCount, allowEmptyTargets && !validateOnImport);
                 var relation = ScriptPairRules.RelationOf(words);
                 var scriptId = await repository.GenerateIdAsync(enWordCount, domain, relation, ct);
                 var now = clock.GetUtcNow();
@@ -394,34 +395,31 @@ public class ScriptService(
 
         if (pendingScripts.Count > 0)
         {
-            // câu vào hàng đợi thì KHÔNG cần người duyệt có thẩm quyền chủ đề
-            // ngay lúc nhập — thẩm quyền áp dụng cho người DUYỆT (ReviewCoreAsync), không
-            // áp dụng cho việc cho câu nào vào hàng đợi. Kiểm tra fail-fast cũ vì vậy bị
-            // bỏ: nó chặn cả file nhập hàng loạt chỉ vì Admin chưa có domain.
+            const string savepoint = "import_scripts";
+            if (validateOnImport && transaction is not null) await transaction.CreateSavepointAsync(savepoint, ct);
             try
             {
-                foreach (var script in pendingScripts) repository.Add(script);
-                repository.AddWords(pendingWords);
-                await repository.SaveChangesAsync(ct);
+                await SaveScriptsAsync(pendingScripts, pendingWords);
             }
             catch (DbUpdateException)
             {
                 // Race (trùng unique) hoặc trigger defer: rớt cả bulk thì thử lại từng câu
                 // để giữ partial-success thay vì mất trắng.
+                if (validateOnImport && transaction is not null) await transaction.RollbackToSavepointAsync(savepoint, ct);
                 repository.ClearTracked();
                 imported.Clear();
 
                 foreach (var script in pendingScripts)
                 {
+                    if (validateOnImport && transaction is not null) await transaction.CreateSavepointAsync(savepoint, ct);
                     try
                     {
-                        repository.Add(script);
-                        repository.AddWords(pendingWords.Where(w => w.ScriptId == script.ScriptId));
-                        await repository.SaveChangesAsync(ct);
+                        await SaveScriptsAsync([script], pendingWords.Where(w => w.ScriptId == script.ScriptId));
                         imported.Add(script.ScriptId);
                     }
                     catch (DbUpdateException dbEx)
                     {
+                        if (validateOnImport && transaction is not null) await transaction.RollbackToSavepointAsync(savepoint, ct);
                         repository.ClearTracked();
                         fileIdByScriptId.TryGetValue(script.ScriptId, out var fileId);
                         skipped.Add(new ImportSkippedDto(fileId, IsUniqueViolation(dbEx) ? "duplicate_content" : "db_error",
@@ -429,12 +427,36 @@ public class ScriptService(
                     }
                     catch (AppException ex)
                     {
+                        if (validateOnImport && transaction is not null) await transaction.RollbackToSavepointAsync(savepoint, ct);
                         repository.ClearTracked();
                         fileIdByScriptId.TryGetValue(script.ScriptId, out var fileId);
                         skipped.Add(new ImportSkippedDto(fileId, ex.Code, ex.Message));
                     }
                 }
             }
+            if (validateOnImport && transaction is not null) await transaction.ReleaseSavepointAsync(savepoint, ct);
+        }
+
+        async Task SaveScriptsAsync(IReadOnlyList<Script> scripts, IEnumerable<ScriptWord> words)
+        {
+            foreach (var script in scripts)
+            {
+                script.Status = ScriptStatus.PendingValidation;
+                repository.Add(script);
+            }
+            repository.AddWords(words);
+            await repository.SaveChangesAsync(ct);
+            if (!validateOnImport) return;
+
+            foreach (var script in scripts)
+                repository.AddReview(new ScriptReview
+                {
+                    ScriptId = script.ScriptId, UserId = importedById, Action = ScriptReviewAction.Accepted,
+                    Comment = "Tự động duyệt khi Admin nhập câu.", ReviewedAt = clock.GetUtcNow()
+                });
+            await repository.SaveChangesAsync(ct);
+            foreach (var script in scripts) script.Status = ScriptStatus.Validated;
+            await repository.SaveChangesAsync(ct);
         }
 
         if (imported.Count == 0)
@@ -460,10 +482,6 @@ public class ScriptService(
         repository.UpdateBatch(batch);
         await repository.SaveChangesAsync(ct);
 
-        // Admin nhập câu là chốt luôn: repo ghi lượt duyệt Accepted của chính người nhập
-        // trước, rồi mới đổi status — trigger trg_script_validated_domain đòi lượt duyệt
-        // nằm sẵn trong database khi status chuyển sang validated.
-        await repository.AutoValidateAsync(imported, importedById, clock.GetUtcNow(), ct);
         var importResult = new ImportResultDto(batch.BatchId, safeBatchName, safeName, imported.Count, imported, skipped);
         if (importJobId.HasValue && waveId.HasValue)
             await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, imported.Count, ct);

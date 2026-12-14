@@ -8,6 +8,7 @@ import {
   ADMIN_ACCENT
 } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
+import LlmUsage from "./LlmUsage";
 
 export default function AdminTextConfig() {
   const [maxEnglishWords, setMaxEnglishWords] = useState(() => {
@@ -42,10 +43,10 @@ export default function AdminTextConfig() {
   const percentage = ((maxEnglishWords - 1) / (9 - 1)) * 100;
 
   return (
-    <div className="max-w-6xl mx-auto h-full flex flex-col justify-between text-left font-sans p-1 overflow-hidden relative transition-colors">
+    <div className="max-w-6xl mx-auto h-full flex flex-col text-left font-sans p-1 overflow-y-auto relative transition-colors">
 
       {/* Main Config Card */}
-      <div className="bg-white dark:bg-[#1C1D22] rounded-[24px] border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)] overflow-hidden transition-colors flex-1 flex flex-col justify-between my-1.5 min-h-0">
+      <div className="bg-white dark:bg-[#1C1D22] rounded-[24px] border border-[#E5E2D8] dark:border-gray-800 shadow-[0_1px_3px_rgba(16,17,20,0.04)] overflow-hidden transition-colors shrink-0 flex flex-col justify-between my-1.5">
         
         {/* Card Header Title */}
         <div className="bg-[#F7F5EF] dark:bg-[#25272E] border-b border-[#E5E2D8] dark:border-gray-800 px-6 py-3.5 flex items-center justify-between shrink-0">
@@ -120,6 +121,7 @@ export default function AdminTextConfig() {
 
       </div>
 
+      <LlmUsage />
     </div>
   );
 }
