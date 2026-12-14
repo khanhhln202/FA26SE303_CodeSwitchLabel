@@ -31,6 +31,13 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
         var ct = TestContext.Current.CancellationToken;
         var adminVideo = AddVideo(AdminUserId);
         var speakerVideo = AddVideo(SpeakerUserId);
+        adminVideo.DurationSec = 4;
+        var firstSegment = adminVideo.Segments.Single(s => s.Position == 1);
+        firstSegment.Text = "Viết code.";
+        firstSegment.Language = "vi";
+        firstSegment.TaggedText = "[vi]Viết [en]code.";
+        firstSegment.Alignment = """[{"source":"code","source_lang":"en","target":"mã","target_lang":"vi"}]""";
+        firstSegment.LabelNeedsReview = false;
         await Db.SaveChangesAsync(ct);
 
         var warehouse = new ManagerWarehouseController(Db);
@@ -39,7 +46,17 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
         Assert.DoesNotContain(page.Items, v => v.SourceVideoId == speakerVideo.SourceVideoId);
         var result = await warehouse.Video(adminVideo.SourceVideoId, ct);
         var detail = Assert.IsType<WarehouseVideoDetailDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
-        Assert.Equal(new[] { "First sentence.", "Second sentence." }, detail.Segments.Select(s => s.Text));
+        Assert.Equal(4m, detail.Video.DurationSec);
+        Assert.Equal(new[] { "Viết code.", "Second sentence." }, detail.Segments.Select(s => s.Text));
+        var labeled = detail.Segments[0];
+        Assert.Equal(firstSegment.SourceSegmentId, labeled.SourceSegmentId);
+        Assert.Equal("vi", labeled.Language);
+        Assert.Equal("[vi]Viết [en]code.", labeled.TaggedText);
+        var alignment = Assert.Single(labeled.Alignment!);
+        Assert.Equal("code", alignment.Source);
+        Assert.Equal("mã", alignment.Target);
+        Assert.False(labeled.LabelNeedsReview);
+        Assert.Null(detail.Segments[1].Alignment);
         Assert.IsType<NotFoundResult>((await warehouse.Video(speakerVideo.SourceVideoId, ct)).Result);
 
         var request = new CreateTaskRequest

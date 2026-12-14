@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeSwitchLabel.Repositories.Enums;
 
@@ -48,6 +49,13 @@ public record AlignmentItem
     /// <summary>semantic_equivalent, proper_noun…</summary>
     [JsonPropertyName("relation")]
     public string Relation { get; init; } = "semantic_equivalent";
+
+    public static IReadOnlyList<AlignmentItem>? Deserialize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        try { return JsonSerializer.Deserialize<List<AlignmentItem>>(value); }
+        catch (JsonException) { return null; }
+    }
 }
 
 public record ImportSkippedDto(string? Id, string Code, string Reason);
