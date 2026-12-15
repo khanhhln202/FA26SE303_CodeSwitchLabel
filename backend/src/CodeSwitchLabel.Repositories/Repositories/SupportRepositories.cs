@@ -266,6 +266,13 @@ public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
         string? documentKey, string? documentName, string? signatureKey,
         string? profileSnapshot, CancellationToken ct = default)
     {
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        // Serialize acceptance even when the user has no consent row yet.
+        await db.Database.SqlQuery<long>($"""
+            SELECT user_id AS "Value" FROM app_user WHERE user_id = {userId} FOR UPDATE
+            """).ToListAsync(ct);
         var consent = await db.UserConsents.FirstOrDefaultAsync(c => c.UserId == userId, ct);
 
         if (consent is null)
@@ -283,11 +290,12 @@ public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
         }
         else
         {
+            var versionChanged = consent.Version != version;
             consent.Version = version;
             consent.AcceptedAt = acceptedAt;
             consent.SignatureKey = signatureKey;
             consent.ProfileSnapshot = profileSnapshot;
-            if (documentKey is not null)
+            if (documentKey is not null || versionChanged)
             {
                 consent.DocumentKey = documentKey;
                 consent.DocumentName = documentName;
@@ -308,6 +316,7 @@ public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
         }
 
         await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public void Add(AppUser user) => db.AppUsers.Add(user);

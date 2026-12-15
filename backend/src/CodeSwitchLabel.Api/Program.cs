@@ -163,7 +163,9 @@ builder.Services.AddSwaggerGen(options =>
         Version = "v1",
         Description = """
             Hệ thống thu thập và kiểm soát chất lượng dữ liệu tiếng nói Việt–Anh (code-switching).
-            Đồ án tốt nghiệp FA26SE303.
+
+            Đăng nhập ở **Authentication** và dùng **Authorize** để thử các API yêu cầu JWT.
+            Dùng ô lọc để tìm nhóm theo nghiệp vụ, ví dụ **Tasks**, **Speaker** hoặc **Source Corpus**.
             """
     });
 
@@ -187,11 +189,13 @@ builder.Services.AddSwaggerGen(options =>
 
     // Nhóm endpoint xếp theo thứ tự khai báo ở ApiTags, không theo thứ tự chữ cái.
     options.DocumentFilter<ApiTagsDocumentFilter>();
+    options.OrderActionsBy(description => description.RelativePath);
 
     // Kéo chú thích /// trong controller lên trang Swagger.
     var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
     var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
     if (File.Exists(xmlPath)) options.IncludeXmlComments(xmlPath);
+    options.OperationFilter<ApiAuthorizationOperationFilter>();
 });
 
 // Frontend nằm ở repo khác và chạy cổng khác, nên phải mở CORS.
@@ -261,8 +265,8 @@ if (builder.Configuration.GetValue("Swagger:Enabled", app.Environment.IsDevelopm
         options.SwaggerEndpoint("/swagger/v1/swagger.json", "CodeSwitchLabel API v1");
         options.DocumentTitle = "CodeSwitchLabel API";
 
-        // Giữ các endpoint cùng nhóm gần nhau theo thao tác HTTP để dễ quét danh sách.
-        options.ConfigObject.AdditionalItems["operationsSorter"] = "method";
+        options.EnableFilter();
+        options.DocExpansion(Swashbuckle.AspNetCore.SwaggerUI.DocExpansion.None);
 
         // Mở localhost là vào thẳng Swagger, khỏi phải gõ thêm /swagger.
         options.RoutePrefix = string.Empty;

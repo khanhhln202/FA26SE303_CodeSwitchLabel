@@ -188,7 +188,10 @@ public class DatasetService(
     public async Task<DatasetDto> ReleaseAsync(
         long datasetId, ReleaseDatasetRequest request, long releasedById, CancellationToken ct = default)
     {
-        var dataset = await db.Datasets.FirstOrDefaultAsync(d => d.DatasetId == datasetId, ct)
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        var dataset = await LockDatasetAsync(datasetId, ct)
             ?? throw new NotFoundException("dataset_not_found", $"Không tìm thấy dataset #{datasetId}.");
 
         if (dataset.Status == DatasetStatus.Released) return ToDto(dataset);
@@ -197,6 +200,21 @@ public class DatasetService(
         {
             throw new ConflictException(
                 "dataset_not_releasable", $"Dataset #{datasetId} đang ở trạng thái {dataset.Status}.");
+        }
+
+        // Recording replacement takes the same row lock before checking dataset membership.
+        var recordings = await db.Recordings.FromSqlInterpolated($"""
+            SELECT r.* FROM recording r
+            JOIN dataset_recording dr ON dr.recording_id = r.recording_id
+            WHERE dr.dataset_id = {datasetId}
+            ORDER BY r.recording_id FOR UPDATE OF r
+            """).AsNoTracking().ToListAsync(ct);
+        var unapproved = recordings.Where(r => r.Status != RecordingStatus.Approved)
+            .Select(r => r.RecordingId).ToArray();
+        if (unapproved.Length > 0)
+        {
+            throw new UnprocessableException("dataset_recordings_not_approved",
+                $"Dataset có bản ghi không còn được duyệt: {string.Join(", ", unapproved)}.");
         }
 
         var missing = await MissingPairsAsync(datasetId, ct);
@@ -209,16 +227,15 @@ public class DatasetService(
                 "Mỗi cặp câu cần đủ cả hai bản cs và vi.");
         }
 
-        var count = await db.DatasetRecordings.CountAsync(dr => dr.DatasetId == datasetId, ct);
-
         dataset.Status = DatasetStatus.Released;
         dataset.ReleasedBy = releasedById;
         dataset.ReleasedAt = clock.GetUtcNow();
         dataset.FileFormat = request.FileFormat;
         dataset.FileKey = $"datasets/{datasetId}/{dataset.DatasetName}-{dataset.Version}.zip";
-        dataset.RecordingCount = count;
+        dataset.RecordingCount = recordings.Count;
 
         await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
 
         return ToDto(dataset);
     }
@@ -237,7 +254,10 @@ public class DatasetService(
     /// <summary>Xoá cứng dataset nháp. Chỉ nháp mới xoá được — bản đã phát hành/lưu trữ phải giữ dấu vết.</summary>
     public async Task DeleteAsync(long datasetId, CancellationToken ct = default)
     {
-        var dataset = await db.Datasets.FirstOrDefaultAsync(d => d.DatasetId == datasetId, ct)
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        var dataset = await LockDatasetAsync(datasetId, ct)
             ?? throw new NotFoundException("dataset_not_found", $"Không tìm thấy dataset #{datasetId}.");
 
         if (dataset.Status != DatasetStatus.Draft)
@@ -256,7 +276,12 @@ public class DatasetService(
         db.DatasetRecordings.RemoveRange(links);
         db.Datasets.Remove(dataset);
         await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
+
+    private Task<Dataset?> LockDatasetAsync(long datasetId, CancellationToken ct) =>
+        db.Datasets.FromSqlInterpolated($"SELECT * FROM dataset WHERE dataset_id = {datasetId} FOR UPDATE")
+            .SingleOrDefaultAsync(ct);
 
     public async Task<DatasetFileDto> DownloadAsync(
         long datasetId, bool includeAudio = true, CancellationToken ct = default)

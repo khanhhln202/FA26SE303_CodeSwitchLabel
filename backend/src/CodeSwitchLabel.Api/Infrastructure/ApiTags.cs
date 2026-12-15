@@ -17,12 +17,17 @@ public static class ApiTags
     public const string RejectionReasons = "Rejection Reasons";
     public const string SystemConfiguration = "System Configuration";
     public const string Recordings = "Recordings";
-    public const string Reviews = "Reviews";
+    public const string Reviews = "Recording Review";
+    public const string TextReview = "Text Review";
     public const string Tasks = "Tasks";
     public const string Waves = "Waves";
+    public const string RecordingBatches = "Recording Batches & Pools";
+    public const string ManagerWarehouse = "Task Manager Warehouse";
+    public const string Datasets = "Datasets & Exports";
     public const string Statistics = "Dashboard & Statistics";
     public const string Users = "Users";
     public const string AiReview = "AI Review";
+    public const string Llm = "LLM Usage";
     public const string SourceCorpus = "Source Corpus";
 
     /// <summary>Thứ tự các nhóm trên Swagger, kèm một dòng mô tả hiện cạnh tên nhóm.</summary>
@@ -31,18 +36,23 @@ public static class ApiTags
         (Health, "Kiểm tra API còn sống"),
         (Authentication, "Đăng nhập, xem tài khoản đang đăng nhập"),
         (Account, "Tài khoản của chính mình: đổi mật khẩu, hồ sơ người đọc"),
-        (Scripts, "Kho cặp câu: nhập file, tìm kiếm, duyệt câu trước khi thu"),
-        (Speaker, "Việc của người đọc: lấy câu để thu, đóng góp câu, tiến độ"),
+        (Waves, "Đợt thu thập: đơn vị kế hoạch cha của mọi task"),
+        (RecordingBatches, "Kho câu ghi âm: xem đợt, lịch sử từng câu, gộp đợt và lấy câu từ kho tự do"),
+        (Scripts, "Kho cặp câu: nhập file, theo dõi job nhập và quản lý câu"),
+        (ManagerWarehouse, "Task Manager xem video nguồn và câu sẵn sàng giao của đợt"),
+        (Tasks, "Tạo, chia và theo dõi nhiệm vụ ghi âm, đóng góp, duyệt và video"),
+        (Speaker, "Xem gói câu, báo lỗi hoặc bỏ qua câu, đóng góp và xem tiến độ"),
+        (Recordings, "Nộp bản ghi CS và VI, tra cứu và lấy link nghe"),
+        (Reviews, "Hàng đợi, checklist, kết quả và lịch sử duyệt bản ghi"),
+        (TextReview, "Hàng đợi, đề xuất sửa câu và quyết định duyệt câu đóng góp"),
+        (SourceCorpus, "Gửi link YouTube, sửa transcript, xác nhận nhãn và xuất hội thoại"),
+        (AiReview, "Máy duyệt bản ghi: so transcript ASR với văn bản, bỏ phiếu hoặc bỏ quyền"),
+        (Datasets, "Quản lý, phát hành và xuất bộ dữ liệu"),
+        (Statistics, "Số liệu tổng quan và chất lượng dữ liệu"),
+        (Users, "Quản lý tài khoản và phân quyền"),
         (RejectionReasons, "Danh mục lý do từ chối bản ghi và lý do lỗi câu"),
         (SystemConfiguration, "Tham số hệ thống, đổi được khi đang chạy"),
-        (Recordings, "Nộp bản ghi âm, tra cứu, lấy link nghe"),
-        (Reviews, "Ba lượt duyệt mù cho mỗi bản ghi, tiến độ người duyệt"),
-        (AiReview, "Máy duyệt bản ghi: so transcript ASR với văn bản, bỏ phiếu hoặc bỏ quyền"),
-        (SourceCorpus, "Corpus hội thoại từ YouTube: gửi link, duyệt câu, xuất ZIP"),
-        (Tasks, "Tạo task, giao việc, theo dõi tiến độ"),
-        (Waves, "Đợt thu thập: đơn vị kế hoạch cha của mọi task"),
-        (Statistics, "Số liệu tổng quan và chất lượng dữ liệu"),
-        (Users, "Quản lý tài khoản và phân quyền")
+        (Llm, "Hạn mức và thời điểm thử lại của các mô hình gán nhãn")
     ];
 }
 

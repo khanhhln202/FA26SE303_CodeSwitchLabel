@@ -13,6 +13,7 @@ using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.Implementations;
 using CodeSwitchLabel.Services.Options;
+using CodeSwitchLabel.Services.Reviews;
 using CodeSwitchLabel.Services.WorkTasks;
 using CodeSwitchLabel.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -39,11 +40,14 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     private readonly StubLabelingHandler _labeling = new();
 
     public SourceCorpusServiceTests(DatabaseFixture fixture) : base(fixture)
+        => _corpus = CreateCorpus();
+
+    private ISourceVideoService CreateCorpus(IAudioProcessor? audio = null, IObjectStorage? storage = null)
     {
-        _corpus = new SourceVideoService(
+        return new SourceVideoService(
             Db,
-            Services.GetRequiredService<IObjectStorage>(),
-            Services.GetRequiredService<IAudioProcessor>(),
+            storage ?? Services.GetRequiredService<IObjectStorage>(),
+            audio ?? Services.GetRequiredService<IAudioProcessor>(),
             Services.GetRequiredService<ITimedAsrClient>(),
             CreateLabelPipeline(),
             Services.GetRequiredService<ITaskProgressTracker>(),
@@ -739,6 +743,57 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
 
         Assert.True(edited.Segments[0].LabelsCompleted);
         Assert.Equal("Chào các bạn", edited.Segments[1].Text);
+    }
+
+    [Fact]
+    public async Task ApproveCombined_RejectsTimingEditMadeWhileCuttingClips()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("timing-edit", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Combined);
+        await _corpus.SaveCombinedReviewAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveCombinedSourceVideoReviewRequest
+            {
+                Segments = [new CombinedSourceSegmentInput
+                    { Position = 1, StartSec = 0, EndSec = 2, Text = "Xin chào", TaggedText = "[vi]Xin chào" }]
+            }, ct);
+
+        var audio = new Mock<IAudioProcessor>();
+        audio.Setup(x => x.CutAsync(It.IsAny<string>(), It.IsAny<string>(), 0, 2, ct))
+            .Returns(async (string _, string path, decimal _, decimal _, CancellationToken token) =>
+            {
+                // Give the edit its own row version inside the test's rollback transaction.
+                var transaction = Db.Database.CurrentTransaction!;
+                await transaction.CreateSavepointAsync("concurrent_edit", token);
+                await Db.SourceSegments.Where(s => s.SourceVideoId == video.SourceVideoId)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.EndSec, 3), token);
+                await Db.SourceVideos.Where(v => v.SourceVideoId == video.SourceVideoId)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(v => v.UpdatedAt, DateTimeOffset.UtcNow), token);
+                await transaction.ReleaseSavepointAsync("concurrent_edit", token);
+                await File.WriteAllBytesAsync(path, [1], token);
+            });
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(x => x.OpenReadAsync(video.AudioKey!, ct)).ReturnsAsync(new MemoryStream([1]));
+        storage.Setup(x => x.UploadAsync(It.IsAny<string>(), It.IsAny<string>(), "audio/wav", ct))
+            .Returns(Task.CompletedTask);
+        storage.Setup(x => x.DeleteAsync(It.IsAny<string>(), CancellationToken.None)).Returns(Task.CompletedTask);
+        var corpus = CreateCorpus(audio.Object, storage.Object);
+
+        var error = await Assert.ThrowsAsync<ConflictException>(() => corpus.ApproveCombinedAsync(
+            video.SourceVideoId, ReviewerUserId, new ApproveCombinedSourceVideoReviewRequest
+            {
+                ChecklistVersion = SourceVideoQualityChecklist.CurrentVersion,
+                ChecklistResults = SourceVideoQualityChecklist.Items.ToDictionary(item => item.Id, _ => (bool?)true)
+            }, ct));
+
+        Assert.Equal("source_video_review_changed", error.Code);
+        var current = await Db.SourceVideos.AsNoTracking().SingleAsync(v => v.SourceVideoId == video.SourceVideoId, ct);
+        var segment = await Db.SourceSegments.AsNoTracking().SingleAsync(s => s.SourceVideoId == video.SourceVideoId, ct);
+        Assert.Equal(SourceVideoStatus.CombinedInReview, current.Status);
+        Assert.Equal(3, segment.EndSec);
+        Assert.Null(segment.ClipKey);
+        storage.Verify(x => x.DeleteAsync(It.IsAny<string>(), CancellationToken.None), Times.Once);
     }
 
     [Fact]

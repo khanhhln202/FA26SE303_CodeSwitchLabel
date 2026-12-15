@@ -1048,6 +1048,7 @@ public class SourceVideoService(
     public async Task<SourceVideoDto> ApproveAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default)
     {
+        var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedAsync(
             sourceVideoId, reviewerId, SourceVideoReviewStage.Labels, ct);
 
@@ -1076,64 +1077,14 @@ public class SourceVideoService(
                 $"Câu {unlabeled.Position} chưa có nhãn vi/en.");
         }
 
-        if (video.AudioKey is null)
+        if (video.AudioKey is not { } audioKey)
         {
             throw new ConflictException(
                 "source_audio_missing", "Video chưa có file âm thanh nguồn để cắt clip.");
         }
 
-        var tempDir = Directory.CreateTempSubdirectory("csl-clips-");
-        var taskIds = await db.TaskVideos
-            .Where(tv => tv.SourceVideoId == sourceVideoId &&
-                         tv.Status != TaskVideoStatus.Reassigned &&
-                         tv.Status != TaskVideoStatus.Cancelled)
-            .Select(tv => tv.TaskId)
-            .ToListAsync(ct);
-
-        try
-        {
-            var sourcePath = Path.Combine(tempDir.FullName, "source.wav");
-
-            await using (var source = await storage.OpenReadAsync(video.AudioKey, ct))
-            await using (var target = File.Create(sourcePath))
-            {
-                await source.CopyToAsync(target, ct);
-            }
-
-            foreach (var segment in segments)
-            {
-                var clipPath = Path.Combine(
-                    tempDir.FullName, $"clip-{segment.Position.ToString("D4", CultureInfo.InvariantCulture)}.wav");
-
-                await audio.CutAsync(sourcePath, clipPath, segment.StartSec, segment.EndSec, ct);
-
-                var key = $"source-clips/{sourceVideoId}/{segment.Position.ToString("D4", CultureInfo.InvariantCulture)}.wav";
-                await storage.UploadAsync(key, clipPath, "audio/wav", ct);
-                segment.ClipKey = key;
-                segment.LabelsReviewedBy = reviewerId;
-                segment.LabelNeedsReview = false;
-            }
-
-            video.Status = SourceVideoStatus.Approved;
-            video.LabelsReviewedBy = reviewerId;
-            video.LabelsReviewedAt = clock.GetUtcNow();
-            video.ApprovedAt = video.LabelsReviewedAt;
-            video.ClaimedBy = null;
-            video.ClaimExpiresAt = null;
-            video.UpdatedAt = clock.GetUtcNow();
-            await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Reviewed, ct);
-
-            await db.SaveChangesAsync(ct);
-            await RecordLearnedVotesAsync(segments, sourceVideoId, ct);
-        }
-        finally
-        {
-            TryDelete(tempDir);
-        }
-
-        foreach (var taskId in taskIds)
-            await taskProgress.RefreshStatusAsync(taskId, ct);
-
+        await PublishApprovalAsync(video, segments, audioKey, reviewerId, version, ct);
+        await RecordLearnedVotesAsync(segments, sourceVideoId, ct);
         return await ToDtoAsync(video, ct);
     }
 
@@ -1141,6 +1092,7 @@ public class SourceVideoService(
         long sourceVideoId, long reviewerId, ApproveCombinedSourceVideoReviewRequest request,
         CancellationToken ct = default)
     {
+        var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedAsync(
             sourceVideoId, reviewerId, SourceVideoReviewStage.Combined, ct);
         SourceVideoQualityChecklist.ValidateForApproval(request.ChecklistVersion, request.ChecklistResults);
@@ -1175,64 +1127,105 @@ public class SourceVideoService(
                     "source_segment_language_mismatch", $"Nhãn câu {segment.Position} không khớp với taggedText.");
         }
 
-        if (video.AudioKey is null)
+        if (video.AudioKey is not { } audioKey)
             throw new ConflictException("source_audio_missing", "Video chưa có file âm thanh nguồn để cắt clip.");
 
-        var tempDir = Directory.CreateTempSubdirectory("csl-clips-");
-        var taskIds = await db.TaskVideos
-            .Where(tv => tv.SourceVideoId == sourceVideoId &&
-                         tv.Status != TaskVideoStatus.Reassigned &&
-                         tv.Status != TaskVideoStatus.Cancelled)
-            .Select(tv => tv.TaskId)
-            .ToListAsync(ct);
         var now = clock.GetUtcNow();
+        foreach (var segment in segments) segment.TranscriptReviewedBy = reviewerId;
+        video.Transcript = string.Join(" ", segments.Select(segment => segment.Text.Trim()));
+        video.TranscriptReviewedBy = reviewerId;
+        video.TranscriptReviewedAt = now;
+        video.QualityChecklistVersion = request.ChecklistVersion;
+        video.QualityChecklistResults = JsonSerializer.Serialize(request.ChecklistResults);
 
+        await PublishApprovalAsync(video, segments, audioKey, reviewerId, version, ct);
+        await RecordLearnedVotesAsync(segments, sourceVideoId, ct);
+        return await ToDtoAsync(video, ct);
+    }
+
+    private async Task PublishApprovalAsync(
+        SourceVideo video, IReadOnlyList<SourceSegment> segments, string audioKey, long reviewerId, string? version,
+        CancellationToken ct)
+    {
+        var tempDir = Directory.CreateTempSubdirectory("csl-clips-");
+        var keys = new List<string>(segments.Count);
+        var attempt = Guid.NewGuid().ToString("N");
+        var commitStarted = false;
         try
         {
             var sourcePath = Path.Combine(tempDir.FullName, "source.wav");
-            await using (var source = await storage.OpenReadAsync(video.AudioKey, ct))
+            await using (var source = await storage.OpenReadAsync(audioKey, ct))
             await using (var target = File.Create(sourcePath))
                 await source.CopyToAsync(target, ct);
 
             foreach (var segment in segments)
             {
-                var clipPath = Path.Combine(
-                    tempDir.FullName, $"clip-{segment.Position.ToString("D4", CultureInfo.InvariantCulture)}.wav");
+                var file = $"clip-{segment.Position.ToString("D4", CultureInfo.InvariantCulture)}.wav";
+                var clipPath = Path.Combine(tempDir.FullName, file);
                 await audio.CutAsync(sourcePath, clipPath, segment.StartSec, segment.EndSec, ct);
-
-                var key = $"source-clips/{sourceVideoId}/{segment.Position.ToString("D4", CultureInfo.InvariantCulture)}.wav";
+                var key = $"source-clips/{video.SourceVideoId}/{attempt}/{file}";
+                keys.Add(key);
                 await storage.UploadAsync(key, clipPath, "audio/wav", ct);
+                File.Delete(clipPath);
                 segment.ClipKey = key;
-                segment.TranscriptReviewedBy = reviewerId;
                 segment.LabelsReviewedBy = reviewerId;
                 segment.LabelNeedsReview = false;
             }
 
-            video.Transcript = string.Join(" ", segments.Select(segment => segment.Text.Trim()));
-            video.TranscriptReviewedBy = reviewerId;
-            video.TranscriptReviewedAt = now;
+            await using var transaction = db.Database.CurrentTransaction is null
+                ? await db.Database.BeginTransactionAsync(ct)
+                : null;
+            var taskIds = await db.TaskVideos
+                .Where(tv => tv.SourceVideoId == video.SourceVideoId &&
+                             tv.Status != TaskVideoStatus.Reassigned &&
+                             tv.Status != TaskVideoStatus.Cancelled)
+                .Select(tv => tv.TaskId)
+                .OrderBy(id => id)
+                .ToArrayAsync(ct);
+            // Assignment changes lock the task before locking the video.
+            await db.WorkTasks.FromSqlInterpolated($"""
+                SELECT * FROM task WHERE task_id = ANY({taskIds}) ORDER BY task_id FOR UPDATE
+                """).LoadAsync(ct);
+
+            var now = clock.GetUtcNow();
+            video.Status = SourceVideoStatus.Approved;
             video.LabelsReviewedBy = reviewerId;
             video.LabelsReviewedAt = now;
-            video.QualityChecklistVersion = request.ChecklistVersion;
-            video.QualityChecklistResults = JsonSerializer.Serialize(request.ChecklistResults);
-            video.Status = SourceVideoStatus.Approved;
             video.ApprovedAt = now;
             video.ClaimedBy = null;
             video.ClaimExpiresAt = null;
             video.UpdatedAt = now;
-            await SetTaskVideoStatusAsync(sourceVideoId, TaskVideoStatus.Reviewed, ct);
-            await db.SaveChangesAsync(ct);
-            await RecordLearnedVotesAsync(segments, sourceVideoId, ct);
+            await SetTaskVideoStatusAsync(video.SourceVideoId, TaskVideoStatus.Reviewed, ct);
+            await SaveReviewChangesAsync(video.SourceVideoId, version, ct);
+            foreach (var taskId in taskIds)
+                await taskProgress.RefreshStatusAsync(taskId, ct);
+
+            if (transaction is not null)
+            {
+                // The database can commit even if the response is lost.
+                commitStarted = true;
+                await transaction.CommitAsync(ct);
+            }
+        }
+        catch
+        {
+            if (!commitStarted)
+            {
+                foreach (var key in keys)
+                {
+                    try { await storage.DeleteAsync(key, CancellationToken.None); }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "Could not delete unpublished source clip {Key}.", key);
+                    }
+                }
+            }
+            throw;
         }
         finally
         {
             TryDelete(tempDir);
         }
-
-        foreach (var taskId in taskIds)
-            await taskProgress.RefreshStatusAsync(taskId, ct);
-
-        return await ToDtoAsync(video, ct);
     }
 
     public async Task RetryAsync(long sourceVideoId, CancellationToken ct = default)
@@ -1317,96 +1310,104 @@ public class SourceVideoService(
             FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024,
             FileOptions.DeleteOnClose);
 
-        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        try
         {
-            foreach (var video in videos)
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
             {
-                var folder = $"{SanitizeFileNamePart(video.SubmitterName)}/{video.SourceVideoId:D3}";
-                var stem = $"video{video.SourceVideoId.ToString(CultureInfo.InvariantCulture)}";
-                var videoSegments = segments.Where(s => s.SourceVideoId == video.SourceVideoId).ToList();
-                var manifestSegments = new List<object>();
-                var entries = videoSegments.Select(s => new
+                foreach (var video in videos)
                 {
-                    start = decimal.ToInt64(decimal.Round(s.StartSec * 1000, 0)),
-                    end = decimal.ToInt64(decimal.Round(s.EndSec * 1000, 0)),
-                    text = s.Text,
-                    tagged_text = s.TaggedText,
-                    language = s.Language
-                }).ToList();
-                var json = JsonSerializer.Serialize(new
-                {
-                    video_id = video.YoutubeVideoId,
-                    language = videoSegments.Select(s => s.Language).Distinct().Count() == 1
-                        ? videoSegments.FirstOrDefault()?.Language : null,
-                    segments = entries
-                }, new JsonSerializerOptions { WriteIndented = true });
-                await WriteZipTextAsync(zip, $"{folder}/{stem}.json", json, ct);
-                await WriteZipTextAsync(zip, $"{folder}/{stem}.tsv",
-                    "start\tend\ttext\n" + string.Join("\n", videoSegments.Select(s =>
-                        $"{(s.StartSec * 1000).ToString(CultureInfo.InvariantCulture)}\t{(s.EndSec * 1000).ToString(CultureInfo.InvariantCulture)}\t{s.Text}")), ct);
-                await WriteZipTextAsync(zip, $"{folder}/{stem}.srt", BuildSubtitle(videoSegments, vtt: false), ct);
-                await WriteZipTextAsync(zip, $"{folder}/{stem}.vtt", BuildSubtitle(videoSegments, vtt: true), ct);
-                await WriteZipTextAsync(zip, $"{folder}/{stem}.txt",
-                    string.Join(" ", videoSegments.Select(s => s.Text)), ct);
-
-                if (video.AudioKey is not null)
-                {
-                    await using var source = await storage.OpenReadAsync(video.AudioKey, ct);
-                    var entry = zip.CreateEntry($"{folder}/{stem}.wav", CompressionLevel.NoCompression);
-                    await using var target = entry.Open();
-                    await source.CopyToAsync(target, ct);
-                }
-
-                foreach (var segment in videoSegments)
-                {
-                    if (segment.ClipKey is null)
+                    var folder = $"{SanitizeFileNamePart(video.SubmitterName)}/{video.SourceVideoId:D3}";
+                    var stem = $"video{video.SourceVideoId.ToString(CultureInfo.InvariantCulture)}";
+                    var videoSegments = segments.Where(s => s.SourceVideoId == video.SourceVideoId).ToList();
+                    var manifestSegments = new List<object>();
+                    var entries = videoSegments.Select(s => new
                     {
-                        throw new InvalidOperationException(
-                            $"Approved video #{video.SourceVideoId} has no clip for segment {segment.Position}.");
+                        start = decimal.ToInt64(decimal.Round(s.StartSec * 1000, 0)),
+                        end = decimal.ToInt64(decimal.Round(s.EndSec * 1000, 0)),
+                        text = s.Text,
+                        tagged_text = s.TaggedText,
+                        language = s.Language
+                    }).ToList();
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        video_id = video.YoutubeVideoId,
+                        language = videoSegments.Select(s => s.Language).Distinct().Count() == 1
+                            ? videoSegments.FirstOrDefault()?.Language : null,
+                        segments = entries
+                    }, new JsonSerializerOptions { WriteIndented = true });
+                    await WriteZipTextAsync(zip, $"{folder}/{stem}.json", json, ct);
+                    await WriteZipTextAsync(zip, $"{folder}/{stem}.tsv",
+                        "start\tend\ttext\n" + string.Join("\n", videoSegments.Select(s =>
+                            $"{(s.StartSec * 1000).ToString(CultureInfo.InvariantCulture)}\t{(s.EndSec * 1000).ToString(CultureInfo.InvariantCulture)}\t{s.Text}")), ct);
+                    await WriteZipTextAsync(zip, $"{folder}/{stem}.srt", BuildSubtitle(videoSegments, vtt: false), ct);
+                    await WriteZipTextAsync(zip, $"{folder}/{stem}.vtt", BuildSubtitle(videoSegments, vtt: true), ct);
+                    await WriteZipTextAsync(zip, $"{folder}/{stem}.txt",
+                        string.Join(" ", videoSegments.Select(s => s.Text)), ct);
+
+                    if (video.AudioKey is not null)
+                    {
+                        await using var source = await storage.OpenReadAsync(video.AudioKey, ct);
+                        var entry = zip.CreateEntry($"{folder}/{stem}.wav", CompressionLevel.NoCompression);
+                        await using var target = entry.Open();
+                        await source.CopyToAsync(target, ct);
                     }
 
-                    var segmentId = $"segment_{segment.Position.ToString("D5", CultureInfo.InvariantCulture)}";
-                    await using var clip = await storage.OpenReadAsync(segment.ClipKey, ct);
-                    var wavEntry = zip.CreateEntry($"{folder}/{segmentId}.wav", CompressionLevel.NoCompression);
-                    await using (var wav = wavEntry.Open())
+                    foreach (var segment in videoSegments)
                     {
-                        await clip.CopyToAsync(wav, ct);
+                        if (segment.ClipKey is null)
+                        {
+                            throw new InvalidOperationException(
+                                $"Approved video #{video.SourceVideoId} has no clip for segment {segment.Position}.");
+                        }
+
+                        var segmentId = $"segment_{segment.Position.ToString("D5", CultureInfo.InvariantCulture)}";
+                        await using var clip = await storage.OpenReadAsync(segment.ClipKey, ct);
+                        var wavEntry = zip.CreateEntry($"{folder}/{segmentId}.wav", CompressionLevel.NoCompression);
+                        await using (var wav = wavEntry.Open())
+                        {
+                            await clip.CopyToAsync(wav, ct);
+                        }
+
+                        await WriteZipTextAsync(zip, $"{folder}/{segmentId}.txt", segment.Text, ct);
+                        manifestSegments.Add(new
+                        {
+                            position = segment.Position,
+                            start_sec = segment.StartSec,
+                            end_sec = segment.EndSec,
+                            language = segment.Language,
+                            text = segment.Text,
+                            tagged_text = segment.TaggedText,
+                            wav = $"{segmentId}.wav",
+                            text_file = $"{segmentId}.txt"
+                        });
                     }
 
-                    await WriteZipTextAsync(zip, $"{folder}/{segmentId}.txt", segment.Text, ct);
-                    manifestSegments.Add(new
+                    manifest.Add(new
                     {
-                        position = segment.Position,
-                        start_sec = segment.StartSec,
-                        end_sec = segment.EndSec,
-                        language = segment.Language,
-                        text = segment.Text,
-                        tagged_text = segment.TaggedText,
-                        wav = $"{segmentId}.wav",
-                        text_file = $"{segmentId}.txt"
+                        source_video_id = video.SourceVideoId,
+                        youtube_video_id = video.YoutubeVideoId,
+                        youtube_url = video.YoutubeUrl,
+                        title = video.Title,
+                        directory = folder,
+                        segments = manifestSegments
                     });
                 }
 
-                manifest.Add(new
-                {
-                    source_video_id = video.SourceVideoId,
-                    youtube_video_id = video.YoutubeVideoId,
-                    youtube_url = video.YoutubeUrl,
-                    title = video.Title,
-                    directory = folder,
-                    segments = manifestSegments
-                });
+                await WriteZipTextAsync(zip, "manifest.json",
+                    JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), ct);
             }
 
-            await WriteZipTextAsync(zip, "manifest.json",
-                JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), ct);
+            stream.Position = 0;
+            var fileName = sourceVideoId.HasValue
+                ? $"source-video-{sourceVideoId.Value.ToString(CultureInfo.InvariantCulture)}.zip"
+                : "source-corpus.zip";
+            return new DatasetFileDto(fileName, "application/zip", stream);
         }
-
-        stream.Position = 0;
-        var fileName = sourceVideoId.HasValue
-            ? $"source-video-{sourceVideoId.Value.ToString(CultureInfo.InvariantCulture)}.zip"
-            : "source-corpus.zip";
-        return new DatasetFileDto(fileName, "application/zip", stream);
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task WriteZipTextAsync(

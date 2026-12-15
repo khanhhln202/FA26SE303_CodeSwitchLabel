@@ -53,41 +53,10 @@ public class ConsentService(
         var signatureKey = await ConsentEvidence.SaveSignatureAsync(storage, request.SignatureDataUrl, ct);
         var profileSnapshot = ConsentEvidence.CreateProfileSnapshot(user);
 
-        var existing = await db.UserConsents.FirstOrDefaultAsync(c => c.UserId == userId, ct);
-
-        if (existing is null)
-        {
-            db.UserConsents.Add(new UserConsent
-            {
-                UserId = userId,
-                Version = version,
-                AcceptedAt = now,
-                DocumentKey = null,
-                DocumentName = null,
-                SignatureKey = signatureKey,
-                ProfileSnapshot = profileSnapshot
-            });
-        }
-        else
-        {
-            existing.Version = version;
-            existing.AcceptedAt = now;
-            existing.SignatureKey = signatureKey;
-            existing.ProfileSnapshot = profileSnapshot;
-        }
-
-        db.UserConsentSignatures.Add(new UserConsentSignature
-        {
-            UserId = userId,
-            Version = version,
-            AcceptedAt = now,
-            SignatureKey = signatureKey,
-            ProfileSnapshot = profileSnapshot
-        });
-
         try
         {
-            await db.SaveChangesAsync(ct);
+            await users.UpsertConsentAsync(
+                userId, version, now, null, null, signatureKey, profileSnapshot, ct);
         }
         catch
         {

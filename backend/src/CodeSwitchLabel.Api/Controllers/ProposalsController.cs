@@ -15,7 +15,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// Reviewer đọc danh sách, mở một đề xuất rồi quyết định, không cần claim theo TTL.
 /// </summary>
 [ApiController]
-[Tags(ApiTags.Reviews)]
+[Tags(ApiTags.TextReview)]
 [Authorize]
 public class ProposalsController(IScriptProposalService proposalService) : ControllerBase
 {

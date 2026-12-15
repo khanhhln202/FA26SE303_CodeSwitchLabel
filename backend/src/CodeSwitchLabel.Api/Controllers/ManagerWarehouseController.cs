@@ -12,6 +12,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 
 [ApiController]
 [Route("api/task-manager")]
+[Tags(ApiTags.ManagerWarehouse)]
 [Authorize(Roles = "TaskManager,Admin")]
 public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : ControllerBase
 {

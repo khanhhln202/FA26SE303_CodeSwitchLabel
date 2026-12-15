@@ -10,7 +10,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// <remarks>Chỉ Task Manager và Admin được gọi. Free Batch dùng để Task Manager chia lô câu cho Speaker tự chọn.</remarks>
 [ApiController]
 [Route("api/free-batches")]
-[Tags(ApiTags.Tasks)]
+[Tags(ApiTags.RecordingBatches)]
 [Authorize(Roles = "TaskManager,Admin")]
 public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBase
 {

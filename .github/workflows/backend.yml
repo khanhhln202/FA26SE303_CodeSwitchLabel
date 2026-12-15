@@ -33,12 +33,17 @@ jobs:
     steps:
       - name: Lấy mã nguồn
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       # deploy/deploy.sh chạy trực tiếp trên máy chủ, không qua CI. Nên CI phải
       # bắt lỗi cú pháp trước khi nó tới được máy đó — một lỗi `bash -n` tới
       # lúc deploy là mất cả buổi chiều.
       - name: Kiểm tra cú pháp script deploy
-        run: bash -n deploy/deploy.sh
+        run: |
+          bash -n deploy/deploy.sh
+          bash -n deploy/apply-migration.sh
+          bash -n deploy/check-upgrade.sh
 
       - name: Cài .NET 10
         uses: actions/setup-dotnet@v5
@@ -52,6 +57,12 @@ jobs:
       # không để tích dần tới lúc nộp mới xử lý.
       - name: Build (cảnh báo tính là lỗi)
         run: dotnet build backend/CodeSwitchLabel.sln -c Release --no-restore -warnaserror
+
+      - name: Kiểm tra nâng cấp lược đồ từ bản main trước đó
+        env:
+          MAIN_PUSH_BASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before || '' }}
+          MAIN_PR_BASE: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.base.sha || '' }}
+        run: bash deploy/check-upgrade.sh "${MAIN_PUSH_BASE:-${MAIN_PR_BASE:-origin/main}}"
 
       # Test tích hợp tự bật PostgreSQL bằng Testcontainers; máy ảo của GitHub có sẵn Docker.
       # Chạy bằng dotnet run vì dự án dùng xunit.v3 trên Microsoft.Testing.Platform —

@@ -18,7 +18,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// </summary>
 /// <remarks>Chỉ Reviewer, Task Manager và Admin được gọi. Hàng đợi dùng FIFO, mỗi câu giữ chỗ theo TTL.</remarks>
 [ApiController]
-[Tags(ApiTags.Reviews)]
+[Tags(ApiTags.TextReview)]
 [Authorize]
 public class ScriptQueueController(IScriptQueueService queue, ITaskRepository tasks) : ControllerBase
 {
@@ -103,6 +103,7 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
     /// ghi âm không còn tồn tại nên `recordingClaimed` luôn 0; giữ trường để FE không gãy.
     /// </remarks>
     [HttpGet("api/task-manager/text-queue/stats")]
+    [Tags(ApiTags.Tasks)]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(TextQueueStatsDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<TextQueueStatsDto>> Stats(CancellationToken ct)
@@ -122,6 +123,7 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
     /// Hết câu thì `claimed` nhỏ hơn `requested`; đó là bình thường, không phải lỗi.
     /// </remarks>
     [HttpPost("api/tasks/{id:long}/text-items")]
+    [Tags(ApiTags.Tasks)]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(AssignTextBatchResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
