@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Api.Infrastructure;
 using CodeSwitchLabel.Services.Implementations;
 using CodeSwitchLabel.Services.Options;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +9,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 
 [ApiController]
 [Route("api/llm")]
+[Tags(ApiTags.Llm)]
 [Authorize(Roles = "Admin")]
 public sealed class LlmController(LlmTransport transport, IOptions<LlmOptions> initial,
     IOptionsMonitor<LlmOptions> options) : ControllerBase

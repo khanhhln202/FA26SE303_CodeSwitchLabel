@@ -376,6 +376,7 @@ public class ScriptsController(
     /// Cặp câu đã có bản ghi âm thì **không sửa nội dung được nữa**.
     /// </remarks>
     [HttpPost("{id}/review")]
+    [Tags(ApiTags.TextReview)]
     [Authorize(Roles = "Admin,Reviewer")]
     [ProducesResponseType(typeof(ScriptDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

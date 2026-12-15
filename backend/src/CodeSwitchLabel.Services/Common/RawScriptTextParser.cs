@@ -12,28 +12,27 @@ internal record RawScriptPair(string Cs, string Vi);
 /// </summary>
 internal static class RawScriptTextParser
 {
-    public static async Task<List<RawScriptPair>> ParseAsync(Stream file, CancellationToken ct)
+    public static async Task<List<RawScriptPair>> ParseAsync(Stream file, CancellationToken ct, int cap = int.MaxValue)
     {
         using var reader = new StreamReader(
             file, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
-        var text = await reader.ReadToEndAsync(ct);
-
         var lines = new List<(int Number, string Text)>();
-        var rawLines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-
-        for (var i = 0; i < rawLines.Length; i++)
+        for (var number = 1; await reader.ReadLineAsync(ct) is { } rawLine; number++)
         {
-            var line = rawLines[i].Trim();
+            var line = rawLine.Trim();
             if (line.Length == 0) continue;
 
             if (line.Length < 2 || line[^1] is not ('.' or '!' or '?'))
             {
                 throw new UnprocessableException(
                     "invalid_text_format",
-                    $"Dòng {i + 1} phải là một câu hoàn chỉnh kết thúc bằng dấu chấm, chấm than hoặc dấu hỏi.");
+                    $"Dòng {number} phải là một câu hoàn chỉnh kết thúc bằng dấu chấm, chấm than hoặc dấu hỏi.");
             }
 
-            lines.Add((i + 1, line));
+            lines.Add((number, line));
+            if (lines.Count / 2 > cap)
+                throw new UnprocessableException(
+                    "import_too_large", $"File có hơn {cap} câu, vượt giới hạn {cap} câu mỗi lần nhập.");
         }
 
         if (lines.Count == 0)

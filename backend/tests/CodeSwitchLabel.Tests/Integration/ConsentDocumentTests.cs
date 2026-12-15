@@ -82,6 +82,35 @@ public sealed class ConsentDocumentTests(DatabaseFixture fixture) : ApiTestBase(
             $"/api/admin/users/{userId}/consent/document", admin);
         Assert.Equal(HttpStatusCode.OK, adminDownload.StatusCode);
         Assert.Equal(pdfBytes, await adminDownload.Content.ReadAsByteArrayAsync(ct));
+
+        var sameVersion = await PostAsync("/api/me/consent", new
+        {
+            consentAccepted = true, consentVersion = version, signatureDataUrl = SignatureDataUrl
+        }, token);
+        Assert.Equal(HttpStatusCode.OK, sameVersion.StatusCode);
+        var retained = await GetAsync("/api/me/consent/document", token);
+        Assert.Equal(HttpStatusCode.OK, retained.StatusCode);
+        Assert.Equal(pdfBytes, await retained.Content.ReadAsByteArrayAsync(ct));
+
+        var nextVersion = $"v-next-{Guid.NewGuid():N}"[..20];
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var insert = new NpgsqlCommand("""
+            INSERT INTO consent_document (version, title, body, effective_from, is_active)
+            VALUES (@version, 'New consent', 'New consent text.', CURRENT_DATE, FALSE)
+            """, connection);
+        insert.Parameters.AddWithValue("version", nextVersion);
+        await insert.ExecuteNonQueryAsync(ct);
+
+        var accepted = await PostAsync("/api/me/consent", new
+        {
+            consentAccepted = true, consentVersion = nextVersion, signatureDataUrl = SignatureDataUrl
+        }, token);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        using var updatedConsent = JsonDocument.Parse(await accepted.Content.ReadAsStringAsync(ct));
+        Assert.Equal(nextVersion, updatedConsent.RootElement.GetProperty("version").GetString());
+        Assert.Equal(JsonValueKind.Null, updatedConsent.RootElement.GetProperty("documentKey").ValueKind);
+        Assert.Equal(HttpStatusCode.NotFound, (await GetAsync("/api/me/consent/document", token)).StatusCode);
     }
     /// <summary>
     /// Đọc được KHI CHƯA ĐĂNG NHẬP — người ta phải đọc điều khoản trước khi tạo tài khoản.

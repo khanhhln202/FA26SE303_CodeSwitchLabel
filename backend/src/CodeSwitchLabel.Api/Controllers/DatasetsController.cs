@@ -10,7 +10,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// <summary>Dataset xuất dữ liệu cho Admin: gom bản duyệt đạt, phát hành, tải về.</summary>
 [ApiController]
 [Route("api/datasets")]
-[Tags(ApiTags.Statistics)]
+[Tags(ApiTags.Datasets)]
 [Authorize]
 public class DatasetsController(IDatasetService datasets, IWaveService waves) : ControllerBase
 {

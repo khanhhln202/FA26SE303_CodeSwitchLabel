@@ -88,6 +88,7 @@ public class WavesController(
     /// <summary>Danh sách Wave cho trang Kho câu theo đợt.</summary>
     /// <remarks>Admin có thể phân trang, sắp xếp và lọc các đợt theo trạng thái.</remarks>
     [HttpGet("/api/admin/recording-batches")]
+    [Tags(ApiTags.RecordingBatches)]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<WaveListItemDto>>> RecordingBatches(
@@ -97,6 +98,7 @@ public class WavesController(
     /// <summary>Chi tiết Wave trong kho câu theo đợt.</summary>
     /// <remarks>Admin truyền mã đợt để xem thông tin đợt, người phụ trách và trạng thái tính theo tiến độ các task. Trả 404 nếu đợt không tồn tại.</remarks>
     [HttpGet("/api/admin/recording-batches/{id:long}")]
+    [Tags(ApiTags.RecordingBatches)]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -111,6 +113,7 @@ public class WavesController(
     /// Chủ đề phải khớp. Nguồn không có câu sẵn sàng vẫn được gộp; task của Wave nguồn chuyển sang Wave mới.
     /// </remarks>
     [HttpPost("/api/admin/recording-batches/merge")]
+    [Tags(ApiTags.RecordingBatches)]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -126,6 +129,7 @@ public class WavesController(
     /// <summary>Bổ sung câu sẵn sàng cùng chủ đề vào đợt.</summary>
     /// <remarks>Admin có thể đặt số câu tối đa bằng `count`. Khi bỏ trống, hệ thống lấy mọi câu đủ điều kiện trong kho chung. Phản hồi cho biết số câu đã thêm và tổng số câu trong đợt.</remarks>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill")]
+    [Tags(ApiTags.RecordingBatches)]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -137,6 +141,7 @@ public class WavesController(
     /// <summary>Chuyển câu từ các Free Batch đã chọn vào đợt.</summary>
     /// <remarks>Admin gửi `freeBatchIds`. Các câu đủ điều kiện cùng chủ đề chuyển vào đợt và được gỡ khỏi Free Batch. Đợt đã hoàn thành trả 422.</remarks>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill-from-free-batches")]
+    [Tags(ApiTags.RecordingBatches)]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveScriptFillResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -148,6 +153,7 @@ public class WavesController(
     /// <summary>Danh sách script thuộc Wave, có trạng thái và lịch sử.</summary>
     /// <remarks>Admin truyền mã đợt để tra cứu các cặp câu và lịch sử xử lý theo trang, kể cả câu hiện chưa sẵn sàng giao.</remarks>
     [HttpGet("/api/admin/recording-batches/{id:long}/scripts")]
+    [Tags(ApiTags.RecordingBatches)]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

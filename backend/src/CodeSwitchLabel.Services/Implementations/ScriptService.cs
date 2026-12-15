@@ -239,7 +239,8 @@ public class ScriptService(
         // Kiểm tra chủ đề một lần trước khi gán nhãn; từng câu vẫn đi qua đúng luật import hiện có.
         var domainCode = await domains.ResolveActiveAsync(domain, ct);
 
-        var pairs = await RawScriptTextParser.ParseAsync(textFile, ct);
+        var cap = await config.GetIntAsync(ConfigKeys.ImportMaxScriptsPerBatch, 100_000, ct);
+        var pairs = await RawScriptTextParser.ParseAsync(textFile, ct, cap);
         if (progress is not null) await progress(0, pairs.Count, ct);
 
         // Giữ các câu thiếu nghĩa tiếng Việt để Reviewer điền trong bước duyệt.
@@ -1351,6 +1352,9 @@ public class ScriptService(
             {
                 var single = JsonSerializer.Deserialize<ImportScriptItem>(bytes, options)
                     ?? throw new UnprocessableException("invalid_json", "File không chứa câu nào.");
+                if (cap < 1)
+                    throw new UnprocessableException(
+                        "import_too_large", $"File có hơn {cap} câu, vượt giới hạn {cap} câu mỗi lần nhập.");
                 return [single];
             }
 

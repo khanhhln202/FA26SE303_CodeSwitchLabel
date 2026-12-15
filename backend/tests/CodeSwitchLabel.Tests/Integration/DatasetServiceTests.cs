@@ -264,6 +264,26 @@ public sealed class DatasetServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task Release_RejectsADraftWithASupersededTake()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (_, cs, vi) = await CreateApprovedPairAsync();
+        await MarkApprovedAsync(cs);
+        await MarkApprovedAsync(vi);
+        var draft = (await _datasets.CreateAsync(await NewRequest(recordingIds: [cs, vi]), AdminUserId, ct)).Dataset;
+
+        var recording = await Db.Recordings.SingleAsync(r => r.RecordingId == cs, ct);
+        recording.Status = RecordingStatus.Rejected;
+        await Db.SaveChangesAsync(ct);
+
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            _datasets.ReleaseAsync(draft.DatasetId, new ReleaseDatasetRequest(), AdminUserId, ct));
+        Assert.Equal("dataset_recordings_not_approved", error.Code);
+        Assert.Contains(cs, error.Message);
+        Assert.Equal(DatasetStatus.Draft, (await Db.Datasets.AsNoTracking().SingleAsync(d => d.DatasetId == draft.DatasetId, ct)).Status);
+    }
+
+    [Fact]
     public async Task PhatHanh_CauThieuMotBienThe_ThiBiChanVaNoiCanBoSung()
     {
         var (_, cs, _) = await CreateApprovedPairAsync();

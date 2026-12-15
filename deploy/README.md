@@ -184,10 +184,11 @@ YouTube chặn IP máy chủ bằng `Sign in to confirm you're not a bot`, nên 
 Google **phụ** — đừng dùng tài khoản chính. Xuất cookie định dạng Netscape rồi đặt vào
 `deploy/secrets/youtube-cookies.txt` trên máy chủ. Thư mục này bị gitignore và được mount read-only vào API.
 
+Đăng nhập YouTube bằng cửa sổ ẩn danh. Trong cùng tab, mở `https://www.youtube.com/robots.txt`,
+xuất riêng cookie của `youtube.com` thành `youtube-cookies.txt`, rồi đóng cửa sổ ẩn danh để YouTube
+không làm mới phiên vừa xuất. Xem [hướng dẫn xuất cookie của yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies).
+
 ```bash
-# Trên máy có trình duyệt đã đăng nhập tài khoản phụ; đóng trình duyệt trước khi chạy:
-yt-dlp --cookies-from-browser chrome --cookies youtube-cookies.txt --skip-download "<video>"
-# Không có yt-dlp trên máy? Dùng extension "Get cookies.txt LOCALLY" để xuất file Netscape.
 scp youtube-cookies.txt azureuser@<ip>:~/FA26SE303_CodeSwitchLabel/deploy/secrets/
 # Container chạy uid 1654; nhóm 1654 cần đi qua được thư mục và đọc file.
 ssh azureuser@<ip> 'cd ~/FA26SE303_CodeSwitchLabel/deploy \
@@ -197,14 +198,16 @@ ssh azureuser@<ip> 'cd ~/FA26SE303_CodeSwitchLabel/deploy \
   && sudo chmod 640 secrets/youtube-cookies.txt'
 ```
 
-Dựng lại API (không cần build image):
+Trên máy chủ, kiểm tra quyền đọc bằng tài khoản đang chạy API trong container:
 
 ```bash
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d api
-docker exec csl-api ls -l /run/secrets/youtube-cookies.txt
+docker exec csl-api sh -c 'test -n "$SourceCorpus__CookiesPath" && test -r "$SourceCorpus__CookiesPath"' && echo 'API đọc được file cookie'
 ```
 
-Cookie hết hạn thì lỗi quay lại; xuất file mới rồi `up -d api`. Cookie cho phép dùng tài khoản đó,
+Nếu container được tạo trước khi thêm cấu hình cookie, chạy
+`docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --no-deps api`
+rồi kiểm tra lại. Khi container đọc được file, bấm **Thử lại** cho video lỗi. API đọc file ở mỗi lượt tải,
+nên khi cookie hết hạn chỉ cần thay file trên máy chủ và thử lại video. Cookie cho phép dùng tài khoản đó,
 nên không commit và không dùng tài khoản chính.
 
 ### Bật máy duyệt bản ghi (tuỳ chọn)

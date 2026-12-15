@@ -23,6 +23,24 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
     public ScriptRawImportTests(DatabaseFixture fixture) : base(fixture) { }
 
     [Fact]
+    public async Task Import_RejectsBothFormatsOverThePairLimitBeforeLabeling()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (service, _, labeling) = CreateService(Db, cap: 1);
+        using var text = Of("Câu một.\nBản dịch một.\nCâu hai.\nBản dịch hai.");
+        using var json = Of("[{\"id\":\"1\"},{\"id\":\"2\"}]");
+
+        var textError = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            service.ImportRawAsync(text, "raw.txt", AdminUserId, "IT/Technology", ct));
+        var jsonError = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            service.ImportAsync(json, "raw.json", AdminUserId, ct: ct));
+
+        Assert.Equal("import_too_large", textError.Code);
+        Assert.Equal(textError.Code, jsonError.Code);
+        labeling.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task ImportRaw_HaiCapHopLe_NhapCaHai()
     {
         var (service, repo, labeling) = CreateService(Db);
@@ -303,7 +321,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
         ScriptService Service,
         Mock<IScriptRepository> Repository,
         Mock<ILabelingService> Labeling) CreateService(
-        CodeSwitchLabelDbContext db, bool configured = true)
+        CodeSwitchLabelDbContext db, bool configured = true, int cap = 100_000)
     {
         var repo = new Mock<IScriptRepository>();
         var databaseRepository = new ScriptRepository(db);
@@ -334,7 +352,7 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
         var config = new Mock<ISystemConfigService>();
         config.Setup(c => c.GetIntAsync(
                 It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(100_000);
+            .ReturnsAsync(cap);
 
         var service = new ScriptService(
             db,

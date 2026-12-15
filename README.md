@@ -138,6 +138,10 @@ docker compose --profile api up -d --build
 docker compose --profile api down
 ```
 
+Nếu YouTube yêu cầu đăng nhập khi nhập video, lưu cookie định dạng Netscape vào
+`deploy/secrets/youtube-cookies.txt` theo [hướng dẫn xuất cookie](deploy/README.md#tải-video-youtube-khi-máy-chủ-bị-chặn-tuỳ-chọn).
+Chạy `docker compose --profile api up -d --no-deps api` rồi bấm **Thử lại** cho video bị lỗi.
+
 API vẫn ở **http://localhost:5053** nên frontend không phải đổi cấu hình.
 
 Xoá sạch và dựng lại lược đồ từ `docs/FA26SE303_CodeSwitchLabel.sql`:

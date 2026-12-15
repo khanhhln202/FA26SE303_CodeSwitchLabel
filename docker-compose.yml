@@ -134,6 +134,10 @@ services:
       Asr__Fallback__ApiKey: ${ASR_FALLBACK_API_KEY:-}
       Asr__Fallback__Language: ${ASR_FALLBACK_LANGUAGE:-}
       Asr__Fallback__TimeoutSeconds: ${ASR_FALLBACK_TIMEOUT_SECONDS:-180}
+      # Dùng cùng tên file cookie Netscape với bản triển khai.
+      SourceCorpus__CookiesPath: /run/secrets/youtube-cookies.txt
+    volumes:
+      - ./deploy/secrets:/run/secrets:ro
     ports:
       - "5053:8080"   # cùng cổng với lúc chạy dotnet run — frontend không phải đổi cấu hình
 
