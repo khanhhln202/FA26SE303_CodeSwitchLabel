@@ -330,7 +330,7 @@ public sealed class EndToEndFlowTests : ApiTestBase
         var admin = await GetAdminTokenAsync();
         var manager = await GetManagerTokenAsync();
 
-        // Chiến dịch do Admin tạo nhưng CHƯA giao cho ai — chưa nhận task.
+        // Admin có thể chia việc ngay, Manager chỉ được xem đợt chưa giao.
         var createWave = await PostAsync("/api/waves", new
         {
             waveName = $"E2E unassigned {Guid.NewGuid():N}",
@@ -357,10 +357,31 @@ public sealed class EndToEndFlowTests : ApiTestBase
             deadline = DateTimeOffset.UtcNow.AddDays(7)
         }, manager);
 
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, createTask.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, createTask.StatusCode);
 
         using var problem = await ReadJsonAsync(createTask);
         Assert.Equal("wave_not_assigned_to_manager", problem.RootElement.GetProperty("code").GetString());
+
+        foreach (var route in new[] { "/api/waves", "/api/admin/recording-batches" })
+        {
+            using var list = await GetAsync(route, manager);
+            using var page = await ReadJsonAsync(list);
+            Assert.Contains(page.RootElement.GetProperty("items").EnumerateArray(),
+                row => row.GetProperty("waveId").GetInt64() == waveId);
+            Assert.Equal(HttpStatusCode.OK, (await GetAsync($"{route}/{waveId}", manager)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await GetAsync($"{route}/{waveId}/scripts", manager)).StatusCode);
+        }
+
+        var available = await GetAsync($"/api/task-manager/waves/{waveId}/scripts", manager);
+        Assert.Equal(HttpStatusCode.OK, available.StatusCode);
+
+        var recording = await PostAsync($"/api/waves/{waveId}/recording-task?autoFill=false", new
+        {
+            targetQty = 1,
+            startDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            deadline = DateTimeOffset.UtcNow.AddDays(7)
+        }, admin);
+        Assert.Equal(HttpStatusCode.OK, recording.StatusCode);
     }
 
     // ------------------------------------------------------------------ helpers
@@ -420,12 +441,15 @@ public sealed class EndToEndFlowTests : ApiTestBase
         }
 
         // Batch sau vẫn nhận ra câu đã có trong kho dù khác hoa/thường và khoảng trắng.
-        using (var second = await ImportJsonAsync(admin, new[]
+        using var duplicate = await PostJsonImportAsync(admin, new[]
         {
             Row("4", $" [vi]EM NÊN [en]SCAN [vi]TÀI LIỆU MÃ {uid} NÀY. ")
-        }))
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, duplicate.StatusCode);
+        using (var second = await ReadJsonAsync(duplicate))
         {
             Assert.Equal(0, second.RootElement.GetProperty("imported").GetInt32());
+            Assert.False(second.RootElement.TryGetProperty("batchId", out var batchId) && batchId.ValueKind != JsonValueKind.Null);
 
             var skipped = second.RootElement.GetProperty("skipped").EnumerateArray().ToList();
             var only = Assert.Single(skipped);

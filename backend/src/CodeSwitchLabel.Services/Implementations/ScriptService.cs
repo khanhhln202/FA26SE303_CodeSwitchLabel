@@ -243,7 +243,7 @@ public class ScriptService(
         var pairs = await RawScriptTextParser.ParseAsync(textFile, ct, cap);
         if (progress is not null) await progress(0, pairs.Count, ct);
 
-        // Giữ các câu thiếu nghĩa tiếng Việt để Reviewer điền trong bước duyệt.
+        // Chỉ cho phép thiếu nghĩa trong luồng chờ duyệt. Import tự duyệt luôn cần đủ nghĩa.
         const bool allowEmptyTargets = true;
 
         var items = new List<ImportScriptItem>(pairs.Count);
@@ -298,9 +298,18 @@ public class ScriptService(
         var maxEnglishWords = await config.GetIntAsync(ConfigKeys.ScriptMaxEnglishWords, 5, ct);
         var safeName = SanitizeFileName(fileName);
         var safeBatchName = SanitizeBatchName(batchName, safeName);
-        var validateOnImport = await repository.IsAdminImporterAsync(importedById, ct);
 
         await using var transaction = await repository.BeginTransactionAsync(ct);
+        var role = await repository.GetImporterRoleAsync(importedById, ct);
+        var validateOnImport = role is RoleName.Admin or RoleName.TaskManager;
+
+        if (waveId is long id)
+        {
+            var wave = await waves.GetForUpdateAsync(id, ct)
+                ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{id}.");
+            if (role != RoleName.Admin && (role != RoleName.TaskManager || wave.AssignedTo != importedById))
+                throw new ForbiddenException("wave_not_owned", "Bạn chỉ được nhập câu vào đợt mình phụ trách.");
+        }
 
         var batch = new ImportBatch
         {
@@ -453,7 +462,7 @@ public class ScriptService(
                 repository.AddReview(new ScriptReview
                 {
                     ScriptId = script.ScriptId, UserId = importedById, Action = ScriptReviewAction.Accepted,
-                    Comment = "Tự động duyệt khi Admin nhập câu.", ReviewedAt = clock.GetUtcNow()
+                    Comment = "Tự động duyệt khi nhập kho.", ReviewedAt = clock.GetUtcNow()
                 });
             await repository.SaveChangesAsync(ct);
             foreach (var script in scripts) script.Status = ScriptStatus.Validated;
@@ -468,9 +477,7 @@ public class ScriptService(
             // Xoá bằng stub có cùng key vì entity hiện không được track trong transaction này.
             repository.RemoveBatch(new ImportBatch { BatchId = batch.BatchId });
             await repository.SaveChangesAsync(ct);
-            var result = new ImportResultDto(batch.BatchId, safeBatchName, safeName, 0, imported, skipped);
-            if (importJobId.HasValue && waveId.HasValue)
-                await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, 0, ct);
+            var result = new ImportResultDto(null, safeBatchName, safeName, 0, imported, skipped);
             if (importJobId.HasValue) await CompleteImportJobAsync(importJobId.Value, result, total, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
 
@@ -484,7 +491,7 @@ public class ScriptService(
         await repository.SaveChangesAsync(ct);
 
         var importResult = new ImportResultDto(batch.BatchId, safeBatchName, safeName, imported.Count, imported, skipped);
-        if (importJobId.HasValue && waveId.HasValue)
+        if (waveId.HasValue)
             await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, imported.Count, ct);
         if (importJobId.HasValue)
             await CompleteImportJobAsync(importJobId.Value, importResult, total, ct);
@@ -495,14 +502,17 @@ public class ScriptService(
 
     private async Task CompleteImportJobAsync(long jobId, ImportResultDto result, int total, CancellationToken ct)
     {
+        var error = result.Imported == 0
+            ? "Không nhập được câu nào. " + (result.Skipped.FirstOrDefault()?.Reason ?? "Tệp không có câu hợp lệ.")
+            : null;
         var updated = await _db.ScriptImportJobs
             .Where(x => x.JobId == jobId && x.Status == "Processing")
             .ExecuteUpdateAsync(update => update
-                .SetProperty(x => x.Status, "Completed")
+                .SetProperty(x => x.Status, error == null ? "Completed" : "Failed")
                 .SetProperty(x => x.Total, total)
                 .SetProperty(x => x.Processed, total)
                 .SetProperty(x => x.ResultJson, JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)))
-                .SetProperty(x => x.Error, (string?)null)
+                .SetProperty(x => x.Error, error)
                 .SetProperty(x => x.UpdatedAt, clock.GetUtcNow()), ct);
         if (updated != 1) throw new InvalidOperationException($"Import job {jobId} is no longer processing.");
     }
@@ -864,7 +874,7 @@ public class ScriptService(
     public async Task<ScriptDetailDto> UpdatePendingAsync(
         string scriptId, UpdateScriptContentRequest request, CancellationToken ct = default)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await repository.BeginTransactionIfNeededAsync(ct);
 
         var script = await repository.GetForUpdateAsync(scriptId, ct)
                      ?? throw NotFoundException.Script(scriptId);
@@ -914,7 +924,7 @@ public class ScriptService(
     {
         // Khoá dòng câu tới hết quyết định: hai Reviewer mở cùng lúc, người thứ hai
         // phải đọc được trạng thái/lượt duyệt sau khi người đầu commit rồi mới kết luận.
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await repository.BeginTransactionIfNeededAsync(ct);
 
         var script = await repository.GetForUpdateAsync(scriptId, ct)
                      ?? throw NotFoundException.Script(scriptId);
@@ -1045,23 +1055,6 @@ public class ScriptService(
 
     // ----------------------------------------------------------------- nội bộ
 
-    /// <summary>
-    /// Mở transaction riêng, trừ khi caller đã ở trong một transaction (test tích hợp giữ
-    /// transaction ambient để rollback). EF không cho transaction lồng nhau trên cùng
-    /// connection nên trường hợp đó dùng luôn ambient — cùng cách ScriptProposalService.
-    /// </summary>
-    private async Task<IDbContextTransaction?> BeginTransactionIfNeededAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await repository.BeginTransactionAsync(ct);
-        }
-        catch (InvalidOperationException ex)
-            when (ex.Message.Contains("already in a transaction", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-    }
 
     /// <summary>
     /// Xoá cứng một câu đang chờ duyệt hoặc đã sẵn sàng.

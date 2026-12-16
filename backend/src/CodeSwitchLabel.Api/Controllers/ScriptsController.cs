@@ -142,7 +142,7 @@ public class ScriptsController(
     /// Luật gán nhãn trước: từ ASCII là tiếng Việt khi là hư từ quen thuộc hoặc có trong từ
     /// điển âm tiết Việt không dấu và cũng xuất hiện trong câu thuần Việt; nghĩa lấy bằng cách
     /// đối chiếu các từ chung của hai câu (có thể nhiều từ, ví dụ `email` → `thư điện tử`);
-    /// đoạn không đối chiếu được thì lấy theo vị trí, hết từ thì để trống cho người duyệt điền.
+    /// đoạn không đối chiếu được thì lấy theo vị trí, cặp vẫn thiếu nghĩa sau khi gán nhãn sẽ bị bỏ qua.
     /// Có cấu hình LLM (OpenAI-compatible) thì chỉ gọi LLM cho cặp mà luật để trống nghĩa hoặc
     /// báo hai câu lệch nghĩa; LLM lỗi hoặc trả kết quả không đọc được thì giữ kết quả luật.
     /// Cặp nào gán nhãn hỏng bị bỏ qua, không làm hỏng cả file: luật lỗi có mã
@@ -155,11 +155,11 @@ public class ScriptsController(
     /// `skipped` kèm lý do.
     ///
     /// Câu nhập vào **vào thẳng trạng thái đã duyệt** kèm một lượt duyệt `Accepted` tự động của
-    /// chính Admin. Admin vẫn sửa được về sau bằng `PUT /api/scripts/{id}` (trạng thái giữ nguyên),
+    /// người nhập. Admin vẫn sửa được về sau bằng `PUT /api/scripts/{id}` (trạng thái giữ nguyên),
     /// hoặc loại bằng `POST /api/scripts/{id}/review` với `action: Rejected`.
     /// </remarks>
     [HttpPost("import")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,TaskManager")]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(20 * 1024 * 1024)]
     [ProducesResponseType(typeof(ImportResultDto), StatusCodes.Status200OK)]
@@ -220,22 +220,16 @@ public class ScriptsController(
 
         await using var stream = file.OpenReadStream();
 
-        // Nếu gửi waveId, kiểm tra tồn tại rồi truyền vào service để gắn wave_id cho câu nhập
-        // và cập nhật buffer_qty / imported_qty của đợt.
+        // Cập nhật số lượng và gắn câu vào đợt trong cùng transaction nhập kho.
         long? waveId = form.WaveId;
         int? bufferQty = form.BufferQty;
-        if (waveId.HasValue)
-        {
-            _ = await waves.GetAsync(waveId.Value, ct)
-                ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId.Value}.");
-        }
+        if (waveId.HasValue) await EnsureImportAccessAsync(waveId.Value, ct);
 
         var result = ext == ".txt"
-            ? await scriptService.ImportRawAsync(stream, fileName, User.GetUserId(), form.Domain!, waveId, ct, form.BatchName)
+            ? await scriptService.ImportRawAsync(stream, fileName, User.GetUserId(), form.Domain!, waveId, ct, form.BatchName, bufferQty: bufferQty)
             : await scriptService.ImportAsync(
-                stream, fileName, User.GetUserId(), waveId, ct, form.BatchName, form.Domain);
-        if (waveId.HasValue)
-            await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, result.Imported, ct);
+                stream, fileName, User.GetUserId(), waveId, ct, form.BatchName, form.Domain, bufferQty: bufferQty);
+        if (result.Imported == 0) return UnprocessableEntity(result);
 
         return Ok(result);
     }
@@ -275,14 +269,20 @@ public class ScriptsController(
                 Type = "https://codeswitchlabel.local/errors/domain_required"
             });
 
-        if (form.WaveId.HasValue)
-            _ = await waves.GetAsync(form.WaveId.Value, ct)
-                ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{form.WaveId.Value}.");
+        if (form.WaveId.HasValue) await EnsureImportAccessAsync(form.WaveId.Value, ct);
 
         await using var stream = file.OpenReadStream();
         var job = await importJobs.EnqueueAsync(stream, fileName, User.GetUserId(), form.BatchName,
             form.Domain, form.WaveId, form.BufferQty, ct);
         return AcceptedAtAction(nameof(GetImportJob), new { jobId = job.JobId }, job);
+    }
+
+    private async Task EnsureImportAccessAsync(long waveId, CancellationToken ct)
+    {
+        var wave = await waves.GetAsync(waveId, ct)
+            ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");
+        if (!User.IsInRole("Admin") && wave.AssignedTo != User.GetUserId())
+            throw new ForbiddenException("wave_not_owned", "Bạn chỉ được nhập câu vào đợt mình phụ trách.");
     }
 
     /// <summary>Liệt kê các tác vụ nhập dữ liệu gần đây của tôi.</summary>

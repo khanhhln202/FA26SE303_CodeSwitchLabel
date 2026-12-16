@@ -47,6 +47,21 @@ public class AiReviewService(
 
     private readonly AudioOptions _audio = audioOptions.Value;
 
+    public async Task<List<string>> GetAutomaticIdsAsync(int limit, AiReviewRetryBudget budget, CancellationToken ct)
+    {
+        var reviewer = await RequireAiReviewerAsync(ct);
+        var tracked = budget.Tracked;
+        if (tracked.Length > 0)
+            budget.RetainPending(await repo.GetTiedRecordingIdsAsync(tracked.Length, reviewer, ct, tracked, exclude: false));
+        return await repo.GetTiedRecordingIdsAsync(limit, reviewer, ct, [.. budget.GivenUp]);
+    }
+
+    public async Task<AiReviewResultDto> AnalyzeSingleAsync(string recordingId, CancellationToken ct)
+    {
+        var settings = await LoadSettingsAsync(ct);
+        return await AnalyzeOneAsync(recordingId, await RequireAiReviewerAsync(ct), settings, ct);
+    }
+
     public async Task<AiReviewResultDto> AnalyzeAsync(string recordingId, CancellationToken ct = default)
     {
         var settings = await LoadSettingsAsync(ct);
@@ -56,20 +71,8 @@ public class AiReviewService(
         var tiedIds = await repo.GetTiedRecordingIdsForPairAsync(
             candidate.ScriptId, candidate.SpeakerId, aiReviewerId, ct);
 
-        // Một lần gọi từ queue phải NGHE ĐỦ CẢ HAI biến thể của cùng câu/người đọc (bản
-        // code-switching và bản tiếng Việt). Hai bản độc lập nhau, nên một bản lỗi — ASR
-        // hỏng giữa đường, ghi database thất bại, hay có người vừa bỏ phiếu làm bản đó không
-        // còn ở thế 1–1 — KHÔNG được phép chặn bản còn lại.
-        //
-        // Trước đây mệnh đề lọc là `catch (AppException ex) when (id != recordingId)`, mà bản
-        // được yêu cầu lại luôn chạy đầu tiên. Exception của chính nó không khớp mệnh đề đó
-        // nên thoát thẳng ra khỏi vòng lặp, và bản thứ hai không bao giờ được nghe: mệnh đề
-        // chỉ che đúng cái lượt mà nó không cần tới.
-        //
-        // Hợp đồng của endpoint giữ nguyên: vẫn trả kết quả của recording_id được yêu cầu, và
-        // vẫn ném đúng exception của bản đó — chỉ ném SAU khi đã nghe hết cặp. Nhờ vậy
-        // AiReviewWorker vẫn ghi nhận được thất bại vào ngân sách thử lại; xem sự cố ngày
-        // 24/11/2026 ở AiReviewWorker, nuốt lỗi tại đây là lặp vô hạn.
+        // API thủ công duyệt cả cặp và trả kết quả của bản được yêu cầu.
+        // Worker gọi AnalyzeSingleAsync để đếm số lần thử riêng cho từng bản.
         AiReviewResultDto? requestedResult = null;
         ExceptionDispatchInfo? requestedError = null;
         var orderedIds = new[] { recordingId }.Concat(tiedIds.Where(id => id != recordingId));
@@ -86,6 +89,7 @@ public class AiReviewService(
             // service, dừng ngay. Cùng mệnh đề với AiReviewWorker.TickAsync.
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
+                repo.ClearFailedAttempt();
                 if (id == recordingId)
                 {
                     // Giữ cả stack trace gốc, để lớp trên ghi log và dựng response y như cũ.
@@ -123,6 +127,7 @@ public class AiReviewService(
             }
             catch (AppException ex)
             {
+                repo.ClearFailedAttempt();
                 skipped.Add(new AiReviewSkippedDto(id, ex.Code, ex.Message));
             }
         }
@@ -148,6 +153,7 @@ public class AiReviewService(
             }
             catch (AppException ex)
             {
+                repo.ClearFailedAttempt();
                 // Một bản lỗi không được làm đổ cả lô: ASR hỏng giữa đường, hoặc có người
                 // vừa bỏ phiếu xong làm bản ghi không còn ở thế 1–1. Ghi lại rồi đi tiếp.
                 logger.LogWarning(ex, "Bỏ qua {RecordingId} khi chạy lô máy duyệt: {Code}", id, ex.Code);
@@ -252,7 +258,7 @@ public class AiReviewService(
         AiReviewDecision decision,
         CancellationToken ct)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await repo.BeginTransactionAsync(ct);
 
         // Đọc lại số lượt BÊN TRONG transaction: SubmitAsync khoá hàng recording và bắt
         // ExpectedRound khớp vòng hiện tại, nên con số phải lấy sau khi đã vào transaction.
@@ -314,24 +320,6 @@ public class AiReviewService(
             row.AnalyzedAt);
     }
 
-    /// <summary>
-    /// Mở transaction riêng, trừ khi caller đã ở trong một transaction (test tích hợp giữ
-    /// transaction ambient để rollback). EF không cho transaction lồng nhau trên cùng
-    /// connection nên trường hợp đó dùng luôn ambient — cùng cách ReviewService và
-    /// ScriptProposalService đã làm.
-    /// </summary>
-    private async Task<IDbContextTransaction?> BeginTransactionIfNeededAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await repo.BeginTransactionAsync(ct);
-        }
-        catch (InvalidOperationException ex)
-            when (ex.Message.Contains("already in a transaction", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-    }
 
     private async Task<AiReviewSettings> LoadSettingsAsync(CancellationToken ct)
     {
@@ -390,22 +378,23 @@ public class AiReviewService(
                 $"Địa chỉ file của bản ghi {recordingId} không thuộc kho lưu trữ đang cấu hình.");
 
         await using var source = await storage.OpenReadAsync(key, ct);
+        return await ReadBoundedAsync(source, _audio.MaxUploadMegabytes * 1024L * 1024L, recordingId, ct);
+    }
+
+    internal static async Task<byte[]> ReadBoundedAsync(Stream source, long limit, string recordingId, CancellationToken ct)
+    {
         using var buffer = new MemoryStream();
-        await source.CopyToAsync(buffer, ct);
-
-        var bytes = buffer.ToArray();
-        var limit = _audio.MaxUploadMegabytes * 1024L * 1024L;
-
-        // Trần theo đúng trần upload: file trong kho đáng ra không thể lớn hơn, nhưng giữ
-        // toàn bộ vào bộ nhớ thì phải có chặn, không để một object lạ làm hết RAM máy chủ.
-        if (bytes.LongLength > limit)
+        var chunk = new byte[64 * 1024];
+        while (true)
         {
-            throw new UnprocessableException(
-                "recording_audio_too_large",
-                $"File của bản ghi {recordingId} lớn hơn mức cho phép {_audio.MaxUploadMegabytes} MB.");
+            var count = (int)Math.Min(chunk.Length, limit - buffer.Length + 1);
+            var read = await source.ReadAsync(chunk.AsMemory(0, count), ct);
+            if (read == 0) return buffer.ToArray();
+            if (buffer.Length + read > limit)
+                throw new UnprocessableException("recording_audio_too_large",
+                    $"File của bản ghi {recordingId} lớn hơn mức cho phép {limit / 1048576} MB.");
+            buffer.Write(chunk, 0, read);
         }
-
-        return bytes;
     }
 
     /// <summary>

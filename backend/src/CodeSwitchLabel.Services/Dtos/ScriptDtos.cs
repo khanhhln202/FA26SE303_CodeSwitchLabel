@@ -61,7 +61,7 @@ public record AlignmentItem
 public record ImportSkippedDto(string? Id, string Code, string Reason);
 
 public record ImportResultDto(
-    long BatchId,
+    long? BatchId,
     string BatchName,
     string FileName,
     int Imported,

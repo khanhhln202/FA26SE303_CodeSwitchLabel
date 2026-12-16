@@ -31,6 +31,7 @@ public class ScriptImportJob
     public string? BatchName { get; set; }
     public string? Domain { get; set; }
     public long? WaveId { get; set; }
+    public string? InitialWaveVersion { get; set; }
     public int? BufferQty { get; set; }
     public string Status { get; set; } = "Queued";
     public int Total { get; set; }

@@ -107,7 +107,7 @@ public interface IScriptImportJobService
 {
     Task<ScriptImportJobDto> EnqueueAsync(
         Stream file, string fileName, long submittedBy, string? batchName, string? domain,
-        long? waveId, int? bufferQty, CancellationToken ct = default);
+        long? waveId, int? bufferQty, CancellationToken ct = default, bool createsWave = false);
     Task<IReadOnlyList<ScriptImportJobDto>> ListAsync(long submittedBy, CancellationToken ct = default);
     Task<ScriptImportJobDetailDto> GetAsync(long jobId, long submittedBy, CancellationToken ct = default);
     Task RecoverInterruptedAsync(CancellationToken ct = default);
@@ -191,7 +191,7 @@ public interface IWaveService
     Task<AvailableScriptsDto> GetAvailableScriptsAsync(string domain, CancellationToken ct = default);
     Task<AvailableScriptCountDto> GetAvailableScriptCountAsync(string domain, CancellationToken ct = default);
     Task<PagedResult<WaveListItemDto>> SearchAsync(
-        WaveSearchRequest request, long? userId, RoleName? userRole, CancellationToken ct = default);
+        WaveSearchRequest request, CancellationToken ct = default);
 
     Task<WaveDto> GetAsync(
         long waveId, long? callerId = null, bool isAdmin = false, CancellationToken ct = default);

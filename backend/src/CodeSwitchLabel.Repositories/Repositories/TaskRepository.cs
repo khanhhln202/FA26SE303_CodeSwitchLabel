@@ -65,7 +65,7 @@ public record AssignableUserRow(
 
 public interface ITaskRepository
 {
-    Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default);
+    Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 
     void Add(WorkTask task);
     void AddAssignment(TaskAssignment assignment);
@@ -320,8 +320,8 @@ public interface ITaskRepository
 
 public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
 {
-    public Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default) =>
-        db.Database.BeginTransactionAsync(ct);
+    public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
+        db.BeginTransactionIfNeededAsync(ct);
 
     public void Add(WorkTask task) => db.WorkTasks.Add(task);
     public void AddAssignment(TaskAssignment assignment) => db.TaskAssignments.Add(assignment);

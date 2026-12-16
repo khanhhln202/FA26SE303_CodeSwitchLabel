@@ -26,7 +26,7 @@ namespace CodeSwitchLabel.Api.BackgroundJobs;
 /// </list>
 ///
 /// <para>
-/// KHÔNG cần bảng hàng đợi, và cố ý không thêm: <see cref="IAiReviewService.GetPendingAsync"/>
+/// KHÔNG cần bảng hàng đợi, và cố ý không thêm: <see cref="IAiReviewService.GetAutomaticIdsAsync"/>
 /// đã tìm đúng tập cần xử lý từ chính dữ liệu duyệt. Thêm bảng là thêm một nguồn sự thật
 /// thứ hai có thể lệch với nguồn thứ nhất.
 /// </para>
@@ -77,7 +77,7 @@ public sealed class AiReviewWorker(
     }
 
     /// <summary>Một lượt quét. Trả về khoảng nghỉ cho lượt kế tiếp, đọc lại từ cấu hình mỗi lần.</summary>
-    private async Task<TimeSpan> TickAsync(CancellationToken ct)
+    internal async Task<TimeSpan> TickAsync(CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
 
@@ -90,20 +90,16 @@ public sealed class AiReviewWorker(
 
         var aiReview = scope.ServiceProvider.GetRequiredService<IAiReviewService>();
 
-        // Lấy rộng hơn mức xử lý một chút để còn bỏ qua được những bản đã hỏng quá số lần.
-        var pending = await aiReview.GetPendingAsync(settings.BatchSize * 4, ct);
-        var done = 0;
-
-        foreach (var item in pending)
+        var pending = await aiReview.GetAutomaticIdsAsync(settings.BatchSize, _budget, ct);
+        foreach (var id in pending)
         {
-            if (done >= settings.BatchSize || ct.IsCancellationRequested) break;
-            if (!_budget.CanTry(item.RecordingId)) continue;
-
+            ct.ThrowIfCancellationRequested();
             try
             {
-                var result = await aiReview.AnalyzeAsync(item.RecordingId, ct);
-                _budget.RecordSuccess(item.RecordingId);
-                done++;
+                await using var attempt = scopes.CreateAsyncScope();
+                var service = attempt.ServiceProvider.GetRequiredService<IAiReviewService>();
+                var result = await service.AnalyzeSingleAsync(id, ct);
+                _budget.RecordSuccess(id);
 
                 logger.LogInformation(
                     "Máy duyệt tự động: {RecordingId} -> {Verdict}, WER {Wer}.",
@@ -122,15 +118,15 @@ public sealed class AiReviewWorker(
             {
                 // Lỗi của MỘT bản không được làm đổ cả lượt: có người vừa bỏ phiếu xong làm bản
                 // ghi hết hoà, ASR trục trặc, hoặc database từ chối ghi. Đếm rồi đi tiếp.
-                var attempts = _budget.RecordFailure(item.RecordingId);
+                var attempts = _budget.RecordFailure(id);
                 var ma = ex is AppException app ? app.Code : ex.GetType().Name;
 
                 logger.Log(
-                    _budget.CanTry(item.RecordingId) ? LogLevel.Warning : LogLevel.Error,
+                    _budget.CanTry(id) ? LogLevel.Warning : LogLevel.Error,
                     ex,
                     "Máy duyệt tự động bỏ qua {RecordingId} (lần {Attempts}): {Code}.{GiveUp}",
-                    item.RecordingId, attempts, ma,
-                    _budget.CanTry(item.RecordingId)
+                    id, attempts, ma,
+                    _budget.CanTry(id)
                         ? string.Empty
                         : " Đã quá số lần cho phép, sẽ không thử lại — cần người xử lý tay.");
             }

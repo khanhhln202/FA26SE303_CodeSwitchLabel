@@ -101,7 +101,14 @@ public static partial class DatabaseSeeder
     {
         // Chặn theo tên task mẫu chứ không phải "đã có task nào chưa": máy đang dùng có sẵn
         // task do người thao tác tạo, và dữ liệu mẫu vẫn phải thêm vào được bên cạnh chúng.
-        if (await db.WorkTasks.AnyAsync(t => t.Description == RecordingTaskName, ct)) return;
+        var existing = await db.WorkTasks.FirstOrDefaultAsync(t => t.Description == RecordingTaskName, ct);
+        if (existing is not null)
+        {
+            if (existing.CreatedBy == ids.Manager && existing.TaskType == TaskType.Recording &&
+                existing.Status == WorkTaskStatus.InProgress && existing.TargetQty == 8)
+                await RepairDemoQuotaAsync(db, existing, ids.Speaker, ct);
+            return;
+        }
 
         // Chỉ dùng chiến dịch mà CHÍNH manager demo được giao. Trigger
         // trg_task_creator_assigned đòi created_by = wave.assigned_to, nên lấy "chiến
@@ -127,6 +134,10 @@ public static partial class DatabaseSeeder
         var startDate = DateOnly.FromDateTime(now.Date);
         var deadline = EndOfWaveDay(startDate.AddDays(30));
 
+        var scriptIds = await SelectDemoScriptsAsync(db, wave.Domain, 8, ct);
+        var available = scriptIds.Count;
+        if (available == 0) return;
+
         var recordingTask = new WorkTask
         {
             WaveId = wave.WaveId,
@@ -134,7 +145,7 @@ public static partial class DatabaseSeeder
             TaskType = TaskType.Recording,
             Domain = wave.Domain, // TEAM_003
             Description = RecordingTaskName,
-            TargetQty = 8,
+            TargetQty = available,
             StartDate = startDate,
             Deadline = deadline,
             Status = WorkTaskStatus.InProgress,
@@ -148,7 +159,7 @@ public static partial class DatabaseSeeder
             TaskType = TaskType.Review,
             Domain = wave.Domain, // TEAM_003
             Description = ReviewTaskName,
-            TargetQty = 4,
+            TargetQty = Math.Min(4, available),
             StartDate = startDate,
             Deadline = deadline,
             Status = WorkTaskStatus.InProgress,
@@ -180,8 +191,33 @@ public static partial class DatabaseSeeder
 
         await db.SaveChangesAsync(ct);
 
-        await SeedDemoRecordingTaskItemsAsync(db, recordingTask, logger, ct);
+        await SeedDemoRecordingTaskItemsAsync(db, recordingTask, logger, ct, scriptIds);
     }
+
+    // Chỉ sửa gói mẫu ban đầu, không ghi đè quota đã được phân công lại.
+    internal static async Task RepairDemoQuotaAsync(
+        CodeSwitchLabelDbContext db, WorkTask task, long speakerId, CancellationToken ct)
+    {
+        var assignments = await db.TaskAssignments.Where(a => a.TaskId == task.TaskId).ToListAsync(ct);
+        if (assignments is not [{ AssignmentStatus: AssignmentStatus.Active } speaker] ||
+            speaker.UserId != speakerId || speaker.TargetQty != task.TargetQty) return;
+
+        var items = await db.TaskScripts.Where(ts => ts.TaskId == task.TaskId)
+            .Select(ts => new { ts.Status, ts.AssigneeUserId }).Take(task.TargetQty).ToListAsync(ct);
+        var count = items.Count;
+        if (count == 0 || count >= task.TargetQty ||
+            items.Any(item => item.Status != TaskScriptStatus.Pending || item.AssigneeUserId != speakerId)) return;
+
+        task.TargetQty = count;
+        speaker.TargetQty = count;
+        await db.SaveChangesAsync(ct);
+    }
+
+    private static Task<List<string>> SelectDemoScriptsAsync(
+        CodeSwitchLabelDbContext db, string domain, int limit, CancellationToken ct) =>
+        db.Scripts.Where(s => s.Status == ScriptStatus.Validated && s.Domain == domain)
+            .OrderBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
+            .Select(s => s.ScriptId).Take(limit).ToListAsync(ct);
 
     /// <summary>
     /// Mục cho task thu âm: các cặp câu đã qua duyệt nội dung và CÙNG chủ đề với task.
@@ -198,16 +234,11 @@ public static partial class DatabaseSeeder
     /// chép lại câu truy vấn — bản chép lại thì sửa một bên vẫn xanh.
     /// </remarks>
     internal static async Task SeedDemoRecordingTaskItemsAsync(
-        CodeSwitchLabelDbContext db, WorkTask task, ILogger? logger, CancellationToken ct)
+        CodeSwitchLabelDbContext db, WorkTask task, ILogger? logger, CancellationToken ct,
+        List<string>? scriptIds = null)
     {
         var now = DateTimeOffset.UtcNow;
-
-        var scriptIds = await db.Scripts
-            .Where(s => s.Status == ScriptStatus.Validated && s.Domain == task.Domain)
-            .OrderBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
-            .Select(s => s.ScriptId)
-            .Take(task.TargetQty)
-            .ToListAsync(ct);
+        scriptIds ??= await SelectDemoScriptsAsync(db, task.Domain, task.TargetQty, ct);
 
         // Thiếu câu thì vẫn giao task với số mục có được: task mẫu ít mục vẫn demo được,
         // còn im lặng thì người dựng máy không biết vì sao tiến độ không bao giờ đủ.

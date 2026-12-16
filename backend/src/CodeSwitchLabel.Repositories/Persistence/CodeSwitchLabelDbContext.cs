@@ -14,6 +14,9 @@ namespace CodeSwitchLabel.Repositories.Persistence;
 public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext> options)
     : DbContext(options)
 {
+    public async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginTransactionIfNeededAsync(CancellationToken ct) =>
+        Database.CurrentTransaction is null ? await Database.BeginTransactionAsync(ct) : null;
+
     /// <summary>
     /// Người đang thao tác, dùng cho trigger fn_audit. Middleware đặt giá trị này mỗi request.
     /// Null nghĩa là hệ thống tự chạy, ví dụ lúc seed.

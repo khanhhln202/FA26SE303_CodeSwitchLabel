@@ -51,7 +51,7 @@ public class ScriptAssignmentService(
 
         item.PronunciationFlagged = flagged;
         await taskRepository.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task<NextScriptDto?> GetNextAsync(

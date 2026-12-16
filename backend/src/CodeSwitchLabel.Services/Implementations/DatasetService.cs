@@ -311,7 +311,7 @@ public class DatasetService(
         {
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
             {
-                // Manifest: mỗi bản ghi kèm câu đối chiếu, file audio trong ZIP và link nghe tạm.
+                // Chỉ ký URL tạm khi không đóng gói audio.
                 // Audio gốc nằm ở kho S3/MinIO; khi includeAudio = true thì đóng gói luôn file nhị phân
                 // vào audio/ để bản tải về dùng được ngay, không phụ thuộc link hết hạn sau 15 phút.
                 var manifest = new List<object>();
@@ -324,7 +324,7 @@ public class DatasetService(
                     var key = storage.GetObjectKey(r.CloudLink);
 
                     string? url = null;
-                    if (key is not null)
+                    if (!includeAudio && key is not null)
                     {
                         try { url = (await storage.GetDownloadUrlAsync(key, ct)).Url; }
                         catch (Exception ex) when (ex is not OperationCanceledException)

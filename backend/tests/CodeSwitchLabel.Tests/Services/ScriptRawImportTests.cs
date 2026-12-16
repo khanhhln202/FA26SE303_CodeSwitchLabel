@@ -40,9 +40,12 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
         labeling.VerifyNoOtherCalls();
     }
 
-    [Fact]
-    public async Task ImportRaw_HaiCapHopLe_NhapCaHai()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImportRaw_HaiCapHopLe_NhapCaHai(bool manager)
     {
+        var importer = manager ? ManagerUserId : AdminUserId;
         var (service, repo, labeling) = CreateService(Db);
         var added = CaptureAdded(repo);
 
@@ -61,14 +64,14 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
             """);
 
         var result = await service.ImportRawAsync(
-            stream, "raw.txt", importedById: AdminUserId, domain: "IT/Technology",
+            stream, "raw.txt", importedById: importer, domain: "IT/Technology",
             TestContext.Current.CancellationToken);
 
         Assert.Equal(2, result.Imported);
         Assert.Empty(result.Skipped);
         Assert.All(added, script => Assert.Equal(ScriptStatus.Validated, script.Status));
         repo.Verify(r => r.AddReview(It.Is<ScriptReview>(review =>
-            review.UserId == AdminUserId && review.Action == ScriptReviewAction.Accepted)), Times.Exactly(2));
+            review.UserId == importer && review.Action == ScriptReviewAction.Accepted)), Times.Exactly(2));
         Assert.Equal(2, added.Count);
         Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này.", added[0].CsContent);
         Assert.Equal("[vi]Em nên quét tài liệu này.", added[0].ViContent);
@@ -226,13 +229,9 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task ImportRaw_LlmDaCauHinhNhungTraNghiaRong_VanNhap()
+    public async Task ImportRaw_Manager_NghiaRong_BoQua()
     {
-        // LLM lỗi thì AutoLabelAsync rơi về luật; luật có thể để trống nghĩa tiếng Việt.
-        // Trước đây IsConfigured vẫn true nên cặp này bị bỏ, dù đường luật vẫn cho qua.
         var (service, repo, labeling) = CreateService(Db, configured: true);
-        var added = CaptureAdded(repo);
-        var words = CaptureAddedWords(repo);
 
         labeling.Setup(l => l.AutoLabelAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(),
@@ -250,13 +249,9 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
             stream, "raw.txt", importedById: ManagerUserId, domain: "IT/Technology",
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(1, result.Imported);
-        Assert.Empty(result.Skipped);
-        Assert.Equal(ScriptStatus.PendingValidation, Assert.Single(added).Status);
-
-        var word = Assert.Single(words);
-        Assert.Equal("scan", word.EnWord);
-        Assert.Equal("", word.ViWord);
+        Assert.Equal(0, result.Imported);
+        Assert.Single(result.Skipped);
+        repo.Verify(r => r.AddReview(It.IsAny<ScriptReview>()), Times.Never);
     }
 
     [Fact]
@@ -325,8 +320,8 @@ public sealed class ScriptRawImportTests : IntegrationTestBase
     {
         var repo = new Mock<IScriptRepository>();
         var databaseRepository = new ScriptRepository(db);
-        repo.Setup(r => r.IsAdminImporterAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
-            .Returns((long userId, CancellationToken ct) => databaseRepository.IsAdminImporterAsync(userId, ct));
+        repo.Setup(r => r.GetImporterRoleAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Returns((long userId, CancellationToken ct) => databaseRepository.GetImporterRoleAsync(userId, ct));
 
         var transaction = new Mock<IDbContextTransaction>();
         transaction.Setup(t => t.CommitAsync(It.IsAny<CancellationToken>()))

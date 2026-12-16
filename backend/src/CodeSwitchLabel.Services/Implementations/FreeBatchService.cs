@@ -390,7 +390,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         if (string.IsNullOrWhiteSpace(name) || ids.Length == 0 || ids.Length > 10_000)
             throw new UnprocessableException("free_batch_input_invalid", "Cần tên và ít nhất một mã câu hợp lệ.");
 
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await db.BeginTransactionIfNeededAsync(ct);
 
         // The script-row locks serialize batch creation with task assignment and recording inserts.
         foreach (var id in ids)
@@ -449,7 +449,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
             batchIds.Length > 100 || waveIds.Length > 100)
             throw new UnprocessableException("free_batch_merge_invalid", "Cần ít nhất hai nguồn hợp lệ.");
 
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await db.BeginTransactionIfNeededAsync(ct);
         foreach (var id in batchIds)
         {
             if (await db.FreeBatches.FromSqlInterpolated(
@@ -565,19 +565,6 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         return await GetAsync(merged.FreeBatchId, ct);
     }
 
-    private async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginTransactionIfNeededAsync(
-        CancellationToken ct)
-    {
-        try
-        {
-            return await db.Database.BeginTransactionAsync(ct);
-        }
-        catch (InvalidOperationException ex)
-            when (ex.Message.Contains("already in a transaction", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-    }
 
     private static bool IsAvailable(Script script) =>
         script.Status == ScriptStatus.Validated &&
