@@ -45,7 +45,7 @@ public interface IScriptProposalRepository
         long proposerId, ProposalKind? kind, ProposalStatus? status,
         int page, int pageSize, SortSpec<ProposalSortField> sort, CancellationToken ct = default);
 
-    Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> BeginTransactionAsync(
+    Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginTransactionAsync(
         CancellationToken ct = default);
 
     Task<int> SaveChangesAsync(CancellationToken ct = default);
@@ -189,6 +189,6 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
 
     public Task<int> SaveChangesAsync(CancellationToken ct = default) => db.SaveChangesAsync(ct);
 
-    public Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> BeginTransactionAsync(
-        CancellationToken ct = default) => db.Database.BeginTransactionAsync(ct);
+    public Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginTransactionAsync(
+        CancellationToken ct = default) => db.BeginTransactionIfNeededAsync(ct);
 }

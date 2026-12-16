@@ -49,7 +49,7 @@ public record RecordingSummaryRow(
 
 public interface IReviewRepository
 {
-    Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default);
+    Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 
     /// <summary>
     /// Đọc và KHOÁ hàng bản ghi tới hết transaction. Hai Reviewer bấm duyệt cùng lúc thì
@@ -181,8 +181,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
     private const int TieReviewCount = 2;
     private const int TieApprovedCount = 1;
 
-    public Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default) =>
-        db.Database.BeginTransactionAsync(ct);
+    public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
+        db.BeginTransactionIfNeededAsync(ct);
 
     public async Task<Recording?> LockRecordingAsync(string recordingId, CancellationToken ct = default)
     {

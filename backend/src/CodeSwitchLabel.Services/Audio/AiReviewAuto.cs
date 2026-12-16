@@ -74,6 +74,13 @@ public sealed class AiReviewRetryBudget(int maxAttempts = AiReviewRetryBudget.De
 
     private readonly Dictionary<string, int> _failures = new(StringComparer.Ordinal);
 
+    public string[] Tracked => [.. _failures.Keys];
+
+    public void RetainPending(IEnumerable<string> pending)
+    {
+        foreach (var id in _failures.Keys.Except(pending).ToArray()) _failures.Remove(id);
+    }
+
     public bool CanTry(string recordingId) => Attempts(recordingId) < maxAttempts;
 
     public int Attempts(string recordingId) =>

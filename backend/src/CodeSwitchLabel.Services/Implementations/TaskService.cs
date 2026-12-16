@@ -129,7 +129,7 @@ public class TaskService(
     {
         // Keep task, assignments, and selected recording pairs atomic. The repository
         // locks candidate script rows until commit so another create cannot pick them.
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var now = clock.GetUtcNow();
         if (request.CreateWaveFromTaskName && (request.TaskType != TaskType.Contribution || request.WaveId.HasValue ||
             string.IsNullOrWhiteSpace(request.Domain) || Clean(request.Description) is not { Length: >= 1 and <= 255 }))
@@ -253,15 +253,12 @@ public class TaskService(
             wave = await (request.WarehouseWaveOnly ? waves.GetForUpdateAsync(waveId, ct) : waves.GetAsync(waveId, ct))
                 ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");
 
-            // ERD — Task Manager chỉ tạo được task trong chiến dịch Admin đã giao cho chính
-            // mình; Admin tạo được trong mọi đợt. Chiến dịch chưa giao thì chưa nhận task.
-            // Trigger trg_task_creator_assigned của database chặn lần nữa ở tầng sâu.
-            if (request.WarehouseWaveOnly && (!wave.AssignedTo.HasValue ||
-                (request.ManagerId.HasValue && request.ManagerId != wave.AssignedTo)))
+            if (request.WarehouseWaveOnly && wave.AssignedTo.HasValue &&
+                request.ManagerId.HasValue && request.ManagerId != wave.AssignedTo)
                 throw new UnprocessableException("wave_manager_mismatch", "Chọn quản lý đang phụ trách đợt nguồn. Có thể giao đợt trong kho câu.");
             if (!isAdmin && wave.AssignedTo != createdById)
             {
-                throw new UnprocessableException(
+                throw new ForbiddenException(
                     "wave_not_assigned_to_manager",
                     wave.AssignedTo is null
                         ? $"Chiến dịch #{waveId} chưa được giao cho Task Manager nào nên chưa nhận task. Nhờ Admin giao chiến dịch trước."
@@ -615,7 +612,7 @@ public class TaskService(
         long taskId, long? waveId, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -630,8 +627,7 @@ public class TaskService(
             var wave = await waves.GetAsync(waveId.Value, ct)
                 ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");
 
-            if (wave.AssignedTo.HasValue && callerId.HasValue && !isAdmin
-                && wave.AssignedTo.Value != callerId.Value)
+            if (callerId.HasValue && !isAdmin && wave.AssignedTo != callerId.Value)
             {
                 throw new ForbiddenException(
                     "task_not_owned",
@@ -673,7 +669,7 @@ public class TaskService(
         long waveId, long taskId, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await tasks.GetForUpdateAsync(taskId, ct) ?? throw NotFound(taskId);
 
         if (task.WaveId != waveId)
@@ -729,21 +725,13 @@ public class TaskService(
         long waveId, CreateRecordingTaskRequest request, bool autoFill, long callerId, bool isAdmin,
         CancellationToken ct = default)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
 
         // Khoá dòng wave để hai request đồng thời không tạo hai task.
         var wave = await waves.GetForUpdateAsync(waveId, ct)
             ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");
 
-        if (!wave.AssignedTo.HasValue)
-        {
-            throw new UnprocessableException(
-                "wave_not_assigned_to_manager",
-                $"Chiến dịch #{waveId} chưa được giao cho Task Manager nào nên chưa nhận task. " +
-                "Nhờ Admin giao chiến dịch trước.");
-        }
-
-        if (!isAdmin && wave.AssignedTo.Value != callerId)
+        if (!isAdmin && wave.AssignedTo != callerId)
         {
             throw new ForbiddenException(
                 "wave_not_owned",
@@ -767,9 +755,7 @@ public class TaskService(
             task = new WorkTask
             {
                 WaveId = waveId,
-                // Trigger trg_task_creator_assigned đòi người tạo là Task Manager được giao đợt.
-                // Admin gọi endpoint này cũng phải đứng tên người phụ trách đợt.
-                CreatedBy = wave.AssignedTo.Value,
+                CreatedBy = callerId,
                 TaskType = TaskType.Recording,
                 Domain = wave.Domain,
                 Description = wave.WaveName,
@@ -824,7 +810,7 @@ public class TaskService(
         long taskId, UpdateTaskRequest request, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -960,7 +946,7 @@ public class TaskService(
         long taskId, AddTaskItemsRequest request, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -1117,7 +1103,7 @@ public class TaskService(
         long taskId, string itemId, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -1193,7 +1179,7 @@ public class TaskService(
             throw new UnprocessableException("assignee_required", "Phải chọn ít nhất một người nhận.");
         }
 
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -1301,7 +1287,7 @@ public class TaskService(
         long taskId, SetTaskAssignmentsRequest request, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         // Uploads lock the Recording task before adding items to its Review task.
         var source = request.RecordingTaskId is { } sourceTaskId
             ? await tasks.GetForUpdateAsync(sourceTaskId, ct)
@@ -1588,7 +1574,7 @@ public class TaskService(
         long taskId, long userId, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -1848,7 +1834,7 @@ public class TaskService(
         long taskId, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -1875,7 +1861,7 @@ public class TaskService(
         long taskId, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await tasks.GetForUpdateAsync(taskId, ct) ?? throw NotFound(taskId);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
@@ -2272,23 +2258,6 @@ public class TaskService(
         return user;
     }
 
-    /// <summary>
-    /// Mở transaction riêng, trừ khi caller đã ở trong một transaction (test
-    /// tích hợp giữ transaction ambient để rollback). EF không cho transaction
-    /// lồng nhau trên cùng connection nên trường hợp đó dùng luôn ambient.
-    /// </summary>
-    private async Task<IDbContextTransaction?> BeginTransactionIfNeededAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await tasks.BeginTransactionAsync(ct);
-        }
-        catch (InvalidOperationException ex)
-            when (ex.Message.Contains("already in a transaction", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-    }
 
     /// <summary>
     /// Lưu thay đổi task, dịch lỗi thô của trigger PostgreSQL thành lỗi nghiệp vụ.

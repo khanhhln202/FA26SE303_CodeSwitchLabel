@@ -57,14 +57,12 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
     }
 
     /// <summary>Liệt kê câu sẵn sàng giao ghi âm trong kho của một đợt.</summary>
-    /// <remarks>Trả các cặp câu cs/vi có phân trang để chọn khi tạo task ghi âm. Task Manager chỉ xem được đợt được giao cho mình. Trả 404 nếu đợt không tồn tại hoặc nằm ngoài phạm vi truy cập.</remarks>
+    /// <remarks>Trả các cặp câu cs/vi có phân trang để chọn khi tạo task ghi âm. Admin và Task Manager xem được mọi đợt. Trả 404 nếu đợt không tồn tại.</remarks>
     [HttpGet("waves/{id:long}/scripts")]
     public async Task<ActionResult<PagedResult<WarehouseScriptDto>>> WaveScripts(
         long id, [FromQuery] PageRequest page, CancellationToken ct)
     {
-        var userId = User.GetUserId();
-        var isAdmin = User.IsInRole("Admin");
-        if (!await db.Waves.AnyAsync(w => w.WaveId == id && (isAdmin || w.AssignedTo == userId), ct))
+        if (!await db.Waves.AnyAsync(w => w.WaveId == id, ct))
             return NotFound();
 
         var query = TaskRepository.AvailableWarehouseScripts(db).Where(s => s.WaveId == id);

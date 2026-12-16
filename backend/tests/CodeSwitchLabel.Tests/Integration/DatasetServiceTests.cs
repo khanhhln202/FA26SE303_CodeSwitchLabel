@@ -210,6 +210,13 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         var names = zip.Entries.Select(e => e.FullName).ToList();
 
         Assert.Contains("manifest.json", names);
+        using var manifest = await System.Text.Json.JsonDocument.ParseAsync(
+            zip.GetEntry("manifest.json")!.Open(), cancellationToken: TestContext.Current.CancellationToken);
+        foreach (var row in manifest.RootElement.GetProperty("recordings").EnumerateArray())
+        {
+            Assert.Null(row.GetProperty("audioUrl").GetString());
+            Assert.Contains(row.GetProperty("audioFile").GetString()!, names);
+        }
         Assert.Contains("metadata.csv", names);
         // Bản thu đã chọn lúc tạo dataset phải có mặt trong ZIP, không chỉ là link tạm.
         Assert.Contains($"audio/{cs}.wav", names);

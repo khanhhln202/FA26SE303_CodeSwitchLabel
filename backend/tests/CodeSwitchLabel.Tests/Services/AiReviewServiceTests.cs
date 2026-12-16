@@ -1,3 +1,5 @@
+using CodeSwitchLabel.Api.BackgroundJobs;
+using Microsoft.Extensions.DependencyInjection;
 using System.Text;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
@@ -290,6 +292,38 @@ public sealed class AiReviewServiceTests
         Assert.Equal(2, harness.Asr.Calls);
     }
 
+    [Fact]
+    public async Task Worker_ReachesHealthyRecordingAfterTwelveExhaustedRetries()
+    {
+        var harness = new Harness();
+        var broken = Enumerable.Range(1, 12).Select(n => $"missing-{n}").ToArray();
+        harness.Repo.MissingIds.UnionWith(broken);
+        harness.Repo.TiedIds = [.. broken, RecordingId];
+        using var provider = new ServiceCollection()
+            .AddSingleton<ISystemConfigService>(new StubConfig(true))
+            .AddScoped<IAiReviewService>(_ => harness.Service)
+            .BuildServiceProvider();
+        var worker = new AiReviewWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<AiReviewWorker>.Instance);
+
+        for (var tick = 0; tick < 13; tick++)
+            await worker.TickAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal([RecordingId], harness.Asr.Heard);
+    }
+
+    [Fact]
+    public async Task Audio_StopsAtFirstExcessByte()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var source = new MemoryStream(new byte[100]);
+        await Assert.ThrowsAsync<UnprocessableException>(() =>
+            AiReviewService.ReadBoundedAsync(source, 8, RecordingId, ct));
+        Assert.Equal(9L, source.Position);
+        source.Position = 0;
+        Assert.Equal(100, (await AiReviewService.ReadBoundedAsync(source, 100, RecordingId, ct)).Length);
+    }
+
     private static AiReviewCandidate Candidate(RecordingStatus status) =>
         new(RecordingId, "script_001", SentenceVariant.CodeSwitching, status, CloudLink, Expected, SpeakerId: 7,
             CsTagged: Expected, ViTagged: ViTagged, QcMetrics: QcMetrics);
@@ -384,8 +418,11 @@ public sealed class AiReviewServiceTests
                 });
 
         public Task<List<string>> GetTiedRecordingIdsAsync(
-            int limit, long aiReviewerId, CancellationToken ct = default) =>
-            Task.FromResult(TiedIds.Take(limit).ToList());
+            int limit, long aiReviewerId, CancellationToken ct = default,
+            string[]? ids = null, bool exclude = true) =>
+            Task.FromResult(TiedIds.Where(id => ids == null || ids.Contains(id) != exclude).Take(limit).ToList());
+
+        public void ClearFailedAttempt() { }
 
         public Task<List<string>> GetTiedRecordingIdsForPairAsync(
             string scriptId, long speakerId, long aiReviewerId, CancellationToken ct = default) =>
@@ -401,8 +438,8 @@ public sealed class AiReviewServiceTests
         public Task<ReviewTally> GetReviewTallyAsync(string recordingId, CancellationToken ct = default) =>
             Task.FromResult(Tally);
 
-        public Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default) =>
-            Task.FromResult<IDbContextTransaction>(_transaction);
+        public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
+            Task.FromResult<IDbContextTransaction?>(_transaction);
 
         public Task<AiReview?> GetLatestAsync(string recordingId, CancellationToken ct = default) =>
             Task.FromResult<AiReview?>(null);
@@ -506,6 +543,7 @@ public sealed class AiReviewServiceTests
         public Task<IReadOnlyList<SystemConfigDto>> GetAllAsync(CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<SystemConfigDto>>(
             [
+                Row(ConfigKeys.AiReviewAutoEnabled, "true"),
                 Row(ConfigKeys.AiReviewEnabled, enabled ? "true" : "false"),
                 Row(ConfigKeys.AiReviewWerDecisionThreshold, "0.40")
             ]);

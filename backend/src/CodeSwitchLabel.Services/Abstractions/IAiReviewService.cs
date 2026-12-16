@@ -60,6 +60,9 @@ public record AiReviewPendingVoteDto(
 
 public interface IAiReviewService
 {
+    Task<List<string>> GetAutomaticIdsAsync(int limit, Audio.AiReviewRetryBudget budget, CancellationToken ct);
+    Task<AiReviewResultDto> AnalyzeSingleAsync(string recordingId, CancellationToken ct);
+
     /// <summary>
     /// Phán một bản ghi đang ở thế hai Reviewer người lệch nhau: lấy audio từ kho, chuyển
     /// thành chữ, so với văn bản, rồi bỏ phiếu thứ ba qua đúng

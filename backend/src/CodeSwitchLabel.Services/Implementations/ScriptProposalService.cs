@@ -38,7 +38,7 @@ public class ScriptProposalService(
     public async Task<ProposalCreatedDto> CreateAsync(
         string scriptId, long proposerId, CreateProposalRequest request, CancellationToken ct = default)
     {
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await proposals.BeginTransactionAsync(ct);
         var script = await repository.GetForUpdateAsync(scriptId, ct)
                      ?? throw NotFoundException.Script(scriptId);
 
@@ -143,7 +143,7 @@ public class ScriptProposalService(
         if (string.IsNullOrWhiteSpace(request.ScriptId))
             throw new UnprocessableException("script_id_required", "Báo lỗi phải gửi mã câu (scriptId).");
 
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await proposals.BeginTransactionAsync(ct);
         var script = await repository.GetForUpdateAsync(request.ScriptId, ct)
                      ?? throw NotFoundException.Script(request.ScriptId);
 
@@ -317,7 +317,7 @@ public class ScriptProposalService(
         var decision = request.Decision!.Value;
         var now = clock.GetUtcNow();
 
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await proposals.BeginTransactionAsync(ct);
 
         // Khoá dòng đề xuất: hai Reviewer bấm cùng lúc thì người thứ hai xếp hàng chờ, đọc
         // thấy quyết định của người thứ nhất rồi mới kiểm tra trạng thái — không ghi đè nhau.
@@ -523,23 +523,6 @@ public class ScriptProposalService(
 
     // ----------------------------------------------------------------- nội bộ
 
-    /// <summary>
-    /// Mở transaction riêng, trừ khi caller đã ở trong một transaction (test tích hợp giữ
-    /// transaction ambient để rollback). EF không cho transaction lồng nhau trên cùng
-    /// connection nên trường hợp đó dùng luôn ambient — cùng cách TaskService.
-    /// </summary>
-    private async Task<IDbContextTransaction?> BeginTransactionIfNeededAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await proposals.BeginTransactionAsync(ct);
-        }
-        catch (InvalidOperationException ex)
-            when (ex.Message.Contains("already in a transaction", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-    }
 
     private static (string Cs, string Ve) RequireProposedPair(CreateProposalRequest request)
     {

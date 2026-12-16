@@ -72,7 +72,8 @@ public interface IAiReviewRepository
     /// chạy lô không gọi ASR cho bản chưa tới lượt máy — mỗi lượt gọi là một lần tốn tiền.
     /// </summary>
     Task<List<string>> GetTiedRecordingIdsAsync(
-        int limit, long aiReviewerId, CancellationToken ct = default);
+        int limit, long aiReviewerId, CancellationToken ct = default,
+        string[]? ids = null, bool exclude = true);
     Task<List<string>> GetTiedRecordingIdsForPairAsync(
         string scriptId, long speakerId, long aiReviewerId, CancellationToken ct = default);
 
@@ -96,13 +97,14 @@ public interface IAiReviewRepository
 
     void Add(AiReview row);
 
+    void ClearFailedAttempt();
     Task SaveChangesAsync(CancellationToken ct = default);
 
     /// <summary>
     /// Mở transaction để lượt bỏ phiếu và dòng bằng chứng cùng vào hoặc cùng không vào.
     /// ReviewService.SubmitAsync tự nhập vào transaction đang mở thay vì mở cái mới.
     /// </summary>
-    Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default);
+    Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 }
 
 public class AiReviewRepository(CodeSwitchLabelDbContext db) : IAiReviewRepository
@@ -164,11 +166,13 @@ public class AiReviewRepository(CodeSwitchLabelDbContext db) : IAiReviewReposito
             .Where(r => db.Reviews.Count(v => v.RecordingId == r.RecordingId) == 2)
             .Where(r => db.Reviews.Count(
                 v => v.RecordingId == r.RecordingId && v.Decision == ReviewDecision.Approved) == 1)
-            .OrderBy(r => r.RecordedAt);
+            .OrderBy(r => r.RecordedAt).ThenBy(r => r.RecordingId);
 
     public Task<List<string>> GetTiedRecordingIdsAsync(
-        int limit, long aiReviewerId, CancellationToken ct = default) =>
+        int limit, long aiReviewerId, CancellationToken ct = default,
+        string[]? ids = null, bool exclude = true) =>
         TiedRecordings(aiReviewerId)
+            .Where(r => ids == null || ids.Contains(r.RecordingId) != exclude)
             .Select(r => r.RecordingId)
             .Take(limit)
             .ToListAsync(ct);
@@ -226,8 +230,13 @@ public class AiReviewRepository(CodeSwitchLabelDbContext db) : IAiReviewReposito
 
     public void Add(AiReview row) => db.AiReviews.Add(row);
 
+    public void ClearFailedAttempt()
+    {
+        if (db.Database.CurrentTransaction is null) db.ChangeTracker.Clear();
+    }
+
     public Task SaveChangesAsync(CancellationToken ct = default) => db.SaveChangesAsync(ct);
 
-    public Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct = default) =>
-        db.Database.BeginTransactionAsync(ct);
+    public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
+        db.BeginTransactionIfNeededAsync(ct);
 }
