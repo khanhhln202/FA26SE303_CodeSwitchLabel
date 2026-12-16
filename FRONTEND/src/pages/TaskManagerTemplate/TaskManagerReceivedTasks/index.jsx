@@ -688,8 +688,16 @@ export default function TaskManagerReceivedTasks() {
           targetQty: Number(p.targetQty) > 0 ? Number(p.targetQty) : null,
         }));
 
-        // 1. Lưu quota cho Speaker trên task Recording / Contribution gốc
-        await taskService.setAssignments(taskId, { assignments: speakerAssignments });
+        // Khi chỉ đổi reviewer, tránh chia lại các câu speaker đã nộp đủ hai bản.
+        const currentSpeakers = targetTask?.assignees ?? [];
+        const sameSpeakers = targetTask?.taskType === "Recording" &&
+          currentSpeakers.length === speakerAssignments.length &&
+          speakerAssignments.every(({ userId, targetQty }) =>
+            currentSpeakers.some((p) => Number(p.userId) === userId && (Number(p.targetQty) > 0 ? Number(p.targetQty) : null) === targetQty)
+          );
+        if (!sameSpeakers) {
+          await taskService.setAssignments(taskId, { assignments: speakerAssignments });
+        }
 
         // 2. Lưu quota cho Reviewer trên task Review ghép cặp (hoặc tạo mới task Review liên kết với task này)
         if (reviewerAssignments.length > 0) {
