@@ -52,10 +52,14 @@ public sealed class LlmConfigStore
         {
             priority++;
             string? key;
-            try { key = Key(entry); }
-            catch (UnprocessableException ex) when (ex.Code == "llm_key")
+            try
             {
-                logger?.LogWarning("Skipping LLM configuration {ConfigId} because its key cannot be decrypted.", entry.Id);
+                LlmHttpClient.Normalize(entry.Endpoint);
+                key = Key(entry);
+            }
+            catch (UnprocessableException ex) when (ex.Code is "llm_key" or "llm_endpoint")
+            {
+                logger?.LogWarning("Skipping LLM configuration {ConfigId} due to {ErrorCode}.", entry.Id, ex.Code);
                 continue;
             }
             yield return Target(entry with { ApiKey = key }, priority);

@@ -52,6 +52,12 @@ public sealed class LlmUsageApiTests(DatabaseFixture fixture) : ApiTestBase(fixt
             var available = await admin.GetFromJsonAsync<JsonElement>("/api/llm/usage", ct);
             Assert.Equal("backup", Assert.Single(available.EnumerateArray()).GetProperty("name").GetString());
             Environment.SetEnvironmentVariable("LLM_ENCRYPTION_KEY", workingKey);
+            // Simulate a stored HTTP endpoint whose host is no longer trusted.
+            await using (var revoke = new NpgsqlCommand(
+                "UPDATE llm_configs SET endpoint = 'http://revoked.example/v1' WHERE priority = 1", db))
+                await revoke.ExecuteNonQueryAsync(ct);
+            var trusted = await admin.GetFromJsonAsync<JsonElement>("/api/llm/usage", ct);
+            Assert.Equal("test", Assert.Single(trusted.EnumerateArray()).GetProperty("name").GetString());
             var edit = save with { Version = 2, Items = [row with { ApiKey = null, IsEnabled = false }] };
             var unsafeEdit = edit with { Items = [edit.Items[0] with { Endpoint = "https://example.net" }] };
             Assert.Equal(HttpStatusCode.UnprocessableEntity, (await admin.PutAsJsonAsync(path, unsafeEdit, ct)).StatusCode);
