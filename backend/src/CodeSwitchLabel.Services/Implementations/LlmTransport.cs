@@ -42,13 +42,13 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
     }
 
     internal async Task<string> CompleteAsync(IEnumerable<LlmTarget> targets, Func<string, object> payload,
-        CancellationToken cancellationToken, bool retryTransient, bool probe = false)
+        CancellationToken cancellationToken, bool retryTransient, Action<int>? reportProbeStatus = null)
     {
         foreach (var target in targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var identity = Identity(target);
-            if (!probe && cache.Get<Observation>(identity) is { } previous && previous.RetryAt > clock.GetUtcNow())
+            if (reportProbeStatus is null && cache.Get<Observation>(identity) is { } previous && previous.RetryAt > clock.GetUtcNow())
                 continue;
 
             var body = payload(target.Model);
@@ -67,6 +67,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                     using var response = await http.SendAsync(request, timeout.Token);
                     var at = clock.GetUtcNow();
                     var status = (int)response.StatusCode;
+                    reportProbeStatus?.Invoke(status);
                     var responseBody = await response.Content.ReadAsStringAsync(timeout.Token);
                     var retryAt = status == 429 ? GetRetryAt(response.Headers.RetryAfter, at) : null;
                     var observation = new Observation(status, at, retryAt,
@@ -104,6 +105,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                         target.Stage, target.Priority, ex.GetType().Name);
                     var at = clock.GetUtcNow();
                     var status = ex is OperationCanceledException ? -1 : 0;
+                    reportProbeStatus?.Invoke(status);
                     Remember(("error", identity), (Describe(status), at));
                     Observe(identity, new Observation(status, at, null, null, null, null),
                         old => old with { Status = status, At = at });
@@ -131,6 +133,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
     {
         await probes.WaitAsync(ct);
         var watch = System.Diagnostics.Stopwatch.StartNew();
+        int? probeStatus = null;
         ProbeResult Result(bool ok, int? status, string message)
         {
             var result = new ProbeResult(id, ok, status, watch.ElapsedMilliseconds, clock.GetUtcNow(), message);
@@ -143,7 +146,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
             var body = await CompleteAsync([target], model => new
             {
                 model, messages = new[] { new { role = "user", content = "Reply only OK." } }
-            }, ct, false, true);
+            }, ct, false, status => probeStatus = status);
             using var json = JsonDocument.Parse(body);
             var content = json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content");
             return string.IsNullOrWhiteSpace(content.GetString())
@@ -151,8 +154,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
         }
         catch (UnprocessableException)
         {
-            var last = cache.Get<Observation>(Identity(target));
-            return Result(false, last?.Status, Describe(last?.Status));
+            return Result(false, probeStatus, Describe(probeStatus));
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or IndexOutOfRangeException)
         {
