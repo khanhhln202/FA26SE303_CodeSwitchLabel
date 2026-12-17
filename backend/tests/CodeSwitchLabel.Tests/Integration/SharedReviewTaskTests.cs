@@ -75,6 +75,23 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
     private static string Dau() => Guid.NewGuid().ToString("N")[..8];
 
     [Fact]
+    public async Task RecordingSchedule_RequiresTimeAfterVietnamMidnight()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var task = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        var start = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(2));
+        task.StartDate = start;
+        await Db.SaveChangesAsync(ct);
+        var midnight = new DateTimeOffset(start.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        var plan = new RecordingSchedule(midnight, midnight.AddDays(1), midnight.AddDays(2), midnight.AddDays(3));
+        await Assert.ThrowsAsync<UnprocessableException>(() =>
+            TaskService.ScheduleAsync(task.TaskId, plan, manager.UserId, false, ct));
+        await TaskService.ScheduleAsync(task.TaskId, plan with { RecordingUntil = midnight.AddMicroseconds(1) },
+            manager.UserId, false, ct);
+    }
+
+    [Fact]
     public async Task RecordingSchedule_EnforcesWindowsOwnershipAndExtension()
     {
         var ct = TestContext.Current.CancellationToken;

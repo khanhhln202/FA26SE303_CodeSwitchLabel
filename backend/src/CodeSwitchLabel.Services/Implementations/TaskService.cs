@@ -826,7 +826,8 @@ public class TaskService(
             {
                 if ((i > 0 && ends[i] <= ends[i - 1]) ||
                     (ends[i] != previous[i] && (ends[i] <= now || previous[i] <= now || ends[i] < previous[i])) ||
-                    (i == 0 && task.StartDate > ToVietnamDate(ends[i])))
+                    (i == 0 && task.StartDate is { } start &&
+                     ends[i] <= new DateTimeOffset(start.ToDateTime(TimeOnly.MinValue), VietnamOffset)))
                     throw new UnprocessableException("invalid_stage_deadline",
                         "Các hạn phải tăng dần. Chỉ được gia hạn giai đoạn chưa kết thúc.");
             }

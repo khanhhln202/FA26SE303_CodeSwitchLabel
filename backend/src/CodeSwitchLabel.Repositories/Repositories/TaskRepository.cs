@@ -320,7 +320,7 @@ public interface ITaskRepository
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
 
-public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
+public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : ITaskRepository
 {
     public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
         db.BeginTransactionIfNeededAsync(ct);
@@ -906,6 +906,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         var task = await GetForUpdateAsync(taskId, ct);
         if (task is null || task.Status == WorkTaskStatus.Cancelled || task.TaskType != TaskType.Recording)
             return;
+        if (task.RetakeUntil <= clock.GetUtcNow()) return;
         if (await PromoteBufferScriptAsync(taskId, speakerId, ct) is not null) return;
 
         // A permanently discarded pair leaves a hole in this speaker's package.
