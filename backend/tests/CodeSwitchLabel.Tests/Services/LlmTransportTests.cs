@@ -192,6 +192,20 @@ public class LlmTransportTests
         Assert.Throws<UnprocessableException>(() => LlmHttpClient.Normalize(endpoint));
 
     [Fact]
+    public async Task EmptyProbePreservesNoContentStatusAndRecordsFailure()
+    {
+        using var http = new HttpClient(new Handler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent))));
+        var transport = new LlmTransport(http, new TestClock(), NullLogger<LlmTransport>.Instance);
+        var ct = TestContext.Current.CancellationToken;
+        var target = Targets()[0];
+        var probe = await transport.TestAsync(Guid.NewGuid(), target, ct);
+        Assert.False(probe.Ok);
+        Assert.Equal(204, probe.Status);
+        Assert.Equal(probe.Message, Assert.Single(await transport.GetUsageAsync([target], ct)).LastError);
+    }
+
+    [Fact]
     public async Task ConcurrentProbesKeepTheirOwnStatusWhenCacheHasNewerObservation()
     {
         var clock = new TestClock();
