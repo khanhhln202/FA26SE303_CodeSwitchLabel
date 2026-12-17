@@ -9,7 +9,7 @@ import { BORDER_LIGHT, TEXT_BODY, TEXT_HEADING } from "../../constants/theme";
  * Đóng khi bấm ra ngoài, nhấn Esc hoặc bấm lại nút.
  *
  * - label: chữ trên nút ("Cách ghi", "Cách duyệt")
- * - title + items [{ Icon, text, color? }]: danh sách lưu ý
+ * - title + items [{ Icon, text, title?, color? }]: danh sách lưu ý (có title thì hiện đậm ở dòng trên)
  * - onTour: mở lại hướng dẫn từng bước (không truyền thì ẩn dòng này)
  * - guideTo: link trang hướng dẫn đầy đủ
  * - buttonClassName / buttonStyle(open): để nút trông giống các nút khác của trang
@@ -62,10 +62,15 @@ export default function GuidePopover({ label, title, items, onTour, guideTo, acc
             </button>
           </div>
           <ul className="px-4 pb-3 flex flex-col gap-2.5">
-            {items.map(({ Icon, text, color }) => (
+            {items.map(({ Icon, title: heading, text, color }) => (
               <li key={text} className="flex items-start gap-2.5 text-meta leading-5" style={{ color: TEXT_HEADING }}>
                 <Icon className="w-4 h-4 mt-0.5 shrink-0" style={{ color: color ?? accent }} aria-hidden="true" />
-                {text}
+                {heading ? (
+                  <span className="min-w-0">
+                    <span className="block font-label">{heading}</span>
+                    <span style={{ color: TEXT_BODY }}>{text}</span>
+                  </span>
+                ) : text}
               </li>
             ))}
           </ul>

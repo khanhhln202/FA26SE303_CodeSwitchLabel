@@ -50,8 +50,6 @@ export const SIDEBAR_CONFIG = {
             name: 'Câu chờ ghi âm', to: '/speaker/review-text', icon: CheckSquare,
             activeOn: ['/speaker/record-speech', '/speaker/submit-task'],
           },
-          // Trang mẫu (dữ liệu minh hoạ, không gọi API)
-          { name: 'Câu chờ ghi âm (mẫu)', to: '/speaker/review-text-sample', icon: CheckSquare },
           { name: 'Đóng góp văn bản', to: '/speaker/contribute', icon: PlusCircle },
           { name: 'Nhiệm vụ', to: '/speaker/task', icon: ListTodo },
           { name: 'Bảng xếp hạng', to: '/speaker/leaderboard', icon: Trophy },
@@ -142,10 +140,6 @@ export const SIDEBAR_CONFIG = {
       { name: "Video hội thoại", to: "/task-manager/videos", icon: Clapperboard },
       { name: "Kho câu", to: "/task-manager/sentence-warehouse", icon: Boxes },
       { name: "Điều phối nhiệm vụ", to: "/task-manager/coordination", icon: Inbox },
-      // Trang mẫu (dữ liệu minh hoạ, không gọi API), dùng chung giao diện với Admin
-      { name: "Video hội thoại (mẫu)", to: "/task-manager/source-videos-sample", icon: Clapperboard },
-      { name: "Kho câu (mẫu)", to: "/task-manager/recording-batches-sample", icon: Boxes },
-      { name: "Điều phối nhiệm vụ (mẫu)", to: "/task-manager/received-tasks-sample", icon: Inbox },
     ],
     promo: null,
   },
