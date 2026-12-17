@@ -101,6 +101,16 @@ Tài liệu chi tiết:
 | Test | xunit.v3 + Moq + Testcontainers.PostgreSql + coverlet, E2E Node 18+ (`fetch`/`FormData`, không cần cài gói) |
 | AI (tuỳ chọn) | LLM OpenAI-compatible (`/chat/completions`) để gán nhãn `[vi]`/`[en]`, alignment từ-với-nghĩa cho segment video và sinh nghĩa từ khi nhập `.txt`; ASR Whisper self-host (`/v1/audio/transcriptions`) cung cấp timestamp từng từ cho video và có thể làm máy duyệt bản ghi (WER) |
 
+**API quản lý LLM** chỉ dành cho Admin. Dùng `GET /api/llm/configs` để đọc cấu hình và `PUT /api/llm/configs` để lưu toàn bộ `{ version, items }` theo thứ tự ưu tiên trong từng nhóm. Bỏ qua `apiKey` để giữ khóa đã lưu, gửi chuỗi rỗng để xóa. Dùng `POST /api/llm/models` và `POST /api/llm/test` với một cấu hình, `POST /api/llm/test-all` với mảng cấu hình và `GET /api/llm/usage` để xem hạn mức.
+
+Áp dụng [migration V74](migrations/V74__llm_configurations.sql) cho DB cũ trước khi cập nhật API. DB tạo mới đã có các bảng này.
+
+- Trước lần lưu đầu tiên, API dùng cấu hình môi trường. Lần lưu đầu tiên chuyển cả hai nhóm sang PostgreSQL, kể cả khi danh sách trống. Thay đổi có hiệu lực từ tác vụ mới.
+- Để lưu API key, tạo `LLM_ENCRYPTION_KEY` một lần bằng `openssl rand -base64 32`. Đặt trong `.env` của Compose hoặc biến môi trường của tiến trình khi dùng `dotnet run`. Giữ cùng khóa trên mọi instance và sao lưu riêng để giải mã sau khi phục hồi DB.
+- Nếu mất khóa mã hóa, Admin vẫn đọc được thông tin cấu hình. Khôi phục khóa cũ hoặc nhập lại, xóa (chuỗi rỗng) hay loại bỏ từng cấu hình có khóa không giải mã được trước khi lưu. Khóa mới không giải mã được dữ liệu cũ.
+- Nhập endpoint HTTPS gốc, kể cả khi dùng biến môi trường. Chỉ thêm host nội bộ tin cậy vào `LLM_INTERNAL_HOSTS` (tên host cách nhau bằng dấu phẩy, không kèm port). Các host này có thể dùng HTTP. API không theo redirect.
+- Chọn model hỗ trợ Chat Completions. Với [OpenCode Zen](https://opencode.ai/docs/console/models/), kiểm tra đường dẫn của model trước khi chọn. Test gửi yêu cầu thật, có thể tính phí. Mỗi instance lưu tối đa 4096 mục trong bộ nhớ cho kết quả test, lỗi và hạn mức. Mục không được truy cập trong 24 giờ sẽ hết hạn.
+
 Video nguồn và gán nhãn script tự động dùng model `Llm` để gợi ý nhãn và model `LlmCrossCheck` để kiểm tra chéo sau bước áp dụng luật. Trong Docker Compose, khai báo `LLM_CROSS_CHECK_ENDPOINT`, `LLM_CROSS_CHECK_MODEL`, `LLM_CROSS_CHECK_API_KEY` (nếu cần) và `LLM_CROSS_CHECK_TIMEOUT_SECONDS` (mặc định 60). Endpoint là URL gốc của API OpenAI-compatible. Chọn model khác `LLM_MODEL`. Nếu nhãn cần kiểm tra thủ công, video nguồn có cờ `labelNeedsReview` và API chi tiết script trả cảnh báo trong `semanticWarning`.
 
 Quy ước API: JSON `camelCase` (trừ `alignment` giữ `snake_case`), enum dạng string, thời gian UTC ISO8601, phân trang `?page&pageSize` (max 100) kèm sắp xếp `?sort=<cột>&dir=asc|desc` (bỏ `sort` là thứ tự mặc định của endpoint, sai tên cột cũng vậy), `204` = hết việc, lỗi nghiệp vụ trả `code + title + traceId`.

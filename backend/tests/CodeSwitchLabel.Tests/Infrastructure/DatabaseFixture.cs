@@ -321,6 +321,9 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using var sharedWarehouse = new NpgsqlCommand(
             await File.ReadAllTextAsync(sharedWarehousePath, TestContext.Current.CancellationToken), connection);
         await sharedWarehouse.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        var llmPath = Path.Combine(Path.GetDirectoryName(warehouseMigrationPath)!, "V74__llm_configurations.sql");
+        await using var llm = new NpgsqlCommand(await File.ReadAllTextAsync(llmPath, TestContext.Current.CancellationToken), connection);
+        await llm.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()
