@@ -103,7 +103,7 @@ Tài liệu chi tiết:
 
 **API quản lý LLM** chỉ dành cho Admin. Dùng `GET /api/llm/configs` để đọc cấu hình và `PUT /api/llm/configs` để lưu toàn bộ `{ version, items }` theo thứ tự ưu tiên trong từng nhóm. Bỏ qua `apiKey` để giữ khóa đã lưu, gửi chuỗi rỗng để xóa. Dùng `POST /api/llm/models` và `POST /api/llm/test` với một cấu hình, `POST /api/llm/test-all` với mảng cấu hình và `GET /api/llm/usage` để xem hạn mức.
 
-Áp dụng [migration V74](migrations/V74__llm_configurations.sql) cho DB cũ trước khi cập nhật API. DB tạo mới đã có các bảng này.
+Với DB cũ, chạy lần lượt [V74](migrations/V74__llm_configurations.sql) để thêm cấu hình LLM và [V75](migrations/V75__recording_schedule.sql) để thêm các cột lịch ghi âm trước khi cập nhật API. DB tạo mới đã có sẵn các bảng và cột này.
 
 - Trước lần lưu đầu tiên, API dùng cấu hình môi trường. Lần lưu đầu tiên chuyển cả hai nhóm sang PostgreSQL, kể cả khi danh sách trống. Thay đổi có hiệu lực từ tác vụ mới.
 - Để lưu API key, tạo `LLM_ENCRYPTION_KEY` một lần bằng `openssl rand -base64 32`. Đặt trong `.env` của Compose hoặc biến môi trường của tiến trình khi dùng `dotnet run`. Giữ cùng khóa trên mọi instance và sao lưu riêng để giải mã sau khi phục hồi DB.
