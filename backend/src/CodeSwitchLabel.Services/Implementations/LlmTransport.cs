@@ -138,7 +138,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
         {
             var result = new ProbeResult(id, ok, status, watch.ElapsedMilliseconds, clock.GetUtcNow(), message);
             Remember((id, Identity(target)), result);
-            if (!ok && status == 200) Remember(("error", Identity(target)), (message, result.At));
+            if (!ok && status is >= 200 and < 300) Remember(("error", Identity(target)), (message, result.At));
             return result;
         }
         try
@@ -150,7 +150,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
             using var json = JsonDocument.Parse(body);
             var content = json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content");
             return string.IsNullOrWhiteSpace(content.GetString())
-                ? Result(false, 200, "Phản hồi trống") : Result(true, 200, "Kết nối thành công");
+                ? Result(false, probeStatus, "Phản hồi trống") : Result(true, probeStatus, "Kết nối thành công");
         }
         catch (UnprocessableException)
         {
@@ -158,7 +158,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or IndexOutOfRangeException)
         {
-            return Result(false, 200, "Phản hồi không đúng định dạng Chat Completions");
+            return Result(false, probeStatus, "Phản hồi không đúng định dạng Chat Completions");
         }
         finally { probes.Release(); }
     }
