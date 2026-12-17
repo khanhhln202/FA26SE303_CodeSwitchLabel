@@ -810,7 +810,9 @@ public class TaskService(
         bool isAdmin, CancellationToken ct)
     {
         await using var tx = await tasks.BeginTransactionAsync(ct);
-        var task = await LoadEditableAsync(id, ct);
+        var task = schedule is null
+            ? await tasks.GetForUpdateAsync(id, ct) ?? throw NotFound(id)
+            : await LoadEditableAsync(id, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
         if (task.TaskType != TaskType.Recording)
             throw new UnprocessableException("recording_task_required", "Chỉ đặt lịch cho nhiệm vụ ghi âm.");

@@ -117,7 +117,15 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         task.RecordingUntil = now.AddHours(-1);
         await Db.SaveChangesAsync(ct);
         Assert.False(await Reviews.IsReviewStageBlockedAsync(id, ct));
-        Assert.Equal("Review", (await TaskService.ScheduleAsync(id, null, manager.UserId, false, ct)).Stage);
+        var review = await TaskService.ScheduleAsync(id, null, manager.UserId, false, ct);
+        Assert.Equal("Review", review.Stage);
+        task.Status = WorkTaskStatus.Cancelled;
+        await Db.SaveChangesAsync(ct);
+        var cancelled = await TaskService.ScheduleAsync(id, null, manager.UserId, false, ct);
+        Assert.Equal("Cancelled", cancelled.Stage);
+        Assert.Equal(review.Schedule, cancelled.Schedule);
+        Assert.Equal("task_cancelled", (await Assert.ThrowsAsync<ConflictException>(() =>
+            TaskService.ScheduleAsync(id, extension, manager.UserId, false, ct))).Code);
     }
 
     [Fact]
