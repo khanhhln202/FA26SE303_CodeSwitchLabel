@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowRight, Check, Flag, MessageCircle, Mic, Pause, RotateCcw, Send, Square, Type, Volume2, VolumeX } from "lucide-react";
+import { ArrowRight, Check, Flag, Mic, RotateCcw, Send, Square, Volume2 } from "lucide-react";
 import CodeSwitchText from "../../../components/CodeSwitchText/CodeSwitchText";
 import WaveformInline from "../../../components/AudioPlayer/WaveformInline";
 import Loading from "../../../components/Loading/Loading";
@@ -10,6 +10,7 @@ import ErrorState from "../../../components/ErrorState/ErrorState";
 import EmptyState from "../../../components/EmptyState/EmptyState";
 import GuidePopover from "../../../components/Guide/GuidePopover";
 import GuideTour from "../../../components/Guide/GuideTour";
+import { RECORD_TIPS } from "../SpeakerGuide/recordTips";
 import {
   SPEAKER_ACCENT as ACCENT,
   SURFACE_PAGE,
@@ -78,15 +79,8 @@ const renderTagged = (content) =>
     TAG_COLORS[piece] ? <span key={i} className="font-label" style={{ color: TAG_COLORS[piece] }}>{piece}</span> : piece,
   );
 
-// Hướng dẫn trên trang: lưu ý trong bảng nổi "Cách ghi" + các bước tô sáng nút thật (lần đầu vào trang tự chạy)
+// Hướng dẫn trên trang: lưu ý trong bảng nổi "Cách ghi" (RECORD_TIPS, dùng chung với trang Hướng dẫn) + các bước tô sáng nút thật (lần đầu vào trang tự chạy)
 const GUIDE_SEEN_KEY = "csl_speaker_record_tour_seen";
-const GUIDE_TIPS = [
-  { Icon: MessageCircle, text: "Đọc tự nhiên, đúng từng từ, phát âm chuẩn từ tiếng Anh." },
-  { Icon: Pause, text: "Chừa 0,5 đến 1 giây ở đầu và cuối câu." },
-  { Icon: Type, text: "Từ viết tắt: chọn một cách đọc và giữ nguyên cho mọi câu." },
-  { Icon: VolumeX, text: "Ghi ở chỗ yên tĩnh, không vang. Tắt quạt và chuông điện thoại." },
-  { Icon: Flag, text: "Câu có lỗi: đừng tự sửa khi đọc, bấm “Báo lỗi”.", color: DANGER },
-];
 const GUIDE_STEPS = [
   { target: "record-cs", title: "Ghi câu Việt-Anh", text: "Đọc thầm câu một lượt (nhãn [vi], [en] không đọc). Bấm “Sẵn sàng ghi”, rồi “Bắt đầu ghi”; đọc xong bấm “Dừng”." },
   { target: "record-vi", title: "Ghi câu tiếng Việt", text: "Làm tương tự. Ghi xong bấm phát để nghe lại; vấp, sai từ hoặc có tiếng ồn thì bấm “Ghi lại”." },
@@ -435,7 +429,7 @@ export default function ReviewText() {
           <GuidePopover
             label="Cách ghi"
             title="Để được duyệt"
-            items={GUIDE_TIPS}
+            items={RECORD_TIPS}
             accent={ACCENT}
             onTour={() => setShowTour(true)}
             guideTo="/speaker/guide"

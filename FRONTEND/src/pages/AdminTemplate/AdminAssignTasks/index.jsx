@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import AssignedTaskList from "./AssignedTaskList";
+import SplitWorkDialog from "./SplitWorkDialog";
 import { toast } from "sonner";
 import { ArrowRight, Calendar, Check, ChevronDown, Clapperboard, MessageSquarePlus, Mic, Search, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
@@ -859,6 +860,7 @@ function buildVideoReviewersFromTaskVideos(videos, existingReviewers = []) {
 
 export default function AdminAssignTasks() {
   const [creating, setCreating] = useState(false);
+  const [splitting, setSplitting] = useState(null); // nhiệm vụ đang chia việc
   const [tasks, setTasks] = useState([]);
   const [batches, setBatches] = useState([]);
   const [managers, setManagers] = useState([]);
@@ -1238,10 +1240,24 @@ export default function AdminAssignTasks() {
         onCreate={() => setCreating(true)}
         onExtend={handleExtend}
         onExpand={handleExpandTask}
+        onSplit={setSplitting}
         onRenameTask={handleRenameTask}
         onDeleteTask={handleDeleteTask}
         onChangeStatus={handleChangeStatus}
       />
+
+      {splitting && (
+        <SplitWorkDialog
+          key={splitting.taskId}
+          task={splitting}
+          topics={topics}
+          onClose={() => setSplitting(null)}
+          onSaved={() => {
+            setSplitting(null);
+            loadAll();
+          }}
+        />
+      )}
 
       {creating && (
         <div

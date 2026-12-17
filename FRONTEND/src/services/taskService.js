@@ -252,6 +252,8 @@ export const taskService = {
           assignments: data?.assignments || [],
           ...(data?.recordingTaskId !== undefined ? { recordingTaskId: Number(data.recordingTaskId) } : {}),
           ...(data?.reviewers !== undefined ? { reviewers: data.reviewers } : {}),
+          // Reviewer của nhiệm vụ duyệt ghép cặp, lưu cùng giao dịch với speaker
+          ...(data?.pairedReviewers?.length ? { pairedReviewers: data.pairedReviewers } : {}),
         };
     const res = await apiClient.put(`/api/tasks/${id}/assignments`, payload);
     return res.data;
