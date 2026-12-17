@@ -110,6 +110,8 @@ services:
       ObjectStorage__PublicUrl: "http://localhost:9000"
       # LLM gán nhãn (OpenAI-compatible). Để trống thì backend gán nhãn bằng luật.
       # Khai báo LLM_ENDPOINT/LLM_MODEL/LLM_API_KEY trong .env ở thư mục gốc (đã gitignore).
+      LLM_ENCRYPTION_KEY: ${LLM_ENCRYPTION_KEY:-}
+      LLM_INTERNAL_HOSTS: ${LLM_INTERNAL_HOSTS:-}
       Llm__Endpoint: ${LLM_ENDPOINT:-}
       Llm__Model: ${LLM_MODEL:-}
       Llm__ApiKey: ${LLM_API_KEY:-}

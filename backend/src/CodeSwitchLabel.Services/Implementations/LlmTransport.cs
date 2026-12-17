@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using Microsoft.Extensions.Caching.Memory;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -12,13 +12,23 @@ namespace CodeSwitchLabel.Services.Implementations;
 
 public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, ILogger<LlmTransport> logger)
 {
-    private readonly ConcurrentDictionary<(string Endpoint, string Model, string Key), Observation> observations = new();
-    private readonly ConcurrentDictionary<string, KeyBudget> budgets = new();
+    private readonly MemoryCache cache = new(new MemoryCacheOptions { SizeLimit = 4096 });
+    private readonly Lock gate = new();
+
+    private T Remember<T>(object key, T value) =>
+        cache.Set(key, value, new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = TimeSpan.FromHours(24) });
+
+    private void Observe(object key, Observation next, Func<Observation, Observation> merge)
+    {
+        lock (gate)
+            Remember(key, cache.Get<Observation>(key) is { } old ? merge(old) : next);
+    }
 
     public sealed record RateLimit(long Remaining, DateTimeOffset ObservedAt, DateTimeOffset? ResetsAt, bool Stale);
     public sealed record UsageRow(string Name, string Stage, int Priority, string Model, string? ReportedModel,
         int? LastHttpStatus, DateTimeOffset? ObservedAt, DateTimeOffset? RetryAt, RateLimit? Requests,
-        RateLimit? Tokens, string? KeyBudgetStatus, decimal? KeyBudgetRemainingUsd, DateTimeOffset? KeyBudgetObservedAt);
+        RateLimit? Tokens, string? KeyBudgetStatus, decimal? KeyBudgetRemainingUsd, DateTimeOffset? KeyBudgetObservedAt,
+        ProbeResult? LastTest, string? LastError, DateTimeOffset? LastErrorAt);
 
     private sealed record Observation(int Status, DateTimeOffset At, DateTimeOffset? RetryAt,
         string? ReportedModel, RateLimit? Requests, RateLimit? Tokens);
@@ -32,13 +42,13 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
     }
 
     internal async Task<string> CompleteAsync(IEnumerable<LlmTarget> targets, Func<string, object> payload,
-        CancellationToken cancellationToken, bool retryTransient)
+        CancellationToken cancellationToken, bool retryTransient, bool probe = false)
     {
         foreach (var target in targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var identity = Identity(target);
-            if (observations.TryGetValue(identity, out var previous) && previous.RetryAt > clock.GetUtcNow())
+            if (!probe && cache.Get<Observation>(identity) is { } previous && previous.RetryAt > clock.GetUtcNow())
                 continue;
 
             var body = payload(target.Model);
@@ -63,7 +73,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                         response.IsSuccessStatusCode ? ReadReportedModel(responseBody) : null,
                         ReadRateLimit(response.Headers, "requests", at),
                         ReadRateLimit(response.Headers, "tokens", at));
-                    observations.AddOrUpdate(identity, observation, (_, old) => at < old.At ? old : observation with
+                    Observe(identity, observation, old => at < old.At ? old : observation with
                     {
                         ReportedModel = observation.ReportedModel ?? old.ReportedModel,
                         Requests = observation.Requests ?? old.Requests,
@@ -72,6 +82,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                     });
 
                     if (response.IsSuccessStatusCode) return responseBody;
+                    Remember(("error", identity), ($"HTTP {status} · {Describe(status)}", at));
                     if (status is 402 or 429 || (status == 403 && IsOpenRouter(target) && HasOpenRouterQuotaError(responseBody)))
                     {
                         logger.LogWarning("LLM {Stage}/{Priority} reached a provider limit ({Status}).",
@@ -79,7 +90,11 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                         break;
                     }
 
-                    if (status >= 500 && attempt < attempts) continue;
+                    if (status >= 500)
+                    {
+                        if (attempt < attempts) continue;
+                        break;
+                    }
                     throw new UnprocessableException("llm_failed", $"Dịch vụ gán nhãn trả lỗi {status}.");
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
@@ -87,14 +102,84 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                 {
                     logger.LogWarning("LLM {Stage}/{Priority} request failed ({ErrorType}).",
                         target.Stage, target.Priority, ex.GetType().Name);
-                    if (attempt == attempts)
-                        throw new UnprocessableException("llm_failed", "Không nhận được phản hồi từ dịch vụ gán nhãn.");
+                    var at = clock.GetUtcNow();
+                    var status = ex is OperationCanceledException ? -1 : 0;
+                    Remember(("error", identity), (Describe(status), at));
+                    Observe(identity, new Observation(status, at, null, null, null, null),
+                        old => old with { Status = status, At = at });
+                    if (attempt == attempts) break;
                 }
             }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        throw new UnprocessableException("llm_failed", "Các mô hình gán nhãn đã đạt giới hạn sử dụng.");
+        throw new UnprocessableException("llm_failed", "Không còn mô hình khả dụng. Kiểm tra hạn mức và kết nối.");
+    }
+
+    public sealed record ProbeResult(Guid Id, bool Ok, int? Status, long ElapsedMs, DateTimeOffset At, string Message);
+
+    private static string Describe(int? status) => status switch
+    {
+        -1 => "Hết thời gian chờ", 0 => "Không kết nối được",
+        401 or 403 => "Kiểm tra khóa và quyền truy cập", 402 or 429 => "Đã hết hạn mức",
+        >= 500 => "Dịch vụ tạm thời gặp lỗi", _ => "Kiểm tra endpoint và model"
+    };
+
+    private readonly SemaphoreSlim probes = new(3);
+
+    public async Task<ProbeResult> TestAsync(Guid id, LlmTarget target, CancellationToken ct)
+    {
+        await probes.WaitAsync(ct);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        ProbeResult Result(bool ok, int? status, string message)
+        {
+            var result = new ProbeResult(id, ok, status, watch.ElapsedMilliseconds, clock.GetUtcNow(), message);
+            Remember((id, Identity(target)), result);
+            if (!ok && status == 200) Remember(("error", Identity(target)), (message, result.At));
+            return result;
+        }
+        try
+        {
+            var body = await CompleteAsync([target], model => new
+            {
+                model, messages = new[] { new { role = "user", content = "Reply only OK." } }
+            }, ct, false, true);
+            using var json = JsonDocument.Parse(body);
+            var content = json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content");
+            return string.IsNullOrWhiteSpace(content.GetString())
+                ? Result(false, 200, "Phản hồi trống") : Result(true, 200, "Kết nối thành công");
+        }
+        catch (UnprocessableException)
+        {
+            var last = cache.Get<Observation>(Identity(target));
+            return Result(false, last?.Status, Describe(last?.Status));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or IndexOutOfRangeException)
+        {
+            return Result(false, 200, "Phản hồi không đúng định dạng Chat Completions");
+        }
+        finally { probes.Release(); }
+    }
+
+    public async Task<string[]> ModelsAsync(LlmTarget target, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(target.TimeoutSeconds));
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, target.Endpoint + "/models");
+            Authorize(request, target.ApiKey);
+            using var response = await http.SendAsync(request, timeout.Token);
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            return json.RootElement.GetProperty("data").EnumerateArray()
+                .Select(x => x.GetProperty("id").GetString()).OfType<string>().Distinct().Order().ToArray();
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException
+            or JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            throw new UnprocessableException("llm_models", "Không tải được danh sách. Hãy nhập model ID trực tiếp.");
+        }
     }
 
     public Task<UsageRow[]> GetUsageAsync(IEnumerable<LlmTarget> targets, CancellationToken cancellationToken) =>
@@ -105,16 +190,23 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
         var (budgetStatus, remaining, checkedAt) = IsOpenRouter(target) && !string.IsNullOrWhiteSpace(target.ApiKey)
             ? await GetKeyBudgetAsync(target.ApiKey, cancellationToken)
             : ((string?)null, (decimal?)null, (DateTimeOffset?)null);
-        observations.TryGetValue(Identity(target), out var observed);
+        var identity = Identity(target);
+        var observed = cache.Get<Observation>(identity);
+        var test = cache.Get<ProbeResult>((target.ConfigId, identity));
+        var hasError = cache.TryGetValue(("error", identity), out (string Error, DateTimeOffset At) lastError);
         var now = clock.GetUtcNow();
         return new(target.Name, target.Stage, target.Priority, target.Model, observed?.ReportedModel,
             observed?.Status, observed?.At, observed?.RetryAt > now ? observed.RetryAt : null,
-            MarkStale(observed?.Requests, now), MarkStale(observed?.Tokens, now), budgetStatus, remaining, checkedAt);
+            MarkStale(observed?.Requests, now), MarkStale(observed?.Tokens, now), budgetStatus, remaining, checkedAt,
+            test, lastError.Error, hasError ? lastError.At : null);
     }
 
     private async Task<(string?, decimal?, DateTimeOffset?)> GetKeyBudgetAsync(string apiKey, CancellationToken ct)
     {
-        var budget = budgets.GetOrAdd(apiKey, _ => new());
+        var key = Fingerprint(apiKey);
+        KeyBudget budget;
+        lock (gate)
+            budget = cache.Get<KeyBudget>(key) ?? Remember(key, new KeyBudget());
         await budget.Gate.WaitAsync(ct);
         try
         {
@@ -156,7 +248,10 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
     }
 
     private static (string Endpoint, string Model, string Key) Identity(LlmTarget target) =>
-        (target.Endpoint.TrimEnd('/'), target.Model, target.ApiKey);
+        (target.Endpoint.TrimEnd('/'), target.Model, Fingerprint(target.ApiKey));
+
+    private static string Fingerprint(string key) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
 
     private static bool IsOpenRouter(LlmTarget target) =>
         target.Endpoint.TrimEnd('/').Equals("https://openrouter.ai/api/v1", StringComparison.OrdinalIgnoreCase);

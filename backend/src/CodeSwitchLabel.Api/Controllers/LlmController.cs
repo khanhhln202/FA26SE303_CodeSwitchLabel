@@ -1,9 +1,8 @@
 using CodeSwitchLabel.Api.Infrastructure;
+using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Implementations;
-using CodeSwitchLabel.Services.Options;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Options;
 
 namespace CodeSwitchLabel.Api.Controllers;
 
@@ -11,14 +10,37 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Route("api/llm")]
 [Tags(ApiTags.Llm)]
 [Authorize(Roles = "Admin")]
-public sealed class LlmController(LlmTransport transport, IOptions<LlmOptions> initial,
-    IOptionsMonitor<LlmOptions> options) : ControllerBase
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class LlmController(LlmTransport transport, LlmConfigStore configs) : ControllerBase
 {
-    /// <summary>Xem hạn mức sử dụng của các mô hình LLM đang cấu hình.</summary>
-    /// <remarks>Dành cho Admin. Trả hạn mức request và token, thời điểm có thể thử lại và ngân sách còn lại khi nhà cung cấp có báo cáo các giá trị này. Kết quả bao gồm cả bước gán nhãn ban đầu và bước kiểm tra chéo.</remarks>
+    [HttpGet("configs")]
+    public object Read() => configs.View();
+
+    [HttpPut("configs")]
+    public async Task<object> Save(LlmSave input, CancellationToken ct)
+    {
+        await configs.SaveAsync(input, User.GetUserId(), ct);
+        return configs.View();
+    }
+
+    [HttpPost("test")]
+    public Task<LlmTransport.ProbeResult> Test(LlmEntry input, CancellationToken ct) =>
+        transport.TestAsync(input.Id, configs.Probe(input), ct);
+
+    [HttpPost("test-all")]
+    public Task<LlmTransport.ProbeResult[]> TestAll(LlmEntry[] items, CancellationToken ct)
+    {
+        if (items.Length > 100 || items.Any(x => x is null))
+            throw new UnprocessableException("llm_config", "Tối đa 100 cấu hình.");
+        var targets = items.Where(x => x.IsEnabled).Select(x => (x.Id, Target: configs.Probe(x))).ToArray();
+        return Task.WhenAll(targets.Select(x => transport.TestAsync(x.Id, x.Target, ct)));
+    }
+
+    [HttpPost("models")]
+    public Task<string[]> Models(LlmEntry input, CancellationToken ct) =>
+        transport.ModelsAsync(configs.Probe(input, true), ct);
+
     [HttpGet("usage")]
-    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public Task<LlmTransport.UsageRow[]> Usage(CancellationToken cancellationToken) =>
-        transport.GetUsageAsync(initial.Value.Targets("initial").Concat(
-            options.Get(LlmOptions.CrossCheckSectionName).Targets("crossCheck")), cancellationToken);
+    public Task<LlmTransport.UsageRow[]> Usage(CancellationToken ct) =>
+        transport.GetUsageAsync(configs.Targets("initial").Concat(configs.Targets("crossCheck")), ct);
 }

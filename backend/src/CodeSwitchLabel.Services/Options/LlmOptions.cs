@@ -57,6 +57,7 @@ public sealed class LlmFallbackOptions
 public sealed class LlmTarget(string stage, int priority, string name, string endpoint, string model,
     string apiKey, int timeoutSeconds)
 {
+    public Guid ConfigId { get; init; }
     public string Stage { get; } = stage;
     public int Priority { get; } = priority;
     public string Name { get; } = name;

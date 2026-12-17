@@ -40,7 +40,7 @@ public sealed class LabelingServiceTests
         var handler = new StubHandler(() => Ok(ChatResponse(ValidContent)));
         var service = CreateService(handler, crossCheck: new LlmOptions
         {
-            Endpoint = "http://llm.test/v1",
+            Endpoint = "https://llm.test/v1",
             Model = "cross-check-model"
         });
 
@@ -367,7 +367,7 @@ public sealed class LabelingServiceTests
         var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         var llm = options ?? new LlmOptions
         {
-            Endpoint = "http://llm.test/v1",
+            Endpoint = "https://llm.test/v1",
             Model = "test-model",
             ApiKey = "test-key",
             TimeoutSeconds = 5
@@ -377,7 +377,7 @@ public sealed class LabelingServiceTests
         var monitor = new Mock<IOptionsMonitor<LlmOptions>>();
         monitor.Setup(value => value.Get(LlmOptions.CrossCheckSectionName)).Returns(crossCheck ?? new LlmOptions());
         var transport = new LlmTransport(http, TimeProvider.System, Mock.Of<ILogger<LlmTransport>>());
-        var pipeline = new LabelingPipeline(transport, primary, monitor.Object,
+        var pipeline = new LabelingPipeline(transport, new LlmConfigStore(primary, monitor.Object),
             Mock.Of<ILogger<LabelingPipeline>>());
         return new LabelingService(transport, Mock.Of<ILogger<LabelingService>>(), pipeline);
     }

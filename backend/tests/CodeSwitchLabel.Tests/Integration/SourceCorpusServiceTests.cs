@@ -1024,8 +1024,8 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var transport = new LlmTransport(new HttpClient(_labeling), TimeProvider.System,
             Services.GetRequiredService<ILogger<LlmTransport>>());
         return new LabelingPipeline(transport,
-            Options.Create(new LlmOptions { Endpoint = "https://test.example/v1", Model = "initial" }),
-            monitor.Object, Services.GetRequiredService<ILogger<LabelingPipeline>>());
+            new LlmConfigStore(Options.Create(new LlmOptions { Endpoint = "https://test.example/v1", Model = "initial" }),
+            monitor.Object), Services.GetRequiredService<ILogger<LabelingPipeline>>());
     }
 
     private sealed class StubLabelingHandler : HttpMessageHandler

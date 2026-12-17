@@ -166,6 +166,8 @@ services:
 
       # LLM gán nhãn (OpenAI-compatible). Để trống thì backend gán nhãn bằng luật.
       # Giá trị thật nằm trong deploy/.env trên máy chủ, không commit.
+      LLM_ENCRYPTION_KEY: ${LLM_ENCRYPTION_KEY:-}
+      LLM_INTERNAL_HOSTS: ${LLM_INTERNAL_HOSTS:-}
       Llm__Endpoint: ${LLM_ENDPOINT:-}
       Llm__Model: ${LLM_MODEL:-}
       Llm__ApiKey: ${LLM_API_KEY:-}
