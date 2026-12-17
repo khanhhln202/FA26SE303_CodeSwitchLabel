@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { ChevronRight, Combine, FileUp, Info, Lock, Trash2, Upload, X } from "lucide-react";
+import { ChevronRight, Combine, FileUp, History, Info, Lock, Trash2, Upload, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { adminService } from "../../../services/adminService";
 import { taskService } from "../../../services/taskService";
 import { isRecording, topicName } from "./batchHelpers";
 import Pagination from "../../../components/Pagination/Pagination";
+import ImportHistoryModal from "../../../components/ImportHistory/ImportHistoryModal";
 
 const STOCK_PARTS = [
   { key: "recorded", label: "Đã ghi xong", color: "#2E9E6B" },
@@ -472,6 +473,7 @@ export default function AdminRecordingBatches() {
   const [freeDetail, setFreeDetail] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null); // kho đang chờ xác nhận xoá
   const [activeImportJob, setActiveImportJob] = useState(null);
+  const [resultJobId, setResultJobId] = useState(null); // lần nhập vừa xong có câu bị bỏ qua hoặc bị lỗi
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const navigate = useNavigate();
@@ -572,6 +574,7 @@ export default function AdminRecordingBatches() {
         if (!cancelled && job && ["Completed", "Failed"].includes(job.status)) {
           window.clearInterval(timer);
           setActiveImportJob(null);
+          if (job.status === "Failed" || job.skipped > 0) setResultJobId(job.jobId);
           if (job.status === "Completed") {
             toast.success(`Đã nhập xong ${fmt(job.imported || job.processed || 0)} câu.`);
             setPage(1);
@@ -737,6 +740,9 @@ export default function AdminRecordingBatches() {
                 <SecondaryBtn onClick={openMerge}>
                   <Combine className="w-4 h-4" /> Gộp kho
                 </SecondaryBtn>
+                <SecondaryBtn onClick={() => setModal("history")}>
+                  <History className="w-4 h-4" /> Lịch sử nhập
+                </SecondaryBtn>
                 <PrimaryBtn onClick={() => setModal("import")}>
                   <Upload className="w-4 h-4" /> Nhập kho mới
                 </PrimaryBtn>
@@ -858,6 +864,8 @@ export default function AdminRecordingBatches() {
       </div>
 
       {modal === "import" && <ImportBatchModal topics={topics} onClose={() => setModal(null)} onImported={setActiveImportJob} />}
+      {modal === "history" && <ImportHistoryModal onClose={() => setModal(null)} />}
+      {!modal && resultJobId != null && <ImportHistoryModal key={resultJobId} initialJobId={resultJobId} onClose={() => setResultJobId(null)} />}
       {modal === "merge" && <MergeModal items={selectedItems} topics={topics} managers={managers} onClose={() => setModal(null)} onMerge={handleMerge} />}
       {freeDetail && <FreeBatchDetailModal item={freeDetail} onClose={() => setFreeDetail(null)} />}
       {deleteTarget && (
