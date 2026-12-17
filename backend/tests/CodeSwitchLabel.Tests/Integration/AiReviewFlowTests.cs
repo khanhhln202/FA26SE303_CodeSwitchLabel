@@ -331,6 +331,11 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
         Assert.NotNull(mayId);
 
         var idsLo = await repo.GetTiedRecordingIdsAsync(500, mayId.Value, ct);
+        var tracked = new[] { choMay.RecordingId, daChot.RecordingId };
+        Assert.Equal([choMay.RecordingId],
+            await repo.GetTiedRecordingIdsAsync(2, mayId.Value, ct, tracked, exclude: false));
+        Assert.DoesNotContain(choMay.RecordingId,
+            await repo.GetTiedRecordingIdsAsync(500, mayId.Value, ct, tracked));
         var danhSach = await repo.GetPendingAsync(500, mayId.Value, ct);
         var idsDanhSach = danhSach.Select(x => x.RecordingId).ToList();
 

@@ -23,4 +23,7 @@
     <ProjectReference Include="..\CodeSwitchLabel.Services\CodeSwitchLabel.Services.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="CodeSwitchLabel.Tests" />
+  </ItemGroup>
 </Project>

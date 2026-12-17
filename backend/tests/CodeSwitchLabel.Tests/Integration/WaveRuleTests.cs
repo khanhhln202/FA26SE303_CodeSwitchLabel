@@ -14,6 +14,20 @@ namespace CodeSwitchLabel.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class WaveRuleTests(DatabaseFixture fixture) : ApiTestBase(fixture)
 {
+    [Fact]
+    public async Task Search_DefaultPage_ReturnsNewWaveWithEmptyInventory()
+    {
+        var admin = await GetAdminTokenAsync();
+        var waveId = await TaoChienDichAsync(admin);
+
+        using var response = await GetAsync("/api/waves", admin);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await DocJsonAsync(response);
+        var wave = page.GetProperty("items").EnumerateArray()
+            .Single(item => item.GetProperty("waveId").GetInt64() == waveId);
+        Assert.Equal(0, wave.GetProperty("counts").GetProperty("available").GetInt32());
+    }
+
     /// <summary>
     /// đợt mới tạo chưa có nhiệm vụ nào thì là Open, và nhận task bình thường.
     /// Trạng thái không cần mở bằng tay nữa — nó tự nhảy theo số nhiệm vụ bên trong.
@@ -28,6 +42,13 @@ public sealed class WaveRuleTests(DatabaseFixture fixture) : ApiTestBase(fixture
         var taoTask = await PostAsync("/api/tasks", TaskMoi(waveId), manager);
 
         Assert.Equal(HttpStatusCode.Created, taoTask.StatusCode);
+
+        using var response = await GetAsync("/api/waves", manager);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await DocJsonAsync(response);
+        var wave = page.GetProperty("items").EnumerateArray()
+            .Single(item => item.GetProperty("waveId").GetInt64() == waveId);
+        Assert.Equal(1, wave.GetProperty("taskCount").GetInt32());
     }
 
     /// <summary>

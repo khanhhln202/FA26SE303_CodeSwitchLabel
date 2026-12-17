@@ -1,3 +1,5 @@
+using CodeSwitchLabel.Repositories.Persistence;
+using Microsoft.EntityFrameworkCore;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Options;
 using Microsoft.Extensions.Options;
@@ -29,9 +31,19 @@ public sealed class SourceVideoWorker(
             try
             {
                 // Mỗi lượt một phạm vi riêng: job chạy lâu, không giữ DbContext của request nào.
-                using var scope = scopes.CreateScope();
-                var service = scope.ServiceProvider.GetRequiredService<ISourceVideoService>();
-                worked = await service.ProcessNextAsync(stoppingToken);
+                // Giữ khóa trên kết nối riêng suốt quá trình tải, chuyển đổi và phiên âm.
+                await using var lockScope = scopes.CreateAsyncScope();
+                var db = lockScope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+                await using var queueLock = await db.Database.BeginTransactionAsync(stoppingToken);
+                var ownsQueue = await db.Database.SqlQueryRaw<bool>(
+                    "SELECT pg_try_advisory_xact_lock(431509, 2) AS \"Value\"")
+                    .SingleAsync(stoppingToken);
+                if (ownsQueue)
+                {
+                    using var scope = scopes.CreateScope();
+                    var service = scope.ServiceProvider.GetRequiredService<ISourceVideoService>();
+                    worked = await service.ProcessNextAsync(stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

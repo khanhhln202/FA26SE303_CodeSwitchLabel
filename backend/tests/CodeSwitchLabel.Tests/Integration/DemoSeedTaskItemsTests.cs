@@ -93,6 +93,35 @@ public sealed class DemoSeedTaskItemsTests(DatabaseFixture fixture)
         Assert.Equal(soCauCungChuDe, soMuc);
     }
 
+    [Theory]
+    [InlineData(TaskScriptStatus.Pending, 4)]
+    [InlineData(TaskScriptStatus.Rejected, 8)]
+    [InlineData(TaskScriptStatus.Buffer, 8)]
+    public async Task RepairDemoQuota_OnlyChangesOriginalPackage(TaskScriptStatus status, int expected)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        for (var index = 0; index < 4; index++) await TaoCauDaDuyetAsync(ChuDeTask);
+        var task = await TaoTaskThuAmAsync(4);
+        var speaker = new TaskAssignment
+        {
+            TaskId = task.TaskId, UserId = SpeakerUserId, AssignedAt = DateTimeOffset.UtcNow,
+            AssignmentStatus = AssignmentStatus.Active, TargetQty = 8
+        };
+        Db.TaskAssignments.Add(speaker);
+        await Db.SaveChangesAsync(ct);
+        await DatabaseSeeder.SeedDemoRecordingTaskItemsAsync(Db, task, null, ct);
+        var item = await Db.TaskScripts.FirstAsync(ts => ts.TaskId == task.TaskId, ct);
+        item.Status = status;
+        task.TargetQty = 8;
+        await Db.SaveChangesAsync(ct);
+
+        await DatabaseSeeder.RepairDemoQuotaAsync(Db, task, SpeakerUserId, ct);
+        await DatabaseSeeder.RepairDemoQuotaAsync(Db, task, SpeakerUserId, ct);
+        Assert.Equal(expected, task.TargetQty);
+        Assert.Equal(expected, speaker.TargetQty);
+        Assert.Equal(4, await Db.TaskScripts.CountAsync(ts => ts.TaskId == task.TaskId, ct));
+    }
+
     // ---------------------------------------------------------------- giàn thử
 
     /// <summary>

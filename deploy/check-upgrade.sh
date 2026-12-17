@@ -46,6 +46,11 @@ SELECT 'https://www.youtube.com/watch?v=upgrade0001', 'upgrade0001', user_id, 'r
 FROM app_user WHERE email = 'upgrade-speaker@test.local';
 SQL
 
+# Simulate a V71 ledger entry on a database missing the warehouse columns.
+if [[ "$baseline" == V71 ]]; then
+  psql_q -c 'ALTER TABLE wave DROP COLUMN IF EXISTS merged_into_wave_id; ALTER TABLE task DROP COLUMN IF EXISTS warehouse_wave_only;'
+fi
+
 mapfile -t files < <(printf '%s\n' migrations/V*.sql | sort -V)
 for file in "${files[@]}"; do
   name=${file##*/}
@@ -59,6 +64,7 @@ for file in "${files[@]}"; do
 done
 
 [[ $(psql_q -c "SELECT count(*) FROM source_video v JOIN user_consent c ON c.user_id = v.submitted_by WHERE v.youtube_video_id = 'upgrade0001'") == 1 ]]
+psql_q -c 'SELECT merged_into_wave_id FROM wave LIMIT 0; SELECT warehouse_wave_only FROM task LIMIT 0;'
 port=$(docker port "$postgres" 5432/tcp | cut -d : -f 2)
 minio_image=$(awk '/image: .*\/minio:/ { print $2; exit }' deploy/docker-compose.prod.yml)
 minio=$(MSYS_NO_PATHCONV=1 docker run --rm -d -p 127.0.0.1::9000 \

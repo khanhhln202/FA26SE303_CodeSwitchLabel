@@ -1,11 +1,10 @@
 using CodeSwitchLabel.Api.Infrastructure;
-using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Dtos;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using System.Security.Claims;
 
 namespace CodeSwitchLabel.Api.Controllers;
 
@@ -22,7 +21,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Route("api/waves")]
 [Tags(ApiTags.Waves)]
 [Authorize(Roles = "TaskManager,Admin")]
-public class WavesController(
+public class WavesController(CodeSwitchLabelDbContext db,
     IWaveService waveService, IScriptService scriptService, IScriptImportJobService importJobs) : ControllerBase
 {
     /// <summary>Tạo đợt mới và xếp file câu vào đợt để import nền.</summary>
@@ -62,6 +61,7 @@ public class WavesController(
                 Title = "File .txt cần chọn chủ đề đang hoạt động."
             });
 
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var wave = await waveService.CreateAsync(new CreateWaveRequest
         {
             WaveName = form.WaveName,
@@ -71,39 +71,30 @@ public class WavesController(
             AssignedToUserId = User.IsInRole("Admin") ? form.AssignedToUserId : User.GetUserId()
         }, User.GetUserId(), ct);
 
-        try
-        {
-            await using var stream = file.OpenReadStream();
-            var job = await importJobs.EnqueueAsync(stream, fileName, User.GetUserId(), form.BatchName,
-                form.Domain, wave.WaveId, form.BufferQty, ct);
-            return Accepted(new { wave, importJob = job });
-        }
-        catch
-        {
-            await waveService.DeleteAsync(wave.WaveId, User.GetUserId(), true, CancellationToken.None);
-            throw;
-        }
+        await using var stream = file.OpenReadStream();
+        var job = await importJobs.EnqueueAsync(stream, fileName, User.GetUserId(), form.BatchName,
+            form.Domain, wave.WaveId, form.BufferQty, ct, createsWave: true);
+        await transaction.CommitAsync(ct);
+        return Accepted(new { wave, importJob = job });
     }
 
     /// <summary>Danh sách Wave cho trang Kho câu theo đợt.</summary>
-    /// <remarks>Admin có thể phân trang, sắp xếp và lọc các đợt theo trạng thái.</remarks>
+    /// <remarks>Admin và Task Manager có thể phân trang, sắp xếp và lọc các đợt theo trạng thái.</remarks>
     [HttpGet("/api/admin/recording-batches")]
     [Tags(ApiTags.RecordingBatches)]
-    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<WaveListItemDto>>> RecordingBatches(
         [FromQuery] WaveSearchRequest request, CancellationToken ct)
-        => Ok(await waveService.SearchAsync(request, User.GetUserId(), RoleName.Admin, ct));
+        => Ok(await waveService.SearchAsync(request, ct));
 
     /// <summary>Chi tiết Wave trong kho câu theo đợt.</summary>
-    /// <remarks>Admin truyền mã đợt để xem thông tin đợt, người phụ trách và trạng thái tính theo tiến độ các task. Trả 404 nếu đợt không tồn tại.</remarks>
+    /// <remarks>Admin và Task Manager truyền mã đợt để xem thông tin đợt, người phụ trách và trạng thái tính theo tiến độ các task. Trả 404 nếu đợt không tồn tại.</remarks>
     [HttpGet("/api/admin/recording-batches/{id:long}")]
     [Tags(ApiTags.RecordingBatches)]
-    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<WaveDto>> RecordingBatch(long id, CancellationToken ct)
-        => Ok(await waveService.GetAsync(id, User.GetUserId(), true, ct));
+        => Ok(await waveService.GetAsync(id, ct: ct));
 
     /// <summary>Tạo Wave mới từ các nguồn đã chọn, chuyển câu sẵn sàng và task của các Wave nguồn.</summary>
     /// <remarks>
@@ -151,10 +142,9 @@ public class WavesController(
         => Ok(await waveService.FillAvailableScriptsFromFreeBatchesAsync(id, request, ct));
 
     /// <summary>Danh sách script thuộc Wave, có trạng thái và lịch sử.</summary>
-    /// <remarks>Admin truyền mã đợt để tra cứu các cặp câu và lịch sử xử lý theo trang, kể cả câu hiện chưa sẵn sàng giao.</remarks>
+    /// <remarks>Admin và Task Manager truyền mã đợt để tra cứu các cặp câu và lịch sử xử lý theo trang, kể cả câu hiện chưa sẵn sàng giao.</remarks>
     [HttpGet("/api/admin/recording-batches/{id:long}/scripts")]
     [Tags(ApiTags.RecordingBatches)]
-    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> RecordingBatchScripts(
@@ -207,7 +197,7 @@ public class WavesController(
     /// <summary>Danh sách đợt, lọc theo trạng thái, có phân trang.</summary>
     /// <remarks>
     /// Mỗi dòng kèm tiến độ: tổng chỉ tiêu đã chia cho các task, số task và số task đã xong.
-    /// Task Manager chỉ xem được đợt thuộc mình; Admin xem được tất cả.
+    /// Task Manager và Admin xem được tất cả các đợt.
     ///
     /// `?sort=` nhận `waveId`, `status`, `createdAt`;
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra đợt mới nhất trước.
@@ -216,17 +206,7 @@ public class WavesController(
     [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<WaveListItemDto>>> Search(
         [FromQuery] WaveSearchRequest request, CancellationToken ct)
-    {
-        var userId = User.GetUserId();
-        var roleClaim = User.FindFirst(ClaimTypes.Role)?.Value;
-        RoleName? userRole = null;
-        if (roleClaim != null && Enum.TryParse<RoleName>(roleClaim.Replace("_", ""), true, out var r))
-        {
-            userRole = r;
-        }
-
-        return Ok(await waveService.SearchAsync(request, userId, userRole, ct));
-    }
+        => Ok(await waveService.SearchAsync(request, ct));
 
     /// <summary>Đếm script đã duyệt, chưa thuộc wave, chưa được giữ trong task chưa huỷ và chưa có recording chờ duyệt/đạt.</summary>
     /// <remarks>
@@ -264,24 +244,21 @@ public class WavesController(
     /// <summary>Chi tiết một đợt.</summary>
     /// <remarks>
     /// Trả thông tin đợt kèm thống kê task; các trường chỉ tiêu Wave cũ vẫn có để tương thích API.
-    /// Task Manager chỉ xem được đợt được giao cho mình. Trả 404 nếu đợt không tồn tại.
+    /// Trả 404 nếu đợt không tồn tại.
     /// </remarks>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<WaveDto>> Get(long id, CancellationToken ct)
-        => Ok(await waveService.GetAsync(id, User.GetUserId(), User.IsInRole("Admin"), ct));
+        => Ok(await waveService.GetAsync(id, ct: ct));
 
     /// <summary>Liệt kê cặp câu và lịch sử xử lý trong một đợt.</summary>
-    /// <remarks>Trả danh sách có phân trang, kèm trạng thái kho của từng câu. Admin xem được mọi đợt. Task Manager chỉ xem được đợt được giao cho mình.</remarks>
+    /// <remarks>Trả danh sách có phân trang, kèm trạng thái kho của từng câu.</remarks>
     [HttpGet("{id:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> WaveScripts(
         long id, [FromQuery] PageRequest page, CancellationToken ct)
-    {
-        await waveService.GetAsync(id, User.GetUserId(), User.IsInRole("Admin"), ct);
-        return Ok(await scriptService.GetWaveScriptsAsync(id, page, ct));
-    }
+        => Ok(await scriptService.GetWaveScriptsAsync(id, page, ct));
 
     /// <summary>Dashboard chiến dịch: quy mô câu, thời lượng audio và nhân khẩu Speaker.</summary>
     /// <remarks>

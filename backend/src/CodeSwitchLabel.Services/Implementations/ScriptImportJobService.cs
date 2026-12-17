@@ -22,7 +22,7 @@ public sealed class ScriptImportJobService(
 
     public async Task<ScriptImportJobDto> EnqueueAsync(
         Stream file, string fileName, long submittedBy, string? batchName, string? domain,
-        long? waveId, int? bufferQty, CancellationToken ct = default)
+        long? waveId, int? bufferQty, CancellationToken ct = default, bool createsWave = false)
     {
         var safeName = Path.GetFileName(fileName);
         if (safeName.Length > 255) safeName = safeName[^255..];
@@ -44,6 +44,11 @@ public sealed class ScriptImportJobService(
                 BatchName = batchName,
                 Domain = domain,
                 WaveId = waveId,
+                InitialWaveVersion = createsWave
+                    ? await db.Database.SqlQuery<string>($"""
+                        SELECT xmin::text AS "Value" FROM wave WHERE wave_id = {waveId}
+                        """).SingleAsync(ct)
+                    : null,
                 BufferQty = bufferQty,
                 Status = "Queued",
                 CreatedAt = now,
@@ -80,7 +85,8 @@ public sealed class ScriptImportJobService(
         var job = await db.ScriptImportJobs.AsNoTracking()
             .FirstOrDefaultAsync(x => x.JobId == jobId && x.SubmittedBy == submittedBy, ct)
             ?? throw new NotFoundException("import_job_not_found", "Không tìm thấy tác vụ import.");
-        return new ScriptImportJobDetailDto(Map(job, ReadResult(job)), ReadResult(job));
+        var result = ReadResult(job);
+        return new ScriptImportJobDetailDto(Map(job, result), result);
     }
 
     public async Task RecoverInterruptedAsync(CancellationToken ct = default)
@@ -134,7 +140,7 @@ public sealed class ScriptImportJobService(
                     job.BatchName, job.Domain, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId, job.BufferQty);
 
             await db.Entry(job).ReloadAsync(ct);
-            if (job.Status != "Completed")
+            if (job.Status is not ("Completed" or "Failed"))
                 throw new InvalidOperationException($"Import job {job.JobId} did not complete with its import transaction.");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -176,6 +182,21 @@ public sealed class ScriptImportJobService(
 
     private async Task CleanupPayloadAsync(ScriptImportJob job, CancellationToken ct)
     {
+        // Only the combined create-and-import endpoint owns the lifetime of its new wave.
+        if (job.Status == "Failed" && job.InitialWaveVersion is string version && job.WaveId is long waveId)
+        {
+            // PostgreSQL changes xmin on every update, including a rename or reassignment.
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                DELETE FROM wave w
+                WHERE w.wave_id = {waveId} AND w.xmin::text = {version} AND w.created_by = {job.SubmittedBy}
+                  AND w.imported_qty = 0 AND w.merged_into_wave_id IS NULL
+                  AND NOT EXISTS (SELECT FROM script WHERE wave_id = w.wave_id)
+                  AND NOT EXISTS (SELECT FROM task WHERE wave_id = w.wave_id)
+                  AND NOT EXISTS (SELECT FROM wave_registration WHERE wave_id = w.wave_id)
+                  AND NOT EXISTS (SELECT FROM free_batch_source WHERE source_wave_id = w.wave_id)
+                  AND NOT EXISTS (SELECT FROM script_import_job WHERE wave_id = w.wave_id AND job_id <> {job.JobId})
+                """, ct);
+        }
         if (string.IsNullOrWhiteSpace(job.FileKey)) return;
         try
         {
@@ -191,10 +212,13 @@ public sealed class ScriptImportJobService(
         await db.SaveChangesAsync(ct);
     }
 
-    private static ImportResultDto? ReadResult(ScriptImportJob job) =>
-        string.IsNullOrWhiteSpace(job.ResultJson)
-            ? null
-            : JsonSerializer.Deserialize<ImportResultDto>(job.ResultJson, JsonOptions);
+    private static ImportResultDto? ReadResult(ScriptImportJob job)
+    {
+        if (string.IsNullOrWhiteSpace(job.ResultJson)) return null;
+        var result = JsonSerializer.Deserialize<ImportResultDto>(job.ResultJson, JsonOptions);
+        // Older failed jobs stored the ID of a discarded batch.
+        return result is { Imported: 0, BatchId: not null } ? result with { BatchId = null } : result;
+    }
 
     private static ScriptImportJobDto Map(ScriptImportJob job, ImportResultDto? result) => new(
         job.JobId, job.FileName, job.Status, job.Total, job.Processed,

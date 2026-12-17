@@ -295,7 +295,7 @@ public class ReviewService(
         var roundsRequired = await RoundsRequiredAsync(ct);
 
         // Lỗi ném ra ở bất kỳ đâu bên dưới → transaction bị huỷ khi thoát khối, không ghi gì cả.
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await reviews.BeginTransactionAsync(ct);
 
         var recording = await reviews.LockRecordingAsync(recordingId, ct)
                         ?? throw new NotFoundException(
@@ -449,7 +449,7 @@ public class ReviewService(
                 "rejection_reason_required", "Bỏ audio thì phải chọn ít nhất một lý do.");
         }
 
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await reviews.BeginTransactionAsync(ct);
 
         var recording = await reviews.LockRecordingAsync(recordingId, ct)
                         ?? throw new NotFoundException(
@@ -498,7 +498,7 @@ public class ReviewService(
                 "rejection_reason_required", "Xoá cặp câu thì phải chọn ít nhất một lý do.");
         }
 
-        await using var transaction = await BeginTransactionIfNeededAsync(ct);
+        await using var transaction = await reviews.BeginTransactionAsync(ct);
 
         var recording = await reviews.LockRecordingAsync(recordingId, ct)
                         ?? throw new NotFoundException(
@@ -757,23 +757,6 @@ public class ReviewService(
         return variants;
     }
 
-    /// <summary>
-    /// Mở transaction riêng, trừ khi caller đã ở trong một transaction (test tích hợp giữ
-    /// transaction ambient để rollback). EF không cho transaction lồng nhau trên cùng
-    /// connection nên trường hợp đó dùng luôn ambient — cùng cách ScriptProposalService.
-    /// </summary>
-    private async Task<IDbContextTransaction?> BeginTransactionIfNeededAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await reviews.BeginTransactionAsync(ct);
-        }
-        catch (InvalidOperationException ex)
-            when (ex.Message.Contains("already in a transaction", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-    }
 
     /// <summary>
     /// Bản đại diện cho một cặp khi gom theo cặp: ưu tiên bản người đang xem BẤM DUYỆT ĐƯỢC

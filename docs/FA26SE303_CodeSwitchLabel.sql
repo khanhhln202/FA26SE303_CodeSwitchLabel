@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V71
+-- BASELINE: V73
 -- ============================================================
 
 BEGIN;
@@ -255,6 +255,7 @@ CREATE TABLE import_batch (
 );
 
 CREATE TABLE script_import_job (
+    initial_wave_version TEXT,
     job_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     submitted_by BIGINT NOT NULL REFERENCES app_user(user_id),
     file_name   VARCHAR(255) NOT NULL,
@@ -1037,12 +1038,6 @@ BEGIN
         RAISE EXCEPTION 'wave % does not exist', NEW.wave_id;
     END IF;
 
-    IF v_assigned_to IS NULL THEN
-        RAISE EXCEPTION
-            'wave % has no assigned task manager yet; assign it before creating tasks',
-            NEW.wave_id;
-    END IF;
-
     IF v_assigned_to IS DISTINCT FROM NEW.created_by THEN
         SELECT r.role_name
           INTO v_creator_role
@@ -1167,6 +1162,10 @@ CREATE OR REPLACE FUNCTION fn_script_validated_by_domain_reviewer() RETURNS trig
                AND sr.action IN ('accepted','edited')
                AND (TG_OP = 'INSERT' OR sr.reviewed_at >= OLD.updated_at)
                AND (r.role_name = 'admin'
+                    OR (r.role_name = 'task_manager' AND sr.action = 'accepted'
+                        AND NEW.created_by = sr.user_id AND NEW.contribution_task_id IS NULL
+                        AND EXISTS (SELECT 1 FROM import_batch b
+                                     WHERE b.batch_id = NEW.import_batch_id AND b.imported_by = sr.user_id))
                     OR EXISTS (
                         SELECT 1 FROM user_domain ud
                          WHERE ud.user_id = sr.user_id

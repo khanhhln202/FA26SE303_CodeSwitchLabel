@@ -43,16 +43,10 @@ public class WaveService(
     }
 
     public async Task<PagedResult<WaveListItemDto>> SearchAsync(
-        WaveSearchRequest request, long? userId, RoleName? userRole, CancellationToken ct = default)
+        WaveSearchRequest request, CancellationToken ct = default)
     {
-        long? assignedTo = null;
-        if (userRole == RoleName.TaskManager && userId.HasValue)
-        {
-            assignedTo = userId.Value;
-        }
-
         var (items, total) = await waves.SearchAsync(
-            request.Status, assignedTo, request.Page, request.PageSize,
+            request.Status, null, request.Page, request.PageSize,
             request.ToSort<WaveSortField>(), ct);
 
         var ids = items.Select(c => c.WaveId).ToList();

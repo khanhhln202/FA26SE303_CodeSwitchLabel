@@ -1465,7 +1465,7 @@ public class SourceVideoService(
         var now = clock.GetUtcNow();
 
         // Job "processing" cũ hơn trần xử lý là dấu hiệu API đã chết giữa chừng;
-        // nhận lại để không kẹt vĩnh viễn. Chỉ một instance API chạy nên không sợ trùng.
+        // nhận lại để không kẹt vĩnh viễn. SourceVideoWorker giữ khóa liên tiến trình khi xử lý.
         var staleBefore = now.AddSeconds(-(Options.ProcessTimeoutSeconds + 120));
 
         var tx = db.Database.CurrentTransaction is null
