@@ -138,9 +138,10 @@ export const SIDEBAR_CONFIG = {
     logoVariant: 'dark',
     isThemeable: true,
     items: [
-      { name: "Điều phối nhiệm vụ", to: "/task-manager/received-tasks", icon: Inbox },
-      { name: "Kho dữ liệu và phân công", to: "/task-manager/data-intake", icon: Boxes },
       { name: "Tổng quan", to: "/task-manager", icon: LayoutDashboard, end: true },
+      { name: "Video hội thoại", to: "/task-manager/videos", icon: Clapperboard },
+      { name: "Kho câu", to: "/task-manager/sentence-warehouse", icon: Boxes },
+      { name: "Điều phối nhiệm vụ", to: "/task-manager/coordination", icon: Inbox },
       // Trang mẫu (dữ liệu minh hoạ, không gọi API), dùng chung giao diện với Admin
       { name: "Video hội thoại (mẫu)", to: "/task-manager/source-videos-sample", icon: Clapperboard },
       { name: "Kho câu (mẫu)", to: "/task-manager/recording-batches-sample", icon: Boxes },
