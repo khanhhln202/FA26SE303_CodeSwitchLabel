@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Security.Cryptography;
 using System.Text;
 using CodeSwitchLabel.Services.Common;
@@ -14,12 +15,14 @@ public sealed record LlmSave(long Version, LlmEntry[] Items);
 public sealed class LlmConfigStore
 {
     private readonly NpgsqlDataSource? db;
+    private readonly ILogger<LlmConfigStore>? logger;
     private readonly IOptions<LlmOptions> initial;
     private readonly IOptionsMonitor<LlmOptions> options;
     private readonly Dictionary<Guid, string> encrypted = new();
 
-    public LlmConfigStore(NpgsqlDataSource db, IOptions<LlmOptions> initial, IOptionsMonitor<LlmOptions> options)
-        : this(initial, options) => this.db = db;
+    public LlmConfigStore(NpgsqlDataSource db, IOptions<LlmOptions> initial, IOptionsMonitor<LlmOptions> options,
+        ILogger<LlmConfigStore>? logger = null)
+        : this(initial, options) => (this.db, this.logger) = (db, logger);
 
     internal LlmConfigStore(IOptions<LlmOptions> initial, IOptionsMonitor<LlmOptions> options)
         => (this.initial, this.options) = (initial, options);
@@ -42,9 +45,22 @@ public sealed class LlmConfigStore
         };
     }
 
-    public IEnumerable<LlmTarget> Targets(string stage) => Current.Items
-        .Where(x => x.IsEnabled && x.Stage == stage)
-        .Select((x, i) => Target(x with { ApiKey = Key(x) }, i + 1));
+    public IEnumerable<LlmTarget> Targets(string stage)
+    {
+        var priority = 0;
+        foreach (var entry in Current.Items.Where(x => x.IsEnabled && x.Stage == stage))
+        {
+            priority++;
+            string? key;
+            try { key = Key(entry); }
+            catch (UnprocessableException ex) when (ex.Code == "llm_key")
+            {
+                logger?.LogWarning("Skipping LLM configuration {ConfigId} because its key cannot be decrypted.", entry.Id);
+                continue;
+            }
+            yield return Target(entry with { ApiKey = key }, priority);
+        }
+    }
 
     private static LlmTarget Target(LlmEntry x, int priority) =>
         new(x.Stage, priority, x.Name, x.Endpoint, x.Model, x.ApiKey ?? "", x.TimeoutSeconds) { ConfigId = x.Id };
