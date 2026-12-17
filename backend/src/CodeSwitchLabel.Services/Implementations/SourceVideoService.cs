@@ -43,14 +43,55 @@ public class SourceVideoService(
         if (!SourceCorpusRules.TryParseYouTubeUrl(
                 request.YoutubeUrl, out var videoId, out var canonicalUrl))
         {
-            throw new UnprocessableException(
-                "invalid_youtube_url",
-                "Chỉ nhận link một video YouTube (watch, youtu.be, shorts), không nhận playlist.");
+            canonicalUrl = SourceCorpusRules.AlternativeUrl(request.YoutubeUrl)
+                ?? throw new UnprocessableException("invalid_youtube_url",
+                    "Cần link một video YouTube, TikTok hoặc Facebook.");
+            return await EnqueueAsync(canonicalUrl, null, null, userId, ct);
         }
+        return await EnqueueAsync(canonicalUrl, videoId, null, userId, ct);
+    }
 
+    public async Task<SourceVideoDto> UploadAsync(Stream input, string extension, long userId, CancellationToken ct = default)
+    {
+        extension = extension.ToLowerInvariant();
+        if (extension is not (".mp3" or ".mp4"))
+            throw new UnprocessableException("invalid_media", "Chỉ nhận MP3 hoặc MP4.");
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}{extension}");
+        try
+        {
+            string hash;
+            await using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                var block = new byte[81920];
+                int read;
+                while ((read = await input.ReadAsync(block, ct)) > 0)
+                {
+                    if (file.Length + read > 24_000_000)
+                        throw new UnprocessableException("media_too_large", "File vượt quá 24 MB.");
+                    await file.WriteAsync(block.AsMemory(0, read), ct);
+                }
+                file.Position = 0;
+                var header = new byte[12];
+                if (file.Length < header.Length)
+                    throw new UnprocessableException("invalid_media", "File quá ngắn.");
+                await file.ReadExactlyAsync(header, ct);
+                var valid = extension == ".mp4" ? header.AsSpan(4, 4).SequenceEqual("ftyp"u8)
+                    : header.AsSpan(0, 3).SequenceEqual("ID3"u8) || (header[0] == 255 && (header[1] & 0xe0) == 0xe0);
+                if (!valid) throw new UnprocessableException("invalid_media", "Nội dung không khớp định dạng.");
+                file.Position = 0;
+                hash = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(file, ct));
+            }
+            return await EnqueueAsync($"upload://{hash}{extension}", null, path, userId, ct);
+        }
+        finally { File.Delete(path); }
+    }
+
+    private async Task<SourceVideoDto> EnqueueAsync(string canonicalUrl, string? videoId,
+        string? uploadPath, long userId, CancellationToken ct)
+    {
         var existing = await db.SourceVideos.AsNoTracking()
             .FirstOrDefaultAsync(
-                v => v.YoutubeUrl == canonicalUrl || v.YoutubeVideoId == videoId, ct);
+                v => v.YoutubeUrl == canonicalUrl || (videoId != null && v.YoutubeVideoId == videoId), ct);
 
         if (existing is not null)
         {
@@ -111,7 +152,35 @@ public class SourceVideoService(
                 "source_video_exists", "Video này đã có trong hàng đợi.");
         }
 
-        if (transaction is not null) await transaction.CommitAsync(ct);
+        var key = $"source-input/{video.SourceVideoId}";
+        var committing = false;
+        try
+        {
+            if (uploadPath is not null)
+                await storage.UploadAsync(key, uploadPath,
+                    uploadPath.EndsWith(".mp3", StringComparison.Ordinal) ? "audio/mpeg" : "video/mp4", ct);
+            if (transaction is not null)
+            {
+                ct.ThrowIfCancellationRequested();
+                committing = true;
+                await transaction.CommitAsync(CancellationToken.None);
+            }
+        }
+        catch when (uploadPath is not null)
+        {
+            try
+            {
+                // A lost commit response does not prove rollback. Check outside the transaction.
+                if (committing) await transaction!.DisposeAsync();
+                if (!committing || !await db.SourceVideos.AnyAsync(v => v.SourceVideoId == video.SourceVideoId, CancellationToken.None))
+                    await storage.DeleteAsync(key, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Could not verify or clean up source upload {Key}.", key);
+            }
+            throw;
+        }
 
         return await ToDtoAsync(video, ct);
     }
@@ -1507,12 +1576,15 @@ public class SourceVideoService(
         }
     }
 
-    private async Task ProcessAsync(SourceVideo video, CancellationToken ct)
+    internal async Task ProcessAsync(SourceVideo video, CancellationToken ct)
     {
-        var tempDir = Directory.CreateTempSubdirectory("csl-source-");
+        var claimed = db.Entry(video).CurrentValues.Clone();
+        DirectoryInfo? tempDir = null;
 
         try
         {
+            ct.ThrowIfCancellationRequested();
+            tempDir = Directory.CreateTempSubdirectory("csl-source-");
             var inputPath = await DownloadAsync(video, tempDir.FullName, ct);
             var wavPath = Path.Combine(tempDir.FullName, "audio.wav");
 
@@ -1565,8 +1637,10 @@ public class SourceVideoService(
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // API đang tắt: trả job về hàng đợi để lần khởi động sau làm tiếp.
+            db.Entry(video).CurrentValues.SetValues(claimed);
+            video.Attempts = Math.Max(0, video.Attempts - 1);
             await MarkFailedOrRequeueAsync(
-                video, "Tiến trình nền dừng giữa chừng; job sẽ chạy lại.", CancellationToken.None);
+                video, "Tiến trình nền dừng giữa chừng; job sẽ chạy lại.", CancellationToken.None, interrupted: true);
             throw;
         }
         catch (Exception ex)
@@ -1575,26 +1649,28 @@ public class SourceVideoService(
                 ex, "Xử lý video nguồn #{SourceVideoId} hỏng (lần {Attempts}).",
                 video.SourceVideoId, video.Attempts);
 
-            await MarkFailedOrRequeueAsync(video, ex.Message, CancellationToken.None);
+            db.Entry(video).CurrentValues.SetValues(claimed);
+            await MarkFailedOrRequeueAsync(video, ex.Message, CancellationToken.None,
+                rateLimited: ex is UnprocessableException { Code: "source_rate_limited" });
         }
         finally
         {
-            TryDelete(tempDir);
+            if (tempDir is not null) TryDelete(tempDir);
         }
     }
 
     private async Task MarkFailedOrRequeueAsync(
-        SourceVideo video, string error, CancellationToken ct)
+        SourceVideo video, string error, CancellationToken ct, bool interrupted = false, bool rateLimited = false)
     {
         // Lần lưu thành công thất bại có thể còn câu mới trong change tracker;
         // bỏ chúng đi để không ghi dữ liệu dở dang kèm trạng thái lỗi.
         foreach (var entry in db.ChangeTracker.Entries<SourceSegment>()
-                     .Where(e => e.State == EntityState.Added).ToList())
+                     .Where(e => e.State == EntityState.Added && e.Entity.SourceVideoId == video.SourceVideoId).ToList())
         {
             entry.State = EntityState.Detached;
         }
 
-        video.Status = video.Attempts >= Math.Max(1, Options.MaxAttempts)
+        video.Status = rateLimited || (!interrupted && video.Attempts >= Math.Max(1, Options.MaxAttempts))
             ? SourceVideoStatus.Failed
             : SourceVideoStatus.Queued;
         video.ErrorMessage = Truncate(error, 2000);
@@ -1613,6 +1689,16 @@ public class SourceVideoService(
     private async Task<string> DownloadAsync(
         SourceVideo video, string directory, CancellationToken ct)
     {
+        if (video.YoutubeUrl.StartsWith("upload://", StringComparison.Ordinal))
+        {
+            var mediaPath = Path.Combine(directory, video.YoutubeUrl.EndsWith(".mp3", StringComparison.Ordinal)
+                ? "input.mp3" : "input.mp4");
+            await using var source = await storage.OpenReadAsync($"source-input/{video.SourceVideoId}", ct);
+            await using var output = File.Create(mediaPath);
+            await source.CopyToAsync(output, ct);
+            return mediaPath;
+        }
+
         var startInfo = new ProcessStartInfo
         {
             FileName = Options.YtDlpPath,
@@ -1625,6 +1711,7 @@ public class SourceVideoService(
 
         void Add(string value) => startInfo.ArgumentList.Add(value);
 
+        Add("--ignore-config");
         Add("--no-playlist");
         Add("--no-progress");
         Add("--newline");
@@ -1643,7 +1730,7 @@ public class SourceVideoService(
         // Thiếu file cookie thì bỏ qua: máy chủ chưa cấu hình vẫn tải như trước.
         // yt-dlp ghi đè file cookie khi thoát, nên chép sang thư mục tạm: file nguồn
         // được mount read-only và container không sửa được cookie trên máy chủ.
-        if (!string.IsNullOrWhiteSpace(Options.CookiesPath)
+        if (video.YoutubeVideoId is not null && !string.IsNullOrWhiteSpace(Options.CookiesPath)
             && File.Exists(Options.CookiesPath))
         {
             var cookies = Path.Combine(directory, "cookies.txt");
@@ -1719,6 +1806,9 @@ public class SourceVideoService(
     private static UnprocessableException DownloadError(string stderr)
     {
         var lower = stderr.ToLowerInvariant();
+        if (lower.Contains("http error 429") || lower.Contains("too many requests"))
+            return new UnprocessableException("source_rate_limited",
+                "Nguồn giới hạn lượt tải (HTTP 429). Thử lại sau hoặc tải tệp MP3/MP4 lên.");
 
         // IP datacenter bị YouTube chặn: nói rõ để người trực biết phải làm mới cookie,
         // không phải đi tìm link khác.

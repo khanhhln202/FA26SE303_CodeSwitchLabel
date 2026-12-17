@@ -107,7 +107,7 @@ public interface IAiReviewRepository
     Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 }
 
-public class AiReviewRepository(CodeSwitchLabelDbContext db) : IAiReviewRepository
+public class AiReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock = null) : IAiReviewRepository
 {
     public async Task<long?> GetAiReviewerIdAsync(CancellationToken ct = default)
     {
@@ -144,8 +144,14 @@ public class AiReviewRepository(CodeSwitchLabelDbContext db) : IAiReviewReposito
     /// lượt chạy lô không bao giờ đụng tới — kiểu lỗi rất khó lần ra.
     /// </para>
     /// </summary>
+    private IQueryable<Recording> EligibleRecordings()
+    {
+        var blocked = ReviewRepository.BlockedRecordingTasks(db, (clock ?? TimeProvider.System).GetUtcNow());
+        return db.Recordings.Where(r => !r.TaskId.HasValue || !blocked.Contains(r.TaskId));
+    }
+
     private IQueryable<Recording> TiedRecordings(long aiReviewerId) =>
-        db.Recordings
+        EligibleRecordings()
             .Where(r => r.Status == RecordingStatus.PendingReview)
             .Where(r =>
                 !db.Recordings.Any(sibling =>

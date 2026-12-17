@@ -212,7 +212,15 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         Assert.Contains("manifest.json", names);
         using var manifest = await System.Text.Json.JsonDocument.ParseAsync(
             zip.GetEntry("manifest.json")!.Open(), cancellationToken: TestContext.Current.CancellationToken);
-        foreach (var row in manifest.RootElement.GetProperty("recordings").EnumerateArray())
+        var rows = manifest.RootElement.GetProperty("recordings").EnumerateArray().ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.Single(rows.Select(row => row.GetProperty("scriptId").GetString()).Distinct());
+        Assert.All(rows, row => Assert.Equal(SpeakerUserId, row.GetProperty("speakerId").GetInt64()));
+        Assert.Contains(rows, row => row.GetProperty("recordingId").GetString() == cs &&
+            row.GetProperty("variant").GetString() == "CodeSwitching");
+        Assert.Contains(rows, row => row.GetProperty("recordingId").GetString() == vi &&
+            row.GetProperty("variant").GetString() == "PureVietnamese");
+        foreach (var row in rows)
         {
             Assert.Null(row.GetProperty("audioUrl").GetString());
             Assert.Contains(row.GetProperty("audioFile").GetString()!, names);
@@ -288,6 +296,25 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         Assert.Equal("dataset_recordings_not_approved", error.Code);
         Assert.Contains(cs, error.Message);
         Assert.Equal(DatasetStatus.Draft, (await Db.Datasets.AsNoTracking().SingleAsync(d => d.DatasetId == draft.DatasetId, ct)).Status);
+    }
+
+    [Fact]
+    public async Task Release_RejectsVariantsFromDifferentSpeakers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (script, cs, _) = await CreateApprovedPairAsync();
+        var speaker = await CreateUserAsync(NewUniqueEmail("other-speaker"), RoleName.Speaker);
+        var vi = await CreateRecordingAsync(script, speaker.UserId, SentenceVariant.PureVietnamese);
+        await MarkApprovedAsync(cs);
+        await MarkApprovedAsync(vi.RecordingId);
+        var request = await NewRequest(recordingIds: [cs, vi.RecordingId]);
+        var dataset = (await _datasets.CreateAsync(request, AdminUserId, ct)).Dataset;
+        var missing = (await _datasets.GetAsync(dataset.DatasetId, ct)).MissingPairs;
+        Assert.Contains(missing, p => p.SpeakerId == SpeakerUserId && p.HasCs && !p.HasVi);
+        Assert.Contains(missing, p => p.SpeakerId == speaker.UserId && !p.HasCs && p.HasVi);
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            _datasets.ReleaseAsync(dataset.DatasetId, new ReleaseDatasetRequest(), AdminUserId, ct));
+        Assert.Equal("dataset_incomplete", error.Code);
     }
 
     [Fact]

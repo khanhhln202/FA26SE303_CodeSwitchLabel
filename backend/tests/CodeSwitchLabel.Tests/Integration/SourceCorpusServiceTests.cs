@@ -37,21 +37,43 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class SourceCorpusServiceTests : IntegrationTestBase
 {
     private readonly ISourceVideoService _corpus;
+
+    [Fact]
+    public async Task Upload_CancelledBeforeCommit_RemovesStoredInput()
+    {
+        await CommitTestTransactionAsync();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var storage = new Mock<IObjectStorage>();
+        string? key = null;
+        storage.Setup(s => s.UploadAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), cancellation.Token))
+            .Callback<string, string, string, CancellationToken>((path, _, _, _) =>
+            {
+                key = path;
+                cancellation.Cancel();
+            }).Returns(Task.CompletedTask);
+        var service = CreateCorpus(storage: storage.Object);
+        using var input = new MemoryStream("ID3cancelled-upload"u8.ToArray());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.UploadAsync(input, ".mp3", SpeakerUserId, cancellation.Token));
+        Assert.NotNull(key);
+        storage.Verify(s => s.DeleteAsync(key, CancellationToken.None), Times.Once);
+    }
     private readonly StubLabelingHandler _labeling = new();
 
     public SourceCorpusServiceTests(DatabaseFixture fixture) : base(fixture)
         => _corpus = CreateCorpus();
 
-    private ISourceVideoService CreateCorpus(IAudioProcessor? audio = null, IObjectStorage? storage = null)
+    private SourceVideoService CreateCorpus(IAudioProcessor? audio = null, IObjectStorage? storage = null,
+        SourceCorpusOptions? options = null, ITimedAsrClient? timed = null)
     {
         return new SourceVideoService(
             Db,
             storage ?? Services.GetRequiredService<IObjectStorage>(),
             audio ?? Services.GetRequiredService<IAudioProcessor>(),
-            Services.GetRequiredService<ITimedAsrClient>(),
+            timed ?? Services.GetRequiredService<ITimedAsrClient>(),
             CreateLabelPipeline(),
             Services.GetRequiredService<ITaskProgressTracker>(),
-            Services.GetRequiredService<IOptions<SourceCorpusOptions>>(),
+            options is null ? Services.GetRequiredService<IOptions<SourceCorpusOptions>>() : Options.Create(options),
             Services.GetRequiredService<TimeProvider>(),
             Services.GetRequiredService<ILogger<SourceVideoService>>());
     }
@@ -133,6 +155,103 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Assert.Equal(3, assignedIds.Count);
         Assert.Contains(included.SourceVideoId, assignedIds);
         Assert.DoesNotContain(excluded.SourceVideoId, assignedIds);
+    }
+
+    [Theory]
+    [InlineData(".mp3", "ID3abcdefghijk")]
+    [InlineData(".mp4", "0000ftypisom")]
+    public async Task Upload_UsesStorageAndExistingTranscriptionQueue(string extension, string signature)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var bytes = System.Text.Encoding.ASCII.GetBytes(signature);
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(s => s.OpenReadAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(bytes));
+        var audio = new Mock<IAudioProcessor>();
+        audio.Setup(a => a.ProbeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AudioProbeResult(5, 16000, 1, "pcm_s16le"));
+        var asr = new Mock<ITimedAsrClient>();
+        asr.Setup(a => a.TranscribeFileAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AsrTranscript("Xin chào", "test", [new AsrSegment(0, 3, "Xin chào")]));
+        var service = CreateCorpus(audio.Object, storage.Object, timed: asr.Object);
+        await Assert.ThrowsAsync<UnprocessableException>(() =>
+            service.UploadAsync(new MemoryStream(new byte[20]), extension, SpeakerUserId, ct));
+        var dto = await service.UploadAsync(new MemoryStream(bytes), extension, SpeakerUserId, ct);
+        await Assert.ThrowsAsync<ConflictException>(() =>
+            service.UploadAsync(new MemoryStream(bytes), extension, SpeakerUserId, ct));
+        var video = await Db.SourceVideos.SingleAsync(x => x.SourceVideoId == dto.SourceVideoId, ct);
+        var key = $"source-input/{video.SourceVideoId}";
+        storage.Verify(s => s.UploadAsync(key, It.IsAny<string>(), It.IsAny<string>(), ct), Times.Once);
+        await service.ProcessAsync(video, ct);
+        storage.Verify(s => s.OpenReadAsync(key, ct), Times.Once);
+        Assert.Equal(SourceVideoStatus.ReadyForTranscriptReview, video.Status);
+        Assert.Equal("Xin chào", video.Transcript);
+    }
+
+    [Fact]
+    public async Task AlternativeLinks_KeepOnlyCanonicalPublicVideoUrls()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        foreach (var link in new[] { "https://www.facebook.com/reel/123456", "https://www.tiktok.com/@demo/video/123456" })
+        {
+            var result = await _corpus.SubmitAsync(new() { YoutubeUrl = link + "?ref=ignored" }, SpeakerUserId, ct);
+            Assert.Equal(link, result.YoutubeUrl);
+        }
+        Assert.Null(SourceCorpusRules.AlternativeUrl("https://facebook.com.example.org/reel/123456"));
+        Assert.Null(SourceCorpusRules.AlternativeUrl("http://localhost/reel/123456"));
+    }
+
+    [Fact]
+    public async Task DownloadFailure_UsesRetryBudgetAndAllowsManualRestart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var service = CreateCorpus(options: new SourceCorpusOptions
+        {
+            MaxAttempts = 2,
+            YtDlpPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "missing")
+        });
+        var created = await service.SubmitAsync(
+            new SubmitSourceVideoRequest { YoutubeUrl = "https://youtu.be/dQw4w9WgXcQ" }, SpeakerUserId, ct);
+        var video = await Db.SourceVideos.SingleAsync(v => v.SourceVideoId == created.SourceVideoId, ct);
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            video.Status = SourceVideoStatus.Processing;
+            video.Attempts = attempt;
+            await Db.SaveChangesAsync(ct);
+            await service.ProcessAsync(video, ct);
+            await Db.Entry(video).ReloadAsync(ct);
+            Assert.Equal(attempt == 1 ? SourceVideoStatus.Queued : SourceVideoStatus.Failed, video.Status);
+            Assert.False(string.IsNullOrWhiteSpace(video.ErrorMessage));
+            Assert.Null(video.AudioKey);
+            Assert.Null(video.Transcript);
+        }
+        await service.RetryAsync(video.SourceVideoId, ct);
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Equal(SourceVideoStatus.Queued, video.Status);
+        Assert.Equal(0, video.Attempts);
+        Assert.Null(video.ErrorMessage);
+        await Assert.ThrowsAsync<ConflictException>(() => service.RetryAsync(video.SourceVideoId, ct));
+    }
+
+    [Fact]
+    public async Task ShutdownOnFinalAttempt_RequeuesWithoutSpendingRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var created = await _corpus.SubmitAsync(
+            new SubmitSourceVideoRequest { YoutubeUrl = "https://youtu.be/dQw4w9WgXcQ" }, SpeakerUserId, ct);
+        var video = await Db.SourceVideos.SingleAsync(v => v.SourceVideoId == created.SourceVideoId, ct);
+        var limit = Services.GetRequiredService<IOptions<SourceCorpusOptions>>().Value.MaxAttempts;
+        video.Status = SourceVideoStatus.Processing;
+        video.Attempts = limit;
+        await Db.SaveChangesAsync(ct);
+        using var shutdown = new CancellationTokenSource();
+        shutdown.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ((SourceVideoService)_corpus).ProcessAsync(video, shutdown.Token));
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Equal(SourceVideoStatus.Queued, video.Status);
+        Assert.Equal(limit - 1, video.Attempts);
+        Assert.Null(video.AudioKey);
     }
 
     [Fact]

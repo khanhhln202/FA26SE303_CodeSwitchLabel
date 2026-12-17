@@ -28,6 +28,7 @@ public sealed class FfmpegAudioProcessor(
         [
             "-hide_banner", "-loglevel", "error",
             "-y",                                   // ghi đè file đích nếu đã có
+            "-protocol_whitelist", "file,pipe",
             "-i", inputPath,
             "-vn",                                  // bỏ luồng hình nếu có
             "-ac", _options.TargetChannels.ToString(CultureInfo.InvariantCulture),

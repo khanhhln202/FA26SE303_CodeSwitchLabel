@@ -2238,3 +2238,10 @@ CREATE TABLE IF NOT EXISTS llm_configs (
     updated_by bigint NOT NULL,
     UNIQUE (stage, priority) DEFERRABLE INITIALLY DEFERRED
 );
+
+-- V75
+ALTER TABLE task
+    ADD COLUMN IF NOT EXISTS recording_until timestamptz,
+    ADD COLUMN IF NOT EXISTS review_until timestamptz,
+    ADD COLUMN IF NOT EXISTS retake_until timestamptz,
+    ADD COLUMN IF NOT EXISTS final_review_until timestamptz;

@@ -5,6 +5,7 @@ namespace CodeSwitchLabel.Services.Abstractions;
 
 public interface ITaskService
 {
+    Task<RecordingStage> ScheduleAsync(long id, RecordingSchedule? schedule, long callerId, bool isAdmin, CancellationToken ct);
     Task<TaskDetailDto> CreateAsync(CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default, bool includeItems = true);
 
     Task<PagedResult<TaskListItemDto>> SearchAsync(

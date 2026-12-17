@@ -21,12 +21,132 @@ namespace CodeSwitchLabel.Tests.Integration;
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("Database")]
-public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : IntegrationTestBase(fixture)
+public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : IntegrationTestBase(fixture, new ReviewClock())
 {
+    private sealed class ReviewClock : TimeProvider
+    {
+        public DateTimeOffset? Now { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now ?? DateTimeOffset.UtcNow;
+    }
+
+    [Theory]
+    [InlineData(1, -1, false)]
+    [InlineData(1, 0, true)]
+    [InlineData(1, 1, true)]
+    [InlineData(2, -1, true)]
+    [InlineData(2, 0, false)]
+    [InlineData(2, 1, false)]
+    [InlineData(3, -1, false)]
+    [InlineData(3, 0, true)]
+    [InlineData(3, 1, true)]
+    [InlineData(4, -1, true)]
+    [InlineData(4, 0, false)]
+    [InlineData(4, 1, false)]
+    public async Task SubmitReview_RespectsSchedule(int day, int microseconds, bool allowed)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var task = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        var script = await CreateValidatedScriptAsync("[vi]Mở [en]dashboard [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        take.TaskId = task.TaskId;
+        var review = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, take.RecordingId, [ReviewerUserId], 1, ct);
+        var start = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var plan = new RecordingSchedule(start.AddDays(1).AddTicks(7), start.AddDays(2), start.AddDays(3), start.AddDays(4));
+        await TaskService.ScheduleAsync(task.TaskId, plan, manager.UserId, false, ct);
+        Db.ChangeTracker.Clear();
+        var clock = (ReviewClock)Services.GetRequiredService<TimeProvider>();
+        clock.Now = start.AddDays(day).AddMicroseconds(microseconds);
+        if (day == 2 && microseconds == 0)
+            await TaskService.ScheduleAsync(task.TaskId, plan with { FinalReviewUntil = start.AddDays(5) },
+                manager.UserId, false, ct);
+
+        Task<SubmitReviewResult> Submit() => DuyetAsync(take.RecordingId, ReviewerUserId, review.TaskId, 1, ct);
+        if (allowed)
+            Assert.Equal(1, (await Submit()).Round);
+        else
+            Assert.Equal("review_stage_closed", (await Assert.ThrowsAsync<ConflictException>(Submit)).Code);
+    }
+
     private ISpeakerRoundsService Rounds =>
         Scope.ServiceProvider.GetRequiredService<ISpeakerRoundsService>();
 
     private static string Dau() => Guid.NewGuid().ToString("N")[..8];
+
+    [Fact]
+    public async Task RecordingSchedule_EnforcesWindowsOwnershipAndExtension()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var task = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        var id = task.TaskId;
+        var now = DateTimeOffset.UtcNow;
+        var plan = new RecordingSchedule(now.AddDays(1), now.AddDays(2), now.AddDays(3), now.AddDays(4));
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            TaskService.ScheduleAsync(id, plan, ReviewerUserId, false, ct));
+        await Assert.ThrowsAsync<UnprocessableException>(() =>
+            TaskService.ScheduleAsync(id, plan with { ReviewUntil = plan.RecordingUntil }, manager.UserId, false, ct));
+        var result = await TaskService.ScheduleAsync(id, plan, manager.UserId, false, ct);
+        Assert.Equal("Recording", result.Stage);
+        Assert.True(await Reviews.IsReviewStageBlockedAsync(id, ct));
+        Assert.False(await Tasks.IsHardLockedAsync(id, now, ct));
+        Assert.True(await Tasks.IsHardLockedAsync(id, plan.RecordingUntil, ct));
+        Assert.False(await Tasks.IsHardLockedAsync(id, plan.ReviewUntil, ct));
+        Assert.True(await Tasks.IsHardLockedAsync(id, plan.RetakeUntil, ct));
+        var extension = plan with { RecordingUntil = plan.RecordingUntil.AddHours(2) };
+        await TaskService.ScheduleAsync(id, extension, manager.UserId, false, ct);
+        Assert.False(await Tasks.IsHardLockedAsync(id, plan.RecordingUntil, ct));
+        task.RecordingUntil = now.AddHours(-1);
+        await Db.SaveChangesAsync(ct);
+        Assert.False(await Reviews.IsReviewStageBlockedAsync(id, ct));
+        Assert.Equal("Review", (await TaskService.ScheduleAsync(id, null, manager.UserId, false, ct)).Stage);
+    }
+
+    [Fact]
+    public async Task RejectAudio_RequiresReasonAndValidAssignment()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var script = await CreateValidatedScriptAsync("[vi]Mở [en]dashboard [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var id = take.RecordingId;
+        var blank = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            ReviewService.RejectAudioAsync(id, ReviewerUserId, new() { RejectionReasonCodes = [" "] }, ct));
+        Assert.Equal("rejection_reason_required", blank.Code);
+        await Assert.ThrowsAsync<UnprocessableException>(() =>
+            ReviewService.DiscardPairAsync(id, ReviewerUserId, new() { RejectionReasonCodes = [" "] }, ct));
+        var denied = await Assert.ThrowsAsync<ForbiddenException>(() =>
+            ReviewService.RejectAudioAsync(id, ReviewerUserId,
+                new() { TaskId = long.MaxValue, RejectionReasonCodes = ["background_noise"] }, ct));
+        Assert.Equal("task_not_reviewable", denied.Code);
+        Assert.Equal(RecordingStatus.PendingReview, await Reviews.GetRecordingStatusAsync(id, ct));
+    }
+
+    [Fact]
+    public async Task Review_HardDeadlineAppliesEvenWhenTaskIdIsOmitted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var script = await CreateValidatedScriptAsync("[vi]Mở [en]dashboard [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var id = take.RecordingId;
+        var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, id, [ReviewerUserId], 1, ct);
+        task.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
+        task.EnforceDeadline = true;
+        await Db.SaveChangesAsync(ct);
+        var expired = await Assert.ThrowsAsync<ConflictException>(() =>
+            DuyetAsync(id, ReviewerUserId, task.TaskId, 1, ct));
+        Assert.Equal("task_deadline_passed", expired.Code);
+        var implicitTask = await Assert.ThrowsAsync<ConflictException>(() =>
+            ReviewService.RejectAudioAsync(id, ReviewerUserId,
+                new() { RejectionReasonCodes = ["background_noise"] }, ct));
+        Assert.Equal(expired.Code, implicitTask.Code);
+        task.EnforceDeadline = false;
+        await Db.SaveChangesAsync(ct);
+        Assert.Equal(1, (await DuyetAsync(id, ReviewerUserId, task.TaskId, 1, ct)).Round);
+    }
 
     private static Dictionary<string, bool?> Checklist(ReviewDecision decision) => new()
     {

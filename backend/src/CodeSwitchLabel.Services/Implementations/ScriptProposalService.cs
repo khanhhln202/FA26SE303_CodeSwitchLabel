@@ -230,6 +230,8 @@ public class ScriptProposalService(
 
         var item = await query.OrderBy(ts => ts.TaskId).ThenBy(ts => ts.TaskScriptId)
             .FirstOrDefaultAsync(ct);
+        if (item != null && await tasks.IsHardLockedAsync(item.TaskId, clock.GetUtcNow(), ct))
+            throw new ConflictException("task_deadline_passed", "Ngoài thời gian ghi âm và báo lỗi.");
         if (taskId.HasValue && item is null)
         {
             throw new ConflictException(
@@ -355,6 +357,14 @@ public class ScriptProposalService(
                     "report_review_task_not_assigned",
                     $"Task Review #{assignedTaskId} không được giao cho bạn hoặc đã bị huỷ.");
 
+            if (reviewTask!.EnforceDeadline && reviewTask.Deadline < now)
+                throw new ConflictException("task_deadline_passed", "Nhiệm vụ duyệt đã quá hạn.");
+            if (proposal.ReportTaskScriptId is long itemId)
+            {
+                var blocked = ReviewRepository.BlockedRecordingTasks(db, now);
+                if (await db.TaskScripts.AnyAsync(x => x.TaskScriptId == itemId && blocked.Contains(x.TaskId), ct))
+                    throw new ConflictException("review_stage_closed", "Ngoài thời gian duyệt báo lỗi.");
+            }
             proposal.ReviewTaskId = assignedTaskId;
         }
 
@@ -465,6 +475,14 @@ public class ScriptProposalService(
                                   ts.Status == TaskScriptStatus.Reported))
                     .ExecuteUpdateAsync(
                         s => s.SetProperty(ts => ts.Status, TaskScriptStatus.Pending), ct);
+            }
+
+            else if (proposal.Kind == ProposalKind.Report && proposal.ReportTaskScriptId is { } correctedId)
+            {
+                // A speaker can report incorrect text before uploading either variant.
+                reportedItem = await db.TaskScripts.SingleOrDefaultAsync(
+                    x => x.TaskScriptId == correctedId && x.Status == TaskScriptStatus.Reported, ct);
+                if (reportedItem is not null) reportedItem.Status = TaskScriptStatus.Pending;
             }
 
             // Bản đã chốt cũng là bản nháp cuối cùng — giữ lại để lần sau tra được

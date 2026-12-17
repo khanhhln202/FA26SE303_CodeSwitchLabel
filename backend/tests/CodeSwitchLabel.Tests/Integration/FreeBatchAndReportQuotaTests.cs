@@ -283,6 +283,31 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
     }
 
     [Fact]
+    public async Task CorrectedReportBeforeFirstTake_ReturnsToSameSpeaker()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var script = await CreateValidatedScriptAsync("[vi]Tôi [en]accept [vi]câu.",
+            "[vi]Tôi chấp nhận câu.", "ItTechnology", AdminUserId);
+        var task = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+        await TaskService.AddItemsAsync(task.TaskId, new AddTaskItemsRequest { Ids = [script.ScriptId] }, ct, ManagerUserId);
+        await TaskService.AssignAsync(task.TaskId, [SpeakerUserId], ct, ManagerUserId);
+        var report = await ProposalService.CreateAsync(script.ScriptId, SpeakerUserId,
+            new CreateProposalRequest { Kind = ProposalKind.Report, ErrorReasonCode = "spelling", TaskId = task.TaskId }, ct);
+        await ProposalService.ResolveAsync(report.ProposalId, ReviewerUserId, new ResolveProposalRequest
+        {
+            Decision = ProposalDecision.Accepted,
+            ReviewTaskId = await CreateAssignedReviewTaskAsync(),
+            AppliedCsContent = "[vi]Tôi [en]accept [vi]câu mới.",
+            AppliedViContent = "[vi]Tôi chấp nhận câu mới.",
+            AppliedAlignment = [new AlignmentItem { Source = "accept", Target = "chấp nhận" }]
+        }, ct);
+        var item = await Db.TaskScripts.AsNoTracking().SingleAsync(x => x.TaskId == task.TaskId, ct);
+        Assert.Equal(SpeakerUserId, item.AssigneeUserId);
+        Assert.Equal(TaskScriptStatus.Pending, item.Status);
+        Assert.Equal(0, (await Tasks.GetRowAsync(task.TaskId, ct))!.Done);
+    }
+
+    [Fact]
     public async Task SpeakerReportCreditsTaskOnce_AndReviewerRetryCannotRecount()
     {
         var ct = TestContext.Current.CancellationToken;

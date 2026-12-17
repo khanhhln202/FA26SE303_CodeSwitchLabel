@@ -41,6 +41,14 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "TaskManager,Admin")]
 public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext db) : ControllerBase
 {
+    [HttpGet("{id:long}/recording-schedule")]
+    public Task<RecordingStage> Schedule(long id, CancellationToken ct) =>
+        taskService.ScheduleAsync(id, null, User.GetUserId(), User.IsInRole("Admin"), ct);
+
+    [HttpPut("{id:long}/recording-schedule")]
+    public Task<RecordingStage> SetSchedule(long id, [FromBody] RecordingSchedule schedule, CancellationToken ct) =>
+        taskService.ScheduleAsync(id, schedule, User.GetUserId(), User.IsInRole("Admin"), ct);
+
     /// <summary>Lấy số Reviewer tối thiểu cho task duyệt bản ghi.</summary>
     /// <remarks>Trả một số nguyên theo cấu hình hiện hành để Task Manager hoặc Admin kiểm tra trước khi phân công.</remarks>
     [HttpGet("recording-review/minimum-reviewers")]

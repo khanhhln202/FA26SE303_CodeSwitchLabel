@@ -82,6 +82,10 @@ public class WorkTask
 
     /// <summary>Quá hạn thì chặn nộp (không chỉ cảnh báo). Gia hạn = sửa Deadline.</summary>
     public bool EnforceDeadline { get; set; }
+    public DateTimeOffset? RecordingUntil { get; set; }
+    public DateTimeOffset? ReviewUntil { get; set; }
+    public DateTimeOffset? RetakeUntil { get; set; }
+    public DateTimeOffset? FinalReviewUntil { get; set; }
     public int ImportedQty { get; set; }
     public WorkTaskStatus Status { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

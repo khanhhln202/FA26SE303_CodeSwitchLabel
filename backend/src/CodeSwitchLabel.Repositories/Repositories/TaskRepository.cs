@@ -88,6 +88,7 @@ public interface ITaskRepository
     Task<bool> HasSubmittedWorkAsync(long taskId, CancellationToken ct = default);
 
     Task<WorkTask?> GetForUpdateAsync(long taskId, CancellationToken ct = default);
+    Task<WorkTask?> ScheduledRecordingAsync(long taskId, CancellationToken ct);
 
     /// <summary>
     /// Lượt giao còn hiệu lực: Active (chưa đạt quota) và Completed (đã đạt quota nhưng
@@ -234,6 +235,7 @@ public interface ITaskRepository
     Task<List<TaskScript>> GetPendingScriptItemsAsync(string scriptId, CancellationToken ct = default);
     Task<List<TaskScript>> GetTaskScriptItemsAsync(string scriptId, CancellationToken ct = default);
     Task<long?> PromoteBufferScriptAsync(long taskId, long? assigneeUserId, CancellationToken ct = default);
+    Task ReplaceDiscardedAsync(long taskId, long speakerId, CancellationToken ct);
 
     /// <summary>Mục còn chờ của cặp câu thuộc về Speaker này (hoặc chưa gán ai).</summary>
     Task<List<TaskScript>> GetPendingScriptItemsForSpeakerAsync(
@@ -348,6 +350,9 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
     /// chính nên nhiều nhất một dòng. EF không đọc được mệnh đề WHERE nằm trong SQL thô, nên với
     /// <c>First</c> nó tưởng đây là "lấy một dòng bất kỳ trong bảng" và cảnh báo kết quả không đoán được.
     /// </remarks>
+    public Task<WorkTask?> ScheduledRecordingAsync(long taskId, CancellationToken ct) =>
+        db.WorkTasks.AsNoTracking().SingleOrDefaultAsync(t => t.TaskId == taskId && t.RecordingUntil != null, ct);
+
     public Task<WorkTask?> GetForUpdateAsync(long taskId, CancellationToken ct = default) =>
         db.WorkTasks.FromSqlInterpolated($"SELECT * FROM task WHERE task_id = {taskId} FOR UPDATE")
             .SingleOrDefaultAsync(ct);
@@ -607,7 +612,8 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
             // chỉ có một người đọc nên vẫn đúng.
             var rows = await db.TaskScripts.AsNoTracking()
                 .Where(ts => ts.TaskId == taskId &&
-                             (ts.Status == TaskScriptStatus.Completed || ts.Status == TaskScriptStatus.Reported))
+                             (ts.Status == TaskScriptStatus.Completed ||
+                              (ts.Status == TaskScriptStatus.Reported && ts.Task.RecordingUntil == null)))
                 .Select(ts => new
                 {
                     ts.AssigneeUserId,
@@ -741,10 +747,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         db.WorkTasks
             .AsNoTracking()
             .Where(t => t.TaskId == taskId &&
-                        t.EnforceDeadline &&
-                        t.Deadline != null &&
-                        t.Deadline < now &&
-                        t.Status != WorkTaskStatus.Cancelled)
+                        t.Status != WorkTaskStatus.Cancelled &&
+                        (t.RecordingUntil == null
+                            ? t.EnforceDeadline && t.Deadline < now
+                            : t.StartDate > DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime)
+                              || (now >= t.RecordingUntil && now < t.ReviewUntil)
+                              || now >= t.RetakeUntil))
             .AnyAsync(ct);
 
     public Task<List<TaskScript>> GetScriptItemsTrackedAsync(long taskId, CancellationToken ct = default) =>        db.TaskScripts
@@ -892,6 +900,39 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         db.TaskScripts
             .Where(ts => ts.ScriptId == scriptId && ts.Status != TaskScriptStatus.Rejected)
             .ToListAsync(ct);
+
+    public async Task ReplaceDiscardedAsync(long taskId, long speakerId, CancellationToken ct)
+    {
+        var task = await GetForUpdateAsync(taskId, ct);
+        if (task is null || task.Status == WorkTaskStatus.Cancelled || task.TaskType != TaskType.Recording)
+            return;
+        if (await PromoteBufferScriptAsync(taskId, speakerId, ct) is not null) return;
+
+        // A permanently discarded pair leaves a hole in this speaker's package.
+        // Prefer the same wave, then the shared pool if the task allows it.
+        var eligible = AvailableWarehouseScripts(db)
+            .Where(s => s.Domain == task.Domain && !s.TaskScripts.Any(x => x.TaskId == taskId))
+            .Where(s => (task.WaveId != null && s.WaveId == task.WaveId) ||
+                (!task.WarehouseWaveOnly && s.WaveId == null && s.ContributionTaskId == null &&
+                 (task.ImportBatchId == null || s.ImportBatchId == task.ImportBatchId)));
+        var candidates = await eligible.OrderByDescending(s => s.WaveId != null)
+            .ThenBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
+            .Select(s => s.ScriptId).Take(16).ToArrayAsync(ct);
+        if (candidates.Length == 0) return;
+        var locked = await db.Scripts.FromSqlInterpolated($"""
+            SELECT * FROM script WHERE script_id = ANY ({candidates})
+            ORDER BY wave_id NULLS LAST, created_at, script_id LIMIT 1 FOR UPDATE SKIP LOCKED
+            """).AsNoTracking().ToListAsync(ct);
+        if (locked.Count == 0) return;
+        var id = locked[0].ScriptId;
+        if (!await eligible.AnyAsync(s => s.ScriptId == id, ct)) return;
+        db.TaskScripts.Add(new TaskScript
+        {
+            TaskId = taskId, ScriptId = id, AssigneeUserId = speakerId,
+            Status = TaskScriptStatus.Pending, IncludedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+    }
 
     public Task<long?> PromoteBufferScriptAsync(
         long taskId, long? assigneeUserId, CancellationToken ct = default) =>
@@ -1334,7 +1375,8 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                     a.TargetQty,
                     t.TaskType == TaskType.Recording
                         ? db.TaskScripts.Count(ts => ts.TaskId == t.TaskId &&
-                            (ts.Status == TaskScriptStatus.Completed || ts.Status == TaskScriptStatus.Reported) &&
+                            (ts.Status == TaskScriptStatus.Completed ||
+                             (ts.Status == TaskScriptStatus.Reported && t.RecordingUntil == null)) &&
                             (ts.AssigneeUserId == a.UserId ||
                              (ts.AssigneeUserId == null && ts.Script.Recordings.Any(r =>
                                  r.SpeakerId == a.UserId && r.Status == RecordingStatus.Approved))))
@@ -1367,7 +1409,8 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
                               p.Kind == ProposalKind.Report && p.ReviewTaskId == t.TaskId && p.DecidedBy != null),
             t.TaskType == TaskType.Recording
                 ? t.TaskScripts.Count(ts =>
-                    ts.Status == TaskScriptStatus.Completed || ts.Status == TaskScriptStatus.Reported)
+                    ts.Status == TaskScriptStatus.Completed ||
+                    (ts.Status == TaskScriptStatus.Reported && t.RecordingUntil == null))
                 : t.TaskType == TaskType.Contribution
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : t.TaskType == TaskType.Video

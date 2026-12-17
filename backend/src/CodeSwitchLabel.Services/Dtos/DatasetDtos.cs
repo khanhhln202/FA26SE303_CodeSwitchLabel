@@ -44,7 +44,7 @@ public record DatasetDto(
     DatasetFileFormat? FileFormat,
     DateTimeOffset CreatedAt);
 
-public record DatasetMissingPairDto(string ScriptId, bool HasCs, bool HasVi);
+public record DatasetMissingPairDto(string ScriptId, long SpeakerId, bool HasCs, bool HasVi);
 
 public record DatasetDetailDto(
     DatasetDto Summary,

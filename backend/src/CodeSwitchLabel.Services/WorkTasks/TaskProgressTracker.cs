@@ -242,7 +242,7 @@ public class TaskProgressTracker(
         foreach (var id in taskIds)
         {
             foreach (var item in replacedItems.Where(i => i.TaskId == id))
-                await tasks.PromoteBufferScriptAsync(id, item.AssigneeUserId, ct);
+                await tasks.ReplaceDiscardedAsync(id, item.AssigneeUserId!.Value, ct);
 
             await RefreshStatusAsync(id, ct);
         }
