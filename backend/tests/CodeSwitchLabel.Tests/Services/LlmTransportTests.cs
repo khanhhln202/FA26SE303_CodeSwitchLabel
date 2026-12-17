@@ -192,6 +192,27 @@ public class LlmTransportTests
         Assert.Throws<UnprocessableException>(() => LlmHttpClient.Normalize(endpoint));
 
     [Fact]
+    public async Task ConcurrentProbesKeepTheirOwnStatusWhenCacheHasNewerObservation()
+    {
+        var clock = new TestClock();
+        var ct = TestContext.Current.CancellationToken;
+        var first = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var http = new HttpClient(new Handler((_, token) =>
+            Interlocked.Increment(ref calls) == 1 ? first.Task.WaitAsync(token)
+                : Task.FromResult(Response(HttpStatusCode.OK, """{"choices":[{"message":{"content":"OK"}}]}"""))));
+        var transport = new LlmTransport(http, clock, NullLogger<LlmTransport>.Instance);
+        var target = Targets()[0];
+        var limited = transport.TestAsync(Guid.NewGuid(), target, ct);
+        var healthy = await transport.TestAsync(Guid.NewGuid(), target, ct);
+        Assert.True(healthy.Ok);
+        // Keep the successful observation newer than the delayed response.
+        clock.Now = clock.Now.AddSeconds(-1);
+        first.SetResult(Response(HttpStatusCode.TooManyRequests));
+        Assert.Equal(429, (await limited).Status);
+    }
+
+    [Fact]
     public async Task ListsModelsAndKeepsLastFailureAfterSuccessfulProbe()
     {
         var clock = new TestClock();
