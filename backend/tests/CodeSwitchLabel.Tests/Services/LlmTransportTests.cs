@@ -248,14 +248,17 @@ public class LlmTransportTests
     }
 
     [Fact]
-    public void EnvironmentRejectsPublicHttp()
+    public void BlockedEnvironmentProviderLeavesOtherStageAndAdminViewAvailable()
     {
         var initial = Microsoft.Extensions.Options.Options.Create(new LlmOptions
-            { Endpoint = "http://provider.example/v1", Model = "demo" });
+            { Endpoint = "https://provider.example/v1/", Model = "demo" });
         var monitor = new Moq.Mock<Microsoft.Extensions.Options.IOptionsMonitor<LlmOptions>>();
-        monitor.Setup(x => x.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions());
+        monitor.Setup(x => x.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions
+            { Endpoint = "http://blocked.example/v1", Model = "blocked" });
         var store = new LlmConfigStore(initial, monitor.Object);
-        Assert.Throws<UnprocessableException>(() => store.Targets("initial").ToArray());
+        Assert.Equal("https://provider.example/v1", Assert.Single(store.Targets("initial")).Endpoint);
+        Assert.Empty(store.Targets("crossCheck"));
+        Assert.Contains("blocked.example", JsonSerializer.Serialize(store.View()));
     }
 
     [Fact]

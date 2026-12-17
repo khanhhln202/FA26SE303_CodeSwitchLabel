@@ -51,10 +51,11 @@ public sealed class LlmConfigStore
         foreach (var entry in Current.Items.Where(x => x.IsEnabled && x.Stage == stage))
         {
             priority++;
+            string endpoint;
             string? key;
             try
             {
-                LlmHttpClient.Normalize(entry.Endpoint);
+                endpoint = LlmHttpClient.Normalize(entry.Endpoint);
                 key = Key(entry);
             }
             catch (UnprocessableException ex) when (ex.Code is "llm_key" or "llm_endpoint")
@@ -62,7 +63,7 @@ public sealed class LlmConfigStore
                 logger?.LogWarning("Skipping LLM configuration {ConfigId} due to {ErrorCode}.", entry.Id, ex.Code);
                 continue;
             }
-            yield return Target(entry with { ApiKey = key }, priority);
+            yield return Target(entry with { Endpoint = endpoint, ApiKey = key }, priority);
         }
     }
 
@@ -112,7 +113,7 @@ public sealed class LlmConfigStore
             .Concat(options.Get(LlmOptions.CrossCheckSectionName).Targets("crossCheck"));
         return new(0, env.Select(t => new LlmEntry(
             new Guid(SHA256.HashData(Encoding.UTF8.GetBytes($"{t.Stage}/{t.Priority}/{t.Endpoint}")).AsSpan(0,16)),
-            string.IsNullOrWhiteSpace(t.Name) ? t.Model : t.Name, "Custom", LlmHttpClient.Normalize(t.Endpoint), t.Model,
+            string.IsNullOrWhiteSpace(t.Name) ? t.Model : t.Name, "Custom", t.Endpoint.Trim(), t.Model,
             t.Stage, t.TimeoutSeconds, true, t.ApiKey)).ToArray());
     }
 
