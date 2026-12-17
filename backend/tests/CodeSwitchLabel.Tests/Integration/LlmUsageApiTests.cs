@@ -47,6 +47,11 @@ public sealed class LlmUsageApiTests(DatabaseFixture fixture) : ApiTestBase(fixt
             var usage = await admin.GetFromJsonAsync<JsonElement>("/api/llm/usage", ct);
             Assert.Equal("backup", usage[0].GetProperty("name").GetString());
             Assert.Equal(2, usage[1].GetProperty("priority").GetInt32());
+            var workingKey = Environment.GetEnvironmentVariable("LLM_ENCRYPTION_KEY");
+            Environment.SetEnvironmentVariable("LLM_ENCRYPTION_KEY", Convert.ToBase64String(new byte[32]));
+            var available = await admin.GetFromJsonAsync<JsonElement>("/api/llm/usage", ct);
+            Assert.Equal("backup", Assert.Single(available.EnumerateArray()).GetProperty("name").GetString());
+            Environment.SetEnvironmentVariable("LLM_ENCRYPTION_KEY", workingKey);
             var edit = save with { Version = 2, Items = [row with { ApiKey = null, IsEnabled = false }] };
             var unsafeEdit = edit with { Items = [edit.Items[0] with { Endpoint = "https://example.net" }] };
             Assert.Equal(HttpStatusCode.UnprocessableEntity, (await admin.PutAsJsonAsync(path, unsafeEdit, ct)).StatusCode);
