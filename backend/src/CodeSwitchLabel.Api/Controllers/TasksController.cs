@@ -41,10 +41,14 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "TaskManager,Admin")]
 public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext db) : ControllerBase
 {
+    /// <summary>Xem giai đoạn thu âm của nhiệm vụ.</summary>
+    /// <remarks>Chọn task Recording trong GET /api/tasks. Đọc các mốc trước khi điều chỉnh lịch.</remarks>
     [HttpGet("{id:long}/recording-schedule")]
     public Task<RecordingStage> Schedule(long id, CancellationToken ct) =>
         taskService.ScheduleAsync(id, null, User.GetUserId(), User.IsInRole("Admin"), ct);
 
+    /// <summary>Cập nhật lịch thu âm của nhiệm vụ.</summary>
+    /// <remarks>Đọc lịch hiện tại bằng GET cùng đường dẫn. Gửi bốn mốc theo thứ tự thu, duyệt, thu lại và duyệt cuối, kèm múi giờ.</remarks>
     [HttpPut("{id:long}/recording-schedule")]
     public Task<RecordingStage> SetSchedule(long id, [FromBody] RecordingSchedule schedule, CancellationToken ct) =>
         taskService.ScheduleAsync(id, schedule, User.GetUserId(), User.IsInRole("Admin"), ct);

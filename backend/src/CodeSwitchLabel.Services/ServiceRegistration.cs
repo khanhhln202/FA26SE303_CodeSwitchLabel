@@ -76,7 +76,7 @@ public static class ServiceRegistration
         services.AddScoped<LlmConfigStore>();
         services.AddSingleton<LlmHttpClient>();
         services.AddSingleton(sp => new LlmTransport(sp.GetRequiredService<LlmHttpClient>(),
-            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<LlmTransport>>()));
+            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<LlmTransport>>(), sp.GetService<Npgsql.NpgsqlDataSource>()));
         services.AddScoped<ILabelingService, LabelingService>();
         services.AddScoped<LabelingPipeline>();
 
@@ -166,7 +166,8 @@ public static class ServiceRegistration
         services.AddScoped<IAdminRecordingService, AdminRecordingService>();
         services.AddScoped<IFreeBatchService, FreeBatchService>();
         services.AddScoped<IDatasetService, DatasetService>();
-        services.AddScoped<ISourceVideoService, SourceVideoService>();
+        services.AddScoped<SourceVideoService>();
+        services.AddScoped<ISourceVideoService>(sp => sp.GetRequiredService<SourceVideoService>());
         services.AddScoped<ISourceVideoQualityService, SourceVideoQualityService>();
 
         return services;

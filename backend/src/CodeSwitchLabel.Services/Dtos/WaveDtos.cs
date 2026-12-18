@@ -59,7 +59,7 @@ public record CreateWaveRequest
     [Required(ErrorMessage = "Phải chọn chủ đề (domain).")]
     public string? Domain { get; init; }
 
-    /// <summary>Legacy request field accepted for compatibility and ignored.</summary>
+    /// <summary>Trường tương thích với phiên bản cũ. Máy chủ bỏ qua giá trị này.</summary>
     public int? TargetQty { get; init; }
 
     /// <summary>Số câu dự phòng thêm vào đợt khi bài bị từ chối, nhập thêm đè trên chỉ tiêu task.</summary>
@@ -103,7 +103,7 @@ public record MergeWavesRequest : CreateWaveRequest
     public List<long> FreeBatchIds { get; init; } = [];
 }
 
-/// <summary>Trường nào để trống thì giữ nguyên.</summary>
+/// <summary>Trường nào để trống thì giữ nguyên. Trạng thái đợt được tính từ các nhiệm vụ, không thể đặt thủ công.</summary>
 public record UpdateWaveRequest
 {
     [StringLength(255, MinimumLength = 1)]
@@ -115,14 +115,8 @@ public record UpdateWaveRequest
     /// </summary>
     public string? Domain { get; init; }
 
-    /// <summary>Legacy request field accepted for compatibility and ignored.</summary>
+    /// <summary>Trường tương thích với phiên bản cũ. Máy chủ bỏ qua giá trị này.</summary>
     public int? TargetQty { get; init; }
-
-    /// <summary>
-    /// không còn trường <c>status</c>. Trạng thái đợt là hàm của các task bên
-    /// trong (chưa có nhiệm vụ → Open, có nhiệm vụ → InProgress, mọi nhiệm vụ xong →
-    /// Completed), nên không có đường nào để bấm tay đặt nó.
-    /// </summary>
 }
 
 public record WaveSearchRequest : PageRequest

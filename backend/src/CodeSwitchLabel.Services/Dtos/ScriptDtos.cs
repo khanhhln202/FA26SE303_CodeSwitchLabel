@@ -126,6 +126,10 @@ public record ImportBatchScriptEventDto(
     string? Actor,
     string Details);
 
+/// <param name="ImportBatchId">Mã lô nhập câu (nếu câu được nhập từ file).</param>
+/// <param name="BatchName">Tên lô nhập câu.</param>
+/// <param name="WaveId">Mã đợt (wave) mà câu thuộc về (nếu có).</param>
+/// <param name="WaveName">Tên đợt (wave) mà câu thuộc về.</param>
 public record ScriptListItemDto(
     string ScriptId,
     string CsContent,
@@ -137,13 +141,9 @@ public record ScriptListItemDto(
     int WordCount,
     int EnWordCount,
     DateTimeOffset CreatedAt,
-    /// <summary>Mã lô nhập câu (nếu câu được nhập từ file).</summary>
     long? ImportBatchId,
-    /// <summary>Tên lô nhập câu.</summary>
     string? BatchName,
-    /// <summary>Mã đợt (wave) mà câu thuộc về (nếu có).</summary>
     long? WaveId,
-    /// <summary>Tên đợt (wave) mà câu thuộc về.</summary>
     string? WaveName);
 
 /// <param name="CsPlain">Câu chen tiếng Anh đã bỏ nhãn — dùng để hiển thị cho người đọc.</param>
@@ -365,13 +365,13 @@ public record ContributionReviewItemDto(
     public string? Comment { get; init; }
 }
 
-/// <param name="OnlyReviewable">true: bỏ qua câu đang nằm trong lô của người khác.</param>
 public record ContributionSearchRequest : PageRequest
 {
     public string? Domain { get; init; }
+    /// <summary>Bỏ qua câu đang nằm trong lô của người khác.</summary>
     public bool OnlyReviewable { get; init; }
 
-    /// <summary>Filter to contributions created for this task; omitted means the free pool.</summary>
+    /// <summary>Lọc theo nhiệm vụ đóng góp. Bỏ trống để lấy từ kho tự do.</summary>
     [Range(1, long.MaxValue)]
     public long? TaskId { get; init; }
 }

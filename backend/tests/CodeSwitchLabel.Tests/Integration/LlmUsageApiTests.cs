@@ -70,7 +70,15 @@ public sealed class LlmUsageApiTests(DatabaseFixture fixture) : ApiTestBase(fixt
             Assert.True(locked.GetProperty("items")[0].GetProperty("hasKey").GetBoolean());
             Assert.Equal(HttpStatusCode.UnprocessableEntity,
                 (await admin.PutAsJsonAsync(path, edit with { Version = 3 }, ct)).StatusCode);
-            (await admin.PutAsJsonAsync(path, save with { Version = 3 }, ct)).EnsureSuccessStatusCode();
+            var keyPath = $"{path}/{row.Id}/key";
+            var update = new { version = 3, apiKey = "replacement-test-key" };
+            Assert.Equal(HttpStatusCode.Forbidden, (await manager.PutAsJsonAsync(keyPath, update, ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsJsonAsync(keyPath, update, ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsJsonAsync(keyPath, update, ct)).StatusCode);
+            var replacement = Assert.IsType<string>(await select.ExecuteScalarAsync(ct));
+            Assert.Equal(update.apiKey, LlmConfigStore.Crypt(replacement, row.Id, row.Endpoint, false));
+            var rotated = await admin.GetFromJsonAsync<JsonElement>(path, ct);
+            Assert.False(rotated.GetProperty("items")[0].GetProperty("isEnabled").GetBoolean());
             Environment.SetEnvironmentVariable("LLM_ENCRYPTION_KEY", null);
             (await admin.PutAsJsonAsync(path, save with
                 { Version = 4, Items = [row with { ApiKey = "" }] }, ct)).EnsureSuccessStatusCode();
@@ -82,7 +90,17 @@ public sealed class LlmUsageApiTests(DatabaseFixture fixture) : ApiTestBase(fixt
             await using var pool = NpgsqlDataSource.Create(settings.ConnectionString);
             var store = new LlmConfigStore(pool, Options.Create(new LlmOptions()),
                 Moq.Mock.Of<IOptionsMonitor<LlmOptions>>());
-            await store.SaveAsync(new LlmSave(5, []), 1, ct);
+            (await admin.PutAsJsonAsync(path, save with { Version = 5 }, ct)).EnsureSuccessStatusCode();
+            var derived = Assert.IsType<string>(await select.ExecuteScalarAsync(ct));
+            Assert.StartsWith("jwt-v1:", derived);
+            Assert.DoesNotContain(row.ApiKey!, derived);
+            var preserve = save with { Version = 6, Items = [row with { ApiKey = null }] };
+            (await admin.PutAsJsonAsync(path, preserve, ct)).EnsureSuccessStatusCode();
+            Environment.SetEnvironmentVariable("LLM_ENCRYPTION_KEY", workingKey);
+            (await admin.PutAsJsonAsync(path, preserve with { Version = 7 }, ct)).EnsureSuccessStatusCode();
+            var migrated = Assert.IsType<string>(await select.ExecuteScalarAsync(ct));
+            Assert.Equal(row.ApiKey, LlmConfigStore.Crypt(migrated, row.Id, row.Endpoint, false));
+            await store.SaveAsync(new LlmSave(8, []), 1, ct);
             var empty = await admin.GetFromJsonAsync<JsonElement>(path, ct);
             Assert.Equal("Database", empty.GetProperty("source").GetString());
             Assert.Equal(0, empty.GetProperty("items").GetArrayLength());

@@ -35,7 +35,7 @@ public sealed class LabelingPipeline(
     private static readonly HashSet<string> VietnameseWords = new(StringComparer.OrdinalIgnoreCase) { "sao", "khong" };
 
     internal sealed record Suggestion(string TaggedText, string Language, string Source, bool NeedsReview,
-        IReadOnlyList<AlignmentItem> Alignment);
+        IReadOnlyList<AlignmentItem> Alignment, string? PendingStage = null);
     private sealed record Segment(int Id, string[] Tokens);
     private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment);
     internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment);
@@ -50,6 +50,19 @@ public sealed class LabelingPipeline(
             return configs.Targets("crossCheck")
                 .Where(target => !initialModels.Contains(target.Model)).ToArray();
         }
+    }
+
+    internal async Task<DateTimeOffset?> BlockedUntilAsync(string stage, DateTimeOffset now, CancellationToken ct)
+    {
+        DateTimeOffset? earliest = null;
+        foreach (var target in stage == "initial" ? InitialTargets : CrossCheck)
+        {
+            var block = await transport.GetBlockAsync(target, ct);
+            if (block is null) return null;
+            if (block.Until is { } until && (earliest is null || until < earliest)) earliest = until;
+        }
+        // A config save wakes the queue immediately. Recheck environment-only credentials periodically.
+        return earliest ?? now.AddMinutes(5);
     }
 
     internal bool CanCrossCheck => CrossCheck.Count > 0;
@@ -215,7 +228,8 @@ public sealed class LabelingPipeline(
                 {
                     var confirmed = check is not null && Agrees(segment, labels, check.Labels);
                     var ruleSource = confirmed ? RulesComplete : RulesUnchecked;
-                    results.Add(segment.Id, CreateSuggestion(segment, labels, ruleSource, !confirmed, rules.Alignment));
+                    results.Add(segment.Id, CreateSuggestion(segment, labels, ruleSource, !confirmed, rules.Alignment)
+                        with { PendingStage = check is null ? "crossCheck" : null });
                     continue;
                 }
 
@@ -231,7 +245,10 @@ public sealed class LabelingPipeline(
                     candidates = candidates.Concat(savedDraft.Alignment).ToArray();
                 var alignment = ResolveAlignment(segment.Tokens, labels,
                     candidates.Concat(checkAgreed || crossOnly ? check!.Alignment : []), out _);
-                results.Add(segment.Id, CreateSuggestion(segment, labels, source, !agreed, alignment));
+                var missing = draft is null && check is null && primary.Count > 0 ? "initial"
+                    : check is null && crossCheck.Count > 0 ? "crossCheck" : null;
+                results.Add(segment.Id, CreateSuggestion(segment, labels, source, !agreed, alignment)
+                    with { PendingStage = missing });
             }
         }
         return results;
@@ -357,42 +374,55 @@ public sealed class LabelingPipeline(
         if (disagreement is not null)
             prompt += "\nRedo the labeling from the original tokens. proposedLabels and crossCheckLabels are competing suggestions.";
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget);
-        try
+        var accepted = new Dictionary<int, Answer>();
+        foreach (var target in targets)
         {
-            var body = await transport.CompleteAsync(targets, model => new
+            ct.ThrowIfCancellationRequested();
+            if (batch.Length == 0 || budget.IsCancellationRequested) break;
+            var received = false;
+            try
             {
-                model,
-                temperature = 0,
-                max_tokens = Math.Clamp(256 + batch.Sum(segment => segment.Tokens.Length) * 32, 512, 8192),
-                messages = new[]
+                var body = await transport.CompleteAsync([target], model => new
                 {
-                    new { role = "system", content = prompt },
-                    new { role = "user", content = JsonSerializer.Serialize(batch.Select(segment => new
+                    model,
+                    temperature = 0,
+                    max_tokens = Math.Clamp(256 + batch.Sum(segment => segment.Tokens.Length) * 32, 512, 8192),
+                    messages = new[]
                     {
-                        id = segment.Id, tokens = segment.Tokens, proposedLabels = proposed?.GetValueOrDefault(segment.Id),
-                        crossCheckLabels = disagreement?.GetValueOrDefault(segment.Id),
-                        vietnameseReference
-                    })) }
+                        new { role = "system", content = prompt },
+                        new { role = "user", content = JsonSerializer.Serialize(batch.Select(segment => new
+                        {
+                            id = segment.Id, tokens = segment.Tokens, proposedLabels = proposed?.GetValueOrDefault(segment.Id),
+                            crossCheckLabels = disagreement?.GetValueOrDefault(segment.Id),
+                            vietnameseReference
+                        })) }
+                    }
+                }, linked.Token, retryTransient: false);
+                received = true;
+                using var envelope = JsonDocument.Parse(body);
+                var content = LabelingService.ReadMessageContent(
+                    envelope.RootElement.GetProperty("choices")[0].GetProperty("message")).Trim();
+                if (content.StartsWith("```", StringComparison.Ordinal) && content.EndsWith("```", StringComparison.Ordinal))
+                {
+                    var newline = content.IndexOf('\n');
+                    if (newline >= 0 && newline < content.Length - 3) content = content[(newline + 1)..^3].Trim();
                 }
-            }, linked.Token, retryTransient: false);
-            using var envelope = JsonDocument.Parse(body);
-            var content = LabelingService.ReadMessageContent(
-                envelope.RootElement.GetProperty("choices")[0].GetProperty("message")).Trim();
-            if (content.StartsWith("```", StringComparison.Ordinal) && content.EndsWith("```", StringComparison.Ordinal))
-            {
-                var newline = content.IndexOf('\n');
-                if (newline >= 0 && newline < content.Length - 3) content = content[(newline + 1)..^3].Trim();
+                var answers = ParseAnswers(content, batch);
+                if (answers.Count == 0) throw new JsonException();
+                foreach (var pair in answers) accepted.Add(pair.Key, pair.Value);
+                batch = batch.Where(x => !accepted.ContainsKey(x.Id)).ToArray();
             }
-            return ParseAnswers(content, batch);
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is
+                (UnprocessableException or OperationCanceledException or JsonException or InvalidOperationException
+                or ArgumentException or KeyNotFoundException or IndexOutOfRangeException))
+            {
+                logger.LogWarning("Video labeling {Stage} failed ({ErrorType}).",
+                    proposed is null ? "initial" : "cross-check", ex.GetType().Name);
+                if (received && !budget.IsCancellationRequested)
+                    await transport.InvalidResponseAsync(target, ct);
+            }
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested && ex is
-            (UnprocessableException or OperationCanceledException or JsonException or InvalidOperationException
-            or ArgumentException or KeyNotFoundException or IndexOutOfRangeException))
-        {
-            logger.LogWarning("Video labeling {Stage} failed ({ErrorType}).",
-                proposed is null ? "initial" : "cross-check", ex.GetType().Name);
-            return [];
-        }
+        return accepted;
     }
 
     private static Dictionary<int, Answer> ParseAnswers(string content, Segment[] batch)

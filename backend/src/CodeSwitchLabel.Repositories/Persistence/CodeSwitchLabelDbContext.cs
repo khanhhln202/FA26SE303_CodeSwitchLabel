@@ -636,6 +636,15 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<LabelRetry>(e =>
+        {
+            e.ToTable("llm_label_retry");
+            e.HasKey(x => x.SourceSegmentId);
+            e.Property(x => x.LeaseId).IsConcurrencyToken();
+            e.HasOne<SourceSegment>().WithOne(x => x.PendingRetry)
+                .HasForeignKey<LabelRetry>(x => x.SourceSegmentId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<SourceSegment>(e =>
         {
             e.ToTable("source_segment");
