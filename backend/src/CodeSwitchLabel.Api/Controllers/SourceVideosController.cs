@@ -20,7 +20,17 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize(Roles = "Speaker,TaskManager,Admin")]
 public class SourceVideosController(ISourceVideoService sourceVideos) : ControllerBase
 {
-    /// <summary>Gửi một video YouTube vào corpus hội thoại.</summary>
+    /// <summary>Gửi MP3 hoặc MP4 vào cùng hàng đợi phiên âm. Tối đa 24 MB.</summary>
+    [HttpPost("upload")]
+    [RequestSizeLimit(25_000_000)]
+    public async Task<ActionResult<SourceVideoDto>> Upload(IFormFile file, CancellationToken ct)
+    {
+        await using var input = file.OpenReadStream();
+        var video = await sourceVideos.UploadAsync(input, Path.GetExtension(file.FileName), User.GetUserId(), ct);
+        return CreatedAtAction(nameof(Get), new { id = video.SourceVideoId }, video);
+    }
+
+    /// <summary>Gửi một video YouTube, TikTok hoặc Facebook vào corpus hội thoại.</summary>
     /// <remarks>
     /// Chỉ ghi hàng đợi rồi trả về ngay; việc tải và phiên âm do BackgroundJobs làm nền.
     /// Người gửi phải là Speaker, Task Manager hoặc Admin. Video trùng URL đã từng gửi thì trả 409.

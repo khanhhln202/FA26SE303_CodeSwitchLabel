@@ -60,6 +60,21 @@ public static partial class SourceCorpusRules
         return true;
     }
 
+    // Reconstruct canonical public video URLs. Never pass user-supplied hosts or query strings to yt-dlp.
+    public static string? AlternativeUrl(string? raw)
+    {
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
+            !uri.IsDefaultPort || uri.UserInfo.Length != 0) return null;
+        var path = uri.AbsolutePath.TrimEnd('/');
+        if (uri.Host is "www.tiktok.com" or "tiktok.com" &&
+            Regex.IsMatch(path, "^/@[a-zA-Z0-9_.]{1,32}/video/[0-9]{5,25}$"))
+            return "https://www.tiktok.com" + path;
+        if (uri.Host is "www.facebook.com" or "facebook.com" &&
+            Regex.IsMatch(path, "^/(reel|[a-zA-Z0-9.]+/videos)/[0-9]{5,25}$"))
+            return "https://www.facebook.com" + path;
+        return null;
+    }
+
     /// <summary>
     /// Câu phải có chữ, mốc thời gian hợp lệ, không chồng lên nhau, nhãn chỉ có thể là vi/en.
     /// Chạy trước khi ghi để lỗi hiện ra ở request chứ không phải lúc cắt clip.

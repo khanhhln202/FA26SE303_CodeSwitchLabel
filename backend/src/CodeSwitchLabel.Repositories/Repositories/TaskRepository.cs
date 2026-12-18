@@ -234,6 +234,7 @@ public interface ITaskRepository
     Task<List<TaskScript>> GetPendingScriptItemsAsync(string scriptId, CancellationToken ct = default);
     Task<List<TaskScript>> GetTaskScriptItemsAsync(string scriptId, CancellationToken ct = default);
     Task<long?> PromoteBufferScriptAsync(long taskId, long? assigneeUserId, CancellationToken ct = default);
+    Task ReplaceDiscardedAsync(long taskId, long speakerId, CancellationToken ct);
 
     /// <summary>Mục còn chờ của cặp câu thuộc về Speaker này (hoặc chưa gán ai).</summary>
     Task<List<TaskScript>> GetPendingScriptItemsForSpeakerAsync(
@@ -892,6 +893,39 @@ public class TaskRepository(CodeSwitchLabelDbContext db) : ITaskRepository
         db.TaskScripts
             .Where(ts => ts.ScriptId == scriptId && ts.Status != TaskScriptStatus.Rejected)
             .ToListAsync(ct);
+
+    public async Task ReplaceDiscardedAsync(long taskId, long speakerId, CancellationToken ct)
+    {
+        var task = await GetForUpdateAsync(taskId, ct);
+        if (task is null || task.Status == WorkTaskStatus.Cancelled || task.TaskType != TaskType.Recording)
+            return;
+        if (await PromoteBufferScriptAsync(taskId, speakerId, ct) is not null) return;
+
+        // A permanently discarded pair leaves a hole in this speaker's package.
+        // Prefer the same wave, then the shared pool if the task allows it.
+        var eligible = AvailableWarehouseScripts(db)
+            .Where(s => s.Domain == task.Domain && !s.TaskScripts.Any(x => x.TaskId == taskId))
+            .Where(s => (task.WaveId != null && s.WaveId == task.WaveId) ||
+                (!task.WarehouseWaveOnly && s.WaveId == null && s.ContributionTaskId == null &&
+                 (task.ImportBatchId == null || s.ImportBatchId == task.ImportBatchId)));
+        var candidates = await eligible.OrderByDescending(s => s.WaveId != null)
+            .ThenBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
+            .Select(s => s.ScriptId).Take(16).ToArrayAsync(ct);
+        if (candidates.Length == 0) return;
+        var locked = await db.Scripts.FromSqlInterpolated($"""
+            SELECT * FROM script WHERE script_id = ANY ({candidates})
+            ORDER BY wave_id NULLS LAST, created_at, script_id LIMIT 1 FOR UPDATE SKIP LOCKED
+            """).AsNoTracking().ToListAsync(ct);
+        if (locked.Count == 0) return;
+        var id = locked[0].ScriptId;
+        if (!await eligible.AnyAsync(s => s.ScriptId == id, ct)) return;
+        db.TaskScripts.Add(new TaskScript
+        {
+            TaskId = taskId, ScriptId = id, AssigneeUserId = speakerId,
+            Status = TaskScriptStatus.Pending, IncludedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+    }
 
     public Task<long?> PromoteBufferScriptAsync(
         long taskId, long? assigneeUserId, CancellationToken ct = default) =>

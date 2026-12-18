@@ -186,12 +186,21 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
 
     public async Task<Recording?> LockRecordingAsync(string recordingId, CancellationToken ct = default)
     {
-        // SQL thô vì LINQ không diễn đạt được FOR UPDATE.
+        // Both variants affect pair completion and rejection. Acquire their locks in
+        // the same order even when reviewers submit opposite variants concurrently.
         var rows = await db.Recordings
-            .FromSqlInterpolated($"SELECT * FROM recording WHERE recording_id = {recordingId} FOR UPDATE")
+            .FromSqlInterpolated($"""
+                SELECT r.* FROM recording r
+                JOIN recording target ON target.script_id = r.script_id
+                    AND target.speaker_id = r.speaker_id
+                WHERE target.recording_id = {recordingId}
+                  AND (r.recording_id = target.recording_id OR r.status IN ('pending_review','approved'))
+                ORDER BY r.recording_id
+                FOR UPDATE OF r
+                """)
             .ToListAsync(ct);
 
-        return rows.FirstOrDefault();
+        return rows.SingleOrDefault(r => r.RecordingId == recordingId);
     }
 
     public Task<List<Review>> GetReviewsAsync(string recordingId, CancellationToken ct = default) =>

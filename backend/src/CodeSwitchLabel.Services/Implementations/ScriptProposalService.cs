@@ -467,6 +467,14 @@ public class ScriptProposalService(
                         s => s.SetProperty(ts => ts.Status, TaskScriptStatus.Pending), ct);
             }
 
+            else if (proposal.Kind == ProposalKind.Report && proposal.ReportTaskScriptId is { } correctedId)
+            {
+                // A speaker can report incorrect text before uploading either variant.
+                reportedItem = await db.TaskScripts.SingleOrDefaultAsync(
+                    x => x.TaskScriptId == correctedId && x.Status == TaskScriptStatus.Reported, ct);
+                if (reportedItem is not null) reportedItem.Status = TaskScriptStatus.Pending;
+            }
+
             // Bản đã chốt cũng là bản nháp cuối cùng — giữ lại để lần sau tra được
             // Reviewer đã dựa trên nội dung nào.
             proposal.DraftCsContent = plan.Cs;

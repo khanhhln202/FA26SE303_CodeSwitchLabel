@@ -223,7 +223,7 @@ public class DatasetService(
             throw new UnprocessableException(
                 "dataset_incomplete",
                 $"Dataset thiếu một biến thể ở {missing.Count} cặp câu " +
-                $"({string.Join(", ", missing.Take(5).Select(m => m.ScriptId))}...). " +
+                $"({string.Join(", ", missing.Take(5).Select(m => $"{m.ScriptId} / người đọc #{m.SpeakerId}"))}...). " +
                 "Mỗi cặp câu cần đủ cả hai bản cs và vi.");
         }
 
@@ -666,16 +666,16 @@ public class DatasetService(
         // viết SQL thủ công.
         var pairs = await db.DatasetRecordings.AsNoTracking()
             .Where(dr => dr.DatasetId == datasetId)
-            .Select(dr => new { dr.Recording.ScriptId, dr.Recording.SentenceVariant })
+            .Select(dr => new { dr.Recording.ScriptId, dr.Recording.SpeakerId, dr.Recording.SentenceVariant })
             .Distinct()
             .ToListAsync(ct);
 
         return
         [
             .. pairs
-                .GroupBy(p => p.ScriptId)
+                .GroupBy(p => new { p.ScriptId, p.SpeakerId })
                 .Select(g => new DatasetMissingPairDto(
-                    g.Key,
+                    g.Key.ScriptId, g.Key.SpeakerId,
                     g.Any(p => p.SentenceVariant == SentenceVariant.CodeSwitching),
                     g.Any(p => p.SentenceVariant == SentenceVariant.PureVietnamese)))
                 .Where(x => !x.HasCs || !x.HasVi)
