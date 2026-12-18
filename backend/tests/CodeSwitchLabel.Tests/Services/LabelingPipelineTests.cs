@@ -33,7 +33,7 @@ public sealed class LabelingPipelineTests
         {
             Endpoint = "https://cross.example/v1", Model = "SHARED"
         });
-        var pipeline = new LabelingPipeline(transport, initial, cross.Object, NullLogger<LabelingPipeline>.Instance);
+        var pipeline = new LabelingPipeline(transport, new LlmConfigStore(initial, cross.Object), NullLogger<LabelingPipeline>.Instance);
 
         var labels = await pipeline.SuggestAsync([(1, "Hello world")], EmptyDictionary,
             TestContext.Current.CancellationToken);
@@ -350,10 +350,10 @@ public sealed class LabelingPipelineTests
             Endpoint = useCross ? "https://cross.example/v1" : "", Model = "cross"
         });
         var transport = new LlmTransport(http, TimeProvider.System, NullLogger<LlmTransport>.Instance);
-        return new LabelingPipeline(transport, Options.Create(new LlmOptions
+        return new LabelingPipeline(transport, new LlmConfigStore(Options.Create(new LlmOptions
         {
             Endpoint = useInitial ? "https://initial.example/v1" : "", Model = "initial", TimeoutSeconds = 1
-        }), cross.Object, NullLogger<LabelingPipeline>.Instance);
+        }), cross.Object), NullLogger<LabelingPipeline>.Instance);
     }
 
     private sealed class ModelHandler(Func<string, JsonElement, CancellationToken, Task<string>> respond)

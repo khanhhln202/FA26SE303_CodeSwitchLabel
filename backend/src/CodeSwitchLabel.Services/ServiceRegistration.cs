@@ -73,7 +73,10 @@ public static class ServiceRegistration
 
         // Timeout đặt theo từng request; client dùng chung thì không tự cắt.
         services.AddSingleton(_ => new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
-        services.AddSingleton<LlmTransport>();
+        services.AddScoped<LlmConfigStore>();
+        services.AddSingleton<LlmHttpClient>();
+        services.AddSingleton(sp => new LlmTransport(sp.GetRequiredService<LlmHttpClient>(),
+            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<LlmTransport>>()));
         services.AddScoped<ILabelingService, LabelingService>();
         services.AddScoped<LabelingPipeline>();
 

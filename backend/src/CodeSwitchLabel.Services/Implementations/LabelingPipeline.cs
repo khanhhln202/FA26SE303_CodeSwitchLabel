@@ -7,14 +7,12 @@ using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.Options;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
 public sealed class LabelingPipeline(
     LlmTransport transport,
-    IOptions<LlmOptions> initial,
-    IOptionsMonitor<LlmOptions> options,
+    LlmConfigStore configs,
     ILogger<LabelingPipeline> logger)
 {
     internal const string Verified = "llm_cross_checked";
@@ -42,14 +40,14 @@ public sealed class LabelingPipeline(
     private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment);
     internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment);
 
-    internal IReadOnlyList<LlmTarget> InitialTargets => initial.Value.Targets("initial").ToArray();
+    internal IReadOnlyList<LlmTarget> InitialTargets => configs.Targets("initial").ToArray();
 
     private IReadOnlyList<LlmTarget> CrossCheck
     {
         get
         {
             var initialModels = InitialTargets.Select(target => target.Model).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return options.Get(LlmOptions.CrossCheckSectionName).Targets("crossCheck")
+            return configs.Targets("crossCheck")
                 .Where(target => !initialModels.Contains(target.Model)).ToArray();
         }
     }

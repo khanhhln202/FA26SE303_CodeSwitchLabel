@@ -156,6 +156,142 @@ public class LlmTransportTests
         Assert.Equal(4, keys.Count);
     }
 
+    [Theory]
+    [InlineData(503)]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task TransientFailuresRetryThenUseNextKey(int status)
+    {
+        var calls = 0;
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            calls++;
+            if (request.Headers.Authorization!.Parameter == "second-secret")
+                return Task.FromResult(Response(HttpStatusCode.OK, "backup"));
+            if (status == 0) throw new HttpRequestException();
+            if (status == -1) throw new TaskCanceledException();
+            return Task.FromResult(Response((HttpStatusCode)status));
+        }));
+        var transport = new LlmTransport(http, new TestClock(), NullLogger<LlmTransport>.Instance);
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Equal("backup", await transport.CompleteAsync(Targets(), model => new { model }, ct, true));
+        Assert.Equal(3, calls);
+        var probe = await transport.TestAsync(Guid.NewGuid(), Targets()[0], ct);
+        Assert.False(probe.Ok);
+        Assert.Equal(status, probe.Status);
+        Assert.Equal(4, calls);
+    }
+
+    [Theory]
+    [InlineData("http://example.org")]
+    [InlineData("https://user:pass@example.org")]
+    [InlineData("https://169.254.169.254")]
+    [InlineData("https://[::ffff:127.0.0.1]")]
+    [InlineData("https://example.org?api_key=foo")]
+    public void RejectsUnsafeEndpoints(string endpoint) =>
+        Assert.Throws<UnprocessableException>(() => LlmHttpClient.Normalize(endpoint));
+
+    [Fact]
+    public async Task EmptyProbePreservesNoContentStatusAndRecordsFailure()
+    {
+        using var http = new HttpClient(new Handler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent))));
+        var transport = new LlmTransport(http, new TestClock(), NullLogger<LlmTransport>.Instance);
+        var ct = TestContext.Current.CancellationToken;
+        var target = Targets()[0];
+        var probe = await transport.TestAsync(Guid.NewGuid(), target, ct);
+        Assert.False(probe.Ok);
+        Assert.Equal(204, probe.Status);
+        Assert.Equal(probe.Message, Assert.Single(await transport.GetUsageAsync([target], ct)).LastError);
+    }
+
+    [Fact]
+    public async Task ConcurrentProbesKeepTheirOwnStatusWhenCacheHasNewerObservation()
+    {
+        var clock = new TestClock();
+        var ct = TestContext.Current.CancellationToken;
+        var first = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var http = new HttpClient(new Handler((_, token) =>
+            Interlocked.Increment(ref calls) == 1 ? first.Task.WaitAsync(token)
+                : Task.FromResult(Response(HttpStatusCode.OK, """{"choices":[{"message":{"content":"OK"}}]}"""))));
+        var transport = new LlmTransport(http, clock, NullLogger<LlmTransport>.Instance);
+        var target = Targets()[0];
+        var limited = transport.TestAsync(Guid.NewGuid(), target, ct);
+        var healthy = await transport.TestAsync(Guid.NewGuid(), target, ct);
+        Assert.True(healthy.Ok);
+        // Keep the successful observation newer than the delayed response.
+        clock.Now = clock.Now.AddSeconds(-1);
+        first.SetResult(Response(HttpStatusCode.TooManyRequests));
+        Assert.Equal(429, (await limited).Status);
+    }
+
+    [Fact]
+    public async Task ListsModelsAndKeepsLastFailureAfterSuccessfulProbe()
+    {
+        var clock = new TestClock();
+        var probes = 0;
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            Assert.Equal("first-secret", request.Headers.Authorization?.Parameter);
+            if (request.Method == HttpMethod.Get)
+            {
+                Assert.Equal("/v1/models", request.RequestUri?.AbsolutePath);
+                return Task.FromResult(Response(HttpStatusCode.OK, """{"data":[{"id":"demo"}]}"""));
+            }
+            return Task.FromResult(++probes == 1 ? Response(HttpStatusCode.ServiceUnavailable)
+                : Response(HttpStatusCode.OK, """{"choices":[{"message":{"content":"OK"}}]}"""));
+        }));
+        var transport = new LlmTransport(http, clock, NullLogger<LlmTransport>.Instance);
+        var ct = TestContext.Current.CancellationToken;
+        var id = Guid.NewGuid();
+        var model = new LlmTarget("initial", 1, "first", "https://provider.example/v1", "first", "first-secret", 10)
+            { ConfigId = id };
+        Assert.Equal("demo", Assert.Single(await transport.ModelsAsync(model, ct)));
+        Assert.False((await transport.TestAsync(id, model, ct)).Ok);
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True((await transport.TestAsync(id, model, ct)).Ok);
+        var usage = Assert.Single(await transport.GetUsageAsync([model], ct));
+        Assert.Contains("503", usage.LastError);
+        Assert.True(usage.LastTest?.Ok);
+        Assert.Equal(id, usage.LastTest!.Id);
+        var other = Assert.Single(await transport.GetUsageAsync([Targets()[0]], ct));
+        Assert.Null(other.LastTest);
+        Assert.Equal(clock.Now, usage.LastTest?.At);
+        Assert.Equal(clock.Now.AddMinutes(-1), usage.LastErrorAt);
+    }
+
+    [Fact]
+    public void BlockedEnvironmentProviderLeavesOtherStageAndAdminViewAvailable()
+    {
+        var initial = Microsoft.Extensions.Options.Options.Create(new LlmOptions
+            { Endpoint = "https://provider.example/v1/", Model = "demo" });
+        var monitor = new Moq.Mock<Microsoft.Extensions.Options.IOptionsMonitor<LlmOptions>>();
+        monitor.Setup(x => x.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions
+            { Endpoint = "http://blocked.example/v1", Model = "blocked" });
+        var store = new LlmConfigStore(initial, monitor.Object);
+        Assert.Equal("https://provider.example/v1", Assert.Single(store.Targets("initial")).Endpoint);
+        Assert.Empty(store.Targets("crossCheck"));
+        Assert.Contains("blocked.example", JsonSerializer.Serialize(store.View()));
+    }
+
+    [Fact]
+    public void RejectsMixedDnsAnswersUnlessTrustedAndDisablesRedirects()
+    {
+        using var handler = LlmHttpClient.CreateHandler();
+        Assert.False(handler.AllowAutoRedirect);
+        Assert.NotNull(handler.ConnectCallback);
+        var trusted = new HashSet<string> { "local.example" };
+        var external = IPAddress.Parse("8.8.8.8");
+        var local = IPAddress.Parse("192.168.1.2");
+        LlmHttpClient.ValidateAddresses("provider.example", [external], trusted);
+        LlmHttpClient.ValidateAddresses("local.example", [local], trusted);
+        Assert.Throws<HttpRequestException>(() =>
+            LlmHttpClient.ValidateAddresses("provider.example", [local], trusted));
+        Assert.Throws<HttpRequestException>(() =>
+            LlmHttpClient.ValidateAddresses("provider.example", [external, local], trusted));
+    }
+
     private static LlmTarget[] Targets() =>
         new LlmOptions
         {
