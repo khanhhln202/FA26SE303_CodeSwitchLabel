@@ -9,10 +9,6 @@ import {
   ArrowLeft,
   ClipboardCheck,
   Info,
-  Languages,
-  Pause,
-  Type,
-  VolumeX,
 } from "lucide-react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,6 +21,7 @@ import EmptyState from "../../../../components/EmptyState/EmptyState";
 import Pagination from "../../../../components/Pagination/Pagination";
 import GuidePopover from "../../../../components/Guide/GuidePopover";
 import GuideTour from "../../../../components/Guide/GuideTour";
+import { REJECT_RULES } from "../../ReviewerGuide/rejectRules";
 import {
   SPEAKER_ACCENT_ACTIVE_ICON as ACCENT, // xanh lá thương hiệu
   AUDIO_PRIMARY,
@@ -49,15 +46,8 @@ import {
 // API duyệt mù chỉ trả speakerId, không có tên người đọc
 const speakerLabel = (speakerId) => `Người đọc #${speakerId}`;
 
-// Hướng dẫn trên trang: lưu ý trong bảng nổi "Cách duyệt" + các bước tô sáng phần thật (lần đầu vào trang tự chạy)
+// Hướng dẫn trên trang: lưu ý trong bảng nổi "Cách duyệt" (REJECT_RULES, dùng chung với trang Hướng dẫn) + các bước tô sáng phần thật (lần đầu vào trang tự chạy)
 const GUIDE_SEEN_KEY = "csl_reviewer_recording_tour_seen";
-const GUIDE_TIPS = [
-  { Icon: Type, text: "Sai, thiếu hoặc dư từ so với câu chữ, kể cả đọc thành tiếng nhãn [vi], [en]." },
-  { Icon: Languages, text: "Phát âm tiếng Anh sai. Từ viết tắt đọc theo cách phổ biến là được." },
-  { Icon: VolumeX, text: "Nói nhỏ, có tiếng ồn, rè hoặc có từ nghe không rõ." },
-  { Icon: Pause, text: "Đọc vấp, ngắt quãng hoặc thêm từ đệm." },
-  { Icon: Info, text: "Một bản có lỗi là từ chối cả cặp.", color: "#B7791F" },
-];
 const GUIDE_STEPS = [
   { target: "review-pair", title: "Nghe cả hai bản", text: "Phát bản VI-EN rồi bản VI. Dò từng từ người đọc nói với câu chữ trên màn hình." },
   { target: "review-actions", title: "Duyệt hoặc từ chối", text: "Cả hai bản đều đạt thì bấm “Duyệt”. Chỉ cần một lỗi là bấm “Từ chối”. Các lỗi phải từ chối xem ở nút “Cách duyệt”." },
@@ -401,7 +391,7 @@ export default function ReviewRecording() {
           <GuidePopover
             label="Cách duyệt"
             title="Từ chối khi"
-            items={GUIDE_TIPS}
+            items={REJECT_RULES}
             accent={ACCENT}
             onTour={() => setShowTour(true)}
             guideTo="/reviewer/guide"

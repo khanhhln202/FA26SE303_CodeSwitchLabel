@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, CalendarPlus, Check, ChevronDown, Clapperboard, ExternalLink, Mic, PencilLine, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
+import { AlertTriangle, CalendarPlus, Check, ChevronDown, Clapperboard, ExternalLink, Mic, PencilLine, Plus, RefreshCw, Search, ShieldCheck, Trash2, Users, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
 import { topicName } from "../AdminRecordingBatches/batchHelpers";
 import ExtendDeadlineDialog from "./ExtendDeadlineDialog";
@@ -232,6 +232,7 @@ export default function AssignedTaskList({
   onCreate,
   onExtend,
   onExpand,
+  onSplit,
   onRenameTask,
   onDeleteTask,
   onChangeStatus,
@@ -470,7 +471,7 @@ export default function AssignedTaskList({
                                 iconColor={DONE}
                                 color={DONE}
                                 people={t.assignees}
-                                empty="Task manager chưa giao cho speaker nào."
+                                empty="Chưa chia cho speaker nào."
                               />
                             )}
                             <PeopleSection
@@ -480,7 +481,7 @@ export default function AssignedTaskList({
                               color={REVIEW}
                               people={t.reviewers || []}
                               note={pending > 0 ? `${fmt(pending)} chờ duyệt` : null}
-                              empty="Task manager chưa giao cho reviewer nào."
+                              empty="Chưa chia cho reviewer nào."
                             />
                           </div>
                           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 type-meta">
@@ -528,6 +529,18 @@ export default function AssignedTaskList({
                               >
                                 <PencilLine className="w-4 h-4" /> Đổi tên nhiệm vụ
                               </button>
+                              {onSplit && (t.view === "inProgress" || t.view === "overdue") && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSplit(t);
+                                  }}
+                                  className="h-8 px-3 rounded-lg border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] type-button text-[#4A4C53] dark:text-gray-200 inline-flex items-center gap-1.5 hover:border-[#15803D] hover:text-[#15803D] active:border-[#15803D] active:text-[#15803D] cursor-pointer transition-colors"
+                                >
+                                  <Users className="w-4 h-4" /> {t.assignees?.length || t.reviewers?.length ? "Chia lại" : "Chia việc"}
+                                </button>
+                              )}
                               {(t.view === "inProgress" || t.view === "overdue") && (
                                 <button
                                   type="button"

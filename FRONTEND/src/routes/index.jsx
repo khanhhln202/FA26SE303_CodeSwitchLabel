@@ -218,6 +218,27 @@ const routes = [
         path: "received-tasks",
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerReceivedTasks/index")),
       },     
+      // 3 trang mới nối API thật (làm từ 3 trang mẫu bên dưới)
+      {
+        path: "videos",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerVideos/index")),
+      },
+      {
+        path: "videos/:videoId",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerVideos/VideoDetail")),
+      },
+      {
+        path: "sentence-warehouse",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerWarehouse/index")),
+      },
+      {
+        path: "sentence-warehouse/:waveId",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerWarehouse/WaveDetail")),
+      },
+      {
+        path: "coordination",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerCoordination/index")),
+      },
       // Trang mẫu (dữ liệu minh hoạ) dùng chung giao diện với Admin
       {
         path: "source-videos-sample",

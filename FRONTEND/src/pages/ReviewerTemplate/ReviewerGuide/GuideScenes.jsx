@@ -169,7 +169,7 @@ export const WordsScene = () => (
 export const EnglishScene = () => (
   <Examples>
     <Example ok note="Phát âm chuẩn tiếng Anh.">deploy, review, Docker, Microsoft</Example>
-    <Example ok note="Viết tắt đọc theo cách phổ biến trong giới công nghệ.">API → “ây-pi-ai”, C# → “xi sáp”</Example>
+    <Example ok note="Đọc theo cách phổ biến trong giới công nghệ.">API → “ây-pi-ai”, C# → “xi sáp”</Example>
     <Example ok note="Có nhiều cách đọc phổ biến thì cách nào cũng được.">GPT-4 → “gi-pi-ti four” hoặc “gi-pi-ti bốn”</Example>
     <Example note="Đọc theo kiểu đánh vần tiếng Việt.">deploy → “đê-ploi”</Example>
   </Examples>
@@ -190,5 +190,13 @@ export const FlowScene = () => (
     <Example note="Ngập ngừng, nói lắp, đọc lại giữa câu.">Đọc vấp</Example>
     <Example note="Dừng hẳn trước từ tiếng Anh, hoặc ngắt quãng bất thường.">Ngắt quãng</Example>
     <Example note="“ừm”, “à”, “thì” không có trong câu.">Thêm từ đệm</Example>
+  </Examples>
+);
+
+export const PairScene = () => (
+  <Examples>
+    <Example ok note="Duyệt cả cặp.">Bản VI-EN đạt, bản VI đạt</Example>
+    <Example note="Từ chối cả cặp.">Bản VI-EN có lỗi, bản VI đạt</Example>
+    <Example note="Từ chối cả cặp.">Bản VI-EN đạt, bản VI có lỗi</Example>
   </Examples>
 );

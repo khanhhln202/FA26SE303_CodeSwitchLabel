@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import AssignedTaskList from "./AssignedTaskList";
+import SplitWorkDialog from "./SplitWorkDialog";
 import { toast } from "sonner";
 import { ArrowRight, Calendar, Check, ChevronDown, Clapperboard, MessageSquarePlus, Mic, Search, X } from "lucide-react";
 import { ADMIN_ACCENT, DANGER } from "../../../constants/theme";
@@ -8,7 +9,7 @@ import { taskService } from "../../../services/taskService";
 import { topicName } from "../AdminRecordingBatches/batchHelpers";
 
 const TYPES = [
-  { key: "Recording", label: "Ghi âm", icon: Mic, hint: "Lấy câu sẵn sàng từ kho hoặc kho tự do theo Domain để speaker ghi âm." },
+  { key: "Recording", label: "Ghi âm", icon: Mic, hint: "Lấy câu sẵn sàng từ kho để speaker ghi âm." },
   { key: "Contribution", label: "Câu đóng góp", icon: MessageSquarePlus, hint: "Speaker viết câu mới theo chủ đề, duyệt xong đưa vào kho." },
   { key: "Video", label: "Video hội thoại", icon: Clapperboard, hint: "Duyệt câu cắt từ video đang có." },
 ];
@@ -27,7 +28,7 @@ const todayISO = () => {
 };
 const daysBetweenISO = (a, b) => Math.round((new Date(`${b}T00:00:00`) - new Date(`${a}T00:00:00`)) / 86400000);
 
-const emptyForm = () => ({ managerId: "", startDate: todayISO(), endDate: "", batchId: "", freeDomain: "", topic: "", taskName: "", targetQty: "100", videoIds: [] });
+const emptyForm = () => ({ managerId: "", startDate: todayISO(), endDate: "", batchId: "", topic: "", taskName: "", targetQty: "100", videoIds: [] });
 
 // Chọn nhiều video: tìm theo tên, tick từng video hoặc "Chọn tất cả"
 function VideoPicker({ videos, loading, value, onChange, error }) {
@@ -145,7 +146,7 @@ function Field({ label, error, hint, children }) {
   );
 }
 
-function BatchDropdown({ value, options, topics, onChange, showCount = true, allowEmpty = false, emptyLabel = "Không gắn vào đợt nào" }) {
+function BatchDropdown({ value, options, topics, onChange }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const selected = options.find((b) => String(b.batchId) === String(value));
@@ -171,9 +172,7 @@ function BatchDropdown({ value, options, topics, onChange, showCount = true, all
 
   const formatOption = (b) => {
     const label = b.waveNumber != null ? `Kho ${b.waveNumber} · ${b.batchName}` : b.batchName;
-    return showCount
-      ? `${label} · ${topicName(b.domain, topics)} · ${fmt(b.counts.available)} câu sẵn sàng`
-      : `${label} · ${topicName(b.domain, topics)}`;
+    return `${label} · ${topicName(b.domain, topics)} · ${fmt(b.counts.available)} câu sẵn sàng`;
   };
 
   return (
@@ -185,8 +184,8 @@ function BatchDropdown({ value, options, topics, onChange, showCount = true, all
         onClick={() => setOpen((o) => !o)}
         className={`${INPUT} flex items-center justify-between gap-2 text-left cursor-pointer`}
       >
-        <span className={`truncate ${selected || allowEmpty ? "text-[#16171C] dark:text-white" : "text-[#9A9CA3]"}`}>
-          {selected ? formatOption(selected) : allowEmpty ? emptyLabel : "Chọn kho"}
+        <span className={`truncate ${selected ? "text-[#16171C] dark:text-white" : "text-[#9A9CA3]"}`}>
+          {selected ? formatOption(selected) : "Chọn kho"}
         </span>
         <ChevronDown className={`w-4 h-4 shrink-0 text-[#9A9CA3] transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
       </button>
@@ -196,28 +195,7 @@ function BatchDropdown({ value, options, topics, onChange, showCount = true, all
           role="listbox"
           className="dropdown-pop absolute z-40 left-0 right-0 top-11 max-h-60 overflow-y-auto p-1 rounded-xl border border-[#E5E2D8] dark:border-gray-700 bg-white dark:bg-[#1C1D22] shadow-[0_12px_32px_rgba(16,17,20,0.16)]"
         >
-          {allowEmpty && (
-            <li>
-              <button
-                type="button"
-                role="option"
-                aria-selected={!value}
-                onClick={() => {
-                  onChange("");
-                  setOpen(false);
-                }}
-                className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg type-ui text-left cursor-pointer ${
-                  !value
-                    ? "bg-[#15803D]/[0.06] text-[#15803D] dark:text-[#86EFAC] font-label"
-                    : "text-[#16171C] dark:text-gray-200 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
-                }`}
-              >
-                <span className="w-4 shrink-0">{!value && <Check className="w-4 h-4" />}</span>
-                <span className="truncate">{emptyLabel}</span>
-              </button>
-            </li>
-          )}
-          {options.length === 0 && !allowEmpty ? (
+          {options.length === 0 ? (
             <li className="px-3 py-2.5 type-ui text-[#9A9CA3]">Không có kho nào khả dụng.</li>
           ) : (
             options.map((b) => {
@@ -251,9 +229,8 @@ function BatchDropdown({ value, options, topics, onChange, showCount = true, all
   );
 }
 
-function CreateTaskForm({ batches, domainPools = [], managers, topics, existingTasks, onCreate, onCancel }) {
+function CreateTaskForm({ batches, managers, topics, existingTasks, onCreate, onCancel }) {
   const [type, setType] = useState("Recording");
-  const [recordingSource, setRecordingSource] = useState("wave");
   const [form, setForm] = useState(emptyForm);
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -287,15 +264,11 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
   const changeType = (key) => {
     if (key !== type) setLoadingVideos(key === "Video");
     setType(key);
-    setRecordingSource("wave");
-    setForm((f) => ({ ...f, batchId: "", freeDomain: "", targetQty: "100", videoIds: [] }));
+    setForm((f) => ({ ...f, batchId: "", targetQty: "100", videoIds: [] }));
     setTouched(false);
   };
 
   const batch = form.batchId ? batchOptions.find((b) => String(b.batchId) === form.batchId) : null;
-  const selectedFreePool = type === "Recording" && recordingSource === "freeDomain"
-    ? domainPools.find((p) => p.domain === form.freeDomain) || null
-    : null;
   const today = todayISO();
   const parsedQty = Number(form.targetQty);
 
@@ -314,13 +287,11 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
         }
       : type === "Recording"
         ? {
-            ...(recordingSource === "wave"
-              ? { batchId: !form.batchId ? "Chọn kho." : "" }
-              : { freeDomain: !form.freeDomain ? "Chọn Domain kho tự do." : "" }),
+            batchId: !form.batchId ? "Chọn kho." : "",
             targetQty: !Number.isInteger(parsedQty) || parsedQty < 1 ? "Nhập chỉ tiêu." : "",
           }
         : {
-            topic: !batch && !form.topic ? "Chọn chủ đề hoặc chọn kho." : "",
+            topic: !form.topic ? "Chọn chủ đề." : "",
             targetQty: !Number.isInteger(parsedQty) || parsedQty < 1 ? "Nhập số câu cần đóng góp." : "",
           }),
   };
@@ -366,17 +337,8 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
         return;
       }
 
-      const isFreeDomainRecording = type === "Recording" && recordingSource === "freeDomain";
-      const domain = isFreeDomainRecording
-        ? form.freeDomain
-        : batch
-          ? batch.domain
-          : form.topic;
-      const waveId = isFreeDomainRecording
-        ? null
-        : batch
-          ? Number(batch.batchId)
-          : null;
+      const domain = batch ? batch.domain : form.topic;
+      const waveId = batch ? Number(batch.batchId) : null;
       const taskTargetQty = Math.max(1, Math.floor(Number(form.targetQty) || 100));
 
       if (waveId) {
@@ -393,7 +355,8 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
         deadline: deadlineIso,
         managerId: managerIdNum,
         assignedToUserId: managerIdNum,
-        ...(isFreeDomainRecording ? { freePoolOnly: true } : {}),
+        // Câu đóng góp: tạo đợt cùng tên để câu được duyệt hiện trong Kho câu
+        ...(type === "Contribution" ? { createWaveFromTaskName: true } : {}),
       });
 
       const createdTaskId = createdTask?.summary?.taskId ?? createdTask?.taskId;
@@ -662,116 +625,31 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
               error={show("videoIds")}
             />
           ) : type === "Recording" ? (
-            <div className="space-y-3">
-              <div>
-                <span className="type-meta font-label text-[#6E7078] dark:text-gray-400">Nguồn lấy câu</span>
-                <div className="mt-1 grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRecordingSource("wave");
-                      setForm((f) => ({ ...f, freeDomain: "" }));
-                    }}
-                    className={`px-3 py-2 rounded-xl border text-left type-ui transition-colors cursor-pointer ${
-                      recordingSource === "wave"
-                        ? "border-[#15803D] bg-[#15803D]/[0.05] text-[#15803D] font-label"
-                        : "border-[#E5E2D8] dark:border-gray-700 text-[#6E7078] dark:text-gray-300 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
-                    }`}
-                  >
-                    Kho (Đợt / Wave)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRecordingSource("freeDomain");
-                      setForm((f) => ({ ...f, batchId: "" }));
-                    }}
-                    className={`px-3 py-2 rounded-xl border text-left type-ui transition-colors cursor-pointer ${
-                      recordingSource === "freeDomain"
-                        ? "border-[#15803D] bg-[#15803D]/[0.05] text-[#15803D] font-label"
-                        : "border-[#E5E2D8] dark:border-gray-700 text-[#6E7078] dark:text-gray-300 hover:bg-[#F7F5EF] dark:hover:bg-[#25272E]"
-                    }`}
-                  >
-                    Kho tự do theo Domain
-                  </button>
-                </div>
-              </div>
-
-              {recordingSource === "wave" ? (
-                <Field
-                  label="Lấy câu từ kho"
-                  error={show("batchId")}
-                  hint="Ưu tiên câu trong kho; nếu thiếu, task tự lấy thêm câu dùng được ngoài kho."
-                >
-                  <BatchDropdown
-                    value={form.batchId}
-                    options={batchOptions}
-                    topics={topics}
-                    onChange={(val) => {
-                      setForm((f) => ({ ...f, batchId: val }));
-                    }}
-                  />
-                </Field>
-              ) : (
-                <Field
-                  label="Chọn Domain kho tự do"
-                  error={show("freeDomain")}
-                  hint="Lấy câu từ kho đóng góp tự do đã duyệt thuộc Domain đã chọn."
-                >
-                  <select
-                    value={form.freeDomain}
-                    onChange={set("freeDomain")}
-                    className={`${INPUT} cursor-pointer`}
-                  >
-                    <option value="">Chọn Domain</option>
-                    {domainPools.map((p) => (
-                      <option key={p.domain} value={p.domain}>
-                        {p.domainName || p.domain} · {fmt(p.availableCount)} câu sẵn sàng
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              )}
-            </div>
+            <Field
+              label="Lấy câu từ kho"
+              error={show("batchId")}
+              hint="Ưu tiên câu trong kho; nếu thiếu, task tự lấy thêm câu dùng được ngoài kho."
+            >
+              <BatchDropdown
+                value={form.batchId}
+                options={batchOptions}
+                topics={topics}
+                onChange={(val) => {
+                  setForm((f) => ({ ...f, batchId: val }));
+                }}
+              />
+            </Field>
           ) : (
-            <div className="space-y-3">
-              <Field
-                label="Đưa câu đã duyệt vào kho (tuỳ chọn)"
-                hint="Nếu chọn kho, câu đóng góp sau khi duyệt sẽ vào kho này; nếu để trống, câu duyệt xong sẽ vào Kho tự do theo Domain."
-              >
-                <BatchDropdown
-                  value={form.batchId}
-                  options={batchOptions}
-                  topics={topics}
-                  allowEmpty
-                  emptyLabel="Vào Kho tự do theo Domain"
-                  showCount={false}
-                  onChange={(val) => {
-                    const picked = batchOptions.find((b) => String(b.batchId) === String(val));
-                    setForm((f) => ({
-                      ...f,
-                      batchId: val,
-                      topic: picked ? picked.domain : f.topic,
-                    }));
-                  }}
-                />
-              </Field>
-              <Field label="Chủ đề" error={show("topic")}>
-                <select
-                  value={batch ? batch.domain : form.topic}
-                  disabled={!!batch}
-                  onChange={set("topic")}
-                  className={`${INPUT} ${batch ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
-                >
-                  <option value="">Chọn chủ đề</option>
-                  {topics.map((t) => (
-                    <option key={t.code} value={t.code}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </div>
+            <Field label="Chủ đề" error={show("topic")} hint="Hệ thống tạo 1 đợt cùng tên nhiệm vụ trong Kho câu để chứa câu được duyệt.">
+              <select value={form.topic} onChange={set("topic")} className={`${INPUT} cursor-pointer`}>
+                <option value="">Chọn chủ đề</option>
+                {topics.map((t) => (
+                  <option key={t.code} value={t.code}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
           )}
         </div>
 
@@ -797,11 +675,11 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
               type="number"
               min={1}
               step={1}
-              disabled={recordingSource === "wave" ? !batch : !selectedFreePool}
+              disabled={!batch}
               value={form.targetQty}
               onChange={set("targetQty")}
-              placeholder={recordingSource === "wave" ? (batch ? "100" : "Chọn kho trước") : (selectedFreePool ? "100" : "Chọn Domain trước")}
-              className={`${INPUT} tabular-nums ${(recordingSource === "wave" ? !batch : !selectedFreePool) ? "opacity-60 cursor-not-allowed" : ""}`}
+              placeholder={batch ? "100" : "Chọn kho trước"}
+              className={`${INPUT} tabular-nums ${!batch ? "opacity-60 cursor-not-allowed" : ""}`}
             />
           </Field>
         ) : (
@@ -821,11 +699,11 @@ function CreateTaskForm({ batches, domainPools = [], managers, topics, existingT
         {period}
       </div>
 
-      {type === "Recording" && (batch || selectedFreePool) && Number.isInteger(parsedQty) && parsedQty > 0 && (
+      {type === "Recording" && batch && Number.isInteger(parsedQty) && parsedQty > 0 && (
         <p className="mt-4 px-3.5 py-2.5 rounded-xl bg-[#F7F5EF] dark:bg-[#25272E] type-ui text-[#16171C] dark:text-gray-100">
           Ghi âm <b className="font-label tabular-nums">{fmt(parsedQty)}</b> câu từ{" "}
           <b className="font-label">
-            {batch ? batch.batchName : `Kho tự do (${selectedFreePool.domainName || selectedFreePool.domain})`}
+            {batch.batchName}
           </b>
         </p>
       )}
@@ -982,24 +860,22 @@ function buildVideoReviewersFromTaskVideos(videos, existingReviewers = []) {
 
 export default function AdminAssignTasks() {
   const [creating, setCreating] = useState(false);
+  const [splitting, setSplitting] = useState(null); // nhiệm vụ đang chia việc
   const [tasks, setTasks] = useState([]);
   const [batches, setBatches] = useState([]);
-  const [domainPools, setDomainPools] = useState([]);
   const [managers, setManagers] = useState([]);
   const [topics, setTopics] = useState([]);
   const loadedDetailsRef = useRef(new Set());
 
   const loadAll = useCallback(async () => {
     try {
-      const [tasksRes, wavesRes, domainPoolsRes, managersRes, topicsRes] = await Promise.all([
+      const [tasksRes, wavesRes, managersRes, topicsRes] = await Promise.all([
         taskService.getTasks({ page: 1, pageSize: 200 }),
         taskService.getWaves({ page: 1, pageSize: 200 }),
-        taskService.getDomainPools().catch(() => []),
         adminService.getUsers({ role: "TaskManager", status: "Active", page: 1, pageSize: 100 }),
         adminService.getTopics(),
       ]);
 
-      setDomainPools(Array.isArray(domainPoolsRes) ? domainPoolsRes : []);
 
       loadedDetailsRef.current.clear();
 
@@ -1364,10 +1240,24 @@ export default function AdminAssignTasks() {
         onCreate={() => setCreating(true)}
         onExtend={handleExtend}
         onExpand={handleExpandTask}
+        onSplit={setSplitting}
         onRenameTask={handleRenameTask}
         onDeleteTask={handleDeleteTask}
         onChangeStatus={handleChangeStatus}
       />
+
+      {splitting && (
+        <SplitWorkDialog
+          key={splitting.taskId}
+          task={splitting}
+          topics={topics}
+          onClose={() => setSplitting(null)}
+          onSaved={() => {
+            setSplitting(null);
+            loadAll();
+          }}
+        />
+      )}
 
       {creating && (
         <div
@@ -1379,7 +1269,6 @@ export default function AdminAssignTasks() {
         >
           <CreateTaskForm
             batches={batches}
-            domainPools={domainPools}
             managers={managers}
             topics={topics}
             existingTasks={tasks}
