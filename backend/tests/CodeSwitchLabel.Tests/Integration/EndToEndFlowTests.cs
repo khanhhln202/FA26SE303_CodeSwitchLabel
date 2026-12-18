@@ -43,8 +43,10 @@ public sealed class EndToEndFlowTests : ApiTestBase
         }
     };
 
-    [Fact]
-    public async Task FullChain_ImportThenAssignThenRecord_CompletesTask()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FullChain_ImportThenAssignThenRecord_CompletesTask(bool concurrent)
     {
         var admin = await GetAdminTokenAsync();
         var manager = await GetManagerTokenAsync();
@@ -88,8 +90,17 @@ public sealed class EndToEndFlowTests : ApiTestBase
             Assert.Equal(2, next.RootElement.GetProperty("remainingVariants").GetArrayLength());
         }
 
-        var (csRecordingId, csQcPassed) = await UploadAsync(speaker, scriptId, "CodeSwitching", taskId);
-        var (viRecordingId, viQcPassed) = await UploadAsync(speaker, scriptId, "PureVietnamese", taskId);
+        var first = UploadAsync(speaker, scriptId, "CodeSwitching", taskId);
+        if (!concurrent)
+        {
+            await first;
+            using var partial = await ReadJsonAsync(await GetAsync($"/api/tasks/{taskId}", manager));
+            Assert.Equal(0, partial.RootElement.GetProperty("summary").GetProperty("progress")
+                .GetProperty("done").GetInt32());
+        }
+        var pair = await Task.WhenAll(first, UploadAsync(speaker, scriptId, "PureVietnamese", taskId));
+        var (csRecordingId, csQcPassed) = pair[0];
+        var (viRecordingId, viQcPassed) = pair[1];
 
         Assert.True(csQcPassed);
         Assert.StartsWith("r_cs_", csRecordingId);
@@ -115,26 +126,37 @@ public sealed class EndToEndFlowTests : ApiTestBase
 
         // 6) Duyệt mù từng lượt. Cần 3 lượt nên HAI phiếu đạt đã là quá bán: bản ghi chốt
         //    ngay ở lượt thứ hai, lượt thứ ba không còn chỗ.
+        async Task VoteAsync(string recordingId, string token)
+        {
+            using var open = await ReadJsonAsync(await GetAsync($"/api/reviewer/recordings/{recordingId}", token));
+            var round = open.RootElement.GetProperty("round").GetInt32();
+
+            var submit = await PostAsync($"/api/recordings/{recordingId}/reviews",
+                ReviewPayload("Approved", round), token);
+            Assert.Equal(HttpStatusCode.Created, submit.StatusCode);
+
+            using var result = await ReadJsonAsync(submit);
+
+            if (round == 2)
+            {
+                Assert.True(result.RootElement.GetProperty("isFinal").GetBoolean());
+                Assert.Equal("Approved", result.RootElement.GetProperty("recordingStatus").GetString());
+            }
+        }
+
+        foreach (var token in new[] { reviewer1, reviewer2 })
+        {
+            if (concurrent)
+                await Task.WhenAll(VoteAsync(csRecordingId, token), VoteAsync(viRecordingId, token));
+            else
+            {
+                await VoteAsync(csRecordingId, token);
+                await VoteAsync(viRecordingId, token);
+            }
+        }
+
         foreach (var recordingId in new[] { csRecordingId, viRecordingId })
         {
-            foreach (var token in new[] { reviewer1, reviewer2 })
-            {
-                using var open = await ReadJsonAsync(await GetAsync($"/api/reviewer/recordings/{recordingId}", token));
-                var round = open.RootElement.GetProperty("round").GetInt32();
-
-                var submit = await PostAsync($"/api/recordings/{recordingId}/reviews",
-                    ReviewPayload("Approved", round), token);
-                Assert.Equal(HttpStatusCode.Created, submit.StatusCode);
-
-                using var result = await ReadJsonAsync(submit);
-
-                if (round == 2)
-                {
-                    Assert.True(result.RootElement.GetProperty("isFinal").GetBoolean());
-                    Assert.Equal("Approved", result.RootElement.GetProperty("recordingStatus").GetString());
-                }
-            }
-
             var muon = await PostAsync($"/api/recordings/{recordingId}/reviews",
                 ReviewPayload("Approved", 3), reviewer3);
             Assert.Equal(HttpStatusCode.Conflict, muon.StatusCode);
