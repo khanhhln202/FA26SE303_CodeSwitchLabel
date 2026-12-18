@@ -183,6 +183,19 @@ Admin nhập input_text.json (hoặc .txt, LLM/luật)  →  script: pending_val
                                           cả cs và vi đạt ──►  cặp câu tính là XONG
 ```
 
+## Cấu hình model dự phòng cho gán nhãn
+
+Với database đã chạy V74, áp dụng [V76](../migrations/V76__llm_label_retry.sql) trước khi khởi động API. Database mới dùng [schema đầy đủ](../docs/FA26SE303_CodeSwitchLabel.sql). Các máy chạy API cần cùng `LLM_ENCRYPTION_KEY` hoặc cùng `Jwt:Key` khi để trống khóa mã hóa riêng. Xem [hướng dẫn đổi khóa](../README.md) trước khi đổi khóa ký JWT.
+
+1. Đăng nhập Swagger với quyền Admin. Đọc GET /api/llm/configs để lấy version và toàn bộ items.
+2. Dùng POST /api/llm/models để xem model và POST /api/llm/test để thử từng cấu hình. Hai thao tác này không lưu cấu hình.
+3. Gửi PUT /api/llm/configs với version và toàn bộ danh sách cần giữ. Mỗi mục có UUID riêng. Đặt các model dự phòng cùng stage initial, bật isEnabled và xếp theo thứ tự muốn thử. crossCheck có danh sách riêng. Bỏ apiKey để giữ khóa cũ nếu endpoint không đổi.
+4. Đọc GET /api/llm/usage để kiểm tra isBlocked, blockReason và retryAt. Khi gặp 401, dùng PUT /api/llm/configs/{id}/key với version hiện tại và apiKey mới. Khi gặp 409, đọc lại cấu hình trước khi lưu.
+
+Với câu trong source_segment, worker kiểm tra hàng đợi mỗi 10 giây khi rảnh. Mỗi lượt nhận tối đa 16 câu cùng video và bước. Kết quả hợp lệ được lưu ngay cùng giao dịch tạo hàng chờ cho các câu thiếu. Worker bỏ qua câu đã được người duyệt sửa. Khi tiến trình dừng đột ngột, lượt nhận việc hết hạn sau 12 phút. Nhà cung cấp có thể nhận lại yêu cầu nếu server dừng sau khi gọi model và trước khi lưu kết quả.
+
+Lỗi 429 dùng Retry-After hoặc 5 phút. Lỗi 403 và 404 chờ 30 phút, lỗi mạng và 5xx chờ 1 phút, phản hồi sai định dạng chờ 30 giây. Lỗi 401 chờ thay khóa. Việc lưu cấu hình đánh thức hàng chờ. Chỉ chọn các nhà cung cấp được phép nhận dữ liệu và kiểm tra hạn mức từng model.
+
 ## Nhập câu từ file .txt (LLM hoặc luật)
 
 `POST /api/scripts/import` nhận thêm file `.txt` bên cạnh JSON:

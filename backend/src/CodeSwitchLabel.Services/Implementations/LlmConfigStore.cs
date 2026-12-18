@@ -19,10 +19,11 @@ public sealed class LlmConfigStore
     private readonly IOptions<LlmOptions> initial;
     private readonly IOptionsMonitor<LlmOptions> options;
     private readonly Dictionary<Guid, string> encrypted = new();
+    private readonly IOptions<JwtOptions>? jwt;
 
     public LlmConfigStore(NpgsqlDataSource db, IOptions<LlmOptions> initial, IOptionsMonitor<LlmOptions> options,
-        ILogger<LlmConfigStore>? logger = null)
-        : this(initial, options) => (this.db, this.logger) = (db, logger);
+        ILogger<LlmConfigStore>? logger = null, IOptions<JwtOptions>? jwt = null)
+        : this(initial, options) => (this.db, this.logger, this.jwt) = (db, logger, jwt);
 
     internal LlmConfigStore(IOptions<LlmOptions> initial, IOptionsMonitor<LlmOptions> options)
         => (this.initial, this.options) = (initial, options);
@@ -73,10 +74,10 @@ public sealed class LlmConfigStore
     private string? Key(LlmEntry entry)
     {
         if (!encrypted.TryGetValue(entry.Id, out var value)) return entry.ApiKey;
-        try { return Crypt(value, entry.Id, entry.Endpoint, false); }
+        try { return Crypt(value, entry.Id, entry.Endpoint, false, jwt); }
         catch (Exception ex) when (ex is CryptographicException or FormatException or UnprocessableException)
         {
-            throw new UnprocessableException("llm_key", "Không thể giải mã khóa. Hãy kiểm tra LLM_ENCRYPTION_KEY hoặc nhập lại hay xóa khóa.");
+            throw new UnprocessableException("llm_key", "Không thể giải mã API key. Hãy kiểm tra khóa mã hóa hoặc nhập lại hay xóa API key.");
         }
     }
 
@@ -117,13 +118,27 @@ public sealed class LlmConfigStore
             t.Stage, t.TimeoutSeconds, true, t.ApiKey)).ToArray());
     }
 
-    internal static string Crypt(string value, Guid id, string endpoint, bool encrypt)
+    internal static string Crypt(string value, Guid id, string endpoint, bool encrypt,
+        IOptions<JwtOptions>? jwt = null)
     {
+        // Unprefixed ciphertext uses the original dedicated key.
+        const string prefix = "jwt-v1:";
+        var configured = Environment.GetEnvironmentVariable("LLM_ENCRYPTION_KEY");
+        var derived = encrypt ? string.IsNullOrEmpty(configured) : value.StartsWith(prefix, StringComparison.Ordinal);
         var key = new byte[32];
-        if (!Convert.TryFromBase64String(Environment.GetEnvironmentVariable("LLM_ENCRYPTION_KEY") ?? "",
+        if (derived)
+        {
+            if (jwt?.Value.Key is not { Length: >= 32 } secret || string.IsNullOrWhiteSpace(secret))
+                throw new UnprocessableException("llm_key", "Thiếu khóa mã hóa LLM và khóa ký JWT hợp lệ.");
+            HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(secret), key.AsSpan(), salt: default,
+                info: "CodeSwitchLabel/llm/api-key/v1"u8);
+            if (!encrypt) value = value[prefix.Length..];
+        }
+        else if (!Convert.TryFromBase64String(configured ?? "",
                 key, out var size) || size != 32)
             throw new UnprocessableException("llm_key", "Cần cấu hình LLM_ENCRYPTION_KEY (32 byte dạng Base64).");
         using var aes = new AesGcm(key, 16);
+        CryptographicOperations.ZeroMemory(key);
         var aad = Encoding.UTF8.GetBytes($"{id}/{endpoint}");
         if (encrypt)
         {
@@ -131,7 +146,7 @@ public sealed class LlmConfigStore
             var bytes = new byte[28 + plain.Length];
             RandomNumberGenerator.Fill(bytes.AsSpan(0,12));
             aes.Encrypt(bytes.AsSpan(0,12), plain, bytes.AsSpan(28), bytes.AsSpan(12,16), aad);
-            return Convert.ToBase64String(bytes);
+            return (derived ? prefix : "") + Convert.ToBase64String(bytes);
         }
         var data = Convert.FromBase64String(value);
         if (data.Length < 28) throw new FormatException();
@@ -161,6 +176,16 @@ public sealed class LlmConfigStore
     }
 
     public LlmTarget Probe(LlmEntry x, bool listing = false) => Target(Resolve(x, listing), 1);
+
+    public Task SetKeyAsync(Guid id, long version, string apiKey, long actor, CancellationToken ct)
+    {
+        var items = Current.Items.ToArray();
+        var index = Array.FindIndex(items, x => x.Id == id);
+        if (index < 0)
+            throw new NotFoundException("llm_config", "Không tìm thấy cấu hình LLM.");
+        items[index] = items[index] with { ApiKey = apiKey };
+        return SaveAsync(new LlmSave(version, items), actor, ct);
+    }
 
     public async Task SaveAsync(LlmSave input, long actor, CancellationToken ct)
     {
@@ -197,11 +222,16 @@ public sealed class LlmConfigStore
                         api_key_encrypted=excluded.api_key_encrypted,updated_at=now()
                     """, conn, tx);
                 object[] values = [x.Id,x.Name,x.Provider,x.Endpoint,x.Model,x.Stage,x.TimeoutSeconds,
-                    x.IsEnabled,actor,++priority,string.IsNullOrEmpty(x.ApiKey) ? "" : Crypt(x.ApiKey,x.Id,x.Endpoint,true)];
+                    x.IsEnabled,actor,++priority,string.IsNullOrEmpty(x.ApiKey) ? "" : Crypt(x.ApiKey,x.Id,x.Endpoint,true,jwt)];
                 foreach (var value in values) cmd.Parameters.AddWithValue(value);
                 await cmd.ExecuteNonQueryAsync(ct);
             }
         }
+        await using var wake = new NpgsqlCommand("""
+            UPDATE llm_label_retry SET next_attempt_at=now()
+            WHERE lease_id IS NULL AND next_attempt_at>now()
+            """, conn, tx);
+        await wake.ExecuteNonQueryAsync(ct);
         await tx.CommitAsync(ct);
         encrypted.Clear();
         current = new(input.Version + 1, items);

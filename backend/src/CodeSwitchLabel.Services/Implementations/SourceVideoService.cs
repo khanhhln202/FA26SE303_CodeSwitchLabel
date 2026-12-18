@@ -22,7 +22,7 @@ using Microsoft.Extensions.Options;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
-public class SourceVideoService(
+public partial class SourceVideoService(
     CodeSwitchLabelDbContext db,
     IObjectStorage storage,
     IAudioProcessor audio,
@@ -997,15 +997,25 @@ public class SourceVideoService(
         return await ToDtoAsync(video, ct);
     }
 
-    private async Task<bool> SuggestSegmentLabelsAsync(
-        IEnumerable<SourceSegment> segments, CancellationToken ct, bool retry = false, bool background = false)
+    internal async Task<bool> SuggestSegmentLabelsAsync(
+        IEnumerable<SourceSegment> segments, CancellationToken ct, bool retry = false, bool background = false,
+        CancellationToken workerBudget = default)
     {
-        var pending = segments.Where(segment => segment.LabelsReviewedBy is null &&
+        var candidates = segments.ToArray();
+        if (!background)
+        {
+            var ids = candidates.Select(s => s.SourceSegmentId).ToArray();
+            await db.Set<LabelRetry>().Where(j => ids.Contains(j.SourceSegmentId)).LoadAsync(ct);
+        }
+        var retryCrossCheck = retry && labeling.CanCrossCheck;
+        var pending = candidates.Where(segment => segment.LabelsReviewedBy is null &&
+            (background || !(segment.PendingRetry?.LeaseUntil > clock.GetUtcNow())) &&
             (segment.LabelSuggestionSource != "reviewer" || string.IsNullOrWhiteSpace(segment.TaggedText)) &&
             (segment.Language is null || string.IsNullOrWhiteSpace(segment.TaggedText) ||
              segment.LabelSuggestionSource == "llm" ||
-             (retry && segment.LabelSuggestionSource is LabelingPipeline.InitialOnly
-                 or LabelingPipeline.CrossCheckOnly or LabelingPipeline.Fallback or LabelingPipeline.RulesUnchecked))).ToArray();
+             (retry && (segment.PendingRetry is not null ||
+                 (retryCrossCheck && segment.LabelSuggestionSource == LabelingPipeline.InitialOnly) ||
+                 segment.LabelSuggestionSource is LabelingPipeline.CrossCheckOnly or LabelingPipeline.Fallback or LabelingPipeline.RulesUnchecked)))).ToArray();
         if (pending.Length == 0) return false;
 
         var learned = await LearnedWordStore.LoadDictionaryAsync(db, ct);
@@ -1018,11 +1028,26 @@ public class SourceVideoService(
         // Leave time for the database write and response before the client's 30-second timeout.
         using var modelBudget = background ? null : new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var suggestions = await labeling.SuggestAsync(pending.Select(s => (s.Position, s.Text)), learned, ct,
-            modelBudget?.Token ?? default, savedDrafts);
+            modelBudget?.Token ?? workerBudget, savedDrafts);
         var updated = false;
         foreach (var segment in pending)
         {
             if (!suggestions.TryGetValue(segment.Position, out var result)) continue;
+            if (result.PendingStage is { } stage)
+            {
+                var job = segment.PendingRetry ??= new LabelRetry();
+                job.Stage = stage;
+                job.LastError = "no_valid_answer";
+                job.InputHash = InputHash(segment);
+                job.NextAttemptAt = clock.GetUtcNow().AddSeconds(30);
+                updated = true;
+                if (stage == "initial") continue;
+            }
+            else if (segment.PendingRetry is not null)
+            {
+                segment.PendingRetry = null;
+                updated = true;
+            }
             if (segment.TaggedText is not null && segment.Language is not null &&
                 (segment.LabelSuggestionSource == LabelingPipeline.InitialOnly &&
                  result.Source is LabelingPipeline.Fallback or LabelingPipeline.CrossCheckOnly or LabelingPipeline.RulesUnchecked ||

@@ -2099,7 +2099,7 @@ public class TaskService(
     /// còn làm được bao nhiêu", không phải "người này còn làm được bao nhiêu" — nếu
     /// tính theo một người thì có thể báo thiếu mục trong khi người khác vẫn làm được.
     ///
-    /// <paramref name="Blocked"/> trả về mọi mục bị ít nhất một người chặn, để thông báo
+    /// <c>Blocked</c> trả về mọi mục bị ít nhất một người chặn, để thông báo
     /// lỗi nói rõ vấn đề nằm ở đâu; số trừ vào chỉ tiêu là <c>BlockedForEveryone</c>.
     /// </summary>
     private async Task<(int Workable, List<string> Blocked)> CountWorkableAsync(

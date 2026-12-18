@@ -46,9 +46,22 @@ public class SourceVideo
     public ICollection<SourceSegment> Segments { get; set; } = [];
 }
 
+public sealed class LabelRetry
+{
+    public long SourceSegmentId { get; set; }
+    public string Stage { get; set; } = "initial";
+    public string InputHash { get; set; } = "";
+    public DateTimeOffset NextAttemptAt { get; set; }
+    public int Attempts { get; set; }
+    public string LastError { get; set; } = "no_valid_answer";
+    public Guid? LeaseId { get; set; }
+    public DateTimeOffset? LeaseUntil { get; set; }
+}
+
 /// <summary>Một câu đã tách từ transcript, kèm ranh giới thời gian do Reviewer chốt.</summary>
 public class SourceSegment
 {
+    public LabelRetry? PendingRetry { get; set; }
     public long SourceSegmentId { get; set; }
     public long SourceVideoId { get; set; }
     public int Position { get; set; }

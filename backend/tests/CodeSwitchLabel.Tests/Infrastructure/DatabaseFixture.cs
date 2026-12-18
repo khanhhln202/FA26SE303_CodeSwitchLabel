@@ -61,6 +61,8 @@ public sealed class DatabaseFixture : IAsyncLifetime
     /// <summary>HTTP client for API calls (no auth).</summary>
     public HttpClient Client { get; private set; } = null!;
 
+    internal IServiceScope CreateScope() => _serviceProvider!.CreateScope();
+
     public bool ObjectStorageAvailable { get; set; } = true;
 
     /// <summary>Fake ffprobe duration; tests can override to exercise QC pass/fail branches.</summary>
@@ -193,6 +195,8 @@ public sealed class DatabaseFixture : IAsyncLifetime
                     services.RemoveAll(typeof(TimeProvider));
 
                     // Job integration tests drive the queue with their own storage mock.
+                    var retryWorker = services.SingleOrDefault(x => x.ImplementationType == typeof(LabelRetryWorker));
+                    if (retryWorker is not null) services.Remove(retryWorker);
                     var scriptImportWorker = services.SingleOrDefault(service =>
                         service.ServiceType == typeof(IHostedService) &&
                         service.ImplementationType == typeof(ScriptImportWorker));
@@ -324,6 +328,9 @@ public sealed class DatabaseFixture : IAsyncLifetime
         var llmPath = Path.Combine(Path.GetDirectoryName(warehouseMigrationPath)!, "V74__llm_configurations.sql");
         await using var llm = new NpgsqlCommand(await File.ReadAllTextAsync(llmPath, TestContext.Current.CancellationToken), connection);
         await llm.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        var retryPath = Path.Combine(Path.GetDirectoryName(llmPath)!, "V76__llm_label_retry.sql");
+        await using var retry = new NpgsqlCommand(await File.ReadAllTextAsync(retryPath, TestContext.Current.CancellationToken), connection);
+        await retry.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private static string FindV40Migration()

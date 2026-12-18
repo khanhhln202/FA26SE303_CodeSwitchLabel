@@ -1,0 +1,108 @@
+using System.Net;
+using System.Text.Json;
+using CodeSwitchLabel.Repositories.Entities;
+using CodeSwitchLabel.Repositories.Persistence;
+using CodeSwitchLabel.Services.Implementations;
+using CodeSwitchLabel.Services.Options;
+using CodeSwitchLabel.Tests.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Npgsql;
+
+namespace CodeSwitchLabel.Tests.Integration;
+
+[Collection("Database")]
+public sealed class LabelRetryTests(DatabaseFixture fixture)
+{
+    [Fact]
+    public async Task UnauthorizedSurvivesRestartUntilKeyChanges()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = NpgsqlDataSource.Create(fixture.ConnectionString);
+        var id = Guid.NewGuid();
+        LlmTarget Target(string key) => new("initial", 1, "test", "https://example.org/v1", "test", key, 5)
+            { ConfigId = id };
+        var original = new LlmModelHealthService(db, TimeProvider.System);
+        await original.BlockAsync(Target("old"), 401, null, ct);
+        var restarted = new LlmModelHealthService(db, TimeProvider.System);
+        Assert.NotNull(await restarted.ReadAsync(Target("old"), ct));
+        Assert.Null(await restarted.ReadAsync(Target("new"), ct));
+    }
+
+    [Fact]
+    public async Task ConcurrentWorkersOnlyRetryMissingUnreviewedRowsAfterRestart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var scope = fixture.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+        var url = $"https://example.org/{Guid.NewGuid()}";
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO source_video(youtube_url,status,submitted_by)
+            SELECT {url},'ready_for_label_review',user_id FROM app_user LIMIT 1
+            """, ct);
+        var video = await db.SourceVideos.SingleAsync(v => v.YoutubeUrl == url, ct);
+        try
+        {
+            var rows = Enumerable.Range(1, 3).Select(i => new SourceSegment
+            {
+                SourceVideoId = video.SourceVideoId, Position = i, StartSec = i, EndSec = i + 1, Text = "alpha"
+            }).ToArray();
+            using var http = new HttpClient(new Replies());
+            SourceVideoService Service(IServiceProvider sp)
+            {
+                var monitor = new Mock<IOptionsMonitor<LlmOptions>>();
+                monitor.Setup(x => x.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions());
+                var config = new LlmConfigStore(Options.Create(new LlmOptions
+                    { Endpoint = "https://example.org/v1", Model = "test" }), monitor.Object);
+                var pipeline = new LabelingPipeline(new LlmTransport(http, TimeProvider.System,
+                    NullLogger<LlmTransport>.Instance), config, NullLogger<LabelingPipeline>.Instance);
+                return ActivatorUtilities.CreateInstance<SourceVideoService>(sp, pipeline);
+            }
+            await Service(scope.ServiceProvider).SuggestSegmentLabelsAsync(rows, ct, background: true);
+            db.SourceSegments.AddRange(rows);
+            await db.SaveChangesAsync(ct);
+            Assert.Null(rows[0].PendingRetry);
+            Assert.NotNull(rows[1].PendingRetry);
+            rows[1].PendingRetry!.NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            rows[2].PendingRetry!.NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            rows[2].TaggedText = "[vi]alpha";
+            rows[2].LabelSuggestionSource = "reviewer";
+            await db.SaveChangesAsync(ct);
+            using var a = fixture.CreateScope();
+            using var b = fixture.CreateScope();
+            await Task.WhenAll(Service(a.ServiceProvider).RetryPendingLabelsAsync(ct),
+                Service(b.ServiceProvider).RetryPendingLabelsAsync(ct));
+            db.ChangeTracker.Clear();
+            var saved = await db.SourceSegments.Include(x => x.PendingRetry)
+                .Where(x => x.SourceVideoId == video.SourceVideoId).OrderBy(x => x.Position).ToListAsync(ct);
+            Assert.All(saved, x => Assert.Null(x.PendingRetry));
+            Assert.Equal("en", saved[0].Language);
+            Assert.Equal("en", saved[1].Language);
+            Assert.Equal("[vi]alpha", saved[2].TaggedText);
+        }
+        finally
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM source_video WHERE youtube_url={url}", ct);
+        }
+    }
+
+    private sealed class Replies : HttpMessageHandler
+    {
+        private int calls;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            using var batch = JsonDocument.Parse(payload.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            var id = Interlocked.Increment(ref calls);
+            Assert.Equal(id == 1 ? new[] { 1, 2, 3 } : new[] { 2 },
+                batch.RootElement.EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToArray());
+            var content = JsonSerializer.Serialize(new[] { new { id, labels = new[] { "en" } } });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }))
+            };
+        }
+    }
+}

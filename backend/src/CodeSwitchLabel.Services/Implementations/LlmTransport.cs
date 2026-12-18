@@ -10,8 +10,17 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
-public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, ILogger<LlmTransport> logger)
+public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, ILogger<LlmTransport> logger,
+    Npgsql.NpgsqlDataSource? database = null)
 {
+    private readonly LlmModelHealthService health = new(database, clock);
+
+    internal Task<LlmModelHealthService.Block?> GetBlockAsync(LlmTarget target, CancellationToken ct) =>
+        health.ReadAsync(target, ct);
+
+    internal Task InvalidResponseAsync(LlmTarget target, CancellationToken ct) =>
+        health.BlockAsync(target, -2, null, ct);
+
     private readonly MemoryCache cache = new(new MemoryCacheOptions { SizeLimit = 4096 });
     private readonly Lock gate = new();
 
@@ -28,9 +37,10 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
     public sealed record UsageRow(string Name, string Stage, int Priority, string Model, string? ReportedModel,
         int? LastHttpStatus, DateTimeOffset? ObservedAt, DateTimeOffset? RetryAt, RateLimit? Requests,
         RateLimit? Tokens, string? KeyBudgetStatus, decimal? KeyBudgetRemainingUsd, DateTimeOffset? KeyBudgetObservedAt,
-        ProbeResult? LastTest, string? LastError, DateTimeOffset? LastErrorAt);
+        ProbeResult? LastTest, string? LastError, DateTimeOffset? LastErrorAt,
+        bool IsBlocked, string? BlockReason);
 
-    private sealed record Observation(int Status, DateTimeOffset At, DateTimeOffset? RetryAt,
+    private sealed record Observation(int Status, DateTimeOffset At,
         string? ReportedModel, RateLimit? Requests, RateLimit? Tokens);
 
     private sealed class KeyBudget
@@ -48,7 +58,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
         {
             cancellationToken.ThrowIfCancellationRequested();
             var identity = Identity(target);
-            if (reportProbeStatus is null && cache.Get<Observation>(identity) is { } previous && previous.RetryAt > clock.GetUtcNow())
+            if (reportProbeStatus is null && await GetBlockAsync(target, cancellationToken) is not null)
                 continue;
 
             var body = payload(target.Model);
@@ -70,7 +80,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                     reportProbeStatus?.Invoke(status);
                     var responseBody = await response.Content.ReadAsStringAsync(timeout.Token);
                     var retryAt = status == 429 ? GetRetryAt(response.Headers.RetryAfter, at) : null;
-                    var observation = new Observation(status, at, retryAt,
+                    var observation = new Observation(status, at,
                         response.IsSuccessStatusCode ? ReadReportedModel(responseBody) : null,
                         ReadRateLimit(response.Headers, "requests", at),
                         ReadRateLimit(response.Headers, "tokens", at));
@@ -78,12 +88,13 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                     {
                         ReportedModel = observation.ReportedModel ?? old.ReportedModel,
                         Requests = observation.Requests ?? old.Requests,
-                        Tokens = observation.Tokens ?? old.Tokens,
-                        RetryAt = old.RetryAt > at && (retryAt is null || old.RetryAt > retryAt) ? old.RetryAt : retryAt
+                        Tokens = observation.Tokens ?? old.Tokens
                     });
 
                     if (response.IsSuccessStatusCode) return responseBody;
                     Remember(("error", identity), ($"HTTP {status} · {Describe(status)}", at));
+                    if (reportProbeStatus is null && (status < 500 || attempt == attempts))
+                        await health.BlockAsync(target, status, retryAt, cancellationToken);
                     if (status is 402 or 429 || (status == 403 && IsOpenRouter(target) && HasOpenRouterQuotaError(responseBody)))
                     {
                         logger.LogWarning("LLM {Stage}/{Priority} reached a provider limit ({Status}).",
@@ -91,12 +102,8 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                         break;
                     }
 
-                    if (status >= 500)
-                    {
-                        if (attempt < attempts) continue;
-                        break;
-                    }
-                    throw new UnprocessableException("llm_failed", $"Dịch vụ gán nhãn trả lỗi {status}.");
+                    if (status >= 500 && attempt < attempts) continue;
+                    break;
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
                     ex is HttpRequestException or OperationCanceledException)
@@ -107,9 +114,10 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                     var status = ex is OperationCanceledException ? -1 : 0;
                     reportProbeStatus?.Invoke(status);
                     Remember(("error", identity), (Describe(status), at));
-                    Observe(identity, new Observation(status, at, null, null, null, null),
+                    Observe(identity, new Observation(status, at, null, null, null),
                         old => old with { Status = status, At = at });
-                    if (attempt == attempts) break;
+                    if (attempt == attempts && reportProbeStatus is null)
+                        await health.BlockAsync(target, status, null, cancellationToken);
                 }
             }
         }
@@ -193,14 +201,16 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
             ? await GetKeyBudgetAsync(target.ApiKey, cancellationToken)
             : ((string?)null, (decimal?)null, (DateTimeOffset?)null);
         var identity = Identity(target);
+        var blocked = await health.ReadAsync(target, cancellationToken);
         var observed = cache.Get<Observation>(identity);
         var test = cache.Get<ProbeResult>((target.ConfigId, identity));
         var hasError = cache.TryGetValue(("error", identity), out (string Error, DateTimeOffset At) lastError);
         var now = clock.GetUtcNow();
         return new(target.Name, target.Stage, target.Priority, target.Model, observed?.ReportedModel,
-            observed?.Status, observed?.At, observed?.RetryAt > now ? observed.RetryAt : null,
+            observed?.Status, observed?.At, blocked?.Until,
             MarkStale(observed?.Requests, now), MarkStale(observed?.Tokens, now), budgetStatus, remaining, checkedAt,
-            test, lastError.Error, hasError ? lastError.At : null);
+            test, blocked?.Reason ?? lastError.Error, blocked?.At ?? (hasError ? lastError.At : null),
+            blocked is not null, blocked?.Reason);
     }
 
     private async Task<(string?, decimal?, DateTimeOffset?)> GetKeyBudgetAsync(string apiKey, CancellationToken ct)
