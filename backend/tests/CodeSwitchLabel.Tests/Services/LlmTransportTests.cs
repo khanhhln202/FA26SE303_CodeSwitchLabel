@@ -47,7 +47,7 @@ public class LlmTransportTests
         clock.Now = clock.Now.AddSeconds(2);
         calls.Clear();
         await transport.CompleteAsync(targets, model => new { model }, TestContext.Current.CancellationToken, retryTransient: true);
-        Assert.Equal(new (string?, string?)[] { ("second-secret", "first"), ("third-secret", "backup") }, calls);
+        Assert.Equal(new (string?, string?)[] { ("third-secret", "backup") }, calls);
         Assert.True((await transport.GetUsageAsync(targets, TestContext.Current.CancellationToken))[0].Requests?.Stale);
 
         clock.Now = clock.Now.AddSeconds(14);
@@ -58,9 +58,9 @@ public class LlmTransportTests
 
     [Theory]
     [InlineData(HttpStatusCode.OK, 1)]
-    [InlineData(HttpStatusCode.BadRequest, 1)]
+    [InlineData(HttpStatusCode.BadRequest, 3)]
     [InlineData(HttpStatusCode.PaymentRequired, 3)]
-    public async Task StopsAfterSuccessOrInvalidRequestAndReportsExhaustion(HttpStatusCode status, int expectedCalls)
+    public async Task StopsAfterSuccessOrReportsExhaustion(HttpStatusCode status, int expectedCalls)
     {
         var calls = 0;
         using var http = new HttpClient(new Handler((_, _) =>
@@ -78,7 +78,7 @@ public class LlmTransportTests
     }
 
     [Fact]
-    public async Task OpenRouterForbiddenFallsBackOnlyForExplicitQuotaError()
+    public async Task OpenRouterForbiddenFallsBackAndSkipsBlockedTarget()
     {
         var calls = 0;
         var body = """{"error":{"metadata":{"limit_source":"openrouter_key_limit"}}}""";
@@ -100,8 +100,7 @@ public class LlmTransportTests
 
         body = """{"error":{"message":"Forbidden"}}""";
         calls = 0;
-        await Assert.ThrowsAsync<UnprocessableException>(() =>
-            transport.CompleteAsync(targets, model => new { model }, cancellationToken, retryTransient: true));
+        await transport.CompleteAsync(targets, model => new { model }, cancellationToken, retryTransient: true);
         Assert.Equal(1, calls);
     }
 
@@ -290,6 +289,97 @@ public class LlmTransportTests
             LlmHttpClient.ValidateAddresses("provider.example", [local], trusted));
         Assert.Throws<HttpRequestException>(() =>
             LlmHttpClient.ValidateAddresses("provider.example", [external, local], trusted));
+    }
+
+    [Theory]
+    [InlineData(403, 1800)]
+    [InlineData(404, 1800)]
+    [InlineData(429, 300)]
+    [InlineData(500, 60)]
+    [InlineData(-1, 60)]
+    [InlineData(-2, 30)]
+    public async Task CooldownExpiresAtBoundary(int status, int seconds)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new TestClock();
+        var health = new LlmModelHealthService(null, clock);
+        await health.BlockAsync(Targets()[0], status, null, ct);
+        clock.Now = clock.Now.AddSeconds(seconds - 1);
+        Assert.NotNull(await health.ReadAsync(Targets()[0], ct));
+        clock.Now = clock.Now.AddSeconds(1);
+        Assert.Null(await health.ReadAsync(Targets()[0], ct));
+    }
+
+    [Fact]
+    public async Task PartialAnswersKeepOriginalIdsAndOnlySendMissingSegments()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var requests = new List<int[]>();
+        using var http = new HttpClient(new Handler(async (request, token) =>
+        {
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            using var batch = JsonDocument.Parse(payload.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            requests.Add(batch.RootElement.EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToArray());
+            var content = requests.Count switch
+            {
+                1 => """[{"id":1,"labels":["en"]},{"id":2,"labels":["bad"]},{"id":888,"labels":["vi"]}]""",
+                2 => "broken",
+                _ => """[{"id":2,"labels":["vi"]}]"""
+            };
+            return Response(HttpStatusCode.OK, JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }));
+        }));
+        var options = new LlmOptions
+        {
+            Endpoint = "https://test.example/v1", Model = "a",
+            Fallbacks = [new() { Endpoint = "https://test.example/v1", Model = "b" },
+                         new() { Endpoint = "https://test.example/v1", Model = "c" }]
+        };
+        var monitor = new Mock<Microsoft.Extensions.Options.IOptionsMonitor<LlmOptions>>();
+        monitor.Setup(x => x.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions());
+        var store = new LlmConfigStore(Microsoft.Extensions.Options.Options.Create(options), monitor.Object);
+        var transport = new LlmTransport(http, new TestClock(), NullLogger<LlmTransport>.Instance);
+        var pipeline = new LabelingPipeline(transport, store, NullLogger<LabelingPipeline>.Instance);
+        var result = await pipeline.SuggestAsync([(1,"alpha"),(2,"beta"),(3,"gamma")],
+            new Dictionary<string, LearnedWordRole>(), ct);
+        Assert.Equal(3, requests.Count);
+        Assert.Equal(new[] { 1, 2, 3 }, requests[0]);
+        Assert.Equal(new[] { 2, 3 }, requests[1]);
+        Assert.Equal(new[] { 2, 3 }, requests[2]);
+        Assert.Null(result[1].PendingStage);
+        Assert.Null(result[2].PendingStage);
+        Assert.Equal("initial", result[3].PendingStage);
+        Assert.NotNull(await transport.GetBlockAsync(pipeline.InitialTargets[1], ct));
+    }
+
+    [Fact]
+    public async Task ExhaustedModelsKeepEightyAnswersAndMarkOnlyTwentyForRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var calls = 0;
+        using var http = new HttpClient(new Handler(async (request, token) =>
+        {
+            calls++;
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            using var input = JsonDocument.Parse(payload.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            var ids = input.RootElement.EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToArray();
+            if (ids[0] > 80) return Response(HttpStatusCode.TooManyRequests);
+            var content = JsonSerializer.Serialize(ids.Select(id => new { id, labels = new[] { "en" } }));
+            return Response(HttpStatusCode.OK, JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }));
+        }));
+        var monitor = new Mock<Microsoft.Extensions.Options.IOptionsMonitor<LlmOptions>>();
+        monitor.Setup(x => x.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions());
+        var store = new LlmConfigStore(Microsoft.Extensions.Options.Options.Create(new LlmOptions
+            { Endpoint = "https://test.example/v1", Model = "a" }), monitor.Object);
+        var clock = new TestClock();
+        var pipeline = new LabelingPipeline(new LlmTransport(http, clock, NullLogger<LlmTransport>.Instance),
+            store, NullLogger<LabelingPipeline>.Instance);
+        var result = await pipeline.SuggestAsync(Enumerable.Range(1, 100).Select(i => (i, "alpha")),
+            new Dictionary<string, LearnedWordRole>(), ct);
+        Assert.Equal(100, result.Count);
+        Assert.All(result.Where(x => x.Key <= 80), x => Assert.Null(x.Value.PendingStage));
+        Assert.All(result.Where(x => x.Key > 80), x => Assert.Equal("initial", x.Value.PendingStage));
+        Assert.Equal(6, calls);
+        Assert.Equal(clock.Now.AddMinutes(5), await pipeline.BlockedUntilAsync("initial", clock.Now, ct));
     }
 
     private static LlmTarget[] Targets() =>

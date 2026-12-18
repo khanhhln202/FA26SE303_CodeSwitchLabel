@@ -65,7 +65,7 @@ public class LabelingService(
                 "Chưa cấu hình Llm:Endpoint và Llm:Model nên không gán nhãn được file .txt.");
         }
 
-        var answer = await transport.CompleteAsync(pipeline.InitialTargets, model => new
+        object Payload(string model) => new
         {
             model,
             temperature = 0,
@@ -79,9 +79,22 @@ public class LabelingService(
                     ? JsonSerializer.Serialize(new { cs_raw = csRaw, vi_raw = viRaw })
                     : JsonSerializer.Serialize(new { cs_raw = csRaw, vi_raw = viRaw, draft, cross_check = crossCheck }) }
             }
-        }, ct, retryTransient: draft is null);
-
-        return ParseAnswer(answer, csRaw, viRaw);
+        };
+        UnprocessableException? error = null;
+        foreach (var target in pipeline.InitialTargets)
+        {
+            try
+            {
+                var answer = await transport.CompleteAsync([target], Payload, ct, retryTransient: draft is null);
+                return ParseAnswer(answer, csRaw, viRaw);
+            }
+            catch (UnprocessableException ex)
+            {
+                if (ex.Code == "llm_parse_error") await transport.InvalidResponseAsync(target, ct);
+                error = ex;
+            }
+        }
+        throw error ?? ParseError("Không có mô hình khả dụng.");
     }
 
     private static LabeledPair ParseAnswer(string responseJson, string csRaw, string viRaw)
@@ -308,42 +321,48 @@ public class LabelingService(
         if (!IsConfigured)
             throw new UnprocessableException("llm_not_configured", "Chưa cấu hình Llm:Endpoint và Llm:Model để gắn nhãn transcript video.");
 
-        var tagged = new List<VideoTaggedSegment>(segments.Count);
-        foreach (var batch in segments.Chunk(100))
+        var tagged = new VideoTaggedSegment[segments.Count];
+        foreach (var indices in Enumerable.Range(0, segments.Count).Chunk(100))
         {
-            var answer = await transport.CompleteAsync(pipeline.InitialTargets, model => new
+            var pending = indices;
+            UnprocessableException? error = null;
+            foreach (var target in pipeline.InitialTargets)
             {
-                model, temperature = 0, max_tokens = Math.Max(256, batch.Length * 96),
-                messages = new object[]
+                var batch = pending.Select(i => segments[i]).ToArray();
+                try
                 {
-                    new { role = "system", content = VideoTaggingPrompt },
-                    new { role = "user", content = JsonSerializer.Serialize(new { segments = batch }) }
-                }
-            }, ct, retryTransient: true);
-            try
-            {
-                using var document = JsonDocument.Parse(answer);
-                var content = ReadMessageContent(document.RootElement.GetProperty("choices")[0].GetProperty("message"));
-                var result = JsonSerializer.Deserialize<VideoTaggedResponse>(ExtractJson(content), JsonOptions)?.TaggedSegments;
-                if (result is null || result.Count != batch.Length)
-                    throw ParseError("LLM không trả transcript gắn nhãn hợp lệ cho từng câu.");
-
-                for (var i = 0; i < result.Count; i++)
-                {
-                    var item = result[i];
-                    if (item is null || string.IsNullOrWhiteSpace(item.Tagged) || !HasValidTags(item.Tagged, batch[i]))
-                        throw ParseError("LLM không trả transcript gắn nhãn hợp lệ cho từng câu.");
-                    tagged.Add(new VideoTaggedSegment
+                    var answer = await transport.CompleteAsync([target], model => new
                     {
-                        Tagged = item.Tagged,
-                        Alignment = item.Alignment ?? []
-                    });
+                        model, temperature = 0, max_tokens = Math.Max(256, batch.Length * 96),
+                        messages = new object[]
+                        {
+                            new { role = "system", content = VideoTaggingPrompt },
+                            new { role = "user", content = JsonSerializer.Serialize(new { segments = batch }) }
+                        }
+                    }, ct, retryTransient: true);
+                    using var document = JsonDocument.Parse(answer);
+                    var content = ReadMessageContent(document.RootElement.GetProperty("choices")[0].GetProperty("message"));
+                    var result = JsonSerializer.Deserialize<VideoTaggedResponse>(ExtractJson(content), JsonOptions)?.TaggedSegments;
+                    if (result is null) throw new JsonException();
+                    for (var i = 0; i < Math.Min(result.Count, batch.Length); i++)
+                    {
+                        var item = result[i];
+                        if (item is null || string.IsNullOrWhiteSpace(item.Tagged) || !HasValidTags(item.Tagged, batch[i]))
+                            continue;
+                        tagged[pending[i]] = new VideoTaggedSegment { Tagged = item.Tagged, Alignment = item.Alignment ?? [] };
+                    }
+                    pending = pending.Where(i => tagged[i] is null).ToArray();
+                    if (pending.Length == 0) break;
+                    if (pending.Length == batch.Length) throw new JsonException();
+                }
+                catch (UnprocessableException ex) { error = ex; }
+                catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
+                {
+                    await transport.InvalidResponseAsync(target, ct);
+                    error = ParseError("Phản hồi LLM gắn nhãn transcript video không hợp lệ.");
                 }
             }
-            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
-            {
-                throw ParseError("Phản hồi LLM gắn nhãn transcript video không hợp lệ.");
-            }
+            if (pending.Length > 0) throw error ?? ParseError("Thiếu nhãn cho một số câu.");
         }
         return tagged;
     }

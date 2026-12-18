@@ -149,6 +149,7 @@ builder.Services.AddHostedService<AiReviewWorker>();
 
 // Tải audio YouTube + phiên âm cho corpus hội thoại. Chạy tuần tự từng video.
 builder.Services.AddHostedService<SourceVideoWorker>();
+builder.Services.AddHostedService<LabelRetryWorker>();
 builder.Services.AddHostedService<ScriptImportWorker>();
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -195,7 +196,10 @@ builder.Services.AddSwaggerGen(options =>
     var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
     var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
     if (File.Exists(xmlPath)) options.IncludeXmlComments(xmlPath);
+    var dtoXml = Path.Combine(AppContext.BaseDirectory, "CodeSwitchLabel.Services.xml");
+    if (File.Exists(dtoXml)) options.IncludeXmlComments(dtoXml);
     options.OperationFilter<ApiAuthorizationOperationFilter>();
+    options.OperationFilter<ApiUsageOperationFilter>();
 });
 
 // Frontend nằm ở repo khác và chạy cổng khác, nên phải mở CORS.
@@ -348,6 +352,7 @@ app.MapGet("/ready", async (CodeSwitchLabelDbContext db, IObjectStorage storage,
     return Results.Ok(new { status = "ok" });
 })
    .WithTags(ApiTags.Health)
-   .WithSummary("Kiểm tra PostgreSQL và quyền truy cập kho âm thanh");
+   .WithSummary("Kiểm tra PostgreSQL và quyền truy cập kho âm thanh")
+   .WithDescription("Trả 200 khi cả hai dịch vụ sẵn sàng. Khi gặp 503, kiểm tra dependency để biết lỗi database hay storage.");
 
 app.Run();

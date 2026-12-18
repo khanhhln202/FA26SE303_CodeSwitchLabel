@@ -25,7 +25,7 @@ public sealed record AiReviewSettings(bool Enabled, decimal WerDecisionThreshold
     /// Sai một từ là từ chối — luật đội frontend chốt ngày 18/11/2026.
     ///
     /// <para>
-    /// 0.0001 chứ KHÔNG phải 0. <see cref="AiReviewEvaluator.Evaluate"/> so bằng
+    /// 0.0001 chứ KHÔNG phải 0. <c>AiReviewEvaluator.Evaluate</c> so bằng
     /// <c>&gt;=</c>, nên đặt 0 sẽ làm <c>0 &gt;= 0</c> đúng và từ chối cả bản ghi đọc khớp
     /// hoàn hảo — tức từ chối tất cả. Giá trị này nằm lọt giữa "không sai từ nào"
     /// (WER = 0) và "sai ít nhất một từ" (WER = 1/số từ).

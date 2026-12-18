@@ -103,10 +103,11 @@ Tài liệu chi tiết:
 
 **API quản lý LLM** chỉ dành cho Admin. Dùng `GET /api/llm/configs` để đọc cấu hình và `PUT /api/llm/configs` để lưu toàn bộ `{ version, items }` theo thứ tự ưu tiên trong từng nhóm. Bỏ qua `apiKey` để giữ khóa đã lưu, gửi chuỗi rỗng để xóa. Dùng `POST /api/llm/models` và `POST /api/llm/test` với một cấu hình, `POST /api/llm/test-all` với mảng cấu hình và `GET /api/llm/usage` để xem hạn mức.
 
-Áp dụng [migration V74](migrations/V74__llm_configurations.sql) cho DB cũ trước khi cập nhật API. DB tạo mới đã có các bảng này.
+Với DB cũ, chạy lần lượt [V74](migrations/V74__llm_configurations.sql) để thêm cấu hình LLM, rồi chạy [V76](migrations/V76__llm_label_retry.sql) để lưu trạng thái model và hàng đợi gán nhãn trước khi cập nhật API. DB tạo mới đã có sẵn các bảng và cột này.
 
 - Trước lần lưu đầu tiên, API dùng cấu hình môi trường. Lần lưu đầu tiên chuyển cả hai nhóm sang PostgreSQL, kể cả khi danh sách trống. Thay đổi có hiệu lực từ tác vụ mới.
-- Để lưu API key, tạo `LLM_ENCRYPTION_KEY` một lần bằng `openssl rand -base64 32`. Đặt trong `.env` của Compose hoặc biến môi trường của tiến trình khi dùng `dotnet run`. Giữ cùng khóa trên mọi instance và sao lưu riêng để giải mã sau khi phục hồi DB.
+- Khi `LLM_ENCRYPTION_KEY` trống, API dùng HKDF-SHA256 để dẫn xuất khóa mã hóa từ `Jwt:Key`. Giữ cùng khóa ký trên mọi instance. Đổi hoặc mất khóa ký sẽ khiến các API key lưu theo cách này cần được nhập lại.
+- Để tách riêng khóa mã hóa, tạo `LLM_ENCRYPTION_KEY` một lần bằng `openssl rand -base64 32` và đặt trong môi trường của API. Lưu lại danh sách cấu hình LLM khi khóa ký cũ còn hiệu lực để chuyển sang khóa riêng. Sao lưu khóa riêng để giải mã sau khi phục hồi DB.
 - Nếu mất khóa mã hóa, Admin vẫn đọc được thông tin cấu hình. Khôi phục khóa cũ hoặc nhập lại, xóa (chuỗi rỗng) hay loại bỏ từng cấu hình có khóa không giải mã được trước khi lưu. Khóa mới không giải mã được dữ liệu cũ.
 - Nhập endpoint HTTPS gốc, kể cả khi dùng biến môi trường. Chỉ thêm host nội bộ tin cậy vào `LLM_INTERNAL_HOSTS` (tên host cách nhau bằng dấu phẩy, không kèm port). Các host này có thể dùng HTTP. API không theo redirect.
 - Chọn model hỗ trợ Chat Completions. Với [OpenCode Zen](https://opencode.ai/docs/console/models/), kiểm tra đường dẫn của model trước khi chọn. Test gửi yêu cầu thật, có thể tính phí. Mỗi instance lưu tối đa 4096 mục trong bộ nhớ cho kết quả test, lỗi và hạn mức. Mục không được truy cập trong 24 giờ sẽ hết hạn.

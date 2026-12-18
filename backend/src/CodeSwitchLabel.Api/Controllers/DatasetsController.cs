@@ -45,7 +45,7 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
 
     /// <summary>Chi tiết dataset, kèm các cặp câu còn thiếu một biến thể.</summary>
     /// <remarks>
-    /// Dùng để Reviewer/Admin biết còn thiếu bản ghi nào để hoàn tất dataset. Trả 404 nếu dataset không tồn tại.
+    /// Dùng để Admin biết còn thiếu bản ghi nào để hoàn tất dataset. Trả 404 nếu dataset không tồn tại.
     /// </remarks>
     [HttpGet("{id:long}")]
     [Authorize(Roles = "Admin")]
