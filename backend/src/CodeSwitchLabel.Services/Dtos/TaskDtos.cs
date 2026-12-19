@@ -4,6 +4,11 @@ using CodeSwitchLabel.Services.Abstractions;
 
 namespace CodeSwitchLabel.Services.Dtos;
 
+public record RecordingSchedule(DateTimeOffset RecordingUntil, DateTimeOffset ReviewUntil,
+    DateTimeOffset RetakeUntil, DateTimeOffset FinalReviewUntil);
+
+public record RecordingStage(long RecordingTaskId, string Stage, RecordingSchedule? Schedule);
+
 public record CreateTaskRequest
 {
     /// <summary>Để trống (null) = tạo task độc lập, gắn vào chiến dịch sau. Có giá trị thì kiểm tra quota/hạn như cũ.</summary>
@@ -326,7 +331,11 @@ public record TaskDetailDto(
     IReadOnlyList<TaskItemDto> Items,
     int ImportedQty,
     long? RecordingTaskId = null,
-    long? ContributionTaskId = null);
+    long? ContributionTaskId = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RecordingStage? RecordingStage { get; init; }
+}
 
 public record SkippedItemDto(string Id, string Reason);
 

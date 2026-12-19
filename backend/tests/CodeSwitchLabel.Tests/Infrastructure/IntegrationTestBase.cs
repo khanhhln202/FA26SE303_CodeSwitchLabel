@@ -79,9 +79,9 @@ public abstract class IntegrationTestBase : IAsyncLifetime
     public long SpeakerUserId { get; private set; }
     public long WaveId { get; private set; }
 
-    protected IntegrationTestBase(DatabaseFixture fixture)
+    protected IntegrationTestBase(DatabaseFixture fixture, TimeProvider? clock = null)
     {
-        _rootProvider = BuildServiceProvider(fixture.ConnectionString);
+        _rootProvider = BuildServiceProvider(fixture.ConnectionString, clock ?? TimeProvider.System);
         Scope = _rootProvider.CreateScope();
         Services = Scope.ServiceProvider;
 
@@ -275,7 +275,7 @@ public abstract class IntegrationTestBase : IAsyncLifetime
         WaveId = wave.WaveId;
     }
 
-    private static ServiceProvider BuildServiceProvider(string connectionString)
+    private static ServiceProvider BuildServiceProvider(string connectionString, TimeProvider clock)
     {
         var services = new ServiceCollection();
 
@@ -312,7 +312,7 @@ public abstract class IntegrationTestBase : IAsyncLifetime
             o.MaxUploadMegabytes = 20;
         });
 
-        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(clock);
 
         var mockStorage = new Mock<IObjectStorage>();
         mockStorage.Setup(s => s.EnsureBucketAsync(It.IsAny<CancellationToken>()))

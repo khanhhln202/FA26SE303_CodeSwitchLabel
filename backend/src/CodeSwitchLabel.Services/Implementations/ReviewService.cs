@@ -194,6 +194,12 @@ public class ReviewService(
         return await taskService.GetAsync(taskId, ct: ct);
     }
 
+    private async Task EnsureReviewStageAsync(Recording recording, CancellationToken ct)
+    {
+        if (recording.TaskId is long id && await reviews.IsReviewStageBlockedAsync(id, ct))
+            throw new ConflictException("review_stage_closed", "Nhiệm vụ chưa mở hoặc đã đóng giai đoạn duyệt.");
+    }
+
     public async Task<NextReviewDto> GetForReviewAsync(
         string recordingId, long reviewerId, CancellationToken ct = default)
     {
@@ -201,6 +207,7 @@ public class ReviewService(
                         ?? throw new NotFoundException(
                             "recording_not_found", $"Không tìm thấy bản ghi {recordingId}.");
 
+        await EnsureReviewStageAsync(recording, ct);
         var existing = await reviews.GetReviewsAsync(recordingId, ct);
         var roundsRequired = await RoundsRequiredAsync(ct);
         var siblingQcFailed = HasQcFailedSibling(
@@ -308,6 +315,7 @@ public class ReviewService(
                 $"Bản ghi {recordingId} đang ở trạng thái {recording.Status}, không còn chờ duyệt.");
         }
 
+        await EnsureReviewStageAsync(recording, ct);
         var pairRecordings = await reviews.GetByScriptAsync(recording.ScriptId, recording.SpeakerId, ct);
         if (HasQcFailedSibling(recording, pairRecordings))
         {
@@ -443,7 +451,7 @@ public class ReviewService(
     public async Task<RejectAudioResult> RejectAudioAsync(
         string recordingId, long reviewerId, RejectAudioRequest request, CancellationToken ct = default)
     {
-        if (request.RejectionReasonCodes.Count == 0)
+        if (!request.RejectionReasonCodes.Any(code => !string.IsNullOrWhiteSpace(code)))
         {
             throw new UnprocessableException(
                 "rejection_reason_required", "Bỏ audio thì phải chọn ít nhất một lý do.");
@@ -456,15 +464,13 @@ public class ReviewService(
                             "recording_not_found", $"Không tìm thấy bản ghi {recordingId}.");
 
         EnsureReviewable(recording, reviewerId);
+        await EnsureReviewStageAsync(recording, ct);
 
         var reasons = await LoadActiveReasonsAsync(
             [.. request.RejectionReasonCodes.Where(c => !string.IsNullOrWhiteSpace(c))
                 .Select(c => c.Trim()).Distinct()], ct);
 
-        var taskRecording = request.TaskId.HasValue
-            ? await reviews.GetQueuedTaskRecordingAsync(
-                request.TaskId.Value, reviewerId, recordingId, ct)
-            : null;
+        var taskRecording = await ResolveTaskAsync(request.TaskId, reviewerId, recordingId, ct);
 
         // Chỉ xoá AUDIO. Câu văn bản giữ nguyên status 'validated', và câu quay về
         // hàng đợi ghi âm. Bản 'rejected' không chặn ai: người cũ thu lại được, và
@@ -492,7 +498,7 @@ public class ReviewService(
     public async Task<DiscardPairResult> DiscardPairAsync(
         string recordingId, long reviewerId, DiscardPairRequest request, CancellationToken ct = default)
     {
-        if (request.RejectionReasonCodes.Count == 0)
+        if (!request.RejectionReasonCodes.Any(code => !string.IsNullOrWhiteSpace(code)))
         {
             throw new UnprocessableException(
                 "rejection_reason_required", "Xoá cặp câu thì phải chọn ít nhất một lý do.");
@@ -505,6 +511,7 @@ public class ReviewService(
                             "recording_not_found", $"Không tìm thấy bản ghi {recordingId}.");
 
         EnsureReviewable(recording, reviewerId);
+        await EnsureReviewStageAsync(recording, ct);
 
         var reasons = await LoadActiveReasonsAsync(
             [.. request.RejectionReasonCodes.Where(c => !string.IsNullOrWhiteSpace(c))
@@ -823,28 +830,39 @@ public class ReviewService(
     private async Task<TaskRecording?> ResolveTaskAsync(
         long? taskId, long reviewerId, string recordingId, CancellationToken ct)
     {
+        bool IsExpired(TaskRecording item) =>
+            item.Task.EnforceDeadline && item.Task.Deadline < clock.GetUtcNow();
+
         if (taskId.HasValue)
         {
-            return await reviews.GetQueuedTaskRecordingAsync(taskId.Value, reviewerId, recordingId, ct)
+            var assigned = await reviews.GetQueuedTaskRecordingAsync(taskId.Value, reviewerId, recordingId, ct)
                    ?? throw new ForbiddenException(
                        "task_not_reviewable",
                        $"Task #{taskId} không phải task duyệt đang giao cho bạn, hoặc bản ghi {recordingId} không còn chờ trong task đó.");
+            if (IsExpired(assigned))
+                throw new ConflictException("task_deadline_passed", "Nhiệm vụ duyệt đã quá hạn.");
+            return assigned;
         }
 
         // Không gửi taskId nhưng bản ghi đang Queued trong task của chính reviewer
         // thì tự gắn vào task đó để tiến độ Done không bị lệch (spot-check chỉ khi
         // bản ghi không nằm trong task nào của người này).
         var queued = await reviews.GetQueuedItemsAsync(recordingId, ct);
+        var expired = false;
 
         foreach (var item in queued)
         {
             if (await reviews.IsActiveReviewTaskOfAsync(item.TaskId, reviewerId, ct))
             {
                 var mine = await reviews.GetQueuedTaskRecordingAsync(item.TaskId, reviewerId, recordingId, ct);
-                if (mine is not null) return mine;
+                if (mine is null) continue;
+                if (!IsExpired(mine)) return mine;
+                expired = true;
             }
         }
 
+        if (expired)
+            throw new ConflictException("task_deadline_passed", "Nhiệm vụ duyệt đã quá hạn.");
         return null;
     }
 

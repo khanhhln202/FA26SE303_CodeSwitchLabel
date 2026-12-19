@@ -185,7 +185,7 @@ Admin nhập input_text.json (hoặc .txt, LLM/luật)  →  script: pending_val
 
 ## Cấu hình model dự phòng cho gán nhãn
 
-Với database đã chạy V74, áp dụng [V76](../migrations/V76__llm_label_retry.sql) trước khi khởi động API. Database mới dùng [schema đầy đủ](../docs/FA26SE303_CodeSwitchLabel.sql). Các máy chạy API cần cùng `LLM_ENCRYPTION_KEY` hoặc cùng `Jwt:Key` khi để trống khóa mã hóa riêng. Xem [hướng dẫn đổi khóa](../README.md) trước khi đổi khóa ký JWT.
+Với database đã chạy V75, áp dụng [V76](../migrations/V76__llm_label_retry.sql) trước khi khởi động API. Database mới dùng [schema đầy đủ](../docs/FA26SE303_CodeSwitchLabel.sql). Các máy chạy API cần cùng `LLM_ENCRYPTION_KEY` hoặc cùng `Jwt:Key` khi để trống khóa mã hóa riêng. Xem [hướng dẫn đổi khóa](../README.md) trước khi đổi khóa ký JWT.
 
 1. Đăng nhập Swagger với quyền Admin. Đọc GET /api/llm/configs để lấy version và toàn bộ items.
 2. Dùng POST /api/llm/models để xem model và POST /api/llm/test để thử từng cấu hình. Hai thao tác này không lưu cấu hình.

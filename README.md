@@ -103,7 +103,7 @@ Tài liệu chi tiết:
 
 **API quản lý LLM** chỉ dành cho Admin. Dùng `GET /api/llm/configs` để đọc cấu hình và `PUT /api/llm/configs` để lưu toàn bộ `{ version, items }` theo thứ tự ưu tiên trong từng nhóm. Bỏ qua `apiKey` để giữ khóa đã lưu, gửi chuỗi rỗng để xóa. Dùng `POST /api/llm/models` và `POST /api/llm/test` với một cấu hình, `POST /api/llm/test-all` với mảng cấu hình và `GET /api/llm/usage` để xem hạn mức.
 
-Với DB cũ, chạy lần lượt [V74](migrations/V74__llm_configurations.sql) để thêm cấu hình LLM, rồi chạy [V76](migrations/V76__llm_label_retry.sql) để lưu trạng thái model và hàng đợi gán nhãn trước khi cập nhật API. DB tạo mới đã có sẵn các bảng và cột này.
+Với DB cũ, chạy lần lượt [V74](migrations/V74__llm_configurations.sql) để thêm cấu hình LLM và [V75](migrations/V75__recording_schedule.sql) để thêm các cột lịch ghi âm, rồi chạy [V76](migrations/V76__llm_label_retry.sql) để lưu trạng thái model và hàng đợi gán nhãn trước khi cập nhật API. DB tạo mới đã có sẵn các bảng và cột này.
 
 - Trước lần lưu đầu tiên, API dùng cấu hình môi trường. Lần lưu đầu tiên chuyển cả hai nhóm sang PostgreSQL, kể cả khi danh sách trống. Thay đổi có hiệu lực từ tác vụ mới.
 - Khi `LLM_ENCRYPTION_KEY` trống, API dùng HKDF-SHA256 để dẫn xuất khóa mã hóa từ `Jwt:Key`. Giữ cùng khóa ký trên mọi instance. Đổi hoặc mất khóa ký sẽ khiến các API key lưu theo cách này cần được nhập lại.

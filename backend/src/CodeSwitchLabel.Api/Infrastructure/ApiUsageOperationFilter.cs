@@ -105,7 +105,7 @@ public sealed class ApiUsageOperationFilter : IOperationFilter
         "GoogleLoginRequest" => "Thay credential bằng ID token Google còn hiệu lực.",
         "LoginRequest" => "Thay email và mật khẩu mẫu bằng thông tin tài khoản thử nghiệm.",
         "LlmSave" or "LlmEntry" or "KeyUpdate" => "Thay thông tin mẫu bằng cấu hình thử nghiệm. Không gửi khóa thật tới địa chỉ minh họa.",
-        "CreateTaskRequest" or "CreateContributionReviewTasksRequest" or "CreateRecordingReviewTasksRequest" or "CreateRecordingTaskRequest" => "Điều chỉnh ngày bắt đầu và các hạn theo lịch thực tế. Tra mã đợt tại `GET /api/waves` nếu cần.",
+        "CreateTaskRequest" or "CreateContributionReviewTasksRequest" or "CreateRecordingReviewTasksRequest" or "CreateRecordingTaskRequest" or "RecordingSchedule" => "Điều chỉnh ngày bắt đầu và các hạn theo lịch thực tế. Tra mã đợt tại `GET /api/waves` nếu cần.",
         "CreateScriptRequest" or "CreateWaveFromDomainPoolRequest" or "CreateWaveRequest" or "SetDomainsRequest" => "Chọn chủ đề hiện có tại `GET /api/config/topics`.",
         _ => null
     };

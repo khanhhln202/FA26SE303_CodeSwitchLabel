@@ -292,7 +292,7 @@ public class RecordingService(
         {
             throw new ConflictException(
                 "task_deadline_passed",
-                $"Task #{taskId} đã quá hạn và bị khóa nộp. Nhờ Task Manager gia hạn.");
+                $"Task #{taskId} đang khóa nộp. Kiểm tra thời gian ghi âm hoặc liên hệ Task Manager.");
         }
 
         return taskId;

@@ -806,6 +806,55 @@ public class TaskService(
         return await LoadDetailAsync(taskId, ct);
     }
 
+    public async Task<RecordingStage> ScheduleAsync(long id, RecordingSchedule? schedule, long callerId,
+        bool isAdmin, CancellationToken ct)
+    {
+        await using var tx = await tasks.BeginTransactionAsync(ct);
+        var task = schedule is null
+            ? await tasks.GetForUpdateAsync(id, ct) ?? throw NotFound(id)
+            : await LoadEditableAsync(id, ct);
+        await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
+        if (task.TaskType != TaskType.Recording)
+            throw new UnprocessableException("recording_task_required", "Chỉ đặt lịch cho nhiệm vụ ghi âm.");
+        var now = clock.GetUtcNow();
+        if (schedule is not null)
+        {
+            var ends = new[] { schedule.RecordingUntil, schedule.ReviewUntil, schedule.RetakeUntil, schedule.FinalReviewUntil };
+            // PostgreSQL timestamps store whole microseconds.
+            for (var i = 0; i < ends.Length; i++)
+                ends[i] = ends[i].ToUniversalTime().AddTicks(-(ends[i].Ticks % TimeSpan.TicksPerMicrosecond));
+            var previous = new[] { task.RecordingUntil, task.ReviewUntil, task.RetakeUntil, task.FinalReviewUntil };
+            for (var i = 0; i < ends.Length; i++)
+            {
+                if ((i > 0 && ends[i] <= ends[i - 1]) ||
+                    (ends[i] != previous[i] && (ends[i] <= now || previous[i] <= now || ends[i] < previous[i])) ||
+                    (i == 0 && task.StartDate is { } start &&
+                     ends[i] <= new DateTimeOffset(start.ToDateTime(TimeOnly.MinValue), VietnamOffset)))
+                    throw new UnprocessableException("invalid_stage_deadline",
+                        "Các hạn phải tăng dần. Chỉ được gia hạn giai đoạn chưa kết thúc.");
+            }
+            task.RecordingUntil = ends[0].ToUniversalTime();
+            task.ReviewUntil = ends[1].ToUniversalTime();
+            task.RetakeUntil = ends[2].ToUniversalTime();
+            task.FinalReviewUntil = ends[3].ToUniversalTime();
+            task.Deadline = task.FinalReviewUntil;
+            await tasks.SaveChangesAsync(ct);
+            await tracker.RefreshStatusAsync(id, ct);
+        }
+        if (tx is not null) await tx.CommitAsync(ct);
+        return CurrentStage(task, now);
+    }
+
+    private static RecordingStage CurrentStage(WorkTask task, DateTimeOffset now)
+    {
+        var plan = task.RecordingUntil is null ? null : new RecordingSchedule(task.RecordingUntil.Value,
+            task.ReviewUntil!.Value, task.RetakeUntil!.Value, task.FinalReviewUntil!.Value);
+        var stage = plan is null ? "Unscheduled" : task.StartDate > ToVietnamDate(now) ? "Scheduled"
+            : now < plan.RecordingUntil ? "Recording" : now < plan.ReviewUntil ? "Review"
+            : now < plan.RetakeUntil ? "Retake" : now < plan.FinalReviewUntil ? "FinalReview" : "Closed";
+        return new(task.TaskId, task.Status == WorkTaskStatus.Cancelled ? "Cancelled" : stage, plan);
+    }
+
     public async Task<TaskDetailDto> UpdateAsync(
         long taskId, UpdateTaskRequest request, CancellationToken ct = default,
         long? callerId = null, bool isAdmin = false, bool includeItems = true)
@@ -816,6 +865,10 @@ public class TaskService(
 
         if (request.Description is not null) task.Description = Clean(request.Description);
 
+        if (task.RecordingUntil.HasValue &&
+            ((request.Deadline.HasValue && request.Deadline != task.FinalReviewUntil) ||
+             (request.StartDate.HasValue && request.StartDate != task.StartDate)))
+            throw new ConflictException("scheduled_task", "Hãy điều chỉnh hạn trong lịch ghi âm.");
         var updatedStartDate = request.StartDate ?? task.StartDate;
         var updatedDeadline = request.Deadline.HasValue
             ? ToUtcFuture(request.Deadline.Value, clock.GetUtcNow())
@@ -2343,6 +2396,8 @@ public class TaskService(
             summary = summary with { Assignees = reviewers, Reviewers = reviewers };
         }
 
+        var recordingTaskId = row.TaskType == TaskType.Recording ? taskId : row.RecordingTaskId;
+        var scheduled = recordingTaskId is long sourceId ? await tasks.ScheduledRecordingAsync(sourceId, ct) : null;
         return new TaskDetailDto(
             summary,
             [.. history.Select(a => new TaskAssignmentDto(
@@ -2350,7 +2405,10 @@ public class TaskService(
             items,
             row.ImportedQty,
             row.RecordingTaskId,
-            row.ContributionTaskId);
+            row.ContributionTaskId)
+        {
+            RecordingStage = scheduled is null ? null : CurrentStage(scheduled, now)
+        };
     }
 
     /// <summary>

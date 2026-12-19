@@ -49,6 +49,7 @@ public record RecordingSummaryRow(
 
 public interface IReviewRepository
 {
+    Task<bool> IsReviewStageBlockedAsync(long taskId, CancellationToken ct);
     Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 
     /// <summary>
@@ -159,8 +160,22 @@ public interface IReviewRepository
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
 
-public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
+public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock = null) : IReviewRepository
 {
+    private IQueryable<long?> BlockedRecordingTasks() =>
+        BlockedRecordingTasks(db, (clock ?? TimeProvider.System).GetUtcNow());
+
+    public static IQueryable<long?> BlockedRecordingTasks(CodeSwitchLabelDbContext db, DateTimeOffset now)
+    {
+        return db.WorkTasks.Where(t => t.RecordingUntil != null &&
+            (t.Status == WorkTaskStatus.Cancelled || now < t.RecordingUntil ||
+             (now >= t.ReviewUntil && now < t.RetakeUntil) || now >= t.FinalReviewUntil))
+            .Select(t => (long?)t.TaskId);
+    }
+
+    public Task<bool> IsReviewStageBlockedAsync(long taskId, CancellationToken ct) =>
+        BlockedRecordingTasks().ContainsAsync(taskId, ct);
+
     /// <summary>
     /// Hình dạng của một thế hoà: đúng hai lượt người, một đạt một trượt.
     ///
@@ -251,7 +266,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
 
     public Task<TaskRecording?> GetQueuedTaskRecordingAsync(
         long taskId, long reviewerId, string recordingId, CancellationToken ct = default) =>
-        db.TaskRecordings.FirstOrDefaultAsync(tr =>
+        db.TaskRecordings.Include(tr => tr.Task).FirstOrDefaultAsync(tr =>
             tr.TaskId == taskId &&
             tr.RecordingId == recordingId &&
             tr.Status == TaskRecordingStatus.Queued &&
@@ -276,9 +291,11 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
         long reviewerId, long? taskId, long? speakerId, bool random,
         int roundsRequired, DateTimeOffset? hideTiesNewerThan, CancellationToken ct = default)
     {
+        var blocked = BlockedRecordingTasks();
         var query = db.Recordings
             .AsNoTracking()
             .Include(r => r.Script)
+            .Where(r => !r.TaskId.HasValue || !blocked.Contains(r.TaskId))
             .Where(r => r.Status == RecordingStatus.PendingReview)
             .Where(r =>
                 !db.Recordings.Any(sibling =>
@@ -383,6 +400,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db) : IReviewRepository
         var query = db.TaskRecordings.AsNoTracking().Where(tr => tr.TaskId == taskId);
 
         if (!onlyReviewable) return query;
+        var blocked = BlockedRecordingTasks();
+        query = query.Where(tr => !tr.Recording.TaskId.HasValue || !blocked.Contains(tr.Recording.TaskId));
 
         // Giống hệt bộ lọc của GetNextForReviewerAsync, để danh sách và GET next không nói khác nhau.
         query = query
