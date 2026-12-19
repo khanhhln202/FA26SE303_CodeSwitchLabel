@@ -17,6 +17,8 @@ public partial class SourceVideoService
         var now = clock.GetUtcNow();
         var lease = Guid.NewGuid();
         List<LabelRetry> jobs;
+        long videoId;
+        string? version;
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
             jobs = await db.Set<LabelRetry>().FromSqlInterpolated($"""
@@ -37,6 +39,11 @@ public partial class SourceVideoService
                 ORDER BY r.next_attempt_at,r.source_segment_id LIMIT 16 FOR UPDATE OF r SKIP LOCKED
                 """).AsTracking().ToListAsync(ct);
             if (jobs.Count == 0) return false;
+            // first_due holds the video lock until commit. Snapshot before reading any labels.
+            var firstId = jobs[0].SourceSegmentId;
+            videoId = await db.SourceSegments.Where(s => s.SourceSegmentId == firstId)
+                .Select(s => s.SourceVideoId).SingleAsync(ct);
+            version = await ReadReviewVersionAsync(videoId, ct);
             foreach (var job in jobs)
             {
                 job.LeaseId = lease;
@@ -50,8 +57,6 @@ public partial class SourceVideoService
         var segments = await db.SourceSegments.AsTracking().Where(s => ids.Contains(s.SourceSegmentId))
             .OrderBy(s => s.Position).ToListAsync(ct);
         if (segments.Count == 0) return true;
-        var videoId = segments[0].SourceVideoId;
-        var version = await ReadReviewVersionAsync(videoId, ct);
         var status = await db.SourceVideos.Where(v => v.SourceVideoId == videoId)
             .Select(v => v.Status).SingleOrDefaultAsync(ct);
         var active = new List<SourceSegment>();

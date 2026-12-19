@@ -31,8 +31,10 @@ public sealed class LabelRetryTests(DatabaseFixture fixture)
         Assert.Null(await restarted.ReadAsync(Target("new"), ct));
     }
 
-    [Fact]
-    public async Task ConcurrentWorkersOnlyRetryMissingUnreviewedRowsAfterRestart()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConcurrentWorkersOnlyRetryMissingUnreviewedRowsAfterRestart(bool editDuringLoad)
     {
         var ct = TestContext.Current.CancellationToken;
         using var scope = fixture.CreateScope();
@@ -72,6 +74,26 @@ public sealed class LabelRetryTests(DatabaseFixture fixture)
             await db.SaveChangesAsync(ct);
             using var a = fixture.CreateScope();
             using var b = fixture.CreateScope();
+            if (editDuringLoad)
+            {
+                // Commit on a separate connection after EF has read the stale segment.
+                var worker = a.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+                worker.ChangeTracker.Tracked += (_, args) =>
+                {
+                    if (args.Entry.Entity is SourceSegment segment && segment.Position == 2)
+                        db.Database.ExecuteSqlInterpolated($"""
+                            UPDATE source_video SET updated_at=now() WHERE source_video_id={video.SourceVideoId};
+                            UPDATE source_segment SET tagged_text='[vi]alpha', label_suggestion_source='reviewer'
+                            WHERE source_segment_id={segment.SourceSegmentId}
+                            """);
+                };
+                Assert.True(await Service(a.ServiceProvider).RetryPendingLabelsAsync(ct));
+                db.ChangeTracker.Clear();
+                var edited = await db.SourceSegments.SingleAsync(s => s.SourceSegmentId == rows[1].SourceSegmentId, ct);
+                Assert.Equal("reviewer", edited.LabelSuggestionSource);
+                Assert.Equal("[vi]alpha", edited.TaggedText);
+                return;
+            }
             await Task.WhenAll(Service(a.ServiceProvider).RetryPendingLabelsAsync(ct),
                 Service(b.ServiceProvider).RetryPendingLabelsAsync(ct));
             db.ChangeTracker.Clear();
