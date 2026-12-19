@@ -24,6 +24,9 @@ public sealed record AiReviewAutoSettings(bool Enabled, TimeSpan Interval, int B
     public const int DefaultBatchSize = 3;
     public const int MaxBatchSize = 20;
 
+    /// <summary>Đọc cấu hình cho một lượt quét. Giá trị không đọc được dùng mặc định, còn số ngoài giới hạn được đưa về biên gần nhất.</summary>
+    /// <param name="config">Mỗi khóa chỉ xuất hiện một lần, có phân biệt chữ hoa và chữ thường.</param>
+    /// <returns>Khoảng nghỉ từ 10 giây đến một giờ và tối đa 20 bản ghi mỗi lượt.</returns>
     public static AiReviewAutoSettings From(IEnumerable<SystemConfigDto> config)
     {
         var values = config.ToDictionary(c => c.Key, c => c.Value, StringComparer.Ordinal);
@@ -76,6 +79,7 @@ public sealed class AiReviewRetryBudget(int maxAttempts = AiReviewRetryBudget.De
 
     public string[] Tracked => [.. _failures.Keys];
 
+    /// <summary>Xoá bộ đếm của các bản ghi đã rời hàng đợi để chúng có thể thử lại nếu xuất hiện lần nữa.</summary>
     public void RetainPending(IEnumerable<string> pending)
     {
         foreach (var id in _failures.Keys.Except(pending).ToArray()) _failures.Remove(id);
@@ -86,6 +90,7 @@ public sealed class AiReviewRetryBudget(int maxAttempts = AiReviewRetryBudget.De
     public int Attempts(string recordingId) =>
         _failures.TryGetValue(recordingId, out var n) ? n : 0;
 
+    /// <summary>Ghi nhận một lần thất bại và trả về tổng số lần thất bại sau khi tăng.</summary>
     public int RecordFailure(string recordingId) =>
         _failures[recordingId] = Attempts(recordingId) + 1;
 
@@ -95,7 +100,7 @@ public sealed class AiReviewRetryBudget(int maxAttempts = AiReviewRetryBudget.De
     /// </summary>
     public void RecordSuccess(string recordingId) => _failures.Remove(recordingId);
 
-    /// <summary>Các bản ghi đã bị bỏ qua hẳn — để ghi log và báo cho người xử lý tay.</summary>
+    /// <summary>Các bản ghi đã hết lượt thử tự động trong bộ nhớ hiện tại và cần được kiểm tra thủ công.</summary>
     public IReadOnlyCollection<string> GivenUp =>
         _failures.Where(kv => kv.Value >= maxAttempts).Select(kv => kv.Key).ToList();
 }

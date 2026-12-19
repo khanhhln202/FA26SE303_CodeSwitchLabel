@@ -4,6 +4,10 @@ Bản này dành cho **máy chủ thử nghiệm của nhóm**: đội frontend 
 và có sẵn tài khoản mẫu. Khác bản chạy trên máy cá nhân ở chỗ mọi mật khẩu nằm trong `deploy/.env`,
 và chỉ Caddy mở cổng ra Internet.
 
+## Kết nối frontend sau khi triển khai
+
+Đặt `VITE_API_BASE_URL` trên Vercel thành origin HTTPS của API, không kèm `/api` hoặc `/index.html`. Build lại frontend và kiểm tra URL của một request trong Network. Nếu URL đúng nhưng trình duyệt báo CORS, đối chiếu origin của trang với cấu hình backend. Xem [cấu hình frontend](../FRONTEND/README.md).
+
 ## Vì sao bắt buộc HTTPS
 
 Frontend chạy trên Vercel, tức là trang HTTPS. Trình duyệt **chặn** trang HTTPS gọi sang API HTTP, và chặn

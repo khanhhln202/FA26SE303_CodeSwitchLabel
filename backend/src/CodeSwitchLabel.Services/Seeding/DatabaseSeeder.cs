@@ -127,7 +127,7 @@ public static partial class DatabaseSeeder
     {
         var roles = await db.Roles.ToDictionaryAsync(r => r.RoleName, r => r.RoleId, ct);
 
-        // Ba Reviewer vì mỗi bản ghi cần đủ ba lượt duyệt độc lập.
+        // Tài khoản thứ ba dùng khi hai phiếu đầu trái nhau và máy duyệt đang tắt.
         // Hai Speaker để thấy nhiều người dùng chung một cặp câu.
         (string Email, string Name, RoleName Role, string? Province, SpeakerRegion? Region,
          decimal? Ielts, string? Major)[] seeds =

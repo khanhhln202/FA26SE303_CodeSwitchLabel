@@ -100,12 +100,11 @@ public class AiReviewController(IAiReviewService aiReview) : ControllerBase
 
     /// <summary>Xem bằng chứng máy đã phán cho một bản ghi.</summary>
     /// <remarks>
-    /// Trả lượt phán gần nhất: transcript ASR nghe được, văn bản đã chuẩn hoá đem so, hai con số
-    /// WER, và lời giải thích. `204` nghĩa là máy chưa từng phán bản này.
-    ///
-    /// Người duyệt xem được endpoint này, nên **nó phá tính duyệt mù giữa máy và người** nếu
-    /// giao diện hiện nó ra trước khi người bỏ phiếu. Cân nhắc khi gắn vào màn hình duyệt.
+    /// Trả về kết quả mới nhất đã lưu, gồm transcript ASR, văn bản chuẩn hoá, WER và lời giải thích.
+    /// Để giữ quy trình duyệt mù, chỉ hiển thị bằng chứng sau khi người duyệt đã bỏ phiếu.
     /// </remarks>
+    /// <response code="200">Đã có kết quả phân tích.</response>
+    /// <response code="204">Chưa có kết quả. Không đọc nội dung JSON trong trường hợp này.</response>
     [HttpGet("api/recordings/{id}/ai-review")]
     [Authorize(Roles = "Reviewer,TaskManager,Admin")]
     [ProducesResponseType(typeof(AiReviewResultDto), StatusCodes.Status200OK)]

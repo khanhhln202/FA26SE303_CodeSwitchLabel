@@ -2106,9 +2106,7 @@ public class TaskService(
                 skipped.Add(new SkippedItemDto(id, $"Đang ở trạng thái {recording.Status}, không còn chờ duyệt."));
             else if (recording.Reviews.Count >= roundsRequired)
                 skipped.Add(new SkippedItemDto(id, $"Đã đủ {roundsRequired} lượt duyệt."));
-            // bản ghi của bất kỳ ai trong nhóm nhận task đều không thể đưa
-            // vào task này — người duyệt không được duyệt bản ghi của chính mình, và
-            // 3 lượt duyệt phải là 3 người khác nhau.
+            // Loại bản ghi nếu người thu nằm trong nhóm nhận task để tránh tự duyệt.
             else if (assigneeIds.Length > 0 && assigneeIds.Contains(recording.SpeakerId))
                 skipped.Add(new SkippedItemDto(id, "Người nhận task chính là người thu bản ghi này."));
             else if (assigneeIds.Length > 0 &&

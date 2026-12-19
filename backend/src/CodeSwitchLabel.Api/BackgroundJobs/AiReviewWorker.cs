@@ -84,8 +84,7 @@ public sealed class AiReviewWorker(
         var config = scope.ServiceProvider.GetRequiredService<ISystemConfigService>();
         var settings = AiReviewAutoSettings.From(await config.GetAllAsync(ct));
 
-        // Đọc lại cấu hình MỖI lượt chứ không cache: bật tắt được lúc đang chạy, không phải
-        // khởi động lại container — thứ cần có khi máy chủ đang gồng.
+        // Khi tắt, vẫn đọc lại cấu hình ở lượt sau để có thể bật lại mà không cần khởi động API.
         if (!settings.Enabled) return settings.Interval;
 
         var aiReview = scope.ServiceProvider.GetRequiredService<IAiReviewService>();
@@ -96,6 +95,7 @@ public sealed class AiReviewWorker(
             ct.ThrowIfCancellationRequested();
             try
             {
+                // Tách DbContext của từng bản ghi để một lần lưu lỗi không ảnh hưởng bản tiếp theo.
                 await using var attempt = scopes.CreateAsyncScope();
                 var service = attempt.ServiceProvider.GetRequiredService<IAiReviewService>();
                 var result = await service.AnalyzeSingleAsync(id, ct);

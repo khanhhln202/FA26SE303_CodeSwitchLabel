@@ -9,6 +9,7 @@ config:
     fontSize: 16
 ---
 erDiagram
+    %% Selected keys for the main workflows. See ../logical-erd.md for additional tables.
     role ||--o{ app_user : assigns
     app_user ||--o| speaker_profile : has
     app_user ||--o| user_consent : grants
@@ -65,31 +66,32 @@ erDiagram
 
     role { smallint role_id PK string role_name UK }
     app_user { bigint user_id PK smallint role_id FK string email UK }
-    speaker_profile { bigint user_id PK_FK string region }
-    user_consent { bigint user_id PK_FK string version }
+    speaker_profile { bigint user_id PK, FK string region }
+    user_consent { bigint user_id PK, FK string version }
     domain { string code PK string name char id_digit UK }
-    user_domain { bigint user_id PK_FK string domain PK_FK }
+    user_domain { bigint user_id PK, FK string domain PK, FK }
     system_config { smallint config_id PK string config_key UK bigint updated_by FK }
-    audit_log { bigint audit_id PK bigint changed_at PK bigint user_id FK }
+    audit_log { bigint audit_id PK timestamptz changed_at PK bigint user_id FK }
     import_batch { bigint batch_id PK bigint imported_by FK }
     wave { bigint wave_id PK string domain FK bigint created_by FK }
-    wave_registration { bigint wave_id PK_FK bigint speaker_id PK_FK }
+    wave_registration { bigint wave_id PK, FK bigint speaker_id PK, FK }
     task { bigint task_id PK bigint wave_id FK string domain FK }
     task_assignment { bigint assignment_id PK bigint task_id FK bigint user_id FK }
     script { string script_id PK string domain FK bigint created_by FK bigint import_batch_id FK bigint contribution_task_id FK bigint wave_id FK }
-    script_word { string script_id PK_FK smallint word_position PK }
+    script_word { string script_id PK, FK smallint word_position PK }
     script_error_reason { smallint reason_id PK string reason_code UK }
     script_review { bigint script_review_id PK string script_id FK bigint user_id FK smallint error_reason_id FK }
     script_proposal { bigint proposal_id PK string script_id FK bigint proposer_id FK }
     script_queue { bigint queue_id PK string script_id FK bigint claimed_by FK bigint task_id FK }
     task_script { bigint task_script_id PK bigint task_id FK string script_id FK bigint assignee_user_id FK }
     recording { string recording_id PK string script_id FK bigint speaker_id FK bigint task_id FK }
-    task_recording { bigint task_id PK_FK string recording_id PK_FK }
+    task_recording { bigint task_id PK, FK string recording_id PK, FK }
     rejection_reason { smallint reason_id PK string reason_code UK }
     review { bigint review_id PK string recording_id FK bigint reviewer_id FK bigint task_id FK }
-    review_rejection_reason { bigint review_id PK_FK smallint reason_id PK_FK }
+    review_rejection_reason { bigint review_id PK, FK smallint reason_id PK, FK }
     ai_review { bigint ai_review_id PK string recording_id FK bigint review_id FK }
     dataset { bigint dataset_id PK bigint released_by FK }
-    dataset_recording { bigint dataset_id PK_FK string recording_id PK_FK }
+    dataset_recording { bigint dataset_id PK, FK string recording_id PK, FK }
     source_video { bigint source_video_id PK string youtube_url UK bigint submitted_by FK bigint claimed_by FK }
-    source_segment { bigint source_segment_id PK bigint source_video_id FK int position UK }
+    %% Only the pair (source_video_id, position) is unique.
+    source_segment { bigint source_segment_id PK bigint source_video_id FK int position }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-# The caller supplies psql_q with ON_ERROR_STOP enabled.
+# Source this file from a shell that defines psql_q with ON_ERROR_STOP enabled.
+# Pass the SQL path, migration version and checksum of the original file, before filtering.
 apply_migration() {
   local f="$1" version="$2" sum="$3"
   # PostgreSQL must commit new enum values before a constraint can use them.
