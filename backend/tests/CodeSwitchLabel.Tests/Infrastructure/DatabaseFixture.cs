@@ -29,7 +29,8 @@ namespace CodeSwitchLabel.Tests.Infrastructure;
 
 /// <summary>
 /// Combined fixture: PostgreSQL Testcontainer + WebApplicationFactory.
-/// Starts once per test run, shares container across all tests in "Database" collection.
+/// Tests in the "Database" collection share one PostgreSQL container. Use distinct test data
+/// rather than assuming each test starts with an empty database.
 /// </summary>
 public sealed class DatabaseFixture : IAsyncLifetime
 {

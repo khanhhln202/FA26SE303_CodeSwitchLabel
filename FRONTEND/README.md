@@ -17,7 +17,7 @@ React 19 + Vite + react-router-dom 7, TanStack Query 5, axios, TailwindCSS 4 + s
 
 ```bash
 cp .env.example .env.local   # sửa VITE_API_BASE_URL, không có / ở cuối, file này không commit
-npm install
+npm ci
 npm run dev      # Vite dev, /api được proxy sang backend để tránh CORS
 npm run build
 npm run preview
@@ -28,8 +28,11 @@ npm run lint     # eslint .
 |---|---|
 | `VITE_API_BASE_URL` (local) | `http://localhost:5053` |
 | `VITE_API_BASE_URL` (prod) | `https://api.<domain>` (bỏ phần `/index.html`) |
+| `VITE_GOOGLE_CLIENT_ID` | Client ID công khai, trùng với `GoogleAuth:ClientId` nếu dùng Google. |
 
-Khi chạy dev, trình duyệt gọi `/api` cùng origin, Vite forward sang backend (`vite.config.js`) nên không bị CORS dù app ở cổng nào (5173, 5174…).
+- **Dev** — Client dùng chung gọi đường dẫn tương đối. Vite chỉ chuyển tiếp `/api` khi có `VITE_API_BASE_URL`. Riêng `taskService.js` dùng trực tiếp URL đã cấu hình. Khởi động lại Vite sau khi sửa `.env.local`.
+- **Preview và production** — Bản build gọi trực tiếp URL đã cấu hình lúc build. Nếu đổi URL, chạy lại `npm run build`. Khi hai origin khác nhau, cho phép origin của frontend trong cấu hình CORS của API.
+- **Bảo mật** — Người dùng có thể đọc giá trị `VITE_*` trong bản build. Chỉ lưu bí mật ở backend.
 
 ## Cấu trúc
 
@@ -50,7 +53,11 @@ src/
 - **TextData**: nhập câu bằng file **`.txt`** (mỗi cặp hai dòng) kèm ô chọn **chủ đề** lấy từ `GET /api/config/topics`; có lọc theo chủ đề, thêm/sửa cặp câu và hiện cột nội dung có nhãn. API vẫn nhận `.json` nhưng UI chưa mở lại đường đó.
 - **TopicConfig**: gọi API thật `/api/admin/domains` để tạo, đổi tên và xóa mềm chủ đề; danh sách đọc từ `GET /api/config/topics`.
 - **Recordings**: lọc theo người đọc/thời gian, hiện thời điểm duyệt gần nhất; nút "Tải dataset" xuất ZIP theo đúng các cặp đã chọn — gửi `recordingIds` (mã các bản thật trong cặp) lên `POST /api/datasets/export`; backend chỉ đóng gói cặp đã duyệt đủ cs+vi.
-- **Chưa có UI**: ô `region` trong hồ sơ, hiển thị `semanticWarning`, và màn chạy máy duyệt.
+
+## Hồ sơ và duyệt câu
+
+- Speaker có thể chọn giọng (`region`) khi đăng ký hoặc sửa hồ sơ.
+- Màn duyệt câu đóng góp hiển thị `semanticWarning` khi API trả về cảnh báo.
 
 ## Liên quan
 

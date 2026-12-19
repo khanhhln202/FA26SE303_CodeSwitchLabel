@@ -4,8 +4,8 @@ Năm kịch bản gọi thẳng API đang chạy, không giả lập gì cả: m
 các trường trong kết quả với kỳ vọng, rồi in PASS/FAIL. Dùng để kiểm tra nhanh sau khi sửa code, và làm
 bằng chứng kiểm thử khi viết báo cáo.
 
-Khác với unit test trong `CodeSwitchLabel.Tests` (chạy bằng `dotnet run --project backend/tests/CodeSwitchLabel.Tests/CodeSwitchLabel.Tests.csproj -c Release`, không cần database), các
-kịch bản này cần cả hệ thống đang chạy.
+Dùng môi trường thử nghiệm riêng vì các kịch bản tạo và sửa dữ liệu qua API thật.
+Bộ [test backend](../../README.md) chạy riêng. Các test tích hợp trong đó dùng Testcontainers để khởi tạo PostgreSQL qua Docker.
 
 | File | Nội dung | Số bước |
 |---|---|---|

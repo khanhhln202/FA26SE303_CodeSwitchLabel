@@ -15,9 +15,7 @@ cập nhật file này và `CodeSwitchLabelDbContext`; database đã chạy nh�
 | Docker Desktop | đang chạy | `docker info` |
 | ffmpeg | 9.x, nằm trong PATH | `ffmpeg -version` |
 
-Dự án chạy trên **.NET 10 LTS**, được hỗ trợ tới 14/11/2028. .NET 8 và .NET 9 đều hết hỗ trợ ngày
-10/11/2026, trước khi đồ án kết thúc. Máy chỉ có SDK 9 thì build báo lỗi `NETSDK1045` — cài thêm SDK 10,
-cài song song với bản cũ được:
+Chạy `dotnet --list-sdks` và kiểm tra có SDK 10.0. Nếu chỉ cài runtime, bạn chưa thể build hoặc chạy test. Trên Windows, cài SDK bằng lệnh sau.
 
 ```bash
 winget install --id Microsoft.DotNet.SDK.10 -e
@@ -215,7 +213,7 @@ Lỗi 429 dùng Retry-After hoặc 5 phút. Lỗi 403 và 404 chờ 30 phút, l�
 
 ## Luật duyệt
 
-- **Tối đa ba lượt duyệt độc lập của ba người khác nhau.** `UNIQUE(recording_id, reviewer_id)` chặn một
+- **Mặc định có tối đa ba phiếu độc lập (`review.rounds_required`).** `UNIQUE(recording_id, reviewer_id)` chặn một
   người duyệt hai lần; `UNIQUE(recording_id, review_round)` chặn hai người cùng ghi một vòng.
 - **Mọi lượt đều duyệt mù.** Reviewer không thấy ý kiến người khác trên màn hình duyệt; lịch sử của
   chính họ thì mở đủ phiếu sau khi họ đã bỏ phiếu (xem `docs/FE-INTEGRATION.md`).
@@ -419,7 +417,9 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
    `rejected`, task về **InProgress** và mục câu mở lại `pending`.
 7. Đăng nhập `admin`, `GET /api/admin/dashboard` để xem số tổng hợp.
 
-## Lệnh hay dùng
+## Chạy test backend
+
+Từ thư mục gốc, chạy `docker info` để kiểm tra Docker đang hoạt động. Test tích hợp tạo PostgreSQL riêng bằng Testcontainers.
 
 ```bash
 dotnet run --project backend/tests/CodeSwitchLabel.Tests/CodeSwitchLabel.Tests.csproj -c Release
@@ -431,7 +431,7 @@ Máy chưa cài ffmpeg thì bỏ qua nhóm test cần ffmpeg:
 dotnet run --project backend/tests/CodeSwitchLabel.Tests/CodeSwitchLabel.Tests.csproj -c Release -- --filter-not-trait "Category=RequiresFfmpeg"
 ```
 
-`dotnet test` báo "Zero tests ran" vì xunit.v3 chạy trên Microsoft.Testing.Platform; CI cũng dùng `dotnet run`.
+CI chạy trực tiếp dự án test xUnit v3 bằng `dotnet run`. Kiểm tra số test đã chạy trong phần tổng kết.
 
 Xem nhật ký thao tác gần nhất:
 

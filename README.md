@@ -88,7 +88,7 @@ Tài liệu chi tiết:
 - Deploy prod (Azure + Caddy + HTTPS): [`deploy/README.md`](deploy/README.md)
 - Kiểm thử đầu–cuối: [`backend/tests/e2e/README.md`](backend/tests/e2e/README.md)
 - Hợp đồng API cho FE: [`docs/FE-INTEGRATION.md`](docs/FE-INTEGRATION.md)
-- ERD logic của cơ sở dữ liệu: [`docs/logical-erd.md`](docs/logical-erd.md), [draw.io XML một trang](docs/logical-erd.drawio) (nguồn Mermaid có thể sửa: [`docs/logical-erd.spec.json`](docs/logical-erd.spec.json))
+- ERD logic của cơ sở dữ liệu: [`docs/logical-erd.md`](docs/logical-erd.md), [sơ đồ Mermaid rút gọn](docs/diagrams/Logical%20ERD.mmd) và [đặc tả sơ đồ](docs/logical-erd.spec.json)
 
 ## Tech stack
 
@@ -168,10 +168,10 @@ Database local đang có sẵn lược đồ mới nhất (Postgres chạy file 
 ```bash
 cd FRONTEND
 cp .env.example .env.local   # sửa VITE_API_BASE_URL=http://localhost:5053
-npm install
+npm ci
 npm run dev      # Vite, /api được proxy sang backend để tránh CORS
 npm run build
-npm run preview
+npm run preview  # dùng URL lúc build, không dùng proxy dev
 npm run lint
 ```
 
@@ -191,7 +191,7 @@ Mật khẩu dev ở `backend/src/CodeSwitchLabel.Api/appsettings.Development.js
 | `speaker1@codeswitchlabel.local` | Speaker | 6 |
 | `speaker2@codeswitchlabel.local` | Speaker | 7 |
 
-Cần 3 reviewer vì **mỗi bản ghi cần tối đa 3 lượt duyệt của 3 người khác nhau** — chốt ngay khi một bên đủ 2 phiếu, nên lượt thứ ba chỉ cần khi hai phiếu đầu lệch nhau. Khi bật máy duyệt (`ai_review.enabled` + cấu hình `Asr:*`), máy làm **phiếu thứ ba** thay cho `reviewer3`.
+Cần 3 reviewer vì **mỗi bản ghi cần tối đa 3 lượt duyệt của 3 người khác nhau** — chốt ngay khi một bên đủ 2 phiếu, nên lượt thứ ba chỉ cần khi hai phiếu đầu lệch nhau. Khi bật máy duyệt (`ai_review.enabled` + cấu hình `Asr:*`), máy làm **phiếu thứ ba** thay cho `reviewer3`. Để tiến trình nền tự xử lý hàng đợi, bật thêm `ai_review.auto_enabled`. Xem [hướng dẫn tích hợp](docs/FE-INTEGRATION.md).
 
 Luồng chính (7 bước):
 
@@ -237,7 +237,7 @@ Lưu ý `ObjectStorage:ServiceUrl` (API gọi MinIO trong mạng Docker, `http:/
 
 | Loại | Lệnh |
 |---|---|
-| Backend unit + integration | `dotnet run --project backend/tests/CodeSwitchLabel.Tests/CodeSwitchLabel.Tests.csproj -c Release` (xunit.v3 chạy trên Microsoft.Testing.Platform nên `dotnet test` báo "Zero tests ran"; CI cũng chạy đúng lệnh này) |
+| Backend unit + integration | `dotnet run --project backend/tests/CodeSwitchLabel.Tests/CodeSwitchLabel.Tests.csproj -c Release` (lệnh CI, cần Docker cho Testcontainers) |
 | Bỏ qua nhóm cần ffmpeg | thêm `-- --filter-not-trait "Category=RequiresFfmpeg"` vào lệnh trên |
 | E2E (cần hệ thống chạy + DB mới) | `docker compose --profile api down -v; docker compose --profile api up -d --build` rồi `node backend/tests/e2e/01-core-flows.e2e.mjs`, `node backend/tests/e2e/02-users.e2e.mjs`, `node backend/tests/e2e/03-demo-scenario.e2e.mjs`, `node backend/tests/e2e/04-import-task-record.e2e.mjs`, `node backend/tests/e2e/05-proposals.e2e.mjs` (mặc định `BASE=http://localhost:5053`; riêng bộ 04 và 05 tự sinh dữ liệu riêng nên chạy lại không cần dựng lại DB) |
 | Nghiệm thu prod | `PASSWORD='<SEED_PASSWORD>' BASE=https://api.<domain> node backend/tests/e2e/01-core-flows.e2e.mjs` |

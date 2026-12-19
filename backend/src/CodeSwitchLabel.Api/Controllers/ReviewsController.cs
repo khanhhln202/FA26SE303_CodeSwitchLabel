@@ -22,8 +22,8 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
 
     /// <summary>Lấy bản ghi tiếp theo cần duyệt.</summary>
     /// <remarks>
-    /// Mỗi bản ghi cần **ba lượt duyệt độc lập của ba người khác nhau**, và **mọi lượt đều duyệt mù**:
-    /// bạn không thấy ý kiến của ai khác. Đủ ba lượt thì database chốt theo đa số.
+    /// Mỗi người chỉ duyệt một lần và không thấy phiếu của người khác. Với cấu hình mặc định,
+    /// hai phiếu cùng kết luận sẽ chốt bản ghi. Chỉ cần lượt thứ ba khi hai phiếu đầu trái nhau.
     ///
     /// Kèm sẵn câu cần đối chiếu (`scriptText` đã bỏ nhãn, `scriptTagged` còn nhãn để tô màu),
     /// thời lượng và link nghe tạm.
@@ -155,8 +155,8 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// **expectedRound là bắt buộc** — chép nguyên trường `round` nhận được từ GET next.
     /// Nếu trong lúc bạn đang nghe có người khác duyệt xong vòng đó, server trả **409 round_changed**.
     ///
-    /// Kết quả trả về cho biết đã đủ ba lượt chưa (`isFinal`) và trạng thái bản ghi sau khi
-    /// database chốt theo đa số.
+    /// Dùng `isFinal` để biết bản ghi đã chốt hay chưa. Đọc `recordingStatus` khi
+    /// `isFinal` là true, kể cả khi chưa đến lượt cuối theo cấu hình.
     /// </remarks>
     [HttpPost("api/recordings/{id}/reviews")]
     [Authorize(Roles = "Reviewer")]

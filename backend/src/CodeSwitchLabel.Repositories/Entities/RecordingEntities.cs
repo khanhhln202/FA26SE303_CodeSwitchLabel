@@ -60,8 +60,8 @@ public class RejectionReason
 }
 
 /// <summary>
-/// Một lượt duyệt độc lập. Lược đồ yêu cầu đủ ba lượt rồi trigger chốt theo đa số,
-/// và chặn: một bản ghi không nhận hai lượt cùng vòng, cũng không nhận cùng một người duyệt hai lần.
+/// Một phiếu độc lập. Trigger chốt khi đủ đa số hoặc hết số lượt theo cấu hình.
+/// Mỗi bản ghi chỉ có một phiếu cho mỗi vòng và mỗi người chỉ được bỏ phiếu một lần.
 /// </summary>
 public class Review
 {

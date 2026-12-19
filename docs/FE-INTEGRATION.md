@@ -145,7 +145,7 @@ Mật khẩu chung: **`Codeswitch@2026`**. Email có đuôi `@codeswitchlabel.lo
 | `reviewer`, `reviewer2`, `reviewer3` | Reviewer | 3, 4, 5 |
 | `speaker1`, `speaker2` | Speaker | 6, 7 |
 
-Cần ba Reviewer vì mỗi bản ghi phải được **ba người khác nhau** duyệt.
+Với cấu hình mặc định, hai phiếu cùng kết luận là đủ. Dùng tài khoản Reviewer thứ ba khi hai phiếu đầu trái nhau và máy duyệt đang tắt. Giao diện dựa vào `isFinal` thay vì đếm phiếu.
 
 Dữ liệu mẫu phân sẵn **cả ba chủ đề** cho ba tài khoản Reviewer, và tạo sẵn **một chiến dịch đã giao cho `manager`,** nên luồng duyệt câu và luồng tạo task chạy được ngay sau khi dựng hệ thống. Tạo Reviewer mới thì phải tự phân chủ đề.
 
@@ -774,6 +774,7 @@ giao) — các dòng có `canReview: false`, nộp duyệt vẫn trả 403 `task
 - `POST /api/ai-review/run?limit=10` (Admin) — chạy hàng loạt; `limit` là **trần chi phí** vì mỗi bản là một lần gọi ASR.
 - Máy chỉ kết luận `approved`/`rejected` theo WER và chỉ nêu được lý do `content_mismatch`. Mặc định tắt;
   bật cần `ai_review.enabled=true` và cấu hình `Asr:*` (xem lỗi ở mục 3).
+  Để tự xử lý các bản ghi có hai phiếu trái nhau, bật thêm `ai_review.auto_enabled`. Cờ này điều khiển tiến trình nền. Khi chỉ cần đọc kết quả đã có, dùng `GET /api/recordings/{id}/ai-review` để tránh yêu cầu phân tích lại. Với HTTP 204, bỏ qua bước đọc JSON. Chỉ hiển thị kết quả sau khi người duyệt bỏ phiếu để giữ tính duyệt mù.
 
 ### Task Manager
 

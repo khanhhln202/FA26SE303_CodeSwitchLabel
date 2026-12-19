@@ -22,7 +22,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 /// - **Recording** — danh sách cặp câu (script) giao cho một hoặc nhiều Speaker thu âm. Đếm theo cặp: đủ cả hai bản CS + VI đạt mới tính.
 /// - **Contribution** — task nhận câu do tình nguyện viên đóng góp. Không chọn mục thủ công; Speaker hoặc Reviewer có thể nhận task.
 /// - **Review** — danh sách bản ghi chờ duyệt giao cho một hoặc nhiều Reviewer. Đếm theo bản ghi. Mỗi bản ghi
-///   duyệt mù tối đa 3 lượt của 3 người khác nhau và chốt ngay khi một bên đủ 2 phiếu, nên mục không gắn với "vòng 1".
+///   được duyệt mù và có thể chốt sớm khi đủ đa số. Mục công việc gắn với bản ghi, không gắn với số vòng.
 ///   Task duyệt cũng là nơi chia lô câu văn bản cho từng Reviewer duyệt nội dung (`text_review.batch_size`).
 /// - **Video** — task xử lý video nguồn ở các bước transcript và nhãn. Có thể truyền `videoIds`; nếu không truyền thì
 ///   dùng `targetQty` để tạo task theo quy mô chỉ tiêu.

@@ -1,5 +1,7 @@
 # CodeSwitchLabel Use Case Diagram
 
+Use the [frontend routes](../FRONTEND/src/routes/index.jsx) to check which screens each role can reach. For request details, see the [API integration guide](FE-INTEGRATION.md).
+
 This diagram summarizes the user-facing workflows implemented in the React frontend. The backend supports more operations than the UI exposes, so API-only actions are intentionally omitted.
 
 ```mermaid

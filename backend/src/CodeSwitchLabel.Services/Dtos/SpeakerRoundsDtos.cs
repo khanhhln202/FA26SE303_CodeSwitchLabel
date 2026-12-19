@@ -167,7 +167,7 @@ public record ContributionStats(int Total, int Validated, int Rejected, int Pend
 /// <summary>
 /// Lượt duyệt nội dung của một câu đóng góp.
 ///
-/// Duyệt văn bản chỉ có MỘT lượt (TEAM_010), khác bản ghi âm cần ba lượt quá bán — nên ở đây
+/// Duyệt văn bản chỉ có MỘT lượt (TEAM_010), khác bản ghi âm được chốt theo đa số — nên ở đây
 /// là một đối tượng chứ không phải danh sách, và không có số vòng.
 /// </summary>
 public record ContributionReviewDto(
