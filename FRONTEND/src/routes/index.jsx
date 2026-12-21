@@ -239,6 +239,11 @@ const routes = [
         path: "coordination",
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerCoordination/index")),
       },
+      // Trang mẫu (dữ liệu minh hoạ, không gọi API): điều phối theo 4 giai đoạn
+      {
+        path: "coordination-sample",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerCoordinationSample/index")),
+      },
       // Trang mẫu (dữ liệu minh hoạ) dùng chung giao diện với Admin
       {
         path: "source-videos-sample",

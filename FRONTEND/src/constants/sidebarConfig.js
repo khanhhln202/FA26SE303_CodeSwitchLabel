@@ -140,6 +140,8 @@ export const SIDEBAR_CONFIG = {
       { name: "Video hội thoại", to: "/task-manager/videos", icon: Clapperboard },
       { name: "Kho câu", to: "/task-manager/sentence-warehouse", icon: Boxes },
       { name: "Điều phối nhiệm vụ", to: "/task-manager/coordination", icon: Inbox },
+      // Trang mẫu (dữ liệu minh hoạ, không gọi API): điều phối theo 4 giai đoạn
+      { name: "Điều phối nhiệm vụ (mẫu)", to: "/task-manager/coordination-sample", icon: Inbox },
     ],
     promo: null,
   },
