@@ -82,6 +82,17 @@ public sealed partial class CoordinationService
             .ToDictionary(i => i.TaskScriptId!.Value);
         if (ids.Any(i => !eligible.ContainsKey(i))) throw new ConflictException("item_unavailable", "Câu đã giao hoặc đang chờ duyệt.");
         var child = BuildChild(root, request, eligible, (int)qty, now);
+        if (kind == "Reserve")
+        {
+            var occupied = state.Items.Select(i => (i.UserId, i.ScriptId)).ToHashSet();
+            var scripts = child.TaskScripts.Select(i => i.ScriptId).Distinct().ToArray();
+            var active = await db.Recordings.Where(r => users.Contains(r.SpeakerId) && scripts.Contains(r.ScriptId) &&
+                (r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview))
+                .Select(r => new { r.SpeakerId, r.ScriptId }).ToListAsync(ct);
+            foreach (var take in active) occupied.Add((take.SpeakerId, take.ScriptId));
+            if (child.TaskScripts.Any(i => occupied.Contains((i.AssigneeUserId, i.ScriptId))))
+                throw Invalid("Speaker đã được giao hoặc đã ghi câu này. Chọn Speaker khác.");
+        }
         await SaveChildren(root, [child], eligible, request.FromUserId, ct);
         return child.TaskId;
     }

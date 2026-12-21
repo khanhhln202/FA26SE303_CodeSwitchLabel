@@ -259,6 +259,37 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
     }
 
     [Fact]
+    public async Task ReserveCannotReuseAnotherSpeakersCompletedSlot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = await CreateTaskAsync(WaveId, TaskType.Recording, 2, ManagerUserId);
+        root.CoordinationStage = "Reserve";
+        root.ReserveUntil = DateTimeOffset.UtcNow.AddDays(1);
+        var missed = await CreateUserAsync($"{Guid.NewGuid():N}@test.com", RoleName.Speaker);
+        var third = await CreateUserAsync($"{Guid.NewGuid():N}@test.com", RoleName.Speaker);
+        var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em câu {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        var slot = new TaskScript
+        {
+            TaskId = root.TaskId, ScriptId = script.ScriptId, AssigneeUserId = missed.UserId,
+            Status = TaskScriptStatus.Pending, IncludedAt = DateTimeOffset.UtcNow
+        };
+        Db.TaskScripts.AddRange(slot, new TaskScript
+        {
+            TaskId = root.TaskId, ScriptId = script.ScriptId, AssigneeUserId = SpeakerUserId,
+            Status = TaskScriptStatus.Completed, IncludedAt = DateTimeOffset.UtcNow
+        });
+        await Db.SaveChangesAsync(ct);
+        ChildRequest AssignTo(long user) => new("Reserve", [new() { UserId = user, TargetQty = 1 }],
+            root.ReserveUntil.Value, $"reserve-{user}", [slot.TaskScriptId]);
+        await Assert.ThrowsAsync<UnprocessableException>(() =>
+            Service.Execute(root.TaskId, AssignTo(SpeakerUserId), ManagerUserId, false, ct));
+        var result = await Service.Execute(root.TaskId, AssignTo(third.UserId), ManagerUserId, false, ct);
+        Assert.Equal(1, result.Progress.Approved);
+        Assert.Equal(third.UserId, (await Db.TaskScripts.SingleAsync(i => i.TaskId == result.Child!.TaskId, ct)).AssigneeUserId);
+    }
+
+    [Fact]
     public async Task ReplaceFromBufferOnceAndRollUpByOriginalItem()
     {
         var ct = TestContext.Current.CancellationToken;
