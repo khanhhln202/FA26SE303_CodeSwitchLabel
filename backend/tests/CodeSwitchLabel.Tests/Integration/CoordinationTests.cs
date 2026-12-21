@@ -154,6 +154,19 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             .Select(a => a.UserId).ToListAsync(ct);
         Assert.Equal(3, reviewers.Count);
         Assert.Equal(review.Assignments.Select(a => a.UserId).Order(), reviewers.Order());
+
+        var reviewId = await Db.WorkTasks.Where(t => t.RecordingTaskId == child).Select(t => t.TaskId).SingleAsync(ct);
+        var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        foreach (var take in new[] { cs, vi })
+        {
+            take.TaskId = child;
+            Db.TaskRecordings.Add(new TaskRecording { TaskId = reviewId, RecordingId = take.RecordingId,
+                Status = TaskRecordingStatus.Queued });
+        }
+        await Db.SaveChangesAsync(ct);
+        var detail = await ReviewService.GetForReviewAsync(cs.RecordingId, reviewers[0], ct);
+        Assert.Equal(package.Items.Single().RetakeReasons, detail.RetakeReasons);
     }
 
     [Fact]

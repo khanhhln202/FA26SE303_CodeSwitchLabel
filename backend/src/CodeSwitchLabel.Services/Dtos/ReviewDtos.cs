@@ -59,7 +59,8 @@ public record NextReviewDto(
     decimal DurationSec,
     string AudioUrl,
     DateTimeOffset AudioUrlExpiresAt,
-    IReadOnlyList<ReviewVariantDto> Pair);
+    IReadOnlyList<ReviewVariantDto> Pair,
+    IReadOnlyList<RetakeFeedback>? RetakeReasons = null);
 
 /// <param name="Status"><c>None</c> = cặp câu còn thiếu bản này, chưa ai thu.</param>
 public record ReviewVariantDto(

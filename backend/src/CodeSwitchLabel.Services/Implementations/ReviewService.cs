@@ -10,6 +10,7 @@ using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.Reviews;
 using CodeSwitchLabel.Services.WorkTasks;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
@@ -40,6 +41,7 @@ internal static class ReviewMapper
 
 public class ReviewService(
     IReviewRepository reviews,
+    CodeSwitchLabelDbContext db,
     IRecordingRepository recordings,
     IScriptRepository scripts,
     IObjectStorage storage,
@@ -682,6 +684,16 @@ public class ReviewService(
         // Bản cs đọc câu chen tiếng Anh, bản vi đọc câu thuần Việt — đưa đúng câu cần đối chiếu.
         var tagged = TextOf(recording);
 
+        // Only feedback from the original task is visible during blind re-review.
+        List<RetakeFeedback>? reasons = null;
+        if (recording.TaskId is long taskId &&
+            await db.WorkTasks.Where(t => t.TaskId == taskId && t.ChildKind == "Retake")
+                .Select(t => t.ParentTaskId).SingleOrDefaultAsync(ct) is long root)
+        {
+            var feedback = await RetakeFeedbackQuery.LoadAsync(db, root, recording.SpeakerId, [recording.ScriptId], ct);
+            reasons = feedback.GetValueOrDefault(recording.ScriptId) ?? [];
+        }
+
         return new NextReviewDto(
             recording.RecordingId,
             recording.SpeakerId,
@@ -695,7 +707,7 @@ public class ReviewService(
             recording.DurationSec,
             url,
             expiresAt,
-            await BuildPairAsync(recording, siblings, reviewerId, url, expiresAt, ct));
+            await BuildPairAsync(recording, siblings, reviewerId, url, expiresAt, ct), reasons);
     }
 
     /// <summary>

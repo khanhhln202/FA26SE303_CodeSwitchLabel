@@ -1310,6 +1310,7 @@ POST /api/reviewer/proposals/12/resolve
 - Dùng `reportReview.reportReviewTaskId` khi gọi `PUT /api/tasks/{id}/assignments` với `{"assignments":[{"userId":7},{"userId":8}]}`. Backend chia 3 câu thành 2 và 1. Đổi người chỉ chia lại các câu đang chờ.
 - Dùng `GET /api/reviewer/proposals?reviewTaskId=...` để lấy câu được giao kèm `reports[]`. Gửi cùng `reviewTaskId` trong body khi lưu nháp và chốt. Người không được giao câu nhận 403.
 - Khi ghi âm lại, đọc `retakeReasons` theo từng mục từ `GET /api/speaker/tasks/{taskId}/scripts`.
+- Khi duyệt lại, `GET /api/reviewer/recordings/next` và `GET /api/reviewer/recordings/{id}` trả cùng `retakeReasons` cho cả cặp câu. Mỗi phần tử gồm `code` và `comment` từ lần thu ở nhiệm vụ gốc. Ẩn phần này nếu trường vắng mặt, null hoặc rỗng. Phiếu duyệt của lượt hiện tại vẫn được giữ kín.
 
 - API trả enum **PascalCase**: `"Report"`, `"Edit"`, `"Pending"`, `"Accepted"`, `"Rejected"`.
 - `original` / `proposed` dùng `csContent` / `csPlain` / `viContent` / `viPlain` (camelCase) + `alignment` (mảng, **từng phần tử vẫn snake_case**).
