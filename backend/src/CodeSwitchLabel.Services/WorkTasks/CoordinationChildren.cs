@@ -77,13 +77,26 @@ public sealed partial class CoordinationService
             throw Invalid("Số lượng vượt phần thiếu hoặc danh sách câu không hợp lệ.");
         await ReleaseExpired(root, now, ct);
         var open = state.Children.Where(c => c.Deadline > now).Select(c => c.TaskId).ToHashSet();
-        var eligible = state.Items.Where(i => i.TaskScriptId != null && (i.Status is "Missing" or "Rejected" || kind == "Retake" && i.Status == "Partial") &&
+        var eligible = state.Items.Where(i => i.TaskScriptId != null && (i.Status is "Missing" or "Rejected" or "Partial") &&
             !open.Contains(i.TaskId) && (request.FromUserId == null || request.FromUserId == i.UserId))
             .ToDictionary(i => i.TaskScriptId!.Value);
         if (ids.Any(i => !eligible.ContainsKey(i))) throw new ConflictException("item_unavailable", "Câu đã giao hoặc đang chờ duyệt.");
         var child = BuildChild(root, request, eligible, (int)qty, now);
         if (kind == "Reserve")
         {
+            var stranded = ids.Where(state.PartialTakes.ContainsKey).Select(id => state.PartialTakes[id]).ToArray();
+            if (stranded.Length > 0)
+            {
+                var retired = await db.Recordings.Where(r => stranded.Contains(r.RecordingId) &&
+                    r.Status == RecordingStatus.PendingReview).ExecuteUpdateAsync(update => update
+                        .SetProperty(r => r.Status, RecordingStatus.Rejected)
+                        .SetProperty(r => r.DiscardedAt, now)
+                        .SetProperty(r => r.DiscardNote, "Giao lại cặp ghi âm chưa đủ hai bản trong giai đoạn dự phòng."), ct);
+                if (retired != stranded.Length)
+                    throw new ConflictException("item_unavailable", "Bản ghi đã thay đổi. Tải lại trước khi giao.");
+                await db.TaskRecordings.Where(r => stranded.Contains(r.RecordingId) && r.Status == TaskRecordingStatus.Queued)
+                    .ExecuteUpdateAsync(update => update.SetProperty(r => r.Status, TaskRecordingStatus.Skipped), ct);
+            }
             var occupied = state.Items.Select(i => (i.UserId, i.ScriptId)).ToHashSet();
             var scripts = child.TaskScripts.Select(i => i.ScriptId).Distinct().ToArray();
             var active = await db.Recordings.Where(r => users.Contains(r.SpeakerId) && scripts.Contains(r.ScriptId) &&

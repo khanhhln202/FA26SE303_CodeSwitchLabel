@@ -233,7 +233,12 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal(root.FinalReviewUntil, review.Deadline);
         Assert.False(await Tasks
             .IsHardLockedAsync(child.TaskId, original.AddMinutes(1), ct));
-        if (take != null) take.Status = RecordingStatus.Approved;
+        if (take != null)
+        {
+            var failed = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+            failed.TaskId = child.TaskId;
+            failed.Status = RecordingStatus.QcFailed;
+        }
         child.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
         root.RetakeUntil = child.Deadline;
         await Db.SaveChangesAsync(ct);
@@ -249,6 +254,12 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(root.TaskId,
             request with { Deadline = request.Deadline.AddTicks(10) }, ManagerUserId, false, ct));
         var replacement = await Service.Execute(root.TaskId, request, ManagerUserId, false, ct);
+        if (take != null)
+        {
+            await Db.Entry(take).ReloadAsync(ct);
+            Assert.Equal(RecordingStatus.Rejected, take.Status);
+            Assert.NotNull(take.DiscardedAt);
+        }
         var row = await Db.TaskScripts.SingleAsync(i => i.TaskId == replacement.Child!.TaskId, ct);
         row.Status = TaskScriptStatus.Completed;
         await Db.SaveChangesAsync(ct);

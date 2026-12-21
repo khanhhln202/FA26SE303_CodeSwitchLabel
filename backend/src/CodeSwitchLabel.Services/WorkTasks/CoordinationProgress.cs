@@ -12,7 +12,7 @@ namespace CodeSwitchLabel.Services.WorkTasks;
 
 public sealed partial class CoordinationService
 {
-    sealed record Snapshot(CoordinationTotals Progress, List<CoordinationItem> Items, List<WorkTask> Children);
+    sealed record Snapshot(CoordinationTotals Progress, List<CoordinationItem> Items, List<WorkTask> Children, Dictionary<long, string> PartialTakes);
 
     async Task<Snapshot> Read(WorkTask root, CancellationToken ct)
     {
@@ -21,6 +21,7 @@ public sealed partial class CoordinationService
         var ids = children.Select(c => c.TaskId).Append(root.TaskId).ToArray();
         var deadlines = children.Append(root).ToDictionary(t => t.TaskId, t => t.Deadline);
         var items = new List<CoordinationItem>();
+        var partialTakes = new Dictionary<long, string>();
         int reserve = 0;
         if (root.TaskType == TaskType.Contribution)
         {
@@ -47,7 +48,7 @@ public sealed partial class CoordinationService
                 r.Status != RecordingStatus.QcFailed)
                 .GroupBy(r => new { r.ScriptId, r.SpeakerId, r.SentenceVariant })
                 .Select(g => g.OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
-                    .Select(r => new { r.TaskId, r.ScriptId, r.SpeakerId, r.Status }).First())
+                    .Select(r => new { r.RecordingId, r.TaskId, r.ScriptId, r.SpeakerId, r.Status }).First())
                 .ToListAsync(ct)).ToLookup(r => (r.ScriptId, (long?)r.SpeakerId));
             foreach (var group in rows.Where(r => r.Status != TaskScriptStatus.Buffer)
                 .GroupBy(r => r.RootTaskScriptId ?? r.TaskScriptId).OrderBy(g => g.Key))
@@ -63,6 +64,7 @@ public sealed partial class CoordinationService
                     _ when takes.Any(r => r.Status == RecordingStatus.Rejected && r.TaskId == row.TaskId) => "Rejected",
                     _ => "Missing"
                 };
+                if (status == "Partial") partialTakes.Add(group.Key, takes.Single().RecordingId);
                 items.Add(new(group.Key, row.ScriptId, row.TaskId, row.AssigneeUserId, status,
                     status switch { "NeedsReplacement" => "Text", "Rejected" => "Audio", "Missing" or "Partial" => "Unrecorded", _ => null },
                     deadlines[row.TaskId]));
@@ -73,7 +75,7 @@ public sealed partial class CoordinationService
         int rejected = items.Count(i => i.Status == "Rejected");
         int pending = items.Count(i => i.Status == "PendingReview");
         int submitted = approved + rejected + pending;
-        pending += items.Count(i => i.Status == "Partial");
+        if (root.CoordinationStage != "Reserve") pending += partialTakes.Count;
         int missing = Math.Max(0, root.TargetQty - (root.TaskType == TaskType.Recording ? approved : submitted));
         var now = clock.GetUtcNow();
         var open = children.Where(c => c.Deadline > now && c.Status == WorkTaskStatus.InProgress).ToList();
@@ -81,9 +83,10 @@ public sealed partial class CoordinationService
         var submittedByTask = items.CountBy(i => i.TaskId).ToDictionary();
         int unassigned = root.TaskType == TaskType.Contribution
             ? Math.Max(0, missing - open.Sum(c => Math.Max(0, c.TargetQty - submittedByTask.GetValueOrDefault(c.TaskId))))
-            : items.Count(i => i.Status is "Missing" or "NeedsReplacement" or "Rejected" &&
+            : items.Count(i => (i.Status is "Missing" or "NeedsReplacement" or "Rejected" ||
+                root.CoordinationStage == "Reserve" && i.Status == "Partial") &&
                 !openIds.Contains(i.TaskId));
-        return new(new(root.TargetQty, submitted, approved + rejected, approved, rejected, pending, missing, unassigned, reserve), items, children);
+        return new(new(root.TargetQty, submitted, approved + rejected, approved, rejected, pending, missing, unassigned, reserve), items, children, partialTakes);
     }
 
     public async Task<CoordinationTotals> Refresh(WorkTask root, CancellationToken ct)
