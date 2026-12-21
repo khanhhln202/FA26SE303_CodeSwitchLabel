@@ -686,9 +686,8 @@ public class ScriptProposalService(
         string cs, string ve, IReadOnlyList<AlignmentItem> alignment) =>
         new(cs, ScriptPairRules.SafeStrip(cs), ve, ScriptPairRules.SafeStrip(ve), alignment);
 
+    // Chỉ mục duy nhất ngăn hai yêu cầu đồng thời tạo hai đề xuất chờ cho cùng một câu.
     private static bool IsUniqueViolation(DbUpdateException ex) =>
         ex.InnerException is Npgsql.PostgresException pg &&
         pg.SqlState == Npgsql.PostgresErrorCodes.UniqueViolation;
 }
-
-/// Chỉ mục duy nhất ngăn hai yêu cầu đồng thời tạo hai đề xuất chờ cho cùng một câu.
