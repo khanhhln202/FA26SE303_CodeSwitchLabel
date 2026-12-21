@@ -132,6 +132,19 @@ const routes = [
           () => import("../pages/ReviewerTemplate/Review/ReviewContribution/index"),
         ),
       },
+      // Trang mẫu (dữ liệu minh hoạ, không gọi API)
+      {
+        path: "recording-sample",
+        element: lazy(
+          () => import("../pages/ReviewerTemplate/Review/ReviewSample/RecordingSample"),
+        ),
+      },
+      {
+        path: "contribution-sample",
+        element: lazy(
+          () => import("../pages/ReviewerTemplate/Review/ReviewSample/ProposalSample"),
+        ),
+      },
       {
         path: "source-video",
         element: lazy(

@@ -47,7 +47,29 @@ const buildScripts = (startId, source, count, recorded, reported = []) =>
 // Các số từ 1 đến n, trừ những số trong except
 const upTo = (n, except = []) => Array.from({ length: n }, (_, i) => i + 1).filter((x) => !except.includes(x));
 
+// Nhiệm vụ ghi âm lại (giai đoạn Ghi bù): redo = vì sao phải ghi lại câu này
+const REDO = [
+  { reason: "Đọc thiếu / Sai văn bản", comment: "Thiếu từ “ghé” ở câu Việt-Anh" },
+  { reason: "Tạp âm / Tiếng ồn môi trường", comment: "Có tiếng xe máy ở giây thứ 2" },
+  { reason: "Phát âm sai (Code-Switching)", comment: "“shipper” bị nuốt âm cuối" },
+  { reason: null }, // chưa từng ghi
+  { reason: null },
+];
+const DAILY_REDO = {
+  taskId: 11,
+  description: "(Ghi âm lại) Ghi âm hàng ngày",
+  deadline: daysFromNow(3),
+  scripts: buildScripts(501, LIFE, 5, []).map((s, i) => ({ ...s, redo: REDO[i] })),
+};
+
 export const MOCK_TASKS = [
+  DAILY_REDO,
+  {
+    taskId: 10,
+    description: "Ghi âm hàng ngày",
+    deadline: daysFromNow(9),
+    scripts: buildScripts(401, [...LIFE, ...TECH], 20, upTo(9, [4]), [4]),
+  },
   {
     // Nhiệm vụ lớn: để xem bảng tất cả câu
     taskId: 4,
