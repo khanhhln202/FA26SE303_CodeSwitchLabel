@@ -69,9 +69,10 @@ public class ReviewService(
 
         if (recording is null) return null;
 
-        var existing = await reviews.GetReviewsAsync(recording.RecordingId, ct);
+        var siblings = await reviews.GetByScriptAsync(recording.ScriptId, recording.SpeakerId, ct);
+        var existing = siblings.Single(r => r.RecordingId == recording.RecordingId).Reviews;
 
-        return await BuildPayloadAsync(recording, existing.Count, roundsRequired, reviewerId, ct);
+        return await BuildPayloadAsync(recording, siblings, existing.Count, roundsRequired, reviewerId, ct);
     }
 
     public async Task<PagedResult<TaskReviewItemDto>> GetTaskRecordingsAsync(
@@ -208,11 +209,10 @@ public class ReviewService(
                             "recording_not_found", $"Không tìm thấy bản ghi {recordingId}.");
 
         await EnsureReviewStageAsync(recording, ct);
-        var existing = await reviews.GetReviewsAsync(recordingId, ct);
+        var siblings = await reviews.GetByScriptAsync(recording.ScriptId, recording.SpeakerId, ct);
+        var existing = siblings.Single(r => r.RecordingId == recordingId).Reviews;
         var roundsRequired = await RoundsRequiredAsync(ct);
-        var siblingQcFailed = HasQcFailedSibling(
-            recording,
-            await reviews.GetByScriptAsync(recording.ScriptId, recording.SpeakerId, ct));
+        var siblingQcFailed = HasQcFailedSibling(recording, siblings);
 
         var blocker = ReviewRules.BlockerFor(
             recording.SpeakerId == reviewerId,
@@ -250,7 +250,7 @@ public class ReviewService(
                     "Bản còn lại của cặp bị lỗi chất lượng; cần thu lại bản lỗi trước khi duyệt cặp câu.");
         }
 
-        return await BuildPayloadAsync(recording, existing.Count, roundsRequired, reviewerId, ct);
+        return await BuildPayloadAsync(recording, siblings, existing.Count, roundsRequired, reviewerId, ct);
     }
 
     public async Task<SubmitReviewResult> SubmitAsync(
@@ -330,7 +330,7 @@ public class ReviewService(
             throw new ForbiddenException("self_review_forbidden", "Bạn không được duyệt bản ghi do chính mình thu.");
         }
 
-        var previous = await reviews.GetReviewsAsync(recordingId, ct);
+        var previous = pairRecordings.Single(r => r.RecordingId == recordingId).Reviews;
         if (previous.Any(v => v.ReviewerId == reviewerId))
         {
             throw new ConflictException(
@@ -506,6 +506,14 @@ public class ReviewService(
 
         await using var transaction = await reviews.BeginTransactionAsync(ct);
 
+        var target = await recordings.GetAsync(recordingId, ct)
+                     ?? throw new NotFoundException("recording_not_found", $"Không tìm thấy bản ghi {recordingId}.");
+        var script = await scripts.GetForUpdateAsync(target.ScriptId, ct)
+                     ?? throw NotFoundException.Script(target.ScriptId);
+        if (await recordings.LockAndCheckDatasetMembershipAsync(target.ScriptId, ct))
+            throw new ConflictException("recording_locked_in_dataset",
+                "Không thể xoá câu có bản ghi trong dataset đã phát hành hoặc lưu trữ.");
+
         var recording = await reviews.LockRecordingAsync(recordingId, ct)
                         ?? throw new NotFoundException(
                             "recording_not_found", $"Không tìm thấy bản ghi {recordingId}.");
@@ -519,9 +527,6 @@ public class ReviewService(
 
         // Xoá mềm: câu chuyển sang 'deactivated' nên trigger fn_script_queue_sync rút nó
         // khỏi MỌI chặng — không ai nhận lại được nữa, không quay vòng trong kho.
-        var script = await scripts.GetForUpdateAsync(recording.ScriptId, ct)
-                     ?? throw NotFoundException.Script(recording.ScriptId);
-
         script.Status = ScriptStatus.Deactivated;
         script.UpdatedAt = clock.GetUtcNow();
 
@@ -661,7 +666,7 @@ public class ReviewService(
     /// Kèm luôn cặp câu đầy đủ (bản cs + bản vi) để người duyệt nghe được cả hai với một lần gọi.
     /// </summary>
     private async Task<NextReviewDto> BuildPayloadAsync(
-        Recording recording, int reviewsSoFar, int roundsRequired, long reviewerId, CancellationToken ct)
+        Recording recording, List<Recording> siblings, int reviewsSoFar, int roundsRequired, long reviewerId, CancellationToken ct)
     {
         var key = storage.GetObjectKey(recording.CloudLink);
 
@@ -690,7 +695,7 @@ public class ReviewService(
             recording.DurationSec,
             url,
             expiresAt,
-            await BuildPairAsync(recording, reviewerId, url, expiresAt, ct));
+            await BuildPairAsync(recording, siblings, reviewerId, url, expiresAt, ct));
     }
 
     /// <summary>
@@ -698,12 +703,10 @@ public class ReviewService(
     /// Bản chưa thu vẫn có mặt với <c>Status = null</c> để giao diện biết cặp câu còn thiếu gì.
     /// </summary>
     private async Task<IReadOnlyList<ReviewVariantDto>> BuildPairAsync(
-        Recording recording, long reviewerId,
+        Recording recording, List<Recording> siblings, long reviewerId,
         string currentUrl, DateTimeOffset currentExpiresAt,
         CancellationToken ct)
     {
-        var siblings = await reviews.GetByScriptAsync(recording.ScriptId, recording.SpeakerId, ct);
-
         var variants = new List<ReviewVariantDto>(2);
 
         foreach (var variant in new[] { SentenceVariant.CodeSwitching, SentenceVariant.PureVietnamese })
@@ -745,7 +748,7 @@ public class ReviewService(
                 }
             }
 
-            var done = await reviews.GetReviewsAsync(row.RecordingId, ct);
+            var done = row.Reviews;
             var text = TextOf(row);
 
             variants.Add(new ReviewVariantDto(

@@ -98,8 +98,13 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
     public async Task ChildLockAlsoProtectsRootFromConcurrentRefill()
     {
         var ct = TestContext.Current.CancellationToken;
-        var root = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
-        var child = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+        // The lock check needs committed rows. Keep them out of the shared fixture wave.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var wave = await CreateWaveAsync($"Lock {Guid.NewGuid():N}", 100, today, today.AddDays(7), AdminUserId);
+        wave.AssignedTo = ManagerUserId;
+        await Db.SaveChangesAsync(ct);
+        var root = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, ManagerUserId);
+        var child = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, ManagerUserId);
         child.ParentTaskId = root.TaskId;
         child.ChildKind = "Retake";
         await Db.SaveChangesAsync(ct);

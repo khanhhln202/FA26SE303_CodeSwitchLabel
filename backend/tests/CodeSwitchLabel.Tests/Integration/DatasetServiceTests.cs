@@ -237,7 +237,47 @@ public sealed class DatasetServiceTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task DownloadAsync_MissingAudioRejectsTheArchive()
+    public async Task Archive_DraftDataset_ReturnsConflictAndAllowsDelete()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (_, cs, _) = await CreateApprovedPairAsync();
+        await MarkApprovedAsync(cs);
+        var request = await NewRequest(recordingIds: [cs]);
+        var id = (await _datasets.CreateAsync(request, AdminUserId, ct)).Dataset.DatasetId;
+        var error = await Assert.ThrowsAsync<ConflictException>(() => _datasets.ArchiveAsync(id, ct));
+        Assert.Equal("dataset_not_released", error.Code);
+        Assert.Equal(DatasetStatus.Draft, await Db.Datasets.Where(d => d.DatasetId == id).Select(d => d.Status).SingleAsync(ct));
+        await _datasets.DeleteAsync(id, ct);
+        Assert.False(await Db.Datasets.AnyAsync(d => d.DatasetId == id, ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscardPair_ProtectsOtherSpeakersPublishedRecordings(bool archive)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (script, cs, vi) = await CreateApprovedPairAsync();
+        await MarkApprovedAsync(cs);
+        await MarkApprovedAsync(vi);
+        var request = await NewRequest(recordingIds: [cs, vi]);
+        var id = (await _datasets.CreateAsync(request, AdminUserId, ct)).Dataset.DatasetId;
+        await _datasets.ReleaseAsync(id, new(), AdminUserId, ct);
+        if (archive) await _datasets.ArchiveAsync(id, ct);
+        var speaker = await CreateUserAsync(NewUniqueEmail("discard"), RoleName.Speaker);
+        var pending = await CreateRecordingAsync(script, speaker.UserId, SentenceVariant.CodeSwitching);
+        var error = await Assert.ThrowsAsync<ConflictException>(() => ReviewService.DiscardPairAsync(
+            pending.RecordingId, ReviewerUserId, new() { RejectionReasonCodes = ["background_noise"] }, ct));
+        Assert.Equal("recording_locked_in_dataset", error.Code);
+        Assert.Equal(2, await Db.Recordings.CountAsync(r => r.ScriptId == script && r.Status == RecordingStatus.Approved, ct));
+        Assert.True(await Db.Scripts.AnyAsync(s => s.ScriptId == script && s.Status == ScriptStatus.Validated, ct));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task DownloadAsync_MissingAudioRejectsTheArchive(bool includeAudio, bool missingKey)
     {
         var ct = TestContext.Current.CancellationToken;
         var (_, cs, vi) = await CreateApprovedPairAsync();
@@ -248,11 +288,12 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         await _datasets.ReleaseAsync(dataset.DatasetId, new ReleaseDatasetRequest(), AdminUserId, ct);
 
         var storage = new Mock<IObjectStorage>();
-        storage.Setup(x => x.GetObjectKey(It.IsAny<string>())).Returns("missing.wav");
+        storage.Setup(x => x.GetObjectKey(It.IsAny<string>())).Returns(missingKey ? null : "missing.wav");
+        storage.Setup(x => x.GetDownloadUrlAsync("missing.wav", ct)).ThrowsAsync(new IOException("Signing failed"));
         storage.Setup(x => x.OpenReadAsync("missing.wav", ct)).ThrowsAsync(new IOException("Missing WAV"));
         var datasets = new DatasetService(Db, storage.Object, TimeProvider.System, NullLogger<DatasetService>.Instance);
 
-        var error = await Assert.ThrowsAsync<ServiceUnavailableException>(() => datasets.DownloadAsync(dataset.DatasetId, true, ct));
+        var error = await Assert.ThrowsAsync<ServiceUnavailableException>(() => datasets.DownloadAsync(dataset.DatasetId, includeAudio, ct));
         Assert.Equal("export_audio_unavailable", error.Code);
     }
 
@@ -276,6 +317,15 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         Assert.NotNull(zip.GetEntry("manifest.json"));
         Assert.NotNull(zip.GetEntry("metadata.csv"));
         Assert.DoesNotContain(zip.Entries, e => e.FullName.StartsWith("audio/"));
+        using var manifest = System.Text.Json.JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open());
+        var rows = manifest.RootElement.GetProperty("recordings");
+        Assert.Equal(2, rows.GetArrayLength());
+        Assert.All(rows.EnumerateArray(), row => Assert.False(string.IsNullOrEmpty(row.GetProperty("audioUrl").GetString())));
+        using var csv = new StreamReader(zip.GetEntry("metadata.csv")!.Open());
+        var lines = (await csv.ReadToEndAsync(TestContext.Current.CancellationToken)).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains(lines, line => line.StartsWith(cs + ","));
+        Assert.Contains(lines, line => line.StartsWith(vi + ","));
     }
 
     [Fact]

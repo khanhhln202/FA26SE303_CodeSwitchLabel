@@ -523,6 +523,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         await db.Recordings
             .AsNoTracking()
             .Include(r => r.Script)
+            .Include(r => r.Reviews)
             .Where(r => r.ScriptId == scriptId && r.SpeakerId == speakerId)
             .OrderBy(r => r.SentenceVariant)
             .ToListAsync(ct);

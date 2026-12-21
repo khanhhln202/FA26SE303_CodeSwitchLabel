@@ -8,6 +8,7 @@ namespace CodeSwitchLabel.Repositories.Repositories;
 
 public interface IRecordingRepository
 {
+    Task<bool> LockAndCheckDatasetMembershipAsync(string scriptId, CancellationToken ct);
     /// <summary>
     /// chuyển mọi bản ghi của cặp câu sang rejected — dùng cho nút
     /// "Xóa hoàn toàn". Trả về số bản bị đổi.
@@ -76,6 +77,17 @@ public interface IRecordingRepository
 
 public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingRepository
 {
+    public async Task<bool> LockAndCheckDatasetMembershipAsync(string scriptId, CancellationToken ct)
+    {
+        // Match release lock order. A separate statement sees releases committed while waiting.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT recording_id FROM recording WHERE script_id = {scriptId}
+            ORDER BY recording_id FOR UPDATE
+            """, ct);
+        return await db.DatasetRecordings.AnyAsync(dr => dr.Recording.ScriptId == scriptId &&
+            (dr.Dataset.Status == DatasetStatus.Released || dr.Dataset.Status == DatasetStatus.Archived), ct);
+    }
+
     /// <summary>
     /// ExecuteUpdate nên không nạp hàng: không cần đọc file audio hay review của bản
     /// ghi, chỉ cần đổi cột trạng thái.

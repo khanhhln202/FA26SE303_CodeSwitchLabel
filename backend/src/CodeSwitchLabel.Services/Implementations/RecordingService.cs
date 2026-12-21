@@ -46,7 +46,7 @@ public class RecordingService(
         var taskId = await EnsureCanRecordAsync(command, ct);
 
         // Chặn sớm quá số lần thu trước khi ghi file + chạy ffmpeg tốn kém.
-        await EnsureTakeAvailableAsync(command, ct);
+        _ = await NextTakeAsync(command, ct);
 
         var workDir = Path.Combine(Path.GetTempPath(), "csl-audio");
         Directory.CreateDirectory(workDir);
@@ -110,6 +110,7 @@ public class RecordingService(
             {
                 // Lưu bản ghi và cập nhật tiến độ task trong cùng một transaction.
                 await using var transaction = await recordings.BeginTransactionAsync(ct);
+                await EnsureScriptReadyAsync(command.ScriptId, true, ct);
 
                 // Thu lại: bản đang hiệu lực bị thay thế, không xoá file cũ. Khoá dòng
                 // để Reviewer đang duyệt cùng lúc không ghi đè trạng thái.
@@ -229,11 +230,12 @@ public class RecordingService(
         }
     }
 
-    /// <returns>Task mà bản ghi thuộc về, hoặc null nếu thu ngoài task.</returns>
-    private async Task<long?> EnsureCanRecordAsync(UploadRecordingCommand command, CancellationToken ct)
+    private async Task EnsureScriptReadyAsync(string scriptId, bool lockScript, CancellationToken ct)
     {
-        var script = await scripts.GetAsync(command.ScriptId, ct)
-                     ?? throw NotFoundException.Script(command.ScriptId);
+        var script = (lockScript
+            ? await scripts.GetForUpdateAsync(scriptId, ct)
+            : await scripts.GetAsync(scriptId, ct))
+                     ?? throw NotFoundException.Script(scriptId);
 
         if (script.Status != ScriptStatus.Validated)
         {
@@ -243,12 +245,18 @@ public class RecordingService(
         }
 
         // Chờ xử lý đề xuất trước khi thu để âm thanh khớp với nội dung đã chốt.
-        if (await proposals.HasPendingAsync(command.ScriptId, ct))
+        if (await proposals.HasPendingAsync(scriptId, ct))
         {
             throw new ConflictException(
                 "script_has_pending_proposal",
                 $"Cặp câu {script.ScriptId} đang có đề xuất chờ Reviewer xử lý nên tạm chưa thu âm được.");
         }
+    }
+
+    /// <returns>Task mà bản ghi thuộc về, hoặc null nếu thu ngoài task.</returns>
+    private async Task<long?> EnsureCanRecordAsync(UploadRecordingCommand command, CancellationToken ct)
+    {
+        await EnsureScriptReadyAsync(command.ScriptId, false, ct);
 
         // Gói câu cố định: thu lại bản đang chờ duyệt/đã đạt được, bản cũ bị thay trong
         // transaction upload. Chỉ dataset đã release/archived mới khoá bản cũ.
@@ -312,12 +320,6 @@ public class RecordingService(
         }
 
         return take;
-    }
-
-    private async Task EnsureTakeAvailableAsync(UploadRecordingCommand command, CancellationToken ct)
-    {
-        // Chỉ kiểm tra chặn sớm, số take cuối cùng vẫn tính lại sau QC để khỏi lệch khi đua nhau.
-        _ = await NextTakeAsync(command, ct);
     }
 
     private async Task<AudioProbeResult> ConvertAndMeasureAsync(

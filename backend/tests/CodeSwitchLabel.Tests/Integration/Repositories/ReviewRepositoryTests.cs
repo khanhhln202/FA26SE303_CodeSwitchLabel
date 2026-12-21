@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Tests.Infrastructure;
@@ -9,8 +11,11 @@ namespace CodeSwitchLabel.Tests.Integration.Repositories;
 [Trait("Category", "Integration")]
 public class ReviewRepositoryTests : IntegrationTestBase
 {
+    private readonly string connectionString;
+
     public ReviewRepositoryTests(DatabaseFixture fixture) : base(fixture)
     {
+        connectionString = fixture.ConnectionString;
     }
 
     [Fact]
@@ -131,6 +136,28 @@ public class ReviewRepositoryTests : IntegrationTestBase
 
         // Assert
         Assert.Equal(RecordingStatus.PendingReview, status);
+    }
+
+    [Fact]
+    public async Task LockRecordingAsync_BlocksConcurrentSiblingUpdate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var script = await CreateScriptAsync("[vi]Khóa [en]pair", "[vi]Khóa cặp", "ItTechnology", AdminUserId);
+        Db.ScriptWords.Add(new ScriptWord
+        {
+            ScriptId = script.ScriptId, WordPosition = 1, EnWord = "pair", ViWord = "cặp"
+        });
+        var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        await CommitTestTransactionAsync();
+        await using var tx = await Db.Database.BeginTransactionAsync(ct);
+        Assert.NotNull(await Reviews.LockRecordingAsync(vi.RecordingId, ct));
+        await using var other = new NpgsqlConnection(connectionString);
+        await other.OpenAsync(ct);
+        await using var command = new NpgsqlCommand("SELECT recording_id FROM recording WHERE recording_id = $1 FOR UPDATE NOWAIT", other);
+        command.Parameters.AddWithValue(cs.RecordingId);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteScalarAsync(ct));
+        Assert.Equal(PostgresErrorCodes.LockNotAvailable, error.SqlState);
     }
 
     [Fact]
