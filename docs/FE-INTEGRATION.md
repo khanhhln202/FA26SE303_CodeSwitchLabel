@@ -1,6 +1,8 @@
 # Hướng dẫn tích hợp Frontend — CodeSwitchLabel API
 
-> **Breaking change V22:** Campaign đổi tên thành Wave trong toàn bộ API và database. Client cũ phải chuyển sang route và trường JSON của Wave.
+> **Điều phối nhiệm vụ (V77)** — xem [lịch, tiến độ và phân công lại](task-coordination-api.md). Lịch ghi âm bốn mốc vẫn hoạt động như trước. Thêm `reserveUntil` để bật điều phối. Khi sửa lịch, đọc lại phiên bản hiện tại bằng GET trước khi gửi PUT.
+
+> Từ V22, client dùng Wave thay cho Campaign trong route và JSON.
 
 Tài liệu cho đội frontend. **Chi tiết từng endpoint** (tham số, kiểu dữ liệu, mẫu request/response) xem trên
 Swagger — đó là nguồn chính xác nhất vì sinh thẳng từ code. File này nói những gì Swagger không nói được:

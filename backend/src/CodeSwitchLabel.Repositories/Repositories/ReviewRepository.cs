@@ -168,8 +168,10 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
     public static IQueryable<long?> BlockedRecordingTasks(CodeSwitchLabelDbContext db, DateTimeOffset now)
     {
         return db.WorkTasks.Where(t => t.RecordingUntil != null &&
-            (t.Status == WorkTaskStatus.Cancelled || now < t.RecordingUntil ||
-             (now >= t.ReviewUntil && now < t.RetakeUntil) || now >= t.FinalReviewUntil))
+            (t.Status == WorkTaskStatus.Cancelled || (t.CoordinationStage != null
+                ? t.CoordinationStage == "Recording" && now < t.RecordingUntil
+                : now < t.RecordingUntil ||
+             (now >= t.ReviewUntil && now < t.RetakeUntil) || now >= t.FinalReviewUntil)))
             .Select(t => (long?)t.TaskId);
     }
 
@@ -278,7 +280,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
     public Task<List<TaskRecording>> GetQueuedItemsAsync(string recordingId, CancellationToken ct = default) =>
         db.TaskRecordings
             .Where(tr => tr.RecordingId == recordingId && tr.Status == TaskRecordingStatus.Queued)
-            .ToListAsync(ct);
+            .Include(tr=>tr.Task).ToListAsync(ct);
 
     public Task<bool> HasEligibleReviewerLeftAsync(
         long taskId, string recordingId, long speakerId, CancellationToken ct = default) =>

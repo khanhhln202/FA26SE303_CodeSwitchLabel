@@ -204,7 +204,7 @@ public record SpeakerTaskScriptListDto(
     string? Description,
     DateTimeOffset? Deadline,
     RecordingGuidanceDto Guidance,
-    IReadOnlyList<SpeakerTaskScriptItemDto> Items);
+    IReadOnlyList<SpeakerTaskScriptItemDto> Items,long? ParentTaskId=null,string? ChildKind=null,string? Stage=null);
 
 public record SpeakerTaskScriptItemDto(
     long TaskScriptId,
@@ -416,7 +416,7 @@ public record ContributeOrReportRequest(
     long? TaskId,
     string? ScriptId,
     string? ErrorReasonCode,
-    string? Comment);
+    string? Comment, long? TaskScriptId=null, string? RequestId=null);
 
 /// <summary>Kết quả của POST /api/speaker/scripts/submit.</summary>
 public record UnifiedContributionResult(
@@ -424,7 +424,8 @@ public record UnifiedContributionResult(
     string Type,
     string Status,
     DateTimeOffset CreatedAt,
-    IReadOnlyList<ScriptListItemDto>? ReplacementScripts = null);
+    IReadOnlyList<ScriptListItemDto>? ReplacementScripts = null, long? ReplacementTaskScriptId=null,
+    int? ReserveRemaining=null, int? MissingQty=null);
 
 /// <summary>
 /// Một mục trong hàng đợi chờ của Reviewer, thống nhất giữa đóng góp (contribution) và báo lỗi (report).

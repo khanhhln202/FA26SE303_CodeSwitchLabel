@@ -8,13 +8,7 @@ namespace CodeSwitchLabel.Repositories.Repositories;
 /// <summary>
 /// TEAM_015 — hàng chờ đề xuất của Reviewer.
 ///
-/// Hàng chờ là truy vấn trên bảng script_proposal (status = 'pending'), KHÔNG phải một
-/// chặng của script_queue. Lý do: đề xuất là việc riêng chờ quyết định, không phải bước
-/// mà mọi câu đều phải đi qua — ghép vào script_queue sẽ trộn lẫn thứ tự FIFO của chặng
-/// ghi âm với thứ tự xử lý đề xuất, hai thứ không liên quan đến nhau.
-///
-/// Việc "đề xuất chờ thì câu tạm rút khỏi hàng đợi ghi âm" do trigger database lo
-/// (fn_script_proposal_sync), không phải repository này — cùng lý do với /// đường ghi SQL thẳng cũng phải tuân, không chỉ đường ghi qua service.
+/// Lọc script_proposal theo trạng thái Pending để xử lý độc lập với hàng duyệt văn bản.
 /// </summary>
 public interface IScriptProposalRepository
 {

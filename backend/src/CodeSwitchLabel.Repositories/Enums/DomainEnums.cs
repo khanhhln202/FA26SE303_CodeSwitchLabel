@@ -41,8 +41,7 @@ public enum ScriptStatus { PendingValidation, Validated, Rejected, Deactivated }
 public enum ScriptReviewAction { Accepted, Edited, Rejected }
 
 /// <summary>
-/// Một câu đi hai chặng — duyệt nội dung rồi mới ghi âm. Cả hai chặng dùng
-/// chung một bảng script_queue để thứ tự FIFO và cơ chế giữ chỗ chỉ phải viết một lần.
+/// Recording là giá trị cũ. Gói ghi âm hiện lấy từ task_script.
 /// </summary>
 public enum QueueStage { TextReview, Recording }
 
@@ -59,9 +58,7 @@ public enum QueueState { Queued, Claimed, Done, Dropped }
 public enum ProposalKind { Report, Edit }
 
 /// <summary>
-/// Pending = đang nằm trong hàng chờ của Reviewer; Accepted/Rejected = đã có
-/// quyết định. Đề xuất Pending giữ câu khỏi hàng đợi ghi âm (trigger fn_script_proposal_sync);
-/// xử lý xong câu tự quay lại hàng đợi.
+/// Pending chờ Reviewer xử lý. Accepted và Rejected là quyết định cuối cùng.
 /// </summary>
 public enum ProposalStatus { Pending, Accepted, Rejected, Deleted }
 

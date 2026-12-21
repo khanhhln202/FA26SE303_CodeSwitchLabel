@@ -48,7 +48,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         taskService.ScheduleAsync(id, null, User.GetUserId(), User.IsInRole("Admin"), ct);
 
     /// <summary>Cập nhật lịch thu âm của nhiệm vụ.</summary>
-    /// <remarks>Đọc lịch hiện tại bằng GET cùng đường dẫn. Gửi bốn mốc theo thứ tự thu, duyệt, thu lại và duyệt cuối, kèm múi giờ.</remarks>
+    /// <remarks>Đọc lịch hiện tại bằng GET cùng đường dẫn. Gửi các hạn ghi, duyệt, ghi bù, duyệt bù và dự phòng (reserveUntil), kèm múi giờ. Bỏ mốc dự phòng để giữ lịch cũ cho nhiệm vụ chưa điều phối.</remarks>
     [HttpPut("{id:long}/recording-schedule")]
     public Task<RecordingStage> SetSchedule(long id, [FromBody] RecordingSchedule schedule, CancellationToken ct) =>
         taskService.ScheduleAsync(id, schedule, User.GetUserId(), User.IsInRole("Admin"), ct);
@@ -116,6 +116,13 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         [FromBody] CreateRecordingReviewTasksRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
     {
         var recordingRequest = request.Recording!;
+        if (request.ReserveScriptIds is {Count: >0} reserve)
+        {
+            if (recordingRequest.ScriptIds?.Count != recordingRequest.TargetQty || recordingRequest.ScriptIds == null ||
+                reserve.Concat(recordingRequest.ScriptIds).Distinct().Count()!=reserve.Count+recordingRequest.ScriptIds.Count)
+                throw new UnprocessableException("invalid_reserve","Chọn đủ câu chính và câu dự phòng không trùng.");
+            recordingRequest = recordingRequest with { ScriptIds=[..recordingRequest.ScriptIds,..reserve] };
+        }
         var reviewRequest = request.Review!;
         if (recordingRequest.TaskType != TaskType.Recording || reviewRequest.TaskType != TaskType.Review)
             throw new CodeSwitchLabel.Services.Common.UnprocessableException(
@@ -136,9 +143,17 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         var review = await taskService.CreateAsync(
             reviewRequest with { RecordingTaskId = recording.Summary.TaskId, Domain = reviewRequest.Domain ?? recording.Summary.Domain },
             userId, isAdmin, ct, includeItems);
+        if (request.Schedule != null)
+        {
+            var schedule=await taskService.ScheduleAsync(recording.Summary.TaskId,request.Schedule,userId,isAdmin,ct);
+            recording=recording with { RecordingStage=schedule, Summary=recording.Summary with {
+                Stage=schedule.Stage, Deadline=request.Schedule.ReserveUntil??request.Schedule.FinalReviewUntil } };
+        }
+        var result = new RecordingReviewTasksDto(recording with {
+            Summary=recording.Summary with { ReviewTaskId=review.Summary.TaskId },
+            ReserveRemaining=await db.TaskScripts.CountAsync(i=>i.TaskId==recording.Summary.TaskId && i.Status==TaskScriptStatus.Buffer,ct)
+        }, review);
         await transaction.CommitAsync(ct);
-
-        var result = new RecordingReviewTasksDto(recording, review);
         return CreatedAtAction(nameof(Get), new { id = recording.Summary.TaskId }, result);
     }
 
@@ -176,6 +191,14 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
 
         var reviewTask = await db.WorkTasks.SingleAsync(task => task.TaskId == review.Summary.TaskId, ct);
         reviewTask.ContributionTaskId = contribution.Summary.TaskId;
+        if(request.Schedule!=null)
+        {
+            var root=await db.WorkTasks.SingleAsync(t=>t.TaskId==contribution.Summary.TaskId,ct);
+            CodeSwitchLabel.Services.WorkTasks.CoordinationRules.SetContribution(root,request.Schedule,
+                HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow());
+            reviewTask.EnforceDeadline=false;
+            contribution=contribution with { Summary=contribution.Summary with { Stage=root.CoordinationStage,Deadline=root.Deadline } };
+        }
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 
@@ -317,6 +340,10 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     {
         var userId = User.GetUserId();
         var isAdmin = User.IsInRole("Admin");
+        if (request.Reviewers is {Count:>0} && request.PairedReviewers==null &&
+            await db.WorkTasks.AnyAsync(t=>t.TaskId==id && (t.ParentTaskId!=null || t.CoordinationStage!=null) &&
+              db.WorkTasks.Any(r=>r.RecordingTaskId==id || r.ContributionTaskId==id),ct))
+            request=request with {PairedReviewers=request.Reviewers,Reviewers=null};
         if (request.PairedReviewers is null)
             return Ok(await taskService.SetAssignmentsAsync(id, request, ct, userId, isAdmin, includeItems));
 

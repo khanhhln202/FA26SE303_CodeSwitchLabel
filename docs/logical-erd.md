@@ -4,6 +4,11 @@ Compare the [conceptual model](diagrams/Conceptual%20ERD.mmd) and [logical diagr
 
 Enum values remain field types; partition child tables and trigger-only rules are omitted. audit_log.entity_id is polymorphic, not a foreign key. In Mermaid, columns that are both primary and foreign keys display PK only; connectors still show the foreign-key relationships.
 
+## Task coordination
+
+In [V77](../migrations/V77__task_coordination.sql), `task.parent_task_id` links a follow-up task to its parent. Use `task_script.root_task_script_id` to trace a reassignment to its original assignment. A script ID alone can match several speakers. The `task_reserve_script` view exposes buffer rows already in `task_script`. Counting both sources would double-count reserve scripts.
+
+
 ## Core workflows
 
 The main diagram covers 36 tables. The [background processing diagram](#background-processing) shows six additional tables and their links to users and segments.

@@ -75,7 +75,7 @@ public class ProposalsController(IScriptProposalService proposalService) : Contr
     /// Với đề xuất `report`, gửi `reviewTaskId` của task Review đang giao cho Reviewer;
     /// kết quả cuối được tính vào quota của task đó đúng một lần.
     ///
-    /// Cả ba đường đều trả câu về hàng đợi ghi âm khi câu còn dùng được và chưa có bản ghi.
+    /// Sau khi chốt, Speaker chỉ được nộp nếu câu vẫn đủ điều kiện ghi âm.
     /// Quyết định rồi thì không đổi được nữa — gọi lại trả **409**.
     /// </remarks>
     [HttpPost("api/reviewer/proposals/{id:long}/resolve")]

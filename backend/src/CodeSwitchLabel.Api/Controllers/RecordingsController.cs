@@ -99,15 +99,12 @@ public class RecordingsController(
 
     /// <summary>TEAM_010 (yêu cầu 2.4) — nút CHỈ XÓA AUDIO.</summary>
     /// <remarks>
-    /// Bản ghi bị loại nhưng **câu văn bản được giữ lại** và quay về hàng đợi ghi âm để
-    /// thu lại. Người đọc cũ tự thu lại bản của mình; Speaker khác vẫn thu được bản
-    /// riêng trên cùng cặp câu.
+    /// Giữ nguyên câu để Speaker thu lại. Các bản ghi của Speaker khác không bị ảnh hưởng.
     ///
     /// Bắt buộc chọn ít nhất một lý do. Lý do lưu vào `recording.discard_note`, CỐ Ý
     /// không ghi thành lượt duyệt — đây là quyết định dứt điểm, không phải phiếu bầu.
     ///
-    /// Chỉ áp dụng khi bản ghi còn `pending_review`. Bản đã chốt rồi thì dùng
-    /// `POST /api/recordings/{id}/reviews` như bình thường.
+    /// Chỉ áp dụng khi bản ghi còn pending_review.
     /// </remarks>
     [HttpPost("{id}/reject-audio")]
     [Authorize(Roles = "Reviewer,TaskManager,Admin")]

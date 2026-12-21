@@ -53,6 +53,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
     public DbSet<Wave> Waves => Set<Wave>();
     public DbSet<WaveRegistration> WaveRegistrations => Set<WaveRegistration>();
+    public DbSet<TaskRework> Rework => Set<TaskRework>();
+    public DbSet<CoordinationEvent> CoordinationEvents => Set<CoordinationEvent>();
     public DbSet<WorkTask> WorkTasks => Set<WorkTask>();
     public DbSet<TaskAssignment> TaskAssignments => Set<TaskAssignment>();
     public DbSet<TaskScript> TaskScripts => Set<TaskScript>();

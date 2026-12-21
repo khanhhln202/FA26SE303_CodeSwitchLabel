@@ -33,7 +33,7 @@ public class ScriptProposalService(
     IUserDomainRepository domainRepository,
     ITaskProgressTracker taskTracker,
     TimeProvider clock,
-    ILogger<ScriptProposalService> logger) : IScriptProposalService
+    ILogger<ScriptProposalService> logger, CoordinationService? coordination=null) : IScriptProposalService
 {
     public async Task<ProposalCreatedDto> CreateAsync(
         string scriptId, long proposerId, CreateProposalRequest request, CancellationToken ct = default)
@@ -117,8 +117,9 @@ public class ScriptProposalService(
             await proposals.SaveChangesAsync(ct);
             if (proposal.ReportTaskScriptId is { } reportedTaskScriptId)
             {
-                var taskId = await db.TaskScripts.Where(x => x.TaskScriptId == reportedTaskScriptId)
-                    .Select(x => x.TaskId).SingleAsync(ct);
+                var reported=await db.TaskScripts.SingleAsync(x=>x.TaskScriptId==reportedTaskScriptId,ct);
+                var taskId=reported.TaskId;
+                if(coordination!=null) await coordination.Replace(reported,ct);
                 await taskTracker.RefreshStatusAsync(taskId, ct);
             }
             if (transaction is not null) await transaction.CommitAsync(ct);
@@ -144,6 +145,20 @@ public class ScriptProposalService(
             throw new UnprocessableException("script_id_required", "Báo lỗi phải gửi mã câu (scriptId).");
 
         await using var transaction = await proposals.BeginTransactionAsync(ct);
+        var payload=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
+        bool replayable=request.TaskId.HasValue && !string.IsNullOrWhiteSpace(request.RequestId);
+        if(replayable)
+        {
+            await tasks.GetForUpdateAsync(request.TaskId!.Value,ct);
+            var prior=await db.CoordinationEvents.SingleOrDefaultAsync(e=>e.TaskId==request.TaskId &&
+                e.Action=="Report" && e.RequestId==request.RequestId,ct);
+            if(prior!=null)
+            {
+                if(prior.ActorId!=proposerId || prior.PayloadHash!=payload)
+                    throw new ConflictException("request_id_reused","Mã yêu cầu đã được sử dụng.");
+                return JsonSerializer.Deserialize<UnifiedContributionResult>(prior.Result)!;
+            }
+        }
         var script = await repository.GetForUpdateAsync(request.ScriptId, ct)
                      ?? throw NotFoundException.Script(request.ScriptId);
 
@@ -194,9 +209,37 @@ public class ScriptProposalService(
         try
         {
             await proposals.SaveChangesAsync(ct);
+            long? replacement=null;
+            int? remaining=null, missing=null;
             if (reportTaskScript is not null)
+            {
+                if(request.TaskScriptId.HasValue && request.TaskScriptId!=reportTaskScript.TaskScriptId)
+                    throw new ConflictException("task_item_mismatch","Sai lượt giao câu.");
+                if(coordination!=null)
+                {
+                    replacement=await coordination.Replace(reportTaskScript,ct);
+                    var owner=await tasks.GetForUpdateAsync(reportTaskScript.TaskId,ct);
+                    if(owner?.CoordinationStage!=null || owner?.ParentTaskId!=null)
+                    {
+                        var rootId=owner.ParentTaskId??owner.TaskId;
+                        remaining=await db.TaskScripts.CountAsync(i=>i.TaskId==rootId && i.Status==TaskScriptStatus.Buffer,ct);
+                        missing=await db.TaskScripts.CountAsync(i=>(i.TaskId==rootId || i.Task.ParentTaskId==rootId) &&
+                            i.Status==TaskScriptStatus.Reported && !db.TaskScripts.Any(x=>x.RootTaskScriptId==(i.RootTaskScriptId??i.TaskScriptId)
+                                && x.TaskScriptId>i.TaskScriptId),ct);
+                    }
+                }
                 await taskTracker.RefreshStatusAsync(reportTaskScript.TaskId, ct);
-            if (transaction is not null) await transaction.CommitAsync(ct);
+            }
+            var result=new UnifiedContributionResult(proposal.ScriptId,"report",proposal.Status.ToString(),proposal.CreatedAt,
+                remaining==null ? [.. replacements.Select(ScriptMapper.ToListItem)] : [],replacement,remaining,missing);
+            if(replayable)
+            {
+                db.CoordinationEvents.Add(new CoordinationEvent {TaskId=request.TaskId!.Value,ActorId=proposerId,Action="Report",
+                    RequestId=request.RequestId!,PayloadHash=payload,Result=JsonSerializer.Serialize(result),CreatedAt=clock.GetUtcNow()});
+                await db.SaveChangesAsync(ct);
+            }
+            if(transaction!=null) await transaction.CommitAsync(ct);
+            return result;
         }
         catch (DbUpdateException ex) when (IsUniqueViolation(ex))
         {
@@ -205,9 +248,7 @@ public class ScriptProposalService(
                 $"Cặp câu {request.ScriptId} vừa có người khác gửi đề xuất. Chờ đề xuất đó xong rồi gửi tiếp.");
         }
 
-        return new UnifiedContributionResult(
-            proposal.ScriptId, "report", proposal.Status.ToString(), proposal.CreatedAt,
-            [.. replacements.Select(ScriptMapper.ToListItem)]);
+
     }
 
     private async Task<TaskScript?> FindReportTaskScriptAsync(
@@ -385,7 +426,7 @@ public class ScriptProposalService(
             if (proposal.Kind == ProposalKind.Report && proposal.ReportTaskScriptId is { } reportItemId)
             {
                 reportedItem = await db.TaskScripts.FirstOrDefaultAsync(
-                    ts => ts.TaskScriptId == reportItemId, ct);
+                    ts => ts.TaskScriptId == reportItemId && ts.Task.CoordinationStage==null && ts.Task.ParentTaskId==null, ct);
                 if (reportedItem is not null)
                 {
                     reportedItem.Status =
@@ -472,7 +513,7 @@ public class ScriptProposalService(
                 await db.TaskScripts
                     .Where(ts => ts.ScriptId == script.ScriptId &&
                                  (ts.Status == TaskScriptStatus.Completed ||
-                                  ts.Status == TaskScriptStatus.Reported))
+                                  (ts.Status == TaskScriptStatus.Reported && ts.Task.CoordinationStage==null && ts.Task.ParentTaskId==null)))
                     .ExecuteUpdateAsync(
                         s => s.SetProperty(ts => ts.Status, TaskScriptStatus.Pending), ct);
             }
@@ -481,7 +522,7 @@ public class ScriptProposalService(
             {
                 // A speaker can report incorrect text before uploading either variant.
                 reportedItem = await db.TaskScripts.SingleOrDefaultAsync(
-                    x => x.TaskScriptId == correctedId && x.Status == TaskScriptStatus.Reported, ct);
+                    x => x.Task.CoordinationStage==null && x.Task.ParentTaskId==null && x.TaskScriptId == correctedId && x.Status == TaskScriptStatus.Reported, ct);
                 if (reportedItem is not null) reportedItem.Status = TaskScriptStatus.Pending;
             }
 
@@ -649,3 +690,5 @@ public class ScriptProposalService(
         ex.InnerException is Npgsql.PostgresException pg &&
         pg.SqlState == Npgsql.PostgresErrorCodes.UniqueViolation;
 }
+
+/// Chỉ mục duy nhất ngăn hai yêu cầu đồng thời tạo hai đề xuất chờ cho cùng một câu.

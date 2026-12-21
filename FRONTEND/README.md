@@ -2,7 +2,9 @@
 
 SPA cho nền tảng thu thập tiếng nói Việt–Anh code-switching: Speaker thu âm theo cặp câu, Reviewer duyệt mù, Task Manager giao việc, Admin quản trị. Deploy trên Vercel, gọi API backend qua HTTPS.
 
-> React SPA for the CodeSwitchLabel platform. Talks to the backend REST API (see root `README.md` and `docs/FE-INTEGRATION.md`).
+Khi sửa luồng ghi âm, đối chiếu [hợp đồng API](../docs/FE-INTEGRATION.md) với [hàm tải audio](src/services/recordingApi.js). Mỗi lần nộp chỉ gửi một biến thể. Nếu `qcPassed` là `false`, hiển thị `qcIssues` và cho thu lại dù HTTP đã trả thành công.
+
+Với [task điều phối](../docs/task-coordination-api.md), dùng `child.taskId` để nộp bài và `child.reviewTaskId` để phân công người duyệt.
 
 ## Stack
 

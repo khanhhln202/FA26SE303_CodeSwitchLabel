@@ -154,6 +154,7 @@ public static class ServiceRegistration
         // nằm chung transaction với việc nộp bản ghi hay duyệt.
         services.AddScoped<ITaskProgressTracker, TaskProgressTracker>();
         services.AddScoped<ITaskService, TaskService>();
+        services.AddScoped<CodeSwitchLabel.Services.WorkTasks.CoordinationService>();
         services.AddScoped<IWaveService, WaveService>();
 
         services.AddScoped<IConsentService, ConsentService>();

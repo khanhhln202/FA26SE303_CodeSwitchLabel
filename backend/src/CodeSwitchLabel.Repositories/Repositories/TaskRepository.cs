@@ -41,7 +41,7 @@ public record TaskRow(
     string? BatchName = null,
     IReadOnlyList<TaskAssigneeRow>? Reviewers = null,
     long? RecordingTaskId = null,
-    long? ContributionTaskId = null);
+    long? ContributionTaskId = null, long? ParentTaskId = null, string? ChildKind = null, string? Stage = null);
 
 /// <summary>một người đang nhận task. Trước đây TaskRow chỉ giữ một người đầu tiên.</summary>
 /// <param name="TargetQty">Quota riêng của người này; null = lượt giao cũ chưa có quota.</param>
@@ -61,7 +61,7 @@ public record AssignableUserRow(
     int OverdueTasks,
     string Email = "",
     string? Phone = null,
-    int ActiveVideoCount = 0);
+    int ActiveVideoCount = 0, long ReviewedCount=0, long ApprovedCount=0);
 
 public interface ITaskRepository
 {
@@ -98,6 +98,7 @@ public interface ITaskRepository
     Task<List<TaskAssignment>> GetAssignmentHistoryAsync(long taskId, CancellationToken ct = default);
 
     Task<TaskRow?> GetRowAsync(long taskId, CancellationToken ct = default);
+    Task<List<TaskRow>> GetFamilyAsync(long[] ids,CancellationToken ct);
 
     /// <summary>đợt của một task, để định tuyến công việc sang các task cùng đợt.</summary>
     Task<long?> GetWaveIdAsync(long taskId, CancellationToken ct = default);
@@ -191,10 +192,7 @@ public interface ITaskRepository
     Task<List<TaskScript>> GetScriptItemsTrackedAsync(long taskId, CancellationToken ct = default);
 
     /// <summary>
-    /// các mục câu đã bắt đầu làm — mục không còn Pending, đã có bản ghi
-    /// (không tính bản trượt QC) của chính người nhận mục đó, hoặc đang bị người đó
-    /// giữ trong hàng đợi ghi âm còn hiệu lực. Mục đã bắt đầu thì không được đổi
-    /// người nhận khi sửa phân công. Trả task_script_id vì một câu có thể có nhiều mục.
+    /// Không đổi người nhận mục đã bắt đầu. Dùng task_script_id vì nhiều Speaker có thể cùng nhận một câu.
     /// </summary>
     Task<HashSet<long>> GetStartedTaskScriptIdsAsync(
         long taskId, DateTimeOffset now, CancellationToken ct = default);
@@ -353,9 +351,16 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
     public Task<WorkTask?> ScheduledRecordingAsync(long taskId, CancellationToken ct) =>
         db.WorkTasks.AsNoTracking().SingleOrDefaultAsync(t => t.TaskId == taskId && t.RecordingUntil != null, ct);
 
-    public Task<WorkTask?> GetForUpdateAsync(long taskId, CancellationToken ct = default) =>
-        db.WorkTasks.FromSqlInterpolated($"SELECT * FROM task WHERE task_id = {taskId} FOR UPDATE")
-            .SingleOrDefaultAsync(ct);
+    public async Task<WorkTask?> GetForUpdateAsync(long taskId, CancellationToken ct = default)
+    {
+        // Lock the root before its child, including when a submission starts at the child.
+        var locked = await db.WorkTasks.FromSqlInterpolated($"""
+            SELECT * FROM task
+            WHERE task_id = {taskId} OR task_id = (SELECT parent_task_id FROM task WHERE task_id = {taskId})
+            ORDER BY parent_task_id NULLS FIRST, task_id FOR UPDATE
+            """).ToListAsync(ct);
+        return locked.SingleOrDefault(t => t.TaskId == taskId);
+    }
 
     public Task<List<TaskAssignment>> GetOpenAssignmentsAsync(long taskId, CancellationToken ct = default) =>
         db.TaskAssignments
@@ -613,7 +618,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
             var rows = await db.TaskScripts.AsNoTracking()
                 .Where(ts => ts.TaskId == taskId &&
                              (ts.Status == TaskScriptStatus.Completed ||
-                              (ts.Status == TaskScriptStatus.Reported && ts.Task.RecordingUntil == null)))
+                              (ts.Status == TaskScriptStatus.Reported && ts.Task.RecordingUntil == null && ts.Task.ParentTaskId == null)))
                 .Select(ts => new
                 {
                     ts.AssigneeUserId,
@@ -748,7 +753,13 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
             .AsNoTracking()
             .Where(t => t.TaskId == taskId &&
                         t.Status != WorkTaskStatus.Cancelled &&
-                        (t.RecordingUntil == null
+                        (t.CoordinationStage != null
+                            ? (t.CoordinationStage != "Recording" && t.CoordinationStage != "Contribution") ||
+                              t.StartDate > DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime) ||
+                              now >= (t.RecordingUntil ?? t.WriteUntil)
+                            : t.ParentTaskId != null ? now >= t.Deadline || t.Status!=WorkTaskStatus.InProgress ||
+                              !db.WorkTasks.Any(parent=>parent.TaskId==t.ParentTaskId && parent.Status==WorkTaskStatus.InProgress)
+                            : t.RecordingUntil == null
                             ? t.EnforceDeadline && t.Deadline < now
                             : t.StartDate > DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime)
                               || (now >= t.RecordingUntil && now < t.ReviewUntil)
@@ -906,7 +917,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
         var task = await GetForUpdateAsync(taskId, ct);
         if (task is null || task.Status == WorkTaskStatus.Cancelled || task.TaskType != TaskType.Recording)
             return;
-        if (task.RetakeUntil <= clock.GetUtcNow()) return;
+        if (task.CoordinationStage != null || task.ParentTaskId != null || task.RetakeUntil <= clock.GetUtcNow()) return;
         if (await PromoteBufferScriptAsync(taskId, speakerId, ct) is not null) return;
 
         // A permanently discarded pair leaves a hole in this speaker's package.
@@ -1002,6 +1013,8 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
                     a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled &&
                     (a.Task.Status == WorkTaskStatus.InProgress) &&
                     a.Task.Deadline != null && a.Task.Deadline < now),
+                ReviewedCount=db.SpeakerPerformance.Where(s=>s.UserId==u.UserId).Select(s=>s.Approved+s.Rejected).FirstOrDefault(),
+                ApprovedCount=db.SpeakerPerformance.Where(s=>s.UserId==u.UserId).Select(s=>s.Approved).FirstOrDefault(),
                 ApprovalRatePct = db.SpeakerPerformance
                     .Where(s => s.UserId == u.UserId)
                     .Select(s => (decimal?)s.ApprovalRatePct)
@@ -1022,7 +1035,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
             .ThenBy(u => u.FullName)
             .Select(u => new AssignableUserRow(
                 u.UserId, u.FullName, u.Role, u.ActiveTasks, u.TotalTarget,
-                u.ApprovalRatePct, u.OverdueTasks, u.Email, u.Phone, u.ActiveVideoCount))];
+                u.ApprovalRatePct, u.OverdueTasks, u.Email, u.Phone, u.ActiveVideoCount, u.ReviewedCount, u.ApprovedCount))];
     }
 
     public Task<bool> IsActiveTaskOfAsync(
@@ -1349,6 +1362,10 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
     /// Chiếu task sang TaskRow, gồm cả người đang nhận và các con số tiến độ.
     /// Task thu âm đếm theo CẶP CÂU, task duyệt đếm theo bản ghi.
     /// </summary>
+    public Task<List<TaskRow>> GetFamilyAsync(long[] ids,CancellationToken ct) =>
+        ProjectRows(db.WorkTasks.AsNoTracking().Where(t=>ids.Contains(t.TaskId) ||
+            ids.Contains(t.RecordingTaskId??-1) || ids.Contains(t.ContributionTaskId??-1))).ToListAsync(ct);
+
     private IQueryable<TaskRow> ProjectRows(IQueryable<WorkTask> source)
     {
         return source.Select(t => new TaskRow(
@@ -1377,7 +1394,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
                     t.TaskType == TaskType.Recording
                         ? db.TaskScripts.Count(ts => ts.TaskId == t.TaskId &&
                             (ts.Status == TaskScriptStatus.Completed ||
-                             (ts.Status == TaskScriptStatus.Reported && t.RecordingUntil == null)) &&
+                             (ts.Status == TaskScriptStatus.Reported && t.RecordingUntil == null && t.ParentTaskId == null)) &&
                             (ts.AssigneeUserId == a.UserId ||
                              (ts.AssigneeUserId == null && ts.Script.Recordings.Any(r =>
                                  r.SpeakerId == a.UserId && r.Status == RecordingStatus.Approved))))
@@ -1399,7 +1416,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
                               p.Status == ProposalStatus.Rejected)
                         : 0))
                 .ToList(),
-            t.TaskType == TaskType.Recording
+            t.CoordinatedSubmitted ?? (t.TaskType == TaskType.Recording
                 ? db.Recordings.Count(r => r.TaskId == t.TaskId && r.Status != RecordingStatus.QcFailed)
                 : t.TaskType == TaskType.Contribution
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
@@ -1407,18 +1424,18 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
                         ? t.TaskVideos.Count(tv => tv.Status == TaskVideoStatus.InReview || tv.Status == TaskVideoStatus.Reviewed)
                         : db.Reviews.Count(v => v.TaskId == t.TaskId) +
                           db.ScriptProposals.Count(p =>
-                              p.Kind == ProposalKind.Report && p.ReviewTaskId == t.TaskId && p.DecidedBy != null),
-            t.TaskType == TaskType.Recording
+                              p.Kind == ProposalKind.Report && p.ReviewTaskId == t.TaskId && p.DecidedBy != null)),
+            t.CoordinatedDone ?? (t.TaskType == TaskType.Recording
                 ? t.TaskScripts.Count(ts =>
                     ts.Status == TaskScriptStatus.Completed ||
-                    (ts.Status == TaskScriptStatus.Reported && t.RecordingUntil == null))
+                    (ts.Status == TaskScriptStatus.Reported && t.RecordingUntil == null && t.ParentTaskId == null))
                 : t.TaskType == TaskType.Contribution
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : t.TaskType == TaskType.Video
                         ? t.TaskVideos.Count(tv => tv.Status == TaskVideoStatus.Reviewed)
                         : t.TaskRecordings.Count(tr => tr.Status == TaskRecordingStatus.Reviewed) +
                           db.ScriptProposals.Count(p =>
-                              p.Kind == ProposalKind.Report && p.ReviewTaskId == t.TaskId && p.DecidedBy != null),
+                              p.Kind == ProposalKind.Report && p.ReviewTaskId == t.TaskId && p.DecidedBy != null)),
             t.TaskType == TaskType.Recording
                 ? t.TaskScripts.Count(ts =>
                     ts.Status != TaskScriptStatus.Rejected &&
@@ -1489,7 +1506,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
                     .ToList()
                 : null,
             t.RecordingTaskId,
-            t.ContributionTaskId));
+            t.ContributionTaskId, t.ParentTaskId, t.ChildKind, t.CoordinationStage));
     }
 
     public async Task<(ImportBatch? Batch, string? Domain)> GetImportBatchWithDomainAsync(long batchId, CancellationToken ct = default)

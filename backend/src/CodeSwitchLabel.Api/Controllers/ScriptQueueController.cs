@@ -10,11 +10,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 
 /// <summary>
 /// TEAM_010 — hàng đợi văn bản chung (yêu cầu 2.1).
-///
-/// Trước đây không tồn tại endpoint nào cho câu chờ duyệt nội dung: màn hình
-/// "Review Text" của Speaker thực ra gọi hàng đợi GHI ÂM, còn màn hình duyệt câu của
-/// Reviewer chạy trên dữ liệu mô phỏng. Nói cách khác, câu văn bản không có đường
-/// đi thật nào để được duyệt.
+/// Speaker lấy gói ghi âm từ task_script.
 /// </summary>
 /// <remarks>Chỉ Reviewer, Task Manager và Admin được gọi. Hàng đợi dùng FIFO, mỗi câu giữ chỗ theo TTL.</remarks>
 [ApiController]

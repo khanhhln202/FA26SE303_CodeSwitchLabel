@@ -47,7 +47,7 @@ public interface ITaskProgressTracker
 }
 
 public class TaskProgressTracker(
-    ITaskRepository tasks, IWaveRepository waves, TimeProvider clock)
+    ITaskRepository tasks, IWaveRepository waves, TimeProvider clock, CoordinationService? coordination=null)
     : ITaskProgressTracker
 {
     public async Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default)
@@ -102,6 +102,7 @@ public class TaskProgressTracker(
         Recording recording, RecordingStatus finalStatus, long? taskId, CancellationToken ct = default)
     {
         var recordingTasks = new HashSet<long>();
+        if(coordination!=null && recording.TaskId is {} sourceId) recordingTasks.Add(sourceId);
         var touched = new HashSet<long>();
         if (taskId.HasValue) touched.Add(taskId.Value);
 
@@ -177,7 +178,10 @@ public class TaskProgressTracker(
         {
             foreach (var item in group)
             {
-                if (item.AssigneeUserId is { } speakerId)
+                if (coordination!=null && (await tasks.GetForUpdateAsync(group.Key,ct)) is {} t &&
+                    (t.ParentTaskId!=null || t.CoordinationStage!=null))
+                    await coordination.Replace(item,ct);
+                else if (item.AssigneeUserId is { } speakerId)
                     await tasks.PromoteBufferScriptAsync(group.Key, speakerId, ct);
             }
             await RefreshStatusAsync(group.Key, ct);
@@ -188,6 +192,7 @@ public class TaskProgressTracker(
     {
         var touched = new HashSet<long>();
         if (taskId.HasValue) touched.Add(taskId.Value);
+        if(coordination!=null && recording.TaskId is {} sourceId) touched.Add(sourceId);
 
         // Cặp câu còn dùng được nên mục vẫn giữ trong task — nhưng phải về lại hàng
         // chờ vì kết quả cũ đã bị gỡ. Chỉ mục của chính Speaker này bị ảnh hưởng.
@@ -242,7 +247,10 @@ public class TaskProgressTracker(
         foreach (var id in taskIds)
         {
             foreach (var item in replacedItems.Where(i => i.TaskId == id))
+            {
+                if (coordination != null) await coordination.Replace(item,ct);
                 await tasks.ReplaceDiscardedAsync(id, item.AssigneeUserId!.Value, ct);
+            }
 
             await RefreshStatusAsync(id, ct);
         }
@@ -255,6 +263,13 @@ public class TaskProgressTracker(
 
         if (task is null || row is null) return;
 
+        if (coordination != null && (task.CoordinationStage != null || task.ParentTaskId != null))
+        {
+            var root=task.ParentTaskId is {} parent ? await tasks.GetForUpdateAsync(parent,ct) : task;
+            await SyncAssignmentStatusesAsync(task, row, ct);
+            if (root != null) await coordination.Refresh(root, ct);
+            return;
+        }
         var next = TaskStateMachine.Evaluate(task.Status, row.Done, task.TargetQty);
         var taskStatusChanged = next != task.Status;
 

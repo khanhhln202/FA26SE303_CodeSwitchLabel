@@ -150,6 +150,7 @@ builder.Services.AddHostedService<AiReviewWorker>();
 // Tải audio YouTube + phiên âm cho corpus hội thoại. Chạy tuần tự từng video.
 builder.Services.AddHostedService<SourceVideoWorker>();
 builder.Services.AddHostedService<LabelRetryWorker>();
+builder.Services.AddHostedService<CoordinationWorker>();
 builder.Services.AddHostedService<ScriptImportWorker>();
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();

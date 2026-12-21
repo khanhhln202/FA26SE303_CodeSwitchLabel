@@ -43,8 +43,7 @@ public interface IScriptProposalService
 
     /// <summary>
     /// Reviewer chốt một đề xuất: duyệt thì ghi nội dung mới vào câu (kèm lượt duyệt sửa
-    /// trong lịch sử), từ chối thì giữ nguyên câu, xoá thì deactivate câu. Cả ba đường đều
-    /// trả câu về hàng đợi ghi âm khi câu còn dùng được.
+    /// trong lịch sử), từ chối thì giữ nguyên câu, xoá thì vô hiệu hóa câu.
     /// </summary>
     Task<ProposalResolutionDto> ResolveAsync(
         long proposalId, long reviewerId, ResolveProposalRequest request, CancellationToken ct = default);

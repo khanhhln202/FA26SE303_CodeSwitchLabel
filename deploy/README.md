@@ -409,7 +409,7 @@ chính nó.
 
 File âm thanh nằm trong volume `codeswitchlabel_minio-data`; deploy không dừng hay thay đổi volume này.
 
-### Cập nhật lược đồ khi có migration mới (ví dụ V15 hàm hàng đợi ghi âm)
+### Kiểm tra schema sau khi triển khai
 
 `docs/FA26SE303_CodeSwitchLabel.sql` chỉ chạy **một lần** qua `/docker-entrypoint-initdb.d/` lúc volume
 `pg-data` còn trống. DB đã có dữ liệu **không** tự nhận lược đồ mới khi `up -d --build`,
@@ -418,12 +418,12 @@ trong `migrations/` phải chạy đúng một lần. **Không bao giờ `down -
 (vì xoá sạch `pg-data` + metadata bản ghi).
 
 `deploy/deploy.sh` áp migration trên máy chủ và ghi lại phiên bản trong cùng transaction.
-Dùng truy vấn đọc để xác nhận thay đổi sau khi deploy, ví dụ với V15.
+Sau [V77](../migrations/V77__task_coordination.sql), kiểm tra bảng công việc cần xử lý lại và view câu dự phòng. Cả hai cột phải trả về tên đối tượng. Nếu có giá trị NULL, kiểm tra log migration trước khi bật [điều phối](../docs/task-coordination-api.md).
 
 ```bash
-docker exec csl-postgres psql -U csl -d codeswitchlabel -c "SELECT column_name FROM information_schema.columns WHERE table_name='task_script' AND column_name='assignee_user_id';"
-docker exec csl-postgres psql -U csl -d codeswitchlabel -c "SELECT indexname FROM pg_indexes WHERE tablename='task_script' AND indexname='idx_task_script_assignee';"
+docker exec csl-postgres psql -U csl -d codeswitchlabel -c "SELECT to_regclass('task_rework'), to_regclass('task_reserve_script');"
 ```
+
 
 ### Khắc phục lỗi sau migration
 

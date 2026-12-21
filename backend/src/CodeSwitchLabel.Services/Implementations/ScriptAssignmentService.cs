@@ -33,7 +33,7 @@ public class ScriptAssignmentService(
             row.Description,
             row.Deadline,
             guidance,
-            [.. items.Select(item => ToItem(item, speakerId))]);
+            [.. items.Select(item => ToItem(item, speakerId))],row.ParentTaskId,row.ChildKind,row.Stage);
     }
 
     public async Task SetPronunciationFlagAsync(

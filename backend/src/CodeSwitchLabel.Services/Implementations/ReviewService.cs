@@ -861,6 +861,8 @@ public class ReviewService(
             }
         }
 
+        if(queued.Any(q=>q.Task?.RecordingTaskId!=null))
+            throw new ForbiddenException("task_not_reviewable","Bạn không được phân công duyệt bản ghi này.");
         if (expired)
             throw new ConflictException("task_deadline_passed", "Nhiệm vụ duyệt đã quá hạn.");
         return null;
@@ -887,3 +889,5 @@ public class ReviewService(
         return found;
     }
 }
+
+        // Bản rejected không chặn lần thu tiếp theo của cùng Speaker và biến thể.

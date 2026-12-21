@@ -1,0 +1,77 @@
+# API điều phối Recording và Contribution
+
+Cơ sở dữ liệu mới dùng `docs/FA26SE303_CodeSwitchLabel.sql`. Với PostgreSQL đang ở V76, chạy một lần `migrations/V77__task_coordination.sql` trong một giao dịch trước khi chạy backend mới. Không áp dụng lại V77 trên schema đã tích hợp. Nhiệm vụ cũ chưa có lịch điều phối giữ nguyên hành vi cũ.
+
+## Tạo nhiệm vụ và đặt lịch
+
+Task Manager quản lý nhiệm vụ hoặc Admin gọi các API dưới đây với Bearer token. Mọi mốc là thời điểm có múi giờ. Ví dụ dùng UTC+7. GET cùng URL trước khi sửa để lấy version. Chỉ gia hạn mốc chưa hết, giữ thứ tự mốc tăng dần.
+
+- `POST /api/tasks/recording-review` giữ hai đối tượng recording và review. Thêm schedule như mẫu bên dưới. Nếu muốn giữ câu dự phòng, truyền recording.scriptIds đủ targetQty và reserveScriptIds riêng, hoặc truyền toàn bộ trong recording.scriptIds với phần dư đặt cuối.
+- `POST /api/tasks/contribution-review` giữ contribution và review, thêm schedule có writeUntil và reviewUntil.
+- Có thể đặt lịch sau khi tạo. Lịch ghi âm bốn mốc tiếp tục dùng cơ chế cũ. Để bật điều phối, cần thêm reserveUntil.
+
+`PUT /api/tasks/101/recording-schedule`
+
+```json
+{
+  "recordingUntil":"2030-05-08T00:00:00+07:00",
+  "reviewUntil":"2030-05-15T00:00:00+07:00",
+  "retakeUntil":"2030-05-19T00:00:00+07:00",
+  "finalReviewUntil":"2030-05-22T00:00:00+07:00",
+  "reserveUntil":"2030-05-29T00:00:00+07:00"
+}
+```
+
+`PUT /api/tasks/102/contribution-schedule`
+
+```json
+{"writeUntil":"2030-05-08T00:00:00+07:00","reviewUntil":"2030-05-12T00:00:00+07:00"}
+```
+
+Recording đi qua Recording, Review, Retake (ghi và duyệt bù), Reserve. Contribution đi qua Contribution và Review. Finished chỉ xuất hiện khi đủ điều kiện. Tiến trình nền kiểm tra lịch mỗi 30 giây. Quyền nộp được kiểm tra theo thời điểm yêu cầu. Reviewer vẫn duyệt được sau hạn. Quá hạn cuối không tự sinh kết quả.
+
+## Đọc và chuyển bước
+
+`GET /api/tasks/101/coordination?page=1&pageSize=50` trả stage, version, overdue, lịch, progress, speakers, reviewers, children và items. Có thể lọc userId, status, stage. pageSize tối đa 200. Tổng tiến độ tính trên toàn nhiệm vụ. taskScriptId ở đây là phần việc gốc, dùng để giao lại, kể cả sau khi thay câu. Khi báo lỗi dùng mã dòng đang được giao trong gói câu Speaker.
+
+`POST /api/tasks/101/advance`
+
+```json
+{"expectedStage":"Review","version":2,"requestId":"advance-101-2"}
+```
+
+Đọc lại trạng thái khi gặp 409. Gửi lại cùng requestId và nội dung khi không chắc đã nhận phản hồi. Đổi requestId cho yêu cầu mới. Áp dụng tương tự với children, reserve và báo lỗi có taskId. Phản hồi điều phối có progress, childTaskIds, assignedQty và child khi chỉ tạo một nhiệm vụ con.
+
+## Báo lỗi và cấp bù
+
+`POST /api/speaker/scripts/submit` với mã lý do đang hoạt động.
+
+```json
+{"type":"report","taskId":101,"scriptId":"s_211000001","taskScriptId":81,"errorReasonCode":"spelling","requestId":"report-81"}
+```
+
+API trả replacementTaskScriptId khi cấp ngay được câu, reserveRemaining và missingQty. Nếu hết kho, vẫn nhận báo lỗi và giữ chỉ tiêu. Manager bổ sung qua `POST /api/tasks/101/reserve`.
+
+```json
+{"scriptIds":["s_211000002"],"requestId":"refill-101-1"}
+```
+
+## Giao lại và kiểm duyệt
+
+`POST /api/tasks/101/children` trả 201. Thứ tự taskScriptIds ứng với từng nhóm assignments theo targetQty. Retake giao Speaker cũ, Reserve giao người khác. Khi vào Retake hệ thống tự giao câu chưa ghi và bị từ chối cho người cũ nếu còn hạn.
+
+```json
+{"kind":"Reserve","fromUserId":7,"taskScriptIds":[81,82],"assignments":[{"userId":9,"targetQty":2}],"deadline":"2030-05-28T18:00:00+07:00","requestId":"reserve-101-2"}
+```
+
+`POST /api/tasks/102/children` khi chỉ nộp 80/100 câu.
+
+```json
+{"kind":"Supplement","assignments":[{"userId":9,"targetQty":20}],"deadline":"2030-05-11T18:00:00+07:00","requestId":"supplement-102-1"}
+```
+
+Đọc child.taskId để nộp vào nhiệm vụ con. Dùng child.reviewTaskId để cập nhật Reviewer qua `PUT /api/tasks/{reviewTaskId}/assignments` với danh sách assignments. Có thể dùng pairedReviewers trên nhiệm vụ nguồn. Không sửa kết quả đã duyệt. Thu hồi công việc chưa bắt đầu bằng `POST /api/tasks/{childId}/cancel`.
+
+Recording tính một cặp khi đủ cả hai biến thể đạt. Contribution tính số câu đã nộp và yêu cầu duyệt hết, chỉ câu đạt vào kho. Ví dụ 90 đạt và 10 bị loại trên 100 câu đã nộp vẫn hoàn thành. View task_reserve_script đọc các dòng Buffer trong task_script. Kho dự phòng khác với bước Reserve dành cho phân công lại.
+
+Lỗi 403 khi không có quyền, 404 khi không tìm thấy, 409 khi xung đột trạng thái hoặc yêu cầu lặp khác nội dung, 422 khi lịch hay phân bổ không hợp lệ.

@@ -78,7 +78,7 @@ internal static class TaskMapper
             r.BatchId,
             r.BatchName,
             r.Reviewers?.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed)).ToList(),
-            r.RecordingTaskId, r.ContributionTaskId);
+            r.RecordingTaskId, r.ContributionTaskId, r.ParentTaskId, r.ChildKind, r.Stage);
     }
 
     // Speaker thấy task của chính mình nên không cần thời điểm tạo.
@@ -106,8 +106,8 @@ internal static class TaskMapper
             // V12: chỉ tiêu của riêng người nhận nằm ở task_assignment.target_qty, không
             // còn lấy chỉ tiêu của cả nhóm cho myProgress.
             r.ProgressOf(now, myDone, mySubmitted, myTargetQty),
-            r.ProgressOf(now, r.SubmittedPairs),
-            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed))]);
+            r.ProgressOf(now, r.Stage==null ? r.SubmittedPairs : r.Done),
+            [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed))],r.ParentTaskId,r.ChildKind,r.Stage);
 }
 
 public class TaskService(
@@ -118,7 +118,7 @@ public class TaskService(
     ISystemConfigService config,
     TimeProvider clock,
     IAiReviewRepository? aiReviews = null,
-    IAsrClient? asr = null) : ITaskService
+    IAsrClient? asr = null, CoordinationService? coordination = null) : ITaskService
 {
     // Múi giờ Việt Nam (UTC+7 / Asia/Ho_Chi_Minh) thống nhất với database
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
@@ -814,11 +814,19 @@ public class TaskService(
             ? await tasks.GetForUpdateAsync(id, ct) ?? throw NotFound(id)
             : await LoadEditableAsync(id, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
-        if (task.TaskType != TaskType.Recording)
+        if (task.TaskType != TaskType.Recording || task.ParentTaskId!=null)
             throw new UnprocessableException("recording_task_required", "Chỉ đặt lịch cho nhiệm vụ ghi âm.");
         var now = clock.GetUtcNow();
         if (schedule is not null)
         {
+            if (schedule.ReserveUntil.HasValue || task.CoordinationStage != null)
+            {
+                CoordinationRules.SetRecording(task, schedule, now);
+                if(coordination!=null) await coordination.AllowLateReview(id,ct);
+                await tasks.SaveChangesAsync(ct);
+                if (tx is not null) await tx.CommitAsync(ct);
+                return CurrentStage(task, now);
+            }
             var ends = new[] { schedule.RecordingUntil, schedule.ReviewUntil, schedule.RetakeUntil, schedule.FinalReviewUntil };
             // PostgreSQL timestamps store whole microseconds.
             for (var i = 0; i < ends.Length; i++)
@@ -848,10 +856,10 @@ public class TaskService(
     private static RecordingStage CurrentStage(WorkTask task, DateTimeOffset now)
     {
         var plan = task.RecordingUntil is null ? null : new RecordingSchedule(task.RecordingUntil.Value,
-            task.ReviewUntil!.Value, task.RetakeUntil!.Value, task.FinalReviewUntil!.Value);
+            task.ReviewUntil!.Value, task.RetakeUntil!.Value, task.FinalReviewUntil!.Value, task.ReserveUntil, task.Version);
         var stage = plan is null ? "Unscheduled" : task.StartDate > ToVietnamDate(now) ? "Scheduled"
-            : now < plan.RecordingUntil ? "Recording" : now < plan.ReviewUntil ? "Review"
-            : now < plan.RetakeUntil ? "Retake" : now < plan.FinalReviewUntil ? "FinalReview" : "Closed";
+            : task.CoordinationStage ?? (now < plan.RecordingUntil ? "Recording" : now < plan.ReviewUntil ? "Review"
+            : now < plan.RetakeUntil ? "Retake" : now < plan.FinalReviewUntil ? "FinalReview" : "Closed");
         return new(task.TaskId, task.Status == WorkTaskStatus.Cancelled ? "Cancelled" : stage, plan);
     }
 
@@ -863,6 +871,10 @@ public class TaskService(
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
+        if ((task.ParentTaskId != null || task.CoordinationStage != null) &&
+            (request.TargetQty.HasValue || request.Status.HasValue || request.Deadline.HasValue ||
+             request.EnforceDeadline.HasValue || request.StartDate.HasValue))
+            throw new ConflictException("coordinated_task", "Dùng API điều phối để thay đổi lịch và tiến độ.");
         if (request.Description is not null) task.Description = Clean(request.Description);
 
         if (task.RecordingUntil.HasValue &&
@@ -1002,6 +1014,8 @@ public class TaskService(
         await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
+        if(task.ParentTaskId!=null || task.CoordinationStage!=null)
+            throw new ConflictException("coordinated_items","Dùng kho dự phòng hoặc giao lại qua nhiệm vụ gốc.");
 
         if (task.TaskType == TaskType.Contribution)
         {
@@ -1159,6 +1173,8 @@ public class TaskService(
         await using var transaction = await tasks.BeginTransactionAsync(ct);
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
+        if(task.ParentTaskId!=null || task.CoordinationStage!=null)
+            throw new ConflictException("coordinated_items","Dùng kho dự phòng hoặc giao lại qua nhiệm vụ gốc.");
 
         if (task.TaskType == TaskType.Contribution)
         {
@@ -1236,6 +1252,7 @@ public class TaskService(
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
+        if(task.ParentTaskId!=null) throw new ConflictException("child_assignment_fixed","Hãy giao lại qua nhiệm vụ gốc.");
         var current = await tasks.GetOpenAssignmentsAsync(taskId, ct);
         var already = current.Select(a => a.UserId).ToHashSet();
         var recordingReview = IsRecordingReviewTask(task);
@@ -1310,7 +1327,7 @@ public class TaskService(
 
         // task thu âm chia lại các cặp CHƯA bắt đầu theo quota mới.
         // Cặp đã có bản ghi/đang thu giữ nguyên người nhận.
-        if (task.TaskType == TaskType.Recording)
+        if (task.TaskType == TaskType.Recording && task.ParentTaskId==null)
         {
             var fillOrder = current
                 .Select((a, i) => (a.UserId, Quota: quotas[i]))
@@ -1438,13 +1455,23 @@ public class TaskService(
         var quotas = recordingReviewTask
             ? ResolvePerReviewerQuotas(task.TargetQty, requested)
             : ResolveAssignmentQuotas(task.TargetQty, requested);
-        var revQuotas = reviewerAssignments.Count == 0
-            ? []
-            : ResolveAssignmentQuotas(task.TargetQty, reviewerAssignments);
-
         var active = (task.TaskType == TaskType.Recording || task.TaskType == TaskType.Contribution)
             ? activeAll.Where(a => a.User?.Role?.RoleName != RoleName.Reviewer).ToList()
             : activeAll;
+
+        if(task.ParentTaskId!=null || task.CoordinationStage!=null)
+        {
+            if (task.ParentTaskId!=null && (active.Count!=requested.Count ||
+                active.Any(a=>!requested.Select((r,i)=>(r.UserId,Quota:quotas[i])).Contains((a.UserId,a.TargetQty??0)))))
+                throw new ConflictException("child_assignment_fixed","Thu hồi và giao lại để thay Speaker của nhiệm vụ con.");
+            var submitted=await tasks.GetAssigneeSubmittedAsync(taskId, task.TaskType,ct);
+            var limits=requested.Select((a,i)=>(a.UserId,Qty:quotas[i])).ToDictionary(a=>a.UserId,a=>a.Qty);
+            if (submitted.Any(pair=>pair.Value>limits.GetValueOrDefault(pair.Key)))
+                throw new ConflictException("quota_below_submitted","Không thể giảm chỉ tiêu dưới số đã nộp.");
+        }
+        var revQuotas = reviewerAssignments.Count == 0
+            ? []
+            : ResolveAssignmentQuotas(task.TargetQty, reviewerAssignments);
 
         // Đếm trên đúng danh sách mới: người bị thay ra không còn giữ chỗ, người mới
         // chưa có mục nào là chuyện bình thường với task duyệt trong đợt.
@@ -1528,7 +1555,7 @@ public class TaskService(
             }
         }
 
-        if (task.TaskType == TaskType.Recording)
+        if (task.TaskType == TaskType.Recording && task.ParentTaskId==null)
         {
             var fillOrder = requested
                 .Select((a, i) => (a.UserId, Quota: quotas[i]))
@@ -1631,6 +1658,7 @@ public class TaskService(
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
+        if(task.ParentTaskId!=null) throw new ConflictException("child_assignment_fixed","Hãy thu hồi qua nhiệm vụ con.");
         var active = await tasks.GetOpenAssignmentsAsync(taskId, ct);
         var mine = active.FirstOrDefault(a => a.UserId == userId);
 
@@ -1703,6 +1731,7 @@ public class TaskService(
         long taskId, IReadOnlyList<(long UserId, int Quota)> assignments, CancellationToken ct)
     {
         var items = await tasks.GetScriptItemsTrackedAsync(taskId, ct);
+        items.RemoveAll(i=>i.Status==TaskScriptStatus.Buffer);
         if (items.Count == 0) return;
 
         var startedIds = await tasks.GetStartedTaskScriptIdsAsync(taskId, clock.GetUtcNow(), ct);
@@ -1896,6 +1925,8 @@ public class TaskService(
             throw new ConflictException("task_completed", $"Task #{taskId} đã hoàn thành, không huỷ được.");
         }
 
+        if (coordination!=null) await coordination.Cancel(task,ct);
+
         // đi qua helper chung với đường "Task Manager chọn Cancelled tay" ở
         // UpdateAsync — một nơi ghi trạng thái, một nơi huỷ lượt giao.
         await ApplyManualStatusAsync(task, WorkTaskStatus.Cancelled, ct);
@@ -1936,6 +1967,8 @@ public class TaskService(
         // 3. Chặn xoá khi task đã có dữ liệu nộp/duyệt thật (bản ghi nộp về, lượt duyệt).
         //    Lượt giao và hàng chờ chỉ là sổ sách — task_assignment / task_script /
         //    task_recording xoá theo task (ON DELETE CASCADE).
+        if(task.ParentTaskId!=null || task.CoordinationStage!=null)
+            throw new ConflictException("coordinated_task","Không thể xóa lịch sử nhiệm vụ điều phối.");
         var hasSubmitted = await tasks.HasSubmittedWorkAsync(taskId, ct);
         if (hasSubmitted)
         {
@@ -2018,7 +2051,7 @@ public class TaskService(
 
         return [.. rows.Select(r => new AssignableUserDto(
             r.UserId, r.FullName, r.Email, r.Phone, r.Role, r.ActiveTasks,
-            r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks, r.ActiveVideoCount))];
+            r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks, r.ActiveVideoCount,r.ReviewedCount,r.ApprovedCount))];
     }
 
     public Task<int> GetMinimumRecordingReviewersAsync(CancellationToken ct = default) =>
@@ -2405,7 +2438,8 @@ public class TaskService(
             row.RecordingTaskId,
             row.ContributionTaskId)
         {
-            RecordingStage = scheduled is null ? null : CurrentStage(scheduled, now)
+            RecordingStage = scheduled is null ? null : CurrentStage(scheduled, now),
+            ReserveRemaining = row.Stage!=null && row.TaskType==TaskType.Recording && includeItems ? items.Count(i=>i.Status=="Buffer") : null
         };
     }
 

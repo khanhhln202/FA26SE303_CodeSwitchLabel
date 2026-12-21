@@ -13,7 +13,7 @@ Bộ [test backend](../../README.md) chạy riêng. Các test tích hợp trong 
 | `02-users.e2e.mjs` | Quản lý người dùng: mật khẩu tạm, đổi mật khẩu, khoá và đổi vai có hiệu lực ngay | 47 |
 | `03-demo-scenario.e2e.mjs` | Đúng kịch bản trong `docs/demo-test-api.html`, kèm câu truy vấn kiểm tra dữ liệu đã lưu và các trường hợp file lỗi | 53 |
 | `04-import-task-record.e2e.mjs` | Kịch bản trình bày: nhập câu → duyệt → phân task → ghi âm. Tự tạo dữ liệu riêng nên **chạy lại bao nhiêu lần cũng được** | 12 |
-| `05-proposals.e2e.mjs` | Đề xuất câu: Speaker báo lỗi / đề xuất sửa → hàng chờ Reviewer → chốt xong câu quay lại hàng đợi ghi âm. Cũng tự tạo dữ liệu riêng | 15 |
+| `05-proposals.e2e.mjs` | Tạo câu riêng, gửi báo lỗi và bản sửa, kiểm tra chặn nộp khi đang chờ và nộp lại sau khi Reviewer xử lý | 15 |
 
 Số bước là con số **in ra ở lần chạy gần nhất**, nên lệch khi kịch bản được thêm bước mới — lấy lại từ
 dòng cuối mà script in (`83/83 bước đúng kỳ vọng`) hoặc từ `last-run.json`. Không phải hợp đồng: script

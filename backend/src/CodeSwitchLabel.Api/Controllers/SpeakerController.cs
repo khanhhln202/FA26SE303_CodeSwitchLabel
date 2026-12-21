@@ -155,9 +155,7 @@ public class SpeakerController(
 
     /// <summary>Gửi đề xuất cho một câu đã duyệt: báo lỗi (Report) hoặc kèm bản sửa (Edit).</summary>
     /// <remarks>
-    /// đề xuất rơi thẳng vào hàng chờ của Reviewer, **không** đi qua hàng đợi
-    /// `script_queue`. Trong lúc chờ, câu tạm bị rút khỏi hàng đợi ghi âm; Reviewer xử lý
-    /// xong (duyệt hoặc từ chối) thì câu tự quay lại hàng đợi ghi âm.
+    /// Đề xuất chờ Reviewer xử lý trong script_proposal và tạm chặn nộp bản ghi cho câu này.
     ///
     /// Chỉ áp dụng cho câu **đã duyệt nội dung** và **chưa có bản ghi âm nào** — sửa nội
     /// dung của câu đã thu sẽ làm transcript của bản ghi cũ không khớp với âm thanh.

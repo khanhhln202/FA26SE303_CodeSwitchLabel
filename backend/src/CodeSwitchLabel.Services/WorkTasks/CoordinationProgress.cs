@@ -1,0 +1,193 @@
+using CodeSwitchLabel.Services.Implementations;
+using static CodeSwitchLabel.Services.WorkTasks.CoordinationRules;
+using CodeSwitchLabel.Repositories.Entities;
+using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Persistence;
+using CodeSwitchLabel.Repositories.Repositories;
+using CodeSwitchLabel.Services.Common;
+using CodeSwitchLabel.Services.Dtos;
+using Microsoft.EntityFrameworkCore;
+
+namespace CodeSwitchLabel.Services.WorkTasks;
+
+public sealed partial class CoordinationService
+{
+    sealed record Snapshot(CoordinationTotals Progress, List<CoordinationItem> Items, List<WorkTask> Children);
+
+    async Task<Snapshot> Read(WorkTask root, CancellationToken ct)
+    {
+        var children = await db.WorkTasks.Where(t => t.ParentTaskId == root.TaskId &&
+            t.Status != WorkTaskStatus.Cancelled).OrderBy(t => t.TaskId).ToListAsync(ct);
+        var ids = children.Select(c => c.TaskId).Append(root.TaskId).ToArray();
+        var deadlines = children.Append(root).ToDictionary(t => t.TaskId, t => t.Deadline);
+        var items = new List<CoordinationItem>();
+        int reserve = 0;
+        if (root.TaskType == TaskType.Contribution)
+        {
+            var scripts = await db.Scripts.AsNoTracking().Where(s => ids.Contains(s.ContributionTaskId ?? -1))
+                .OrderBy(s => s.ScriptId).Select(s => new { s.ScriptId, s.CreatedBy, s.ContributionTaskId, s.Status }).ToListAsync(ct);
+            foreach (var s in scripts)
+            {
+                long id = s.ContributionTaskId!.Value;
+                items.Add(new(null, s.ScriptId, id, s.CreatedBy, s.Status switch
+                {
+                    ScriptStatus.PendingValidation => "PendingReview",
+                    ScriptStatus.Validated => "Approved",
+                    _ => "Rejected"
+                }, null, deadlines[id]));
+            }
+        }
+        else
+        {
+            var rows = await db.TaskScripts.AsNoTracking().Where(s => ids.Contains(s.TaskId))
+                .Select(s => new { s.TaskId, s.TaskScriptId, s.RootTaskScriptId, s.ScriptId, s.AssigneeUserId, s.Status })
+                .ToListAsync(ct);
+            reserve = rows.Count(s => s.Status == TaskScriptStatus.Buffer);
+            var audio = (await db.Recordings.AsNoTracking().Where(r => ids.Contains(r.TaskId ?? -1) &&
+                r.Status != RecordingStatus.QcFailed)
+                .GroupBy(r => new { r.ScriptId, r.SpeakerId, r.SentenceVariant })
+                .Select(g => g.OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
+                    .Select(r => new { r.TaskId, r.ScriptId, r.SpeakerId, r.Status }).First())
+                .ToListAsync(ct)).ToLookup(r => (r.ScriptId, (long?)r.SpeakerId));
+            foreach (var group in rows.Where(r => r.Status != TaskScriptStatus.Buffer)
+                .GroupBy(r => r.RootTaskScriptId ?? r.TaskScriptId).OrderBy(g => g.Key))
+            {
+                var row = group.MaxBy(r => r.TaskScriptId)!;
+                var takes = audio[(row.ScriptId, row.AssigneeUserId)].ToList();
+                var status = row.Status switch
+                {
+                    TaskScriptStatus.Reported or TaskScriptStatus.Rejected => "NeedsReplacement",
+                    TaskScriptStatus.Completed => "Approved",
+                    _ when takes.Count < 2 && takes.Any(r => r.Status == RecordingStatus.PendingReview) => "Partial",
+                    _ when takes.Any(r => r.Status == RecordingStatus.PendingReview) => "PendingReview",
+                    _ when takes.Any(r => r.Status == RecordingStatus.Rejected && r.TaskId == row.TaskId) => "Rejected",
+                    _ => "Missing"
+                };
+                items.Add(new(group.Key, row.ScriptId, row.TaskId, row.AssigneeUserId, status,
+                    status switch { "NeedsReplacement" => "Text", "Rejected" => "Audio", "Missing" or "Partial" => "Unrecorded", _ => null },
+                    deadlines[row.TaskId]));
+            }
+        }
+
+        int approved = items.Count(i => i.Status == "Approved");
+        int rejected = items.Count(i => i.Status == "Rejected");
+        int pending = items.Count(i => i.Status == "PendingReview");
+        int submitted = approved + rejected + pending;
+        pending += items.Count(i => i.Status == "Partial");
+        int missing = Math.Max(0, root.TargetQty - (root.TaskType == TaskType.Recording ? approved : submitted));
+        var now = clock.GetUtcNow();
+        var open = children.Where(c => c.Deadline > now && c.Status == WorkTaskStatus.InProgress).ToList();
+        var openIds = open.Select(c => c.TaskId).ToHashSet();
+        var submittedByTask = items.CountBy(i => i.TaskId).ToDictionary();
+        int unassigned = root.TaskType == TaskType.Contribution
+            ? Math.Max(0, missing - open.Sum(c => Math.Max(0, c.TargetQty - submittedByTask.GetValueOrDefault(c.TaskId))))
+            : items.Count(i => i.Status is "Missing" or "NeedsReplacement" or "Rejected" &&
+                !openIds.Contains(i.TaskId));
+        return new(new(root.TargetQty, submitted, approved + rejected, approved, rejected, pending, missing, unassigned, reserve), items, children);
+    }
+
+    public async Task<CoordinationTotals> Refresh(WorkTask root, CancellationToken ct)
+    {
+        var state = await Read(root, ct);
+        var p = state.Progress;
+        root.CoordinatedSubmitted = p.Submitted;
+        root.CoordinatedDone = root.TaskType == TaskType.Recording ? p.Approved : p.Submitted;
+        var changed = false;
+        var approvedIds = state.Items.Where(i => i.Status == "Approved").Select(i => i.TaskScriptId).ToHashSet();
+        var activeWork = await db.Rework.Where(r => r.RootTaskId == root.TaskId && r.State == "Assigned").ToListAsync(ct);
+        if (root.Status == WorkTaskStatus.Completed && root.CoordinationStage == "Finished" && !Complete(root.TaskType, p))
+        {
+            root.CoordinationStage = root.TaskType == TaskType.Recording ? "Reserve" : "Review";
+            root.Status = WorkTaskStatus.InProgress;
+            root.Version++;
+            changed = true;
+        }
+        if (root.Status == WorkTaskStatus.InProgress && root.CoordinationStage is "Review" or "Retake" or "Reserve" or "Finished"
+            && Complete(root.TaskType, p))
+        {
+            if (root.CoordinationStage != "Finished") root.Version++;
+            root.CoordinationStage = "Finished";
+            root.Status = WorkTaskStatus.Completed;
+            changed = true;
+        }
+        var byTask = state.Items.ToLookup(i => i.TaskId);
+        var now = clock.GetUtcNow();
+        var closed = new HashSet<long>();
+        foreach (var c in state.Children)
+        {
+            var remaining = byTask[c.TaskId];
+            var done = remaining.Count(i => i.Status == "Approved" ||
+                c.TaskType == TaskType.Contribution && i.Status == "Rejected");
+            // Expired work can move to another child. Keep unfinished reviews open.
+            var settled = c.Deadline <= now && done == remaining.Count();
+            c.Status = done >= c.TargetQty || settled ? WorkTaskStatus.Completed : WorkTaskStatus.InProgress;
+            if (settled) closed.Add(c.TaskId);
+        }
+        if (closed.Count > 0)
+        {
+            var reviews = await db.WorkTasks.Where(t => t.Status == WorkTaskStatus.InProgress &&
+                (closed.Contains(t.RecordingTaskId ?? -1) || closed.Contains(t.ContributionTaskId ?? -1))).ToListAsync(ct);
+            foreach (var review in reviews) review.Status = WorkTaskStatus.Completed;
+        }
+        foreach (var work in activeWork)
+        {
+            if (work.RootTaskScriptId != null ? approvedIds.Contains(work.RootTaskScriptId) :
+                state.Children.Any(c => c.TaskId == work.ChildTaskId && c.Status == WorkTaskStatus.Completed))
+            {
+                work.State = "Resolved";
+                work.ResolvedAt = clock.GetUtcNow();
+            }
+        }
+        if (changed)
+        {
+            var review = await db.WorkTasks.SingleOrDefaultAsync(t => t.RecordingTaskId == root.TaskId || t.ContributionTaskId == root.TaskId, ct);
+            if (review != null && review.Status != WorkTaskStatus.Cancelled) review.Status = root.Status;
+        }
+        await db.SaveChangesAsync(ct);
+        if (changed && root.WaveId.HasValue) await waves.RefreshStatusAsync(root.WaveId.Value, ct);
+        return p;
+    }
+
+    async Task<Dictionary<long, TaskListItemDto>> Family(long[] ids, CancellationToken ct)
+    {
+        var rows = await tasks.GetFamilyAsync(ids, ct);
+        var reviews = rows.Where(r => r.RecordingTaskId != null || r.ContributionTaskId != null)
+            .ToDictionary(r => r.RecordingTaskId ?? r.ContributionTaskId!.Value);
+        var result = new Dictionary<long, TaskListItemDto>();
+        var now = clock.GetUtcNow();
+        foreach (var row in rows.Where(r => r.TaskType != TaskType.Review))
+        {
+            var detail = row.ToListItem(now);
+            if (reviews.TryGetValue(row.TaskId, out var paired))
+                detail = detail with { Reviewers = paired.ToListItem(now).Assignees, ReviewTaskId = paired.TaskId };
+            result.Add(row.TaskId, detail);
+        }
+        return result;
+    }
+
+    public async Task<CoordinationPage> Page(long id, long actor, bool admin, long? userId, string? status,
+        string? stage, int page, int pageSize, CancellationToken ct)
+    {
+        if (page < 1 || pageSize is < 1 or > 200 || page > 1000000) throw Invalid("Trang không hợp lệ.");
+        var root = await Load(id, actor, admin, ct);
+        var state = await Read(root, ct);
+        var now = clock.GetUtcNow();
+        var family = await Family(state.Children.Select(c => c.TaskId).Append(id).ToArray(), ct);
+        var summary = family[id];
+        var childDtos = state.Children.Select(c => family[c.TaskId]).ToList();
+        var kinds = childDtos.ToDictionary(c => c.TaskId, c => c.ChildKind);
+        var filtered = state.Items.Where(i => (userId == null || i.UserId == userId) &&
+            (status == null || i.Status == status) && (stage == null || stage ==
+            (i.TaskId == id ? root.CoordinationStage : kinds[i.TaskId]))).ToList();
+        var reviewers = await db.TaskAssignments.Where(a => (a.Task.RecordingTaskId == id || a.Task.ContributionTaskId == id) &&
+            (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed))
+            .Select(a => new TaskAssigneeDto(a.UserId, a.User.FullName, a.TargetQty,
+                db.Reviews.Count(r => r.TaskId == a.TaskId && r.ReviewerId == a.UserId) +
+                db.ScriptReviews.Count(r => r.Script.ContributionTaskId == id && r.UserId == a.UserId), 0)).ToListAsync(ct);
+        return new(id, root.CoordinationStage, root.Version, root.Deadline <= now && root.Status == WorkTaskStatus.InProgress,
+            root.RecordingUntil is { } end ? new(end, root.ReviewUntil!.Value, root.RetakeUntil!.Value, root.FinalReviewUntil!.Value, root.ReserveUntil, root.Version) : null,
+            root.WriteUntil is { } write ? new(write, root.ReviewUntil!.Value, root.Version) : null,
+            state.Progress, childDtos, summary.Assignees, reviewers.Count > 0 ? reviewers : summary.Reviewers ?? [],
+            filtered.Count, filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList());
+    }
+}

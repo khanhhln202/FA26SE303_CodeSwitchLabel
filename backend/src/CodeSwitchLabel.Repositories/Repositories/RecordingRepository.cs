@@ -208,7 +208,8 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
     public Task<long?> FindOwnTaskContainingScriptAsync(
         long speakerId, string scriptId, CancellationToken ct = default) =>
         FindRecordableTasks(speakerId, scriptId)
-            .OrderBy(t => t.Deadline ?? DateTimeOffset.MaxValue)
+            .OrderByDescending(t=>t.ParentTaskId!=null)
+            .ThenBy(t => t.Deadline ?? DateTimeOffset.MaxValue)
             .ThenBy(t => t.TaskId)
             .Select(t => (long?)t.TaskId)
             .FirstOrDefaultAsync(ct);
@@ -225,7 +226,8 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
                 ts.ScriptId == scriptId &&
                 ts.AssigneeUserId == speakerId &&
                 ts.Status != TaskScriptStatus.Rejected &&
-                ts.Status != TaskScriptStatus.Buffer));
+                ts.Status != TaskScriptStatus.Buffer &&
+                (ts.Status != TaskScriptStatus.Reported || (t.CoordinationStage==null && t.ParentTaskId==null))));
 
     public void Add(Recording recording) => db.Recordings.Add(recording);
 
