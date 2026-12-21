@@ -44,8 +44,7 @@ public sealed partial class CoordinationService
                 .Select(s => new { s.TaskId, s.TaskScriptId, s.RootTaskScriptId, s.ScriptId, s.AssigneeUserId, s.Status })
                 .ToListAsync(ct);
             reserve = rows.Count(s => s.Status == TaskScriptStatus.Buffer);
-            var audio = (await db.Recordings.AsNoTracking().Where(r => ids.Contains(r.TaskId ?? -1) &&
-                r.Status != RecordingStatus.QcFailed)
+            var audio = (await db.Recordings.AsNoTracking().Where(r => ids.Contains(r.TaskId ?? -1))
                 .GroupBy(r => new { r.ScriptId, r.SpeakerId, r.SentenceVariant })
                 .Select(g => g.OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
                     .Select(r => new { r.RecordingId, r.TaskId, r.ScriptId, r.SpeakerId, r.Status }).First())
@@ -55,16 +54,18 @@ public sealed partial class CoordinationService
             {
                 var row = group.MaxBy(r => r.TaskScriptId)!;
                 var takes = audio[(row.ScriptId, row.AssigneeUserId)].ToList();
+                var pendingTake = takes.FirstOrDefault(r => r.Status == RecordingStatus.PendingReview);
+                var activeCount = takes.Count(r => r.Status is RecordingStatus.PendingReview or RecordingStatus.Approved);
                 var status = row.Status switch
                 {
                     TaskScriptStatus.Reported or TaskScriptStatus.Rejected => "NeedsReplacement",
                     TaskScriptStatus.Completed => "Approved",
-                    _ when takes.Count < 2 && takes.Any(r => r.Status == RecordingStatus.PendingReview) => "Partial",
-                    _ when takes.Any(r => r.Status == RecordingStatus.PendingReview) => "PendingReview",
+                    _ when activeCount < 2 && pendingTake != null => "Partial",
+                    _ when pendingTake != null => "PendingReview",
                     _ when takes.Any(r => r.Status == RecordingStatus.Rejected && r.TaskId == row.TaskId) => "Rejected",
                     _ => "Missing"
                 };
-                if (status == "Partial") partialTakes.Add(group.Key, takes.Single().RecordingId);
+                if (status == "Partial") partialTakes.Add(group.Key, pendingTake!.RecordingId);
                 items.Add(new(group.Key, row.ScriptId, row.TaskId, row.AssigneeUserId, status,
                     status switch { "NeedsReplacement" => "Text", "Rejected" => "Audio", "Missing" or "Partial" => "Unrecorded", _ => null },
                     deadlines[row.TaskId]));

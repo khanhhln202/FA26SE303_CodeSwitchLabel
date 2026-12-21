@@ -235,6 +235,10 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             .IsHardLockedAsync(child.TaskId, original.AddMinutes(1), ct));
         if (take != null)
         {
+            var old = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+            old.TaskId = root.TaskId;
+            old.Status = RecordingStatus.Rejected;
+            await Db.SaveChangesAsync(ct);
             var failed = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
             failed.TaskId = child.TaskId;
             failed.Status = RecordingStatus.QcFailed;
