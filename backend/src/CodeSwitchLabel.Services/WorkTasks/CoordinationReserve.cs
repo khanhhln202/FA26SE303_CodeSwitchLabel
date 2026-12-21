@@ -22,6 +22,8 @@ public sealed partial class CoordinationService
             s.Domain == root.Domain && (!root.WarehouseWaveOnly || s.WaveId == root.WaveId) &&
             (root.ImportBatchId == null || s.ImportBatchId == root.ImportBatchId) &&
             (s.WaveId == null || s.WaveId == root.WaveId) && !s.TaskScripts.Any(i => i.TaskId == root.TaskId));
+        if (root.WaveId is { } waveId && !root.WarehouseWaveOnly)
+            available = TaskRepository.EligibleForWave(db, available, waveId, false);
         if (await available.CountAsync(ct) != ids.Count) throw Invalid("Câu trùng, sai nguồn hoặc không còn khả dụng.");
         foreach (var key in ids)
             db.TaskScripts.Add(new TaskScript

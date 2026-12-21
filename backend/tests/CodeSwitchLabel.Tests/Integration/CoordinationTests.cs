@@ -40,6 +40,11 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         var retry = await ProposalService.CreateUnifiedAsync(request, SpeakerUserId, ct);
         Assert.Equal(first.CreatedAt, retry.CreatedAt);
         var next = await Pair();
+        Assert.Empty(await Tasks.GetAvailableSelectedScriptIdsAsync([next.ScriptId], root.Domain, WaveId, null, null, false, ct));
+        await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(root.TaskId,
+            new ReserveRequest([next.ScriptId], "outside"), ManagerUserId, false, ct));
+        next.WaveId = WaveId;
+        await Db.SaveChangesAsync(ct);
         var result = await Service.Execute(root.TaskId, new ReserveRequest([next.ScriptId], "refill"), ManagerUserId, false, ct);
         Assert.Equal(1, result.AssignedQty);
         Assert.Equal(0, result.Progress.ReserveRemaining);

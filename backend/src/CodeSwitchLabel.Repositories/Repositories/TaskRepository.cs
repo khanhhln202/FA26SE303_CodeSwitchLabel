@@ -1092,9 +1092,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
         var scripts = AvailableWarehouseScripts(db)
             .Where(s => ids.Contains(s.ScriptId) && s.Domain == domain);
         if (waveId.HasValue)
-            scripts = scripts.Where(s => s.WaveId == waveId ||
-                (s.WaveId == null && s.ContributionTaskId == null &&
-                 (freePoolOnly || db.FreeBatchScripts.Any(f => f.ScriptId == s.ScriptId))));
+            scripts = EligibleForWave(db, scripts, waveId.Value, freePoolOnly);
         if (batchId.HasValue) scripts = scripts.Where(s => s.ImportBatchId == batchId);
         if (contributionTaskId.HasValue) scripts = scripts.Where(s => s.ContributionTaskId == contributionTaskId);
         if (freePoolOnly)
@@ -1118,6 +1116,12 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
         return await available.Where(s => candidates.Contains(s.ScriptId)).OrderBy(s => s.ScriptId)
             .Select(s => s.ScriptId).ToListAsync(ct);
     }
+
+    public static IQueryable<Script> EligibleForWave(CodeSwitchLabelDbContext db, IQueryable<Script> scripts,
+        long waveId, bool freePoolOnly) =>
+        scripts.Where(s => s.WaveId == waveId ||
+            (s.WaveId == null && s.ContributionTaskId == null &&
+             (freePoolOnly || db.FreeBatchScripts.Any(f => f.ScriptId == s.ScriptId))));
 
     public static IQueryable<Script> AvailableWarehouseScripts(CodeSwitchLabelDbContext db) =>
         db.Scripts.AsNoTracking()
