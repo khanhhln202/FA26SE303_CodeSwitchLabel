@@ -46,6 +46,7 @@ export const PAGE_TITLES = {
   '/task-manager/videos': 'Video hội thoại',
   '/task-manager/sentence-warehouse': 'Kho câu',
   '/task-manager/coordination': 'Điều phối nhiệm vụ',
+  '/task-manager/coordination-sample': 'Điều phối nhiệm vụ (mẫu)',
   '/task-manager/source-videos-sample': 'Video hội thoại (mẫu)',
   '/task-manager/recording-batches-sample': 'Kho câu (mẫu)',
   '/task-manager/assign-tasks-sample': 'Giao nhiệm vụ (mẫu)',
