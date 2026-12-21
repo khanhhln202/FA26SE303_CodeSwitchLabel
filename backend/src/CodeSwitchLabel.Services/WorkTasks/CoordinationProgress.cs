@@ -112,6 +112,13 @@ public sealed partial class CoordinationService
             if (root.CoordinationStage != "Finished") root.Version++;
             root.CoordinationStage = "Finished";
             root.Status = WorkTaskStatus.Completed;
+            if (p.ReserveRemaining > 0)
+            {
+                var unused = await db.TaskScripts.Where(i => i.TaskId == root.TaskId &&
+                    i.Status == TaskScriptStatus.Buffer).ToListAsync(ct);
+                db.TaskScripts.RemoveRange(unused);
+                p = p with { ReserveRemaining = p.ReserveRemaining - unused.Count };
+            }
             changed = true;
         }
         var byTask = state.Items.ToLookup(i => i.TaskId);

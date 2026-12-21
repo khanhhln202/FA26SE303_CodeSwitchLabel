@@ -184,7 +184,18 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             Status = TaskScriptStatus.Completed, IncludedAt = DateTimeOffset.UtcNow
         });
         await Db.SaveChangesAsync(ct);
+        var spare = await CreateValidatedScriptAsync($"[vi]Em [en]spare {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em câu {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        spare.WaveId = WaveId;
+        Db.TaskScripts.Add(new TaskScript
+        {
+            TaskId = root.TaskId, ScriptId = spare.ScriptId, Status = TaskScriptStatus.Buffer, IncludedAt = DateTimeOffset.UtcNow
+        });
+        await Db.SaveChangesAsync(ct);
+        Assert.Empty(await Tasks.GetAvailableSelectedScriptIdsAsync([spare.ScriptId], root.Domain, WaveId, null, null, false, ct));
         var result = await Service.Execute(root.TaskId, new AdvanceRequest("Review", 0, "finish"), ManagerUserId, false, ct);
+        Assert.Equal(0, result.Progress.ReserveRemaining);
+        Assert.Contains(spare.ScriptId, await Tasks.GetAvailableSelectedScriptIdsAsync([spare.ScriptId], root.Domain, WaveId, null, null, false, ct));
         Assert.Equal("Finished", result.Stage);
         Assert.Equal(WorkTaskStatus.Completed, root.Status);
     }
