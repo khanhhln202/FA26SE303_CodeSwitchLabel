@@ -15,9 +15,13 @@ public static class CoordinationRules
     {
         if (days.Any(d => d <= 0) || days.Sum(d => (long)d) > DateOnly.MaxValue.DayNumber - start.DayNumber)
             throw Invalid("Số ngày từng giai đoạn phải dương và nằm trong phạm vi lịch.");
-        var end = new DateTimeOffset(start.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        var end = StartOfDay(start);
         return days.Select(d => end = end.AddDays(d)).ToArray();
     }
+
+    static DateTimeOffset StartOfDay(DateOnly start) => start == DateOnly.MinValue
+        ? throw Invalid("Ngày bắt đầu nằm ngoài phạm vi giờ Việt Nam.")
+        : new DateTimeOffset(start.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
 
     public static void SetRecording(WorkTask t, RecordingSchedule s, DateTimeOffset now)
     {
@@ -63,7 +67,7 @@ public static class CoordinationRules
         {
             ends[i] = ends[i].ToUniversalTime().AddTicks(-(ends[i].Ticks % 10));
             if ((i > 0 && ends[i] <= ends[i - 1]) ||
-                (i == 0 && t.StartDate is { } date && ends[i] <= new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7))) ||
+                (i == 0 && t.StartDate is { } date && ends[i] <= StartOfDay(date)) ||
                 (ends[i] != previous[i] && (i < first || ends[i] <= now || previous[i] <= now || ends[i] < previous[i])))
                 throw Invalid("Các hạn phải tăng dần, chỉ được gia hạn trước khi hết hạn.");
         }

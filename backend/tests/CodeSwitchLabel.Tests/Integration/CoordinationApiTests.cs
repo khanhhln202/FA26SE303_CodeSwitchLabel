@@ -28,6 +28,9 @@ public class CoordinationApiTests(DatabaseFixture fixture) : ApiTestBase(fixture
         var url = "/api/tasks/" + route;
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await PostAsync(url, payload, token)).StatusCode);
         payload["days"] = new { };
+        payload[key] = task with { startDate = DateOnly.MinValue };
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await PostAsync(url, payload, token)).StatusCode);
+        payload[key] = task;
         var response = await PostAsync(url, payload, token);
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
