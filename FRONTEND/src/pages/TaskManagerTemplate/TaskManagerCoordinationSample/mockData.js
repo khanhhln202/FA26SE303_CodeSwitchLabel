@@ -52,8 +52,8 @@ const SENTENCES = [
 ];
 const REASONS = {
   audio: ["Đọc thiếu từ", "Có tiếng xe chạy ngang", "Âm rè, nghe không rõ", "Đọc sai từ tiếng Anh"],
-  text: ["Đã sửa lỗi chính tả", "Đã sửa nhãn [en]"],
-  removed: ["Câu không rõ nghĩa"],
+  text: ["Lỗi chính tả", "Lỗi ngữ pháp", "Câu không tự nhiên"], // text, removed: lý do speaker báo lỗi
+  removed: ["Câu không có nghĩa"],
 };
 export const sentenceOf = (n) => ({ text: SENTENCES[Math.abs(n) % SENTENCES.length] });
 
@@ -63,6 +63,7 @@ const issuesOf = (userId, { audio = 0, text = 0, removed = 0 }) =>
       id: `${userId}-${kind}${i}`,
       kind,
       reason: REASONS[kind][(userId + i) % REASONS[kind].length],
+      ...(kind === "audio" ? {} : { outcome: kind === "removed" ? "removed" : i % 2 ? "valid" : "fixed" }), // reviewer kết luận câu báo lỗi
       ...sentenceOf(userId * 3 + k * 5 + i),
     }))
   );
@@ -125,6 +126,17 @@ export function buildTasks() {
       speakers: [[12, 100, 97, { audio: 4, text: 2, removed: 1 }], [14, 100, 100, { audio: 6 }], [16, 100, 88, { audio: 5, text: 1 }], [18, 100, 99, { audio: 9, text: 1 }]],
     }), 2),
     reviewRatio: 0.62,
+    reportDone: 2,
+  };
+
+  // Giai đoạn 2: có câu báo lỗi nhưng chưa giao cho reviewer nào
+  const unassigned = {
+    ...go(recording({
+      taskId: 10, taskName: "Ghi âm mua sắm cuối năm", batchName: "Hội thoại hàng ngày", domain: "DailyLife", startOffset: -8, reserve: 50,
+      speakers: [[11, 80, 78, { audio: 2, text: 2 }], [13, 80, 76, { audio: 3, text: 1, removed: 1 }], [15, 80, 80, { audio: 4 }]],
+    }), 2),
+    reviewRatio: 0.2,
+    reportReviewerIds: [],
   };
 
   // Giai đoạn 3: vừa duyệt xong, chưa giao lại câu nào
@@ -156,6 +168,7 @@ export function buildTasks() {
   const closed = { ...closedBase, stage: 5, closed: true, completedAt: addDays(stageRange(closedBase.schedule, 3).to, 0) };
 
   return [
+    unassigned,
     redoing,
     reserveNow,
     fresh,

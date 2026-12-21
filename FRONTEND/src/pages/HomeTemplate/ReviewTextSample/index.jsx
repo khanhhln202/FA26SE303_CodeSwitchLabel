@@ -225,6 +225,7 @@ export default function ReviewTextSample() {
               {status.label}
             </span>
             <span className="px-2 py-0.5 rounded-full text-caption font-label bg-[#FFF8E6] text-[#8A6100]">Dữ liệu mẫu</span>
+            {sentence.redo && <span className="px-2 py-0.5 rounded-full text-caption font-label bg-[#FEF6E7] text-[#8B5E0F]">Ghi âm lại</span>}
             <span className="ml-auto" />
             {pending && (
               <button
@@ -239,6 +240,18 @@ export default function ReviewTextSample() {
               </button>
             )}
           </div>
+
+          {/* Nhiệm vụ ghi âm lại: nói rõ lần trước sai gì để lần này sửa đúng chỗ */}
+          {sentence.redo && pending && (
+            <div className="shrink-0 mx-4 mb-3 px-3 py-2 rounded-xl flex items-start gap-2 text-meta bg-[#FFF8EE] text-[#8B5E0F]" style={{ border: "1px solid #F5DFC0" }}>
+              <RotateCcw className="w-4 h-4 mt-0.5 shrink-0" />
+              {sentence.redo.reason ? (
+                <p><span className="font-label">Lần trước bị từ chối: {sentence.redo.reason}.</span> {sentence.redo.comment}. Ghi lại cả hai câu.</p>
+              ) : (
+                <p><span className="font-label">Câu này chưa ghi kịp hạn trước.</span> Ghi bổ sung cả hai câu.</p>
+              )}
+            </div>
+          )}
 
           {/* 2 thẻ chia đều chiều cao: câu ở giữa, âm thanh gắn liền đáy thẻ nên không có khoảng trống lơ lửng */}
           <div className="flex-1 min-h-0 overflow-y-auto px-4 flex flex-col gap-3">
