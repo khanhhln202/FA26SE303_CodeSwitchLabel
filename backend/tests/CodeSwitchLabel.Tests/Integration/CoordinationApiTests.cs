@@ -70,6 +70,13 @@ public class CoordinationApiTests(DatabaseFixture fixture) : ApiTestBase(fixture
         }, token);
         Assert.Equal(HttpStatusCode.OK, schedule.StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await GetAsync(path + "/coordination", token)).StatusCode);
+        var invalidChild = await PostAsync(path + "/children", new
+        {
+            kind = "Retake", assignments = new object?[] { null }, deadline = now.AddDays(6), requestId = "null-entry"
+        }, token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidChild.StatusCode);
+        Assert.Contains("Danh sách phân công có phần tử trống",
+            await invalidChild.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         var command = new { expectedStage = "Recording", version = 0, requestId = "old" };
         Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(path + "/advance", command, await GetSpeakerTokenAsync())).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(path + "/advance", command, token)).StatusCode);

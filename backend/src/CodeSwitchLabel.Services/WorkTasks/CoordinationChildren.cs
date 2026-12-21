@@ -52,6 +52,8 @@ public sealed partial class CoordinationService
     async Task<long> Assign(WorkTask root, ChildRequest request, Snapshot state, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
+        if (request.Assignments.Any(a => a is null))
+            throw Invalid("Danh sách phân công có phần tử trống.");
         bool recording = root.TaskType == TaskType.Recording;
         var kind = recording ? (root.CoordinationStage == "Reserve" ? "Reserve" : "Retake") : "Supplement";
         var limit = kind switch
