@@ -28,7 +28,7 @@ public interface IScriptProposalRepository
     Task<(IReadOnlyList<ScriptProposal> Items, int Total)> ListPendingAsync(
         ProposalKind? kind, string? domain, string? keyword,
         int page, int pageSize, SortSpec<ProposalSortField> sort,
-        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default);
+        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default, long? reviewerId = null, long? reviewTaskId = null);
 
     /// <summary>
     /// Lịch sử đề xuất của MỘT người gửi — mọi trạng thái, mặc định mới nhất trước.
@@ -69,14 +69,21 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
     public async Task<(IReadOnlyList<ScriptProposal> Items, int Total)> ListPendingAsync(
         ProposalKind? kind, string? domain, string? keyword,
         int page, int pageSize, SortSpec<ProposalSortField> sort,
-        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default)
+        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default, long? reviewerId = null, long? reviewTaskId = null)
     {
         var query = db.ScriptProposals.AsNoTracking()
+            .Include(p => p.Reports).ThenInclude(r => r.ErrorReason)
             .Include(p => p.Script).ThenInclude(s => s.Words)
             .Include(p => p.Proposer)
             .Include(p => p.ErrorReason)
             .Where(p => p.Status == ProposalStatus.Pending);
 
+        if (reviewTaskId.HasValue) query = query.Where(p => p.ReviewTaskId == reviewTaskId);
+        query = query.Where(p => p.Kind != ProposalKind.Report ||
+            (p.ReviewTaskId == null && (p.ReportTaskScript == null ||
+                (p.ReportTaskScript.Task.CoordinationStage == null && p.ReportTaskScript.Task.ParentTaskId == null))) ||
+            (p.AssignedReviewerId != null && p.AssignedReviewerId == reviewerId &&
+                p.ReviewTask!.Status != WorkTaskStatus.Cancelled));
         if (kind.HasValue) query = query.Where(p => p.Kind == kind.Value);
         if (domain is not null) query = query.Where(p => p.Script.Domain == domain);
         if (taskId.HasValue)
@@ -142,11 +149,12 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
         int page, int pageSize, SortSpec<ProposalSortField> sort, CancellationToken ct = default)
     {
         var query = db.ScriptProposals.AsNoTracking()
+            .Include(p => p.Reports).ThenInclude(r => r.ErrorReason)
             .Include(p => p.Script).ThenInclude(s => s.Words)
             .Include(p => p.Proposer)
             .Include(p => p.ErrorReason)
             .Include(p => p.DecidedByUser)
-            .Where(p => p.ProposerId == proposerId);
+            .Where(p => p.ProposerId == proposerId || p.Reports.Any(r => r.SpeakerId == proposerId));
 
         if (kind.HasValue) query = query.Where(p => p.Kind == kind.Value);
         if (status.HasValue) query = query.Where(p => p.Status == status.Value);

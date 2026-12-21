@@ -237,6 +237,8 @@ public class ScriptReview
 /// </summary>
 public class ScriptProposal
 {
+    public long? AssignedReviewerId { get; set; }
+    public List<ScriptReportOccurrence> Reports { get; set; } = [];
     public long ProposalId { get; set; }
     public string ScriptId { get; set; } = string.Empty;
     public long ProposerId { get; set; }

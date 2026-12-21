@@ -1,5 +1,7 @@
 # Hướng dẫn tích hợp Frontend — CodeSwitchLabel API
 
+[Tra cứu toàn bộ API](api-index.md) theo phương thức, đường dẫn và quyền. Để kiểm tra nhanh một máy chủ mới, gọi GET /ready, đăng nhập bằng POST /api/auth/login rồi dùng accessToken gọi GET /api/auth/me. Trong Swagger, dán riêng giá trị token vào Authorize. Khi tự gửi HTTP, đặt tiêu đề `Authorization: Bearer <accessToken>`. Kiểm tra vai trò trả về trước khi thử thao tác ghi.
+
 > **Điều phối nhiệm vụ (V77)** — xem [lịch, tiến độ và phân công lại](task-coordination-api.md). Lịch ghi âm bốn mốc vẫn hoạt động như trước. Thêm `reserveUntil` để bật điều phối. Khi sửa lịch, đọc lại phiên bản hiện tại bằng GET trước khi gửi PUT.
 
 > Từ V22, client dùng Wave thay cho Campaign trong route và JSON.
@@ -1293,16 +1295,21 @@ POST /api/reviewer/proposals/12/resolve
 |---|---|
 | Chỉ đề xuất được câu **đã duyệt nội dung** | `409 script_not_validated` |
 | Sửa nội dung câu đã có bản ghi âm | `409 script_already_recorded` đối với `Edit` |
-| Mỗi câu tối đa **một đề xuất chờ** | gửi cái thứ hai → `409 proposal_pending_exists` |
+| Mỗi câu tối đa **một đề xuất chờ** | Hai lượt báo hợp lệ trong cùng nhiệm vụ gốc dùng chung `proposalId`, lượt sau có `merged: true`. Khác nhiệm vụ gốc hoặc đang có đề xuất Edit thì trả `409 proposal_pending_exists`, không cấp câu thay thế. |
 | Câu đang chờ xử lý đề xuất **tạm chưa thu được** | nộp bản ghi → `409 script_has_pending_proposal` — hiện banner "câu đang chờ xử lý đề xuất, tạm chưa thu được" |
 | Bản sửa giữ nguyên **số từ tiếng Anh** của câu (nằm trong mã câu) | `422 en_word_count_locked` |
 | Bản sửa giữ nguyên **quan hệ Anh–Việt** của câu | `422 relation_locked` |
 | Reviewer phải **đúng chủ đề** (domain) của câu | `422 reviewer_domain_required` |
 | Chốt rồi **không đổi quyết định** được nữa | `409 proposal_already_decided` |
-| Reviewer **từ chối Report** thì mục câu trở lại `Pending` trong gói của Speaker (về `Completed` nếu cặp đã duyệt đạt) | không có bước phía FE — tải lại danh sách gói |
+| Reviewer **từ chối Report** | Giữ nguyên nội dung và bản ghi. Trong nhiệm vụ điều phối, speaker tiếp tục với câu thay thế. Tải lại danh sách gói. |
 | Reviewer **duyệt Report** trên câu đã thu | nội dung mới áp dụng; bản ghi cũ chuyển `Rejected`, mục câu về `Pending` để Speaker thu lại |
 
 ### 12.2 Lưu ý hợp đồng khi làm giao diện đề xuất
+
+- Ví dụ A báo câu 10 và 11, B báo 10 và 12 trong cùng nhiệm vụ. Nếu kho đủ, mỗi người nhận hai câu thay thế. Quản lý thấy 3 câu cần duyệt qua `GET /api/tasks/{id}/coordination` trong `reportReview`.
+- Dùng `reportReview.reportReviewTaskId` khi gọi `PUT /api/tasks/{id}/assignments` với `{"assignments":[{"userId":7},{"userId":8}]}`. Backend chia 3 câu thành 2 và 1. Đổi người chỉ chia lại các câu đang chờ.
+- Dùng `GET /api/reviewer/proposals?reviewTaskId=...` để lấy câu được giao kèm `reports[]`. Gửi cùng `reviewTaskId` trong body khi lưu nháp và chốt. Người không được giao câu nhận 403.
+- Khi ghi âm lại, đọc `retakeReasons` theo từng mục từ `GET /api/speaker/tasks/{taskId}/scripts`.
 
 - API trả enum **PascalCase**: `"Report"`, `"Edit"`, `"Pending"`, `"Accepted"`, `"Rejected"`.
 - `original` / `proposed` dùng `csContent` / `csPlain` / `viContent` / `viPlain` (camelCase) + `alignment` (mảng, **từng phần tử vẫn snake_case**).

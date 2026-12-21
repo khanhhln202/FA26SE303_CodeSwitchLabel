@@ -47,6 +47,11 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         DateTimeOffset? oldFinalReview, DateTimeOffset? oldEnd, CancellationToken ct)
     {
         if (oldEnd == null) return;
+        var reports = await db.WorkTasks.SingleOrDefaultAsync(t => t.ReportRootTaskId == root.TaskId &&
+            t.Status == WorkTaskStatus.InProgress, ct);
+        if (reports != null)
+            reports.Deadline = reports.Deadline == oldEnd ? root.ReserveUntil
+                : reports.Deadline == oldFinalReview ? root.FinalReviewUntil : root.ReviewUntil;
         var children = await db.WorkTasks.Where(t => t.ParentTaskId == root.TaskId &&
             t.Status == WorkTaskStatus.InProgress).ToDictionaryAsync(t => t.TaskId, ct);
         if (children.Count == 0) return;
@@ -110,6 +115,8 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
                     throw new ConflictException("stale_stage", "Giai đoạn hoặc phiên bản đã thay đổi.");
                 var next = Next(root, state.Progress, Until(root) <= now);
                 root.CoordinationStage = next;
+                if (next == "Review" && root.TaskType == TaskType.Recording)
+                    await EnsureReportReview(root, ct);
                 if (next == "Retake" && root.RetakeUntil > now)
                     await AutoRetake(root, state, children, ct);
                 if (next == "Reserve")
@@ -149,6 +156,8 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         var now = clock.GetUtcNow();
         if (root.Status != WorkTaskStatus.InProgress) return;
         await ReleaseExpired(root, now, ct);
+        if (root.TaskType == TaskType.Recording && root.CoordinationStage is "Review" or "Retake" or "Reserve")
+            await EnsureReportReview(root, ct);
         await Refresh(root, ct);
         if (root.Status == WorkTaskStatus.InProgress && Until(root) <= now &&
             (root.CoordinationStage is "Recording" or "Contribution" or "Retake" ||

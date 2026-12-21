@@ -243,7 +243,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         long taskId, long reviewerId, CancellationToken ct = default) =>
         db.WorkTasks.AsNoTracking().AnyAsync(t =>
             t.TaskId == taskId &&
-            t.TaskType == TaskType.Review &&
+            t.TaskType == TaskType.Review && t.ReportRootTaskId == null &&
             // chỉ task đã huỷ mới chặn — task đủ chỉ tiêu vẫn duyệt thêm được.
             t.Status != WorkTaskStatus.Cancelled &&
             t.Assignments.Any(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled), ct);
@@ -568,11 +568,13 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 a.TaskId,
                 a.Task.Description,
                 a.TargetQty ?? a.Task.TargetQty,
-                db.Reviews.Where(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId)
-                    .Select(v => v.RecordingId).Distinct().Count(),
+                a.Task.ReportRootTaskId != null
+                    ? db.ScriptProposals.Count(p => p.ReviewTaskId == a.TaskId && p.DecidedBy == reviewerId)
+                    : db.Reviews.Where(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId)
+                        .Select(v => v.RecordingId).Distinct().Count(),
                 a.Task.Deadline,
                 TaskType.Review,
-                null,
+                a.Task.ReportRootTaskId != null ? "Report" : null,
                 a.Task.RecordingTaskId,
                 a.Task.ContributionTaskId))
             .ToListAsync(ct);

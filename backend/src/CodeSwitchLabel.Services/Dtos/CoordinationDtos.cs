@@ -18,4 +18,7 @@ public record CoordinationResult(long TaskId, string? Stage, long Version, DateT
 public record CoordinationPage(long TaskId, string? Stage, long Version, bool Overdue,
     RecordingSchedule? RecordingSchedule, ContributionSchedule? ContributionSchedule, CoordinationTotals Progress,
     IReadOnlyList<TaskListItemDto> Children, IReadOnlyList<TaskAssigneeDto> Speakers,
-    IReadOnlyList<TaskAssigneeDto> Reviewers, int TotalItems, IReadOnlyList<CoordinationItem> Items);
+    IReadOnlyList<TaskAssigneeDto> Reviewers, int TotalItems, IReadOnlyList<CoordinationItem> Items,
+    ReportProgress? ReportReview = null);
+public record ReportProgress(long? ReportReviewTaskId, int Total, int Done, int Waiting, IReadOnlyList<ReportLoad> Loads);
+public record ReportLoad(long? ReviewerId, int Total, int Waiting);

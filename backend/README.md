@@ -7,6 +7,22 @@ API thu thập và kiểm soát chất lượng dữ liệu tiếng nói Việt�
 PostgreSQL chạy file đó khi tạo database, còn EF Core chỉ ánh xạ vào lược đồ có sẵn. Khi sửa lược đồ,
 cập nhật file này và `CodeSwitchLabelDbContext`; database đã chạy nhận thay đổi qua migration SQL trong `migrations/`.
 
+## Duy trì hợp đồng API
+
+1. Tìm nhóm trong [danh mục API](../docs/api-index.md). Khai báo tên và vị trí nhóm mới trong [ApiTags.cs](src/CodeSwitchLabel.Api/Infrastructure/ApiTags.cs). Đặt [Tags] ở controller khi các thao tác cùng nghiệp vụ, ở action khi cần chuyển riêng một thao tác sang nhóm khác.
+2. Viết summary cho kết quả của thao tác. Trong remarks, nêu nơi lấy ID, điều kiện trạng thái và tác động khi gửi lại yêu cầu. Ghi rõ trường nào được phép bỏ qua trong DTO. Quyền truy cập lấy từ Authorize và AllowAnonymous.
+3. Kiểm tra ví dụ trong [ApiUsageOperationFilter](src/CodeSwitchLabel.Api/Infrastructure/ApiUsageOperationFilter.cs) và chạy [SwaggerUsageTests](tests/CodeSwitchLabel.Tests/Integration/SwaggerUsageTests.cs) với cơ sở dữ liệu kiểm thử.
+4. Chạy lại API để nạp XML mới. Từ thư mục gốc, dùng PowerShell và Node.js để cập nhật bảng. Kiểm tra diff trước khi commit để phát hiện route bị mất hoặc quyền bị thay đổi.
+
+~~~powershell
+$spec = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+Invoke-WebRequest http://localhost:5053/swagger/v1/swagger.json -OutFile $spec
+node scripts/api-index.mjs $spec
+git diff -- docs/api-index.md
+~~~
+
+Bảng chỉ chứa thông tin tra cứu. Khi cần phân biệt trường bắt buộc, giá trị mặc định hoặc các mã phản hồi, mở thao tác tương ứng trong Swagger.
+
 ## Yêu cầu máy
 
 | Thứ | Phiên bản | Kiểm tra bằng |

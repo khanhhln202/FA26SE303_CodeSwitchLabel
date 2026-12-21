@@ -14,12 +14,15 @@ public static class ApiTags
     public const string Account = "Account";
     public const string Scripts = "Scripts";
     public const string Speaker = "Speaker";
+    public const string Rounds = "Speaker Rounds";
     public const string RejectionReasons = "Rejection Reasons";
     public const string SystemConfiguration = "System Configuration";
     public const string Recordings = "Recordings";
     public const string Reviews = "Recording Review";
+    public const string ReviewerReports = "Reviewer Reports";
     public const string TextReview = "Text Review";
     public const string Tasks = "Tasks";
+    public const string Coordination = "Task Coordination";
     public const string Waves = "Waves";
     public const string RecordingBatches = "Recording Batches & Pools";
     public const string ManagerWarehouse = "Task Manager Warehouse";
@@ -33,17 +36,20 @@ public static class ApiTags
     /// <summary>Thứ tự các nhóm trên Swagger, kèm một dòng mô tả hiện cạnh tên nhóm.</summary>
     public static readonly IReadOnlyList<(string Name, string Description)> Ordered =
     [
-        (Health, "Kiểm tra API còn sống"),
+        (Health, "/health kiểm tra PostgreSQL. /ready kiểm tra thêm quyền truy cập kho âm thanh"),
         (Authentication, "Đăng nhập, xem tài khoản đang đăng nhập"),
         (Account, "Tài khoản của chính mình: đổi mật khẩu, hồ sơ người đọc"),
-        (Waves, "Đợt thu thập: đơn vị kế hoạch cha của mọi task"),
+        (Waves, "Đợt thu thập: gom các nhiệm vụ cùng kế hoạch. Nhiệm vụ độc lập có thể để trống waveId"),
         (RecordingBatches, "Kho câu ghi âm: xem đợt, lịch sử từng câu, gộp đợt và lấy câu từ kho tự do"),
         (Scripts, "Kho cặp câu: nhập file, theo dõi job nhập và quản lý câu"),
         (ManagerWarehouse, "Task Manager xem video nguồn và câu sẵn sàng giao của đợt"),
         (Tasks, "Tạo, chia và theo dõi nhiệm vụ ghi âm, đóng góp, duyệt và video"),
+        (Coordination, "Đọc lịch và tiến độ trước khi chuyển giai đoạn, cấp câu dự phòng hoặc giao việc bổ sung"),
         (Speaker, "Xem gói câu, báo lỗi hoặc bỏ qua câu, đóng góp và xem tiến độ"),
+        (Rounds, "Tìm đợt đang mở, đăng ký hoặc hủy đăng ký và xem bảng xếp hạng"),
         (Recordings, "Nộp bản ghi CS và VI, tra cứu và lấy link nghe"),
         (Reviews, "Hàng đợi, checklist, kết quả và lịch sử duyệt bản ghi"),
+        (ReviewerReports, "Theo dõi tiến độ, phân tích lý do từ chối và tra lịch sử duyệt âm thanh, văn bản"),
         (TextReview, "Hàng đợi, đề xuất sửa câu và quyết định duyệt câu đóng góp"),
         (SourceCorpus, "Gửi link YouTube, sửa transcript, xác nhận nhãn và xuất hội thoại"),
         (AiReview, "Máy duyệt bản ghi: so transcript ASR với văn bản, bỏ phiếu hoặc bỏ quyền"),

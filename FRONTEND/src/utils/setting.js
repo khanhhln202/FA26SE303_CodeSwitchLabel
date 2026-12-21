@@ -96,7 +96,8 @@ httpClient.interceptors.request.use(
   },
 );
 
-// Cấu hình response cho tất cả response (là phản hồi từ server trả về client)
+// Giữ nguyên AxiosResponse để service đọc data, status hoặc headers. Chỉ xóa phiên lúc 401.
+// Với 403, người dùng vẫn có thể tiếp tục các thao tác khác trong phạm vi quyền của mình.
 httpClient.interceptors.response.use(
   (response) => {
     return response;

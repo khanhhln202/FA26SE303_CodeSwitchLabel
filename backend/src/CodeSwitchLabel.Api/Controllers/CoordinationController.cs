@@ -6,7 +6,8 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace CodeSwitchLabel.Api.Controllers;
 
-[ApiController, Route("api/tasks/{id:long}"), Tags(ApiTags.Tasks), Authorize(Roles = "TaskManager,Admin")]
+/// <summary>Điều phối theo mã nhiệm vụ trên URL. Dùng GET coordination để kiểm tra phần việc còn thiếu trước và sau mỗi lần giao bù.</summary>
+[ApiController, Route("api/tasks/{id:long}"), Tags(ApiTags.Coordination), Authorize(Roles = "TaskManager,Admin")]
 public class CoordinationController(CoordinationService service) : ControllerBase
 {
     long Actor => User.GetUserId();

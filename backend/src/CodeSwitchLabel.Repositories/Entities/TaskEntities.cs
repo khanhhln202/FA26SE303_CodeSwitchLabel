@@ -49,6 +49,7 @@ public class Wave
 
 public class WorkTask
 {
+    public long? ReportRootTaskId { get; set; }
     public long TaskId { get; set; }
 
     /// <summary>NULL = task độc lập, chưa gắn chiến dịch nào; gắn sau hoặc gỡ ra đều được.</summary>

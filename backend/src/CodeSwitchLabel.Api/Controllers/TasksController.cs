@@ -45,12 +45,14 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <summary>Xem giai đoạn thu âm của nhiệm vụ.</summary>
     /// <remarks>Chọn task Recording trong GET /api/tasks. Đọc các mốc trước khi điều chỉnh lịch.</remarks>
     [HttpGet("{id:long}/recording-schedule")]
+    [Tags(ApiTags.Coordination)]
     public Task<RecordingStage> Schedule(long id, CancellationToken ct) =>
         taskService.ScheduleAsync(id, null, User.GetUserId(), User.IsInRole("Admin"), ct);
 
     /// <summary>Cập nhật lịch thu âm của nhiệm vụ.</summary>
     /// <remarks>Đọc lịch hiện tại bằng GET cùng đường dẫn. Gửi các hạn ghi, duyệt, ghi bù, duyệt bù và dự phòng (reserveUntil), kèm múi giờ. Bỏ mốc dự phòng để giữ lịch cũ cho nhiệm vụ chưa điều phối.</remarks>
     [HttpPut("{id:long}/recording-schedule")]
+    [Tags(ApiTags.Coordination)]
     public Task<RecordingStage> SetSchedule(long id, [FromBody] RecordingSchedule schedule, CancellationToken ct) =>
         taskService.ScheduleAsync(id, schedule, User.GetUserId(), User.IsInRole("Admin"), ct);
 

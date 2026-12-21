@@ -1259,6 +1259,8 @@ public class TaskService(
         var task = await LoadMutableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
+        if (task.ReportRootTaskId != null)
+            throw new ConflictException("report_assignments_required", "Dùng PUT assignments để chia lại các câu chưa duyệt.");
         if(task.ParentTaskId!=null) throw new ConflictException("child_assignment_fixed","Hãy giao lại qua nhiệm vụ gốc.");
         var current = await tasks.GetOpenAssignmentsAsync(taskId, ct);
         var already = current.Select(a => a.UserId).ToHashSet();
@@ -1412,6 +1414,17 @@ public class TaskService(
                 user.Role.RoleName != RoleName.Speaker)
                 throw new UnprocessableException(
                     "assignee_role_mismatch", $"Người #{item.UserId} phải là Speaker trong danh sách Speaker.");
+        }
+
+        if (task.ReportRootTaskId != null)
+        {
+            if (request.RecordingTaskId != null || request.Reviewers is { Count: > 0 } || coordination == null)
+                throw new UnprocessableException("report_assignment_invalid", "Chỉ gửi danh sách reviewer trong assignments.");
+            if (task.Deadline <= clock.GetUtcNow())
+                throw new ConflictException("task_deadline_passed", "Đã hết hạn duyệt báo lỗi.");
+            await coordination.AssignReports(task, requested.Select(a => a.UserId).ToList(), ct);
+            if (transaction != null) await transaction.CommitAsync(ct);
+            return await LoadDetailAsync(taskId, ct, includeItems);
         }
 
         var activeAll = await tasks.GetOpenAssignmentsAsync(taskId, ct);
@@ -1665,6 +1678,8 @@ public class TaskService(
         var task = await LoadEditableAsync(taskId, ct);
         await EnsureWaveOwnerAsync(task, callerId, isAdmin, ct);
 
+        if (task.ReportRootTaskId != null)
+            throw new ConflictException("report_assignments_required", "Dùng PUT assignments để chia lại các câu chưa duyệt.");
         if(task.ParentTaskId!=null) throw new ConflictException("child_assignment_fixed","Hãy thu hồi qua nhiệm vụ con.");
         var active = await tasks.GetOpenAssignmentsAsync(taskId, ct);
         var mine = active.FirstOrDefault(a => a.UserId == userId);

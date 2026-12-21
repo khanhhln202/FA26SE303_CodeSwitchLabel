@@ -193,6 +193,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// gồm task duyệt câu, đóng góp và video. Video chỉ tăng tiến độ khi đã xong cả transcript lẫn nhãn.
     /// </remarks>
     [HttpGet("api/reviewer/progress")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewerProgressDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ReviewerProgressDto>> Progress(CancellationToken ct)
@@ -201,6 +202,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// <summary>Đếm lượt duyệt đạt và lượt từ chối của Reviewer hiện tại.</summary>
     /// <remarks>Thống kê dựa trên các quyết định duyệt bản ghi do tài khoản đang đăng nhập thực hiện.</remarks>
     [HttpGet("api/reviewer/stats/totals")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewerTotalsDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ReviewerTotalsDto>> Totals(CancellationToken ct)
@@ -209,6 +211,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// <summary>Lý do từ chối tôi dùng nhiều nhất, kèm tỉ lệ.</summary>
     /// <remarks>Gộp các lý do theo nhóm và tính phần trăm trên tổng số lần Reviewer chọn lý do từ chối.</remarks>
     [HttpGet("api/reviewer/stats/reject-reasons")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<RejectReasonStatDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<RejectReasonStatDto>>> RejectReasons(CancellationToken ct)
@@ -217,6 +220,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// <summary>Các câu tôi từ chối nhiều nhất.</summary>
     /// <remarks>Xếp theo số lượt từ chối của Reviewer hiện tại và kèm thống kê lý do theo nhóm. `limit` mặc định là 8, giới hạn từ 1 đến 20.</remarks>
     [HttpGet("api/reviewer/stats/top-rejected-sentences")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<TopRejectedSentenceDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<TopRejectedSentenceDto>>> TopRejectedSentences(
@@ -226,6 +230,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// <summary>Các người đọc có bản ghi tôi từ chối nhiều nhất.</summary>
     /// <remarks>Xếp Speaker theo số lượt từ chối của Reviewer hiện tại và kèm thống kê lý do theo nhóm. `limit` mặc định là 8, giới hạn từ 1 đến 20.</remarks>
     [HttpGet("api/reviewer/stats/top-rejected-speakers")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<TopRejectedSpeakerDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<TopRejectedSpeakerDto>>> TopRejectedSpeakers(
@@ -246,6 +251,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// không sắp xếp được vì phải tính sau khi cắt trang.
     /// </remarks>
     [HttpGet("api/reviewer/history/recordings")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Admin,Reviewer")]
     [ProducesResponseType(typeof(PagedResult<ReviewerHistoryItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ReviewerHistoryItemDto>>> History(
@@ -262,6 +268,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// `?sort=` nhận `reviewedAt`, `action`, `status`, `domain`.
     /// </remarks>
     [HttpGet("api/reviewer/history/contributions")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(PagedResult<ReviewerScriptHistoryItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ReviewerScriptHistoryItemDto>>> ScriptHistory(

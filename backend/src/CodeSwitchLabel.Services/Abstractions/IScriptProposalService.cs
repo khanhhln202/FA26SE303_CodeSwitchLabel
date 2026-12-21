@@ -25,7 +25,7 @@ public interface IScriptProposalService
 
     /// <summary>Hàng chờ đề xuất của Reviewer — mặc định cũ nhất trước (chờ lâu nhất xử lý trước).</summary>
     Task<PagedResult<ProposalQueueItemDto>> ListAsync(
-        ProposalQueueQuery query, CancellationToken ct = default);
+        ProposalQueueQuery query, CancellationToken ct = default, long? reviewerId = null);
 
     /// <summary>
     /// Lịch sử đề xuất của chính Speaker — mọi trạng thái, mới nhất trước. Hàng chờ của

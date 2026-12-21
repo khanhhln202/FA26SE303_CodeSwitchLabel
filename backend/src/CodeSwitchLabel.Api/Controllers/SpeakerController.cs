@@ -195,6 +195,7 @@ public class SpeakerController(
     /// có thể vượt <c>target</c>.
     /// </remarks>
     [HttpGet("rounds/current")]
+    [Tags(ApiTags.Rounds)]
     [ProducesResponseType(typeof(SpeakerRoundDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<ActionResult<SpeakerRoundDto>> CurrentRound(CancellationToken ct)
@@ -206,6 +207,7 @@ public class SpeakerController(
     /// <summary>Các đợt đang mở đăng ký.</summary>
     /// <remarks>Trả tối đa ba đợt ở trạng thái `Open` gần đây nhất, kèm cờ cho biết Speaker hiện tại đã đăng ký hay chưa.</remarks>
     [HttpGet("rounds/upcoming")]
+    [Tags(ApiTags.Rounds)]
     [ProducesResponseType(typeof(IEnumerable<UpcomingRoundDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<UpcomingRoundDto>>> UpcomingRounds(CancellationToken ct)
         => Ok(await roundsService.GetUpcomingAsync(User.GetUserId(), ct));
@@ -216,6 +218,7 @@ public class SpeakerController(
     /// và `submittedCapped` là số bản đã nộp tính theo chỉ tiêu. `top` mặc định là 5, giới hạn từ 1 đến 50.
     /// </remarks>
     [HttpGet("rounds/{waveId:long}/leaderboard")]
+    [Tags(ApiTags.Rounds)]
     [ProducesResponseType(typeof(LeaderboardDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<LeaderboardDto>> Leaderboard(
@@ -225,6 +228,7 @@ public class SpeakerController(
     /// <summary>Đăng ký tham gia một đợt.</summary>
     /// <remarks>Ghi nhận đăng ký của Speaker hiện tại và trả thông tin đợt. Trả 404 nếu đợt không tồn tại hoặc 409 nếu Speaker đã đăng ký.</remarks>
     [HttpPost("rounds/{waveId:long}/register")]
+    [Tags(ApiTags.Rounds)]
     [ProducesResponseType(typeof(SpeakerRoundDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -235,6 +239,7 @@ public class SpeakerController(
     /// <summary>Huỷ đăng ký một đợt.</summary>
     /// <remarks>Xóa đăng ký của Speaker hiện tại trong đợt. Thành công trả 204. Trả 404 nếu Speaker chưa đăng ký đợt đó.</remarks>
     [HttpDelete("rounds/{waveId:long}/registration")]
+    [Tags(ApiTags.Rounds)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Unregister(long waveId, CancellationToken ct)

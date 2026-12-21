@@ -12,6 +12,9 @@ public sealed class SwaggerUsageTests(DatabaseFixture fixture)
     {
         var spec = await fixture.Client.GetFromJsonAsync<JsonElement>(
             "/swagger/v1/swagger.json", TestContext.Current.CancellationToken);
+        var groups = spec.GetProperty("tags").EnumerateArray()
+            .Select(tag => tag.GetProperty("name").GetString()).ToHashSet();
+        Assert.True(groups.SetEquals(CodeSwitchLabel.Api.Infrastructure.ApiTags.Ordered.Select(tag => tag.Name)));
         var paths = spec.GetProperty("paths");
         Assert.True(paths.TryGetProperty("/ready", out _));
         Assert.True(paths.TryGetProperty("/health", out _));
@@ -20,6 +23,9 @@ public sealed class SwaggerUsageTests(DatabaseFixture fixture)
         {
             var api = method.Value;
             var name = $"{method.Name} {path.Name}";
+            // Mỗi thao tác có một vị trí duy nhất trong Swagger và bảng tra cứu.
+            var group = Assert.Single(api.GetProperty("tags").EnumerateArray()).GetString();
+            Assert.Contains(group, groups);
             Assert.True(api.TryGetProperty("summary", out var summary) && !string.IsNullOrWhiteSpace(summary.GetString()), name);
             Assert.Contains("Try it out", api.GetProperty("description").GetString());
             if (api.TryGetProperty("parameters", out var parameters))

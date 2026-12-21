@@ -7,6 +7,15 @@ Nền tảng web thu thập và kiểm soát chất lượng dữ liệu tiếng
 
 [Frontend](FRONTEND/README.md) · [Backend](backend/README.md) · [Tích hợp API](docs/FE-INTEGRATION.md) · [Điều phối task](docs/task-coordination-api.md) · [Kiểm thử E2E](backend/tests/e2e/README.md) · [Triển khai](deploy/README.md)
 
+## Chọn tài liệu theo công việc
+
+| Công việc | Bắt đầu ở đâu | Cách kiểm tra |
+| --- | --- | --- |
+| Chạy ứng dụng trên máy cá nhân | [Backend](backend/README.md) và [Frontend](FRONTEND/README.md) | Mở Swagger, gọi GET /ready rồi đăng nhập từ SPA. |
+| Tìm API cho một màn hình | [Danh mục theo nghiệp vụ](docs/api-index.md) và [quy ước tích hợp](docs/FE-INTEGRATION.md) | Đối chiếu vai trò, tham số và kiểu dữ liệu với Swagger của máy chủ đang dùng. |
+| Điều chỉnh lịch hoặc giao bù | [Điều phối nhiệm vụ](docs/task-coordination-api.md) | Đọc lại tiến độ của nhiệm vụ gốc và kiểm tra ID nhiệm vụ con. |
+| Thay đổi dữ liệu hoặc phát hành | [Sơ đồ dữ liệu](docs/logical-erd.md) và [triển khai](deploy/README.md) | Kiểm tra phiên bản lược đồ, sau đó chạy [kiểm thử đầu–cuối](backend/tests/e2e/README.md) trên môi trường thử nghiệm. |
+
 ## Tính năng theo vai (Features by role)
 
 | Vai | Việc chính |
@@ -254,9 +263,9 @@ docker exec csl-postgres psql -U csl -d codeswitchlabel -c "select changed_at, u
 
 ## API
 
-- Swagger là nguồn sự thật khi backend chạy: `http://localhost:5053` (dev) / `https://api.<domain>` (prod). Export: `curl -o swagger.json http://localhost:5053/swagger/v1/swagger.json`
-- `docs/FE-INTEGRATION.md`: auth, format lỗi (`401/403` rỗng, `400` validation `errors`, nghiệp vụ `code+title+traceId`), recording/review/tasks/enum
-- 15 controller: `Auth, Scripts, Recordings, Reviews, ScriptQueue, Speaker, Tasks, Waves, Datasets, Users, Admin, AiReview, Config, Domains, Proposals` - xem chi tiết trong [`backend/README.md`](backend/README.md). Thêm controller thì đếm lại: `ls backend/src/CodeSwitchLabel.Api/Controllers/*.cs | wc -l`
+- [Danh mục API](docs/api-index.md) liệt kê từng thao tác theo nhóm Swagger, kèm quyền, tham số truy vấn và định dạng thân yêu cầu.
+- [Hướng dẫn tích hợp](docs/FE-INTEGRATION.md) mô tả đăng nhập, định dạng lỗi và luồng thu âm, duyệt, giao việc.
+- [Swagger cục bộ](http://localhost:5053) hiển thị hợp đồng của bản đang chạy khi bật Swagger. Xem [cách cập nhật danh mục](backend/README.md#duy-trì-hợp-đồng-api) sau khi sửa [controller](backend/src/CodeSwitchLabel.Api/Controllers).
 
 ## Deploy
 

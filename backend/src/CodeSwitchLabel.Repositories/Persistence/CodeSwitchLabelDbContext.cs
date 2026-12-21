@@ -388,6 +388,14 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
         // đề xuất câu. Khoá ngoại tới app_user phải chỉ tường minh vì tên
         // `DecidedByUser` + cột `decided_by` không khớp quy ước EF (<Navigation>Id).
+        modelBuilder.Entity<ScriptReportOccurrence>(e =>
+        {
+            e.ToTable("script_report_occurrence");
+            e.HasKey(x => new { x.ProposalId, x.TaskScriptId });
+            e.HasOne<ScriptProposal>().WithMany(x => x.Reports).HasForeignKey(x => x.ProposalId);
+            e.HasOne(x => x.ErrorReason).WithMany().HasForeignKey(x => x.ErrorReasonId);
+        });
+
         modelBuilder.Entity<ScriptProposal>(e =>
         {
             e.ToTable("script_proposal");

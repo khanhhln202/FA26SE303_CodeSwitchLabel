@@ -3,6 +3,7 @@ using Npgsql;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Services.Common;
+using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.WorkTasks;
 using CodeSwitchLabel.Tests.Infrastructure;
@@ -17,6 +18,195 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
 {
     readonly string connectionString = fixture.ConnectionString;
     CoordinationService Service => Scope.ServiceProvider.GetRequiredService<CoordinationService>();
+    [Fact]
+    public async Task ReportGroupingAssignmentAndResolutionRespectRootAndReviewer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var other = await CreateUserAsync($"{Guid.NewGuid():N}@test.com", RoleName.Speaker);
+        var second = await CreateUserAsync($"{Guid.NewGuid():N}@test.com", RoleName.Reviewer);
+        var reason = await Db.ScriptErrorReasons.FirstAsync(x => x.IsActive, ct);
+        var now = DateTimeOffset.UtcNow;
+        var root = await CreateTaskAsync(WaveId, TaskType.Recording, 4, ManagerUserId);
+        var foreign = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+        var audio = await CreateAssignedReviewTaskAsync();
+        (await Db.WorkTasks.SingleAsync(t => t.TaskId == audio, ct)).RecordingTaskId = root.TaskId;
+        foreach (var task in new[] { root, foreign })
+        {
+            task.CoordinationStage = "Recording";
+            task.RecordingUntil = now.AddHours(1);
+            task.ReviewUntil = now.AddHours(2);
+            task.RetakeUntil = now.AddHours(3);
+            task.FinalReviewUntil = now.AddHours(4);
+            task.ReserveUntil = task.Deadline = now.AddHours(5);
+            foreach (var user in new[] { SpeakerUserId, other.UserId })
+                task.Assignments.Add(new TaskAssignment { UserId = user, AssignedAt = now,
+                    TargetQty = 2, AssignmentStatus = AssignmentStatus.Active });
+        }
+        async Task<string> Pair(params long[] users)
+        {
+            var s = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+                $"[vi]Em câu {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+            foreach (var user in users) root.TaskScripts.Add(new TaskScript { ScriptId = s.ScriptId,
+                AssigneeUserId = user, Status = TaskScriptStatus.Pending, IncludedAt = now });
+            return s.ScriptId;
+        }
+        for (int i = 0; i < 4; i++)
+            root.TaskScripts.Add(new TaskScript { ScriptId = await Pair(), IncludedAt = now, Status = TaskScriptStatus.Buffer });
+        var shared = await Pair(SpeakerUserId, other.UserId);
+        var one = await Pair(SpeakerUserId);
+        var two = await Pair(other.UserId);
+        foreign.TaskScripts.Add(new TaskScript { ScriptId = shared, AssigneeUserId = SpeakerUserId,
+            Status = TaskScriptStatus.Pending, IncludedAt = now });
+        await Db.SaveChangesAsync(ct);
+        ContributeOrReportRequest Report(string script, string key) =>
+            new("report", null, null, null, null, root.TaskId, script, reason.ReasonCode, key, RequestId: key);
+        var first = await ProposalService.CreateUnifiedAsync(Report(shared, "a"), SpeakerUserId, ct);
+        var merged = await ProposalService.CreateUnifiedAsync(Report(shared, "b"), other.UserId, ct);
+        Assert.NotNull(first.ReplacementTaskScriptId);
+        Assert.NotNull(merged.ReplacementTaskScriptId);
+        Assert.NotEqual(first.ReplacementTaskScriptId, merged.ReplacementTaskScriptId);
+        Assert.True(merged.Merged);
+        Assert.Equal(first.ProposalId, merged.ProposalId);
+        var conflict = await Assert.ThrowsAsync<ConflictException>(() => ProposalService.CreateUnifiedAsync(
+            Report(shared, "foreign") with { TaskId = foreign.TaskId }, SpeakerUserId, ct));
+        Assert.Equal("proposal_pending_exists", conflict.Code);
+        Assert.Equal(TaskScriptStatus.Pending, await Db.TaskScripts.Where(i => i.TaskId == foreign.TaskId)
+            .Select(i => i.Status).SingleAsync(ct));
+        Assert.False(await Db.Set<ScriptReportOccurrence>().AnyAsync(r => r.RootTaskId == foreign.TaskId, ct));
+        await ProposalService.CreateUnifiedAsync(Report(one, "c"), SpeakerUserId, ct);
+        await ProposalService.CreateUnifiedAsync(Report(two, "d"), other.UserId, ct);
+        Assert.Equal(4, await Db.TaskScripts.CountAsync(i => i.TaskId == root.TaskId && i.RootTaskScriptId != null, ct));
+        Assert.Equal(4, await Db.Set<ScriptReportOccurrence>().CountAsync(r => r.RootTaskId == root.TaskId, ct));
+        var history = await ProposalService.ListForProposerAsync(other.UserId, new(), ct);
+        Assert.Equal("b", history.Items.Single(p => p.ProposalId == first.ProposalId).Comment);
+        root.RecordingUntil = now.AddMinutes(-1);
+        await Db.SaveChangesAsync(ct);
+        await Service.Execute(root.TaskId, new AdvanceRequest("Recording", root.Version, "advance"), ManagerUserId, false, ct);
+        var review = await Db.WorkTasks.SingleAsync(t => t.ReportRootTaskId == root.TaskId, ct);
+        Assert.Equal(3, review.TargetQty);
+        var query = new ProposalQueueQuery { ReviewTaskId = review.TaskId };
+        Assert.Equal(3, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
+        await TaskService.SetAssignmentsAsync(review.TaskId, new SetTaskAssignmentsRequest
+        {
+            Assignments = [new() { UserId = ReviewerUserId }, new() { UserId = second.UserId }]
+        }, ct, ManagerUserId);
+        var mine = await ProposalService.ListAsync(query, ct, ReviewerUserId);
+        Assert.Equal(2, mine.Total);
+        Assert.Equal(2, mine.Items.Single(p => p.ProposalId == first.ProposalId).Reports!.Count);
+        Assert.Equal(1, (await ProposalService.ListAsync(query, ct, second.UserId)).Total);
+        var decision = new ResolveProposalRequest { ReviewTaskId = review.TaskId,
+            Decision = ProposalDecision.Rejected, Comment = "Giữ nguyên" };
+        await Assert.ThrowsAsync<ForbiddenException>(() => ProposalService.SaveDraftAsync(
+            first.ProposalId!.Value, second.UserId, new() { ReviewTaskId = review.TaskId }, ct));
+        await Assert.ThrowsAsync<ForbiddenException>(() => ProposalService.ResolveAsync(
+            first.ProposalId!.Value, second.UserId, decision, ct));
+        await ProposalService.ResolveAsync(first.ProposalId!.Value, ReviewerUserId, decision, ct);
+        Assert.Equal(1, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
+        Assert.Equal(1, (await Tasks.GetRowAsync(review.TaskId, ct))!.Done);
+        await TaskService.SetAssignmentsAsync(review.TaskId, new SetTaskAssignmentsRequest
+        {
+            Assignments = [new() { UserId = second.UserId }]
+        }, ct, ManagerUserId);
+        Assert.Equal(2, (await ProposalService.ListAsync(query, ct, second.UserId)).Total);
+        Assert.Equal(0, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
+        var page = await Service.Page(root.TaskId, ManagerUserId, false, null, null, null, 1, 20, ct);
+        Assert.Equal(1, page.ReportReview!.Done);
+        Assert.Equal(2, page.ReportReview.Waiting);
+        Assert.False(await Db.TaskAssignments.AnyAsync(a => a.TaskId == review.TaskId &&
+            a.UserId == ReviewerUserId && a.AssignmentStatus != AssignmentStatus.Reassigned, ct));
+        Assert.Equal(ReviewerUserId, (await Db.ScriptProposals.SingleAsync(p => p.ProposalId == first.ProposalId, ct)).DecidedBy);
+    }
+
+    [Fact]
+    public async Task RetakeReturnsOriginalFeedbackAndInheritsAudioPanel()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+        var audio = await CreateAssignedReviewTaskAsync();
+        var review = await Db.WorkTasks.SingleAsync(t => t.TaskId == audio, ct);
+        review.RecordingTaskId = root.TaskId;
+        for (int i = 0; i < 2; i++)
+        {
+            var reviewer = await CreateUserAsync(NewUniqueEmail(), RoleName.Reviewer);
+            review.Assignments.Add(new TaskAssignment { UserId = reviewer.UserId, TargetQty = 2,
+                AssignmentStatus = AssignmentStatus.Active, AssignedAt = DateTimeOffset.UtcNow });
+        }
+        var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em câu {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        root.CoordinationStage = "Review";
+        root.ReviewUntil = DateTimeOffset.UtcNow.AddMinutes(-1);
+        root.RetakeUntil = DateTimeOffset.UtcNow.AddHours(1);
+        root.FinalReviewUntil = DateTimeOffset.UtcNow.AddHours(2);
+        root.ReserveUntil = root.Deadline = DateTimeOffset.UtcNow.AddHours(3);
+        root.TaskScripts.Add(new TaskScript { AssigneeUserId = SpeakerUserId, ScriptId = script.ScriptId,
+            Status = TaskScriptStatus.Pending, IncludedAt = DateTimeOffset.UtcNow });
+        var recording = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        recording.TaskId = root.TaskId;
+        recording.Status = RecordingStatus.Rejected;
+        recording.DiscardNote = "noise — Thu lại ở nơi yên tĩnh";
+        await Db.SaveChangesAsync(ct);
+        var result = await Service.Execute(root.TaskId, new AdvanceRequest("Review", root.Version, "retake"), ManagerUserId, false, ct);
+        var child = Assert.Single(result.ChildTaskIds);
+        var package = await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, child, ct);
+        Assert.Equal(new RetakeFeedback("noise", "Thu lại ở nơi yên tĩnh"),
+            Assert.Single(Assert.Single(package.Items).RetakeReasons!));
+        var reviewers = await Db.TaskAssignments.Where(a => a.Task.RecordingTaskId == child)
+            .Select(a => a.UserId).ToListAsync(ct);
+        Assert.Equal(3, reviewers.Count);
+        Assert.Equal(review.Assignments.Select(a => a.UserId).Order(), reviewers.Order());
+    }
+
+    [Fact]
+    public async Task ConcurrentReportsShareOneProposalAcrossIndependentTransactions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var other = await CreateUserAsync(NewUniqueEmail(), RoleName.Speaker);
+        var task = await CreateTaskAsync(WaveId, TaskType.Recording, 2, ManagerUserId);
+        var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em câu {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        // The two scopes need committed data, including the deferred word-count constraint.
+        Db.ScriptWords.Add(new ScriptWord { ScriptId = script.ScriptId, WordPosition = 1,
+            EnWord = "test", ViWord = "thử" });
+        var now = DateTimeOffset.UtcNow;
+        task.CoordinationStage = "Recording";
+        task.RecordingUntil = now.AddDays(1);
+        task.ReviewUntil = now.AddDays(2);
+        task.RetakeUntil = now.AddDays(3);
+        task.FinalReviewUntil = now.AddDays(4);
+        task.ReserveUntil = task.Deadline = now.AddDays(5);
+        foreach (var speaker in new[] { SpeakerUserId, other.UserId })
+        {
+            task.TaskScripts.Add(new TaskScript { ScriptId = script.ScriptId, AssigneeUserId = speaker,
+                IncludedAt = now, Status = TaskScriptStatus.Pending });
+            task.Assignments.Add(new TaskAssignment { UserId = speaker, TargetQty = 1,
+                AssignedAt = now, AssignmentStatus = AssignmentStatus.Active });
+        }
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+        async Task<UnifiedContributionResult> Submit(long speaker)
+        {
+            using var scope = Services.CreateScope();
+            return await scope.ServiceProvider.GetRequiredService<IScriptProposalService>()
+                .CreateUnifiedAsync(new("report", null, null, null, null, task.TaskId, script.ScriptId,
+                    "other", null, RequestId: $"submit-{speaker}"), speaker, ct);
+        }
+        try
+        {
+            var results = await Task.WhenAll(Submit(SpeakerUserId), Submit(other.UserId));
+            Assert.Single(results, x => x.Merged);
+            Assert.Equal(results[0].ProposalId, results[1].ProposalId);
+            Assert.Equal(2, await Db.Set<ScriptReportOccurrence>().CountAsync(r => r.RootTaskId == task.TaskId, ct));
+        }
+        finally
+        {
+            await Db.ScriptProposals.Where(p => p.ScriptId == script.ScriptId).ExecuteDeleteAsync(ct);
+            await Db.CoordinationEvents.Where(e => e.TaskId == task.TaskId).ExecuteDeleteAsync(ct);
+            await Db.TaskScripts.Where(s => s.TaskId == task.TaskId).ExecuteDeleteAsync(ct);
+            await Db.TaskAssignments.Where(a => a.TaskId == task.TaskId).ExecuteDeleteAsync(ct);
+            await Db.WorkTasks.Where(t => t.TaskId == task.TaskId).ExecuteDeleteAsync(ct);
+        }
+    }
+
     [Fact]
     public async Task ReportIsIdempotentAndMissingItemCanBeReplenished()
     {
@@ -235,6 +425,7 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal(SpeakerUserId, (await Db.TaskScripts.SingleAsync(i => i.TaskId == child.TaskId, ct)).AssigneeUserId);
         Assert.Equal(partialPair ? 1 : 0, retake.Progress.PendingReview);
         var review = await Db.WorkTasks.SingleAsync(t => t.RecordingTaskId == child.TaskId, ct);
+        Assert.Equal($"Duyệt lại ghi âm – {root.Description ?? root.Domain}", review.Description);
         Assert.Equal(root.FinalReviewUntil, review.Deadline);
         var original = root.RetakeUntil.Value;
         root.RecordingUntil = root.ReviewUntil!.Value.AddDays(-1);

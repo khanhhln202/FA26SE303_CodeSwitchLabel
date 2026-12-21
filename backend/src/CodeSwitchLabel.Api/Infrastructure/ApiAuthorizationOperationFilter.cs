@@ -4,6 +4,7 @@ using Swashbuckle.AspNetCore.SwaggerGen;
 
 namespace CodeSwitchLabel.Api.Infrastructure;
 
+/// <summary>Phản ánh metadata phân quyền vào OpenAPI. Các vai trò trong cùng một thuộc tính là lựa chọn thay thế. Nhiều thuộc tính phải được thỏa mãn đồng thời.</summary>
 public sealed class ApiAuthorizationOperationFilter : IOperationFilter
 {
     public void Apply(OpenApiOperation operation, OperationFilterContext context)

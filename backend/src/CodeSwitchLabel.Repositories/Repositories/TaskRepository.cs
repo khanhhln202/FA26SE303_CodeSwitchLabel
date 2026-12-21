@@ -440,7 +440,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
     public Task<List<long>> GetReviewTaskIdsForWaveAsync(
         long waveId, CancellationToken ct = default) =>
         db.WorkTasks.AsNoTracking()
-            .Where(t => t.WaveId == waveId &&
+            .Where(t => t.WaveId == waveId && t.ReportRootTaskId == null &&
                         t.TaskType == TaskType.Review &&
                         t.Status != WorkTaskStatus.Cancelled)
             .OrderBy(t => t.TaskId)

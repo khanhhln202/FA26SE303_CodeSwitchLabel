@@ -4,6 +4,10 @@ Bản này dành cho **máy chủ thử nghiệm của nhóm**: đội frontend 
 và có sẵn tài khoản mẫu. Khác bản chạy trên máy cá nhân ở chỗ mọi mật khẩu nằm trong `deploy/.env`,
 và chỉ Caddy mở cổng ra Internet.
 
+## Phân biệt lỗi khi kiểm tra sau triển khai
+
+Gọi GET /health để kiểm tra PostgreSQL. Nếu thành công, gọi GET /ready để kiểm tra thêm quyền truy cập bucket. Khi /ready trả 503, đọc trường dependency. Với database, kiểm tra kết nối từ tiến trình API. Với storage, đối chiếu endpoint, tên bucket và quyền của tài khoản dịch vụ. Nếu phản hồi là HTML của proxy, kiểm tra định tuyến tới API trước. Hai phép thử này chưa xác nhận đăng nhập hoặc ghi tệp thành công.
+
 ## Kết nối frontend sau khi triển khai
 
 Đặt `VITE_API_BASE_URL` trên Vercel thành origin HTTPS của API, không kèm `/api` hoặc `/index.html`. Build lại frontend và kiểm tra URL của một request trong Network. Nếu URL đúng nhưng trình duyệt báo CORS, đối chiếu origin của trang với cấu hình backend. Xem [cấu hình frontend](../FRONTEND/README.md).

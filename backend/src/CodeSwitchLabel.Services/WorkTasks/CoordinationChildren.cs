@@ -203,7 +203,8 @@ public sealed partial class CoordinationService
             AssignedManagerId = root.AssignedManagerId,
             Domain = root.Domain,
             WaveId = root.WaveId,
-            Description = child.Description + " - Kiểm duyệt",
+            Description = child.ChildKind == "Retake" ? $"Duyệt lại ghi âm – {root.Description ?? root.Domain}"
+                : child.Description + " - Kiểm duyệt",
             TaskType = TaskType.Review,
             RecordingTaskId = recording ? child.TaskId : null,
             ContributionTaskId = recording ? null : child.TaskId,

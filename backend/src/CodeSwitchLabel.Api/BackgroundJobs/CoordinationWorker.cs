@@ -10,7 +10,11 @@ public sealed class CoordinationWorker(IServiceScopeFactory scopes, ILogger<Coor
 {
     internal static IQueryable<long> DueRoots(CodeSwitchLabelDbContext db, DateTimeOffset now) =>
         db.WorkTasks.Where(t => t.Status == WorkTaskStatus.InProgress &&
-        ((t.CoordinationStage == "Recording" && t.RecordingUntil <= now) ||
+        ((t.TaskType == TaskType.Recording &&
+          (t.CoordinationStage == "Review" || t.CoordinationStage == "Retake" || t.CoordinationStage == "Reserve") &&
+          db.ScriptProposals.Any(p => p.Status == ProposalStatus.Pending && p.ReviewTaskId == null &&
+              p.Reports.Any(r => r.RootTaskId == t.TaskId))) ||
+         (t.CoordinationStage == "Recording" && t.RecordingUntil <= now) ||
          (t.CoordinationStage == "Contribution" && t.WriteUntil <= now) ||
          (t.CoordinationStage == "Review" && t.TaskType == TaskType.Recording && t.ReviewUntil <= now) ||
          (t.CoordinationStage == "Retake" && t.FinalReviewUntil <= now) ||

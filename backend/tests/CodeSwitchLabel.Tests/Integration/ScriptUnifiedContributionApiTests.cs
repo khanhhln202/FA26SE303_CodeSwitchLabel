@@ -49,6 +49,8 @@ public sealed class ScriptUnifiedContributionApiTests(DatabaseFixture fixture) :
         }, speaker);
         Assert.Equal(HttpStatusCode.OK, reportResponse.StatusCode);
         using var report = JsonDocument.Parse(await reportResponse.Content.ReadAsStringAsync(ct));
+        Assert.True(report.RootElement.GetProperty("proposalId").GetInt64() > 0);
+        Assert.False(report.RootElement.GetProperty("merged").GetBoolean());
         Assert.Equal("report", report.RootElement.GetProperty("type").GetString());
         Assert.Equal(scriptId, report.RootElement.GetProperty("scriptId").GetString());
     }

@@ -26,6 +26,7 @@ public class ProposalsController(IScriptProposalService proposalService) : Contr
     /// có `proposed` null — Reviewer tự đưa ra bản chốt khi duyệt. `draft` là bản nháp
     /// Reviewer đã lưu trên máy chủ (nếu có).
     ///
+    /// Với nhiệm vụ báo lỗi, dùng reviewTaskId để lọc theo nhiệm vụ. Mỗi câu chỉ xuất hiện cho người được phân công, kèm reports[].
     /// Lọc theo `kind`, `domain`, tìm theo `keyword` (nội dung câu, bản sửa, tên người gửi).
     /// `?sort=` nhận `proposalId`, `createdAt`, `kind`, `scriptId`.
     /// `?taskId=` chỉ lấy đề xuất thuộc task đóng góp đó; `?freePoolOnly=true`
@@ -36,7 +37,7 @@ public class ProposalsController(IScriptProposalService proposalService) : Contr
     [ProducesResponseType(typeof(PagedResult<ProposalQueueItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ProposalQueueItemDto>>> Queue(
         [FromQuery] ProposalQueueQuery query, CancellationToken ct)
-        => Ok(await proposalService.ListAsync(query, ct));
+        => Ok(await proposalService.ListAsync(query, ct, User.GetUserId()));
 
     /// <summary>Lưu bản nháp Reviewer đã kiểm luật lên máy chủ.</summary>
     /// <remarks>

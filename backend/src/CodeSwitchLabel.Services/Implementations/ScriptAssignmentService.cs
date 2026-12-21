@@ -1,4 +1,5 @@
 using CodeSwitchLabel.Repositories.Entities;
+using Microsoft.EntityFrameworkCore;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Repositories.Repositories;
@@ -15,7 +16,7 @@ namespace CodeSwitchLabel.Services.Implementations;
 /// </summary>
 public class ScriptAssignmentService(
     ITaskRepository taskRepository,
-    ISystemConfigService config) : IScriptAssignmentService
+    ISystemConfigService config, CodeSwitchLabelDbContext db) : IScriptAssignmentService
 {
     public async Task<SpeakerTaskScriptListDto> GetPackageAsync(
         long speakerId, long taskId, CancellationToken ct = default)
@@ -28,12 +29,40 @@ public class ScriptAssignmentService(
         var items = await taskRepository.GetSpeakerPackageItemsAsync(taskId, speakerId, ct);
         var guidance = await GuidanceAsync(ct);
 
+        var package = items.Select(item => ToItem(item, speakerId)).ToList();
+        if (row.ChildKind == "Retake" && row.ParentTaskId is long root)
+        {
+            var ids = items.Select(i => i.ScriptId).ToArray();
+            var rejected = await db.Recordings.AsNoTracking()
+                .Where(r => r.TaskId == root && r.SpeakerId == speakerId && ids.Contains(r.ScriptId) &&
+                    r.Status == RecordingStatus.Rejected)
+                .OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
+                .Select(r => new { r.ScriptId, r.SentenceVariant, r.DiscardNote,
+                    Reviews = r.Reviews.Where(v => v.Decision == ReviewDecision.Rejected)
+                        .SelectMany(v => v.RejectionReasons.Select(reason =>
+                            new RetakeFeedback(reason.Reason.ReasonCode, v.Comment))).ToList() })
+                .ToListAsync(ct);
+            var feedback = rejected.DistinctBy(r => (r.ScriptId, r.SentenceVariant))
+                .GroupBy(r => r.ScriptId).ToDictionary(g => g.Key, g =>
+                    g.SelectMany(r => r.DiscardNote == null ? r.Reviews : DiscardReasons(r.DiscardNote))
+                        .Distinct().ToList());
+            package = package.Select(i => i with { RetakeReasons = feedback.GetValueOrDefault(i.ScriptId) ?? [] }).ToList();
+        }
+
         return new SpeakerTaskScriptListDto(
             taskId,
             row.Description,
             row.Deadline,
             guidance,
-            [.. items.Select(item => ToItem(item, speakerId))],row.ParentTaskId,row.ChildKind,row.Stage);
+            package, row.ParentTaskId,row.ChildKind,row.Stage);
+    }
+
+    // RejectAudio stores "code1, code2 — comment" instead of a review vote.
+    private static List<RetakeFeedback> DiscardReasons(string note)
+    {
+        var parts = note.Split(" — ", 2);
+        return parts[0].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(code => new RetakeFeedback(code, parts.ElementAtOrDefault(1))).ToList();
     }
 
     public async Task SetPronunciationFlagAsync(

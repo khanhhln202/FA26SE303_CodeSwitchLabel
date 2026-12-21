@@ -2,6 +2,8 @@ import axios from 'axios';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
+// Client riêng cho màn hình quản lý. Interceptor 401 trong utils/setting.js chỉ áp dụng cho httpClient.
+// Khi đổi khóa lưu phiên, kiểm tra cả hai nhánh bên dưới vì token được ưu tiên hơn accessToken.
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
   headers: {

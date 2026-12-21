@@ -1,5 +1,7 @@
 # Kiểm thử đầu–cuối bằng API thật
 
+Đối chiếu [danh mục API](../../../docs/api-index.md) với phiên bản máy chủ thử nghiệm. Khi một bước lỗi, ghi lại phương thức, đường dẫn, vai trò, mã HTTP và traceId nếu có. Không đưa JWT hoặc tệp thu âm cá nhân vào báo cáo. Trước khi chạy lại bước tạo dữ liệu sau timeout, kiểm tra xem tài nguyên đã được tạo chưa để tránh tạo trùng.
+
 Năm kịch bản gọi thẳng API đang chạy, không giả lập gì cả: mỗi bước gửi một request thật, so mã HTTP và
 các trường trong kết quả với kỳ vọng, rồi in PASS/FAIL. Dùng để kiểm tra nhanh sau khi sửa code, và làm
 bằng chứng kiểm thử khi viết báo cáo.

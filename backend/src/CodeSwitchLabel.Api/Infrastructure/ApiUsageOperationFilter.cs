@@ -5,6 +5,7 @@ using static CodeSwitchLabel.Api.Infrastructure.ApiRequestExamples;
 
 namespace CodeSwitchLabel.Api.Infrastructure;
 
+/// <summary>Gắn hướng dẫn thử API và ví dụ đầu vào khi tạo OpenAPI. Giá trị mẫu chỉ phục vụ Swagger UI, không đặt mặc định cho model binding.</summary>
 public sealed class ApiUsageOperationFilter : IOperationFilter
 {
     public void Apply(OpenApiOperation operation, OperationFilterContext context)

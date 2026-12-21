@@ -199,6 +199,6 @@ public sealed partial class CoordinationService
             root.RecordingUntil is { } end ? new(end, root.ReviewUntil!.Value, root.RetakeUntil!.Value, root.FinalReviewUntil!.Value, root.ReserveUntil, root.Version) : null,
             root.WriteUntil is { } write ? new(write, root.ReviewUntil!.Value, root.Version) : null,
             state.Progress, childDtos, summary.Assignees, reviewers.Count > 0 ? reviewers : summary.Reviewers ?? [],
-            filtered.Count, filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList());
+            filtered.Count, filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList(), await ReportSummary(id, ct));
     }
 }

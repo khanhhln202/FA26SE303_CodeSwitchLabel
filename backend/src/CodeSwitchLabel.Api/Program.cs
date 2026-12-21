@@ -167,11 +167,11 @@ builder.Services.AddSwaggerGen(options =>
             Hệ thống thu thập và kiểm soát chất lượng dữ liệu tiếng nói Việt–Anh (code-switching).
 
             Đăng nhập ở **Authentication** và dùng **Authorize** để thử các API yêu cầu JWT.
-            Dùng ô lọc để tìm nhóm theo nghiệp vụ, ví dụ **Tasks**, **Speaker** hoặc **Source Corpus**.
+            Dùng ô lọc để tìm nhóm theo nghiệp vụ, ví dụ **Tasks** (giao việc), **Task Coordination** (lịch và giao bù) hoặc **Reviewer Reports** (lịch sử duyệt).
             """
     });
 
-    // Nút Authorize. Không có nó thì mọi endpoint đều trả 401 và không thử được gì.
+    // Swagger UI dùng định nghĩa này để gửi JWT. Middleware xác thực vẫn chạy độc lập.
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
         Name = "Authorization",
@@ -203,7 +203,7 @@ builder.Services.AddSwaggerGen(options =>
     options.OperationFilter<ApiUsageOperationFilter>();
 });
 
-// Frontend nằm ở repo khác và chạy cổng khác, nên phải mở CORS.
+// Trình duyệt kiểm tra CORS khi SPA và API khác origin, kể cả khi chỉ khác cổng.
 // Danh sách origin đọc từ cấu hình — không mở toàn bộ bằng AllowAnyOrigin.
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
 
