@@ -10,6 +10,17 @@ Task Manager quản lý nhiệm vụ hoặc Admin gọi các API dưới đây v
 - `POST /api/tasks/contribution-review` giữ contribution và review, thêm schedule có writeUntil và reviewUntil.
 - Có thể đặt lịch sau khi tạo. Lịch ghi âm bốn mốc tiếp tục dùng cơ chế cũ. Để bật điều phối, cần thêm reserveUntil.
 
+Khi tạo cặp nhiệm vụ theo Sample, gửi `days` ở cấp ngoài cùng thay cho `schedule`. Gửi `"days": {}` để dùng mặc định hoặc chỉ ghi các trường cần đổi. Mỗi số ngày phải là số nguyên dương.
+
+| API | Giá trị mặc định của `days` |
+| --- | --- |
+| recording-review | `{"record":7,"review":7,"redo":4,"redoReview":3,"reserve":7}` |
+| contribution-review | `{"write":7,"review":4}` |
+
+Ngày `startDate` của recording hoặc contribution là ngày thứ nhất theo giờ Việt Nam. Ví dụ bắt đầu 01/05/2030, ngày ghi âm cuối là 07/05, hạn nộp là 00:00 ngày 08/05. Hai đối tượng vẫn cần `deadline` theo schema tạo task. Khi có `days`, API tính lại hạn của nhiệm vụ nguồn theo mốc cuối. Gửi hạn của review tương ứng với kế hoạch duyệt.
+
+Khi chuyển sang Retake, nhiệm vụ của Speaker có tiền tố `[Ghi âm lại]` và hạn `retakeUntil`. Reviewer cũ có hạn `finalReviewUntil`. Chỉ giao cho Speaker khác khi nhiệm vụ gốc đã sang Reserve.
+
 `PUT /api/tasks/101/recording-schedule`
 
 ```json

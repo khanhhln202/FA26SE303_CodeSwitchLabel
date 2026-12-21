@@ -6,6 +6,7 @@ using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
+using CodeSwitchLabel.Services.WorkTasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -116,6 +117,15 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         [FromBody] CreateRecordingReviewTasksRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
     {
         var recordingRequest = request.Recording!;
+        if (request.Days is { } days)
+        {
+            if (request.Schedule != null)
+                throw CoordinationRules.Invalid("Chỉ chọn days hoặc schedule.");
+            var ends = CoordinationRules.StageEnds(recordingRequest.StartDate!.Value,
+                days.Record, days.Review, days.Redo, days.RedoReview, days.Reserve);
+            request = request with { Schedule = new(ends[0], ends[1], ends[2], ends[3], ends[4]) };
+            recordingRequest = recordingRequest with { Deadline = ends[^1] };
+        }
         if (request.ReserveScriptIds is {Count: >0} reserve)
         {
             if (recordingRequest.ScriptIds?.Count != recordingRequest.TargetQty || recordingRequest.ScriptIds == null ||
@@ -172,6 +182,15 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         [FromBody] CreateContributionReviewTasksRequest request, [FromQuery] bool includeItems = true, CancellationToken ct = default)
     {
         var contributionRequest = request.Contribution!;
+        if (request.Days is { } days)
+        {
+            if (request.Schedule != null)
+                throw CoordinationRules.Invalid("Chỉ chọn days hoặc schedule.");
+            var ends = CoordinationRules.StageEnds(contributionRequest.StartDate!.Value,
+                days.Write, days.Review);
+            request = request with { Schedule = new(ends[0], ends[1]) };
+            contributionRequest = contributionRequest with { Deadline = ends[^1] };
+        }
         var reviewRequest = request.Review!;
         if (contributionRequest.TaskType != TaskType.Contribution || reviewRequest.TaskType != TaskType.Review)
             throw new CodeSwitchLabel.Services.Common.UnprocessableException(

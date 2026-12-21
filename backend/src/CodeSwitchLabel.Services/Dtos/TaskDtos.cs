@@ -116,6 +116,7 @@ public record CreateRecordingTaskRequest
 /// <summary>Tạo hai task cùng chiến dịch để bản ghi thu âm được chuyển sang hàng chờ duyệt.</summary>
 public record CreateRecordingReviewTasksRequest
 {
+    public RecordingDays? Days { get; init; }
     public RecordingSchedule? Schedule { get; init; }
     public List<string>? ReserveScriptIds { get; init; }
     [Required]
@@ -127,6 +128,7 @@ public record CreateRecordingReviewTasksRequest
 
 public record CreateContributionReviewTasksRequest
 {
+    public ContributionDays? Days { get; init; }
     public ContributionSchedule? Schedule { get; init; }
     [Required]
     public CreateTaskRequest? Contribution { get; init; }

@@ -2,6 +2,8 @@ using System.ComponentModel.DataAnnotations;
 
 namespace CodeSwitchLabel.Services.Dtos;
 
+public record RecordingDays(int Record = 7, int Review = 7, int Redo = 4, int RedoReview = 3, int Reserve = 7);
+public record ContributionDays(int Write = 7, int Review = 4);
 public record ContributionSchedule(DateTimeOffset WriteUntil, DateTimeOffset ReviewUntil, long? Version = null);
 public record AdvanceRequest([Required] string ExpectedStage, long Version, [Required] string RequestId);
 public record ReserveRequest([Required] List<string> ScriptIds, [Required] string RequestId);

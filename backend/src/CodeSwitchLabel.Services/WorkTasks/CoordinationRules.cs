@@ -10,6 +10,15 @@ namespace CodeSwitchLabel.Services.WorkTasks;
 
 public static class CoordinationRules
 {
+    // Exclusive deadlines at midnight in Vietnam. The start date counts as day one.
+    public static DateTimeOffset[] StageEnds(DateOnly start, params int[] days)
+    {
+        if (days.Any(d => d <= 0) || days.Sum(d => (long)d) > DateOnly.MaxValue.DayNumber - start.DayNumber)
+            throw Invalid("Số ngày từng giai đoạn phải dương và nằm trong phạm vi lịch.");
+        var end = new DateTimeOffset(start.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        return days.Select(d => end = end.AddDays(d)).ToArray();
+    }
+
     public static void SetRecording(WorkTask t, RecordingSchedule s, DateTimeOffset now)
     {
         if (t.TaskType != TaskType.Recording || s.ReserveUntil == null)

@@ -170,10 +170,18 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await Db.SaveChangesAsync(ct);
         var retake = await Service.Execute(root.TaskId, new AdvanceRequest("Review", 0, "retake"), ManagerUserId, false, ct);
         var child = await Db.WorkTasks.SingleAsync(t => t.TaskId == retake.Child!.TaskId, ct);
+        Assert.Equal($"[Ghi âm lại] {root.Description ?? root.Domain}", child.Description);
         Assert.Equal(SpeakerUserId, (await Db.TaskScripts.SingleAsync(i => i.TaskId == child.TaskId, ct)).AssigneeUserId);
         Assert.Equal(partialPair ? 1 : 0, retake.Progress.PendingReview);
+        var review = await Db.WorkTasks.SingleAsync(t => t.RecordingTaskId == child.TaskId, ct);
+        Assert.Equal(root.FinalReviewUntil, review.Deadline);
         if (take != null) take.Status = RecordingStatus.Approved;
         child.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
+        root.RetakeUntil = child.Deadline;
+        await Db.SaveChangesAsync(ct);
+        var early = new ChildRequest("Reserve", [new() { UserId = other.UserId, TargetQty = 1 }],
+            root.ReserveUntil.Value, "early", [item.TaskScriptId]);
+        await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(root.TaskId, early, ManagerUserId, false, ct));
         root.CoordinationStage = "Reserve";
         await Db.SaveChangesAsync(ct);
         Assert.Empty((await Service.Page(root.TaskId, ManagerUserId, false, null, null, "Reserve", 1, 50, ct)).Items);

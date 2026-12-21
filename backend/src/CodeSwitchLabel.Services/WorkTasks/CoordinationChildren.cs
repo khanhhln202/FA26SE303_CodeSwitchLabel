@@ -53,7 +53,7 @@ public sealed partial class CoordinationService
     {
         var now = clock.GetUtcNow();
         bool recording = root.TaskType == TaskType.Recording;
-        var kind = recording ? (root.CoordinationStage == "Reserve" || root.RetakeUntil <= now ? "Reserve" : "Retake") : "Supplement";
+        var kind = recording ? (root.CoordinationStage == "Reserve" ? "Reserve" : "Retake") : "Supplement";
         var limit = kind switch
         {
             "Retake" => root.RetakeUntil,
@@ -102,7 +102,7 @@ public sealed partial class CoordinationService
             CreatedBy = root.CreatedBy,
             AssignedManagerId = root.AssignedManagerId,
             CreatedAt = now,
-            Description = $"{root.Description ?? root.Domain} - {(recording ? "Ghi âm lại" : "Đóng góp bổ sung")}",
+            Description = recording ? $"[Ghi âm lại] {root.Description ?? root.Domain}" : $"{root.Description ?? root.Domain} - Đóng góp bổ sung",
             Domain = root.Domain,
             TargetQty = (int)qty,
             Deadline = request.Deadline.ToUniversalTime(),
@@ -183,7 +183,7 @@ public sealed partial class CoordinationService
             ContributionTaskId = recording ? null : child.TaskId,
             TargetQty = recording ? 2 * child.TargetQty : child.TargetQty,
             StartDate = child.StartDate,
-            Deadline = child.Deadline,
+            Deadline = child.ChildKind == "Retake" ? root.FinalReviewUntil : child.Deadline,
             CreatedAt = child.CreatedAt,
             Status = WorkTaskStatus.InProgress
         };

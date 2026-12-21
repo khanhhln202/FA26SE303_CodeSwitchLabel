@@ -8,6 +8,37 @@ namespace CodeSwitchLabel.Tests.Integration;
 [Trait("Category", "Integration")]
 public class CoordinationApiTests(DatabaseFixture fixture) : ApiTestBase(fixture)
 {
+    [Theory]
+    [InlineData("Recording", "recording-review", 28)]
+    [InlineData("Contribution", "contribution-review", 11)]
+    public async Task SampleDaysCountStartDateInVietnam(string type, string route, int duration)
+    {
+        var token = await GetManagerTokenAsync();
+        var waveId = await TaoDotChoManagerAsync(token);
+        var startDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1));
+        var start = new DateTimeOffset(startDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        var task = new { waveId, taskType = type, targetQty = 3, startDate, deadline = start.AddDays(duration), description = type };
+        var key = type.ToLowerInvariant();
+        var payload = new Dictionary<string, object>
+        {
+            [key] = task,
+            ["review"] = task with { taskType = "Review" },
+            ["days"] = new { review = 0 }
+        };
+        var url = "/api/tasks/" + route;
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await PostAsync(url, payload, token)).StatusCode);
+        payload["days"] = new { };
+        var response = await PostAsync(url, payload, token);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var id = result.RootElement.GetProperty(key).GetProperty("summary").GetProperty("taskId").GetInt64();
+        var detail = await GetAsync($"/api/tasks/{id}/coordination", token);
+        using var page = JsonDocument.Parse(await detail.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var schedule = page.RootElement.GetProperty(key + "Schedule");
+        Assert.Equal(start.AddDays(7), schedule.GetProperty(type == "Recording" ? "recordingUntil" : "writeUntil").GetDateTimeOffset());
+        Assert.Equal(start.AddDays(duration), schedule.GetProperty(type == "Recording" ? "reserveUntil" : "reviewUntil").GetDateTimeOffset());
+    }
+
     [Fact]
     public async Task ManagerCanScheduleButSpeakerCannotAdvanceAndStaleVersionConflicts()
     {
