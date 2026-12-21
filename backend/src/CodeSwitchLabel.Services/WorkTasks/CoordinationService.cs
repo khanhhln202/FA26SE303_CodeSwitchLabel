@@ -32,13 +32,41 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         var t = await Load(id, actor, admin, ct);
         if (request != null)
         {
+            var oldReview = t.ReviewUntil;
             SetContribution(t, request, clock.GetUtcNow());
+            await ExtendChildren(t, null, null, oldReview, ct);
             await AllowLateReview(id, ct);
             await db.SaveChangesAsync(ct);
         }
         if (t.WriteUntil == null) throw Invalid("Chưa thiết lập lịch đóng góp.");
         if (tx != null) await tx.CommitAsync(ct);
         return new(t.WriteUntil.Value, t.ReviewUntil!.Value, t.Version);
+    }
+
+    internal async Task ExtendChildren(WorkTask root, DateTimeOffset? oldRetake,
+        DateTimeOffset? oldFinalReview, DateTimeOffset? oldEnd, CancellationToken ct)
+    {
+        if (oldEnd == null) return;
+        var children = await db.WorkTasks.Where(t => t.ParentTaskId == root.TaskId &&
+            t.Status == WorkTaskStatus.InProgress).ToDictionaryAsync(t => t.TaskId, ct);
+        if (children.Count == 0) return;
+        var ids = children.Keys.ToArray();
+        var reviews = await db.WorkTasks.Where(t => t.Status == WorkTaskStatus.InProgress &&
+            (ids.Contains(t.RecordingTaskId ?? -1) || ids.Contains(t.ContributionTaskId ?? -1))).ToListAsync(ct);
+        // Preserve shorter deadlines set explicitly for individual assignments.
+        foreach (var child in children.Values)
+        {
+            var retake = child.ChildKind == "Retake";
+            if (child.Deadline == (retake ? oldRetake : oldEnd))
+                child.Deadline = retake ? root.RetakeUntil : root.Deadline;
+        }
+        foreach (var review in reviews)
+        {
+            var child = children[review.RecordingTaskId ?? review.ContributionTaskId!.Value];
+            var retake = child.ChildKind == "Retake";
+            if (review.Deadline == (retake ? oldFinalReview : oldEnd))
+                review.Deadline = retake ? root.FinalReviewUntil : root.Deadline;
+        }
     }
 
     public async Task AllowLateReview(long id, CancellationToken ct)

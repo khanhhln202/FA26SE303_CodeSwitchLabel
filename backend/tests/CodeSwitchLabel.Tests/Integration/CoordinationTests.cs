@@ -95,6 +95,51 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
     }
 
     [Fact]
+    public async Task CancellationWhileSubmittingRejectsSupplement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var wave = await CreateWaveAsync($"Cancel {Guid.NewGuid():N}", 100, today, today.AddDays(7), AdminUserId);
+        wave.AssignedTo = ManagerUserId;
+        await Db.SaveChangesAsync(ct);
+        var root = await CreateTaskAsync(wave.WaveId, TaskType.Contribution, 1, ManagerUserId);
+        var child = await CreateTaskAsync(wave.WaveId, TaskType.Contribution, 1, ManagerUserId, DateTimeOffset.UtcNow.AddDays(1));
+        child.ParentTaskId = root.TaskId;
+        child.ChildKind = "Supplement";
+        child.Assignments.Add(new TaskAssignment
+        {
+            UserId = SpeakerUserId, TargetQty = 1, AssignedAt = DateTimeOffset.UtcNow,
+            AssignmentStatus = AssignmentStatus.Active
+        });
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+
+        await using var other = new NpgsqlConnection(connectionString);
+        await other.OpenAsync(ct);
+        await using var tx = await other.BeginTransactionAsync(ct);
+        await using var cancel = new NpgsqlCommand("UPDATE task SET status = 'cancelled' WHERE task_id = $1", other, tx);
+        cancel.Parameters.AddWithValue(child.TaskId);
+        Assert.Equal(1, await cancel.ExecuteNonQueryAsync(ct));
+        var submit = ScriptService.ContributeAsync(new CreateScriptRequest
+        {
+            CsContent = "[vi]Mở [en]supplement [vi]trên màn hình.",
+            ViContent = "[vi]Mở phần bổ sung trên màn hình.",
+            Domain = "ItTechnology",
+            Alignment = [new AlignmentItem { Source = "supplement", Target = "phần bổ sung" }],
+            TaskId = child.TaskId
+        }, SpeakerUserId, ct);
+        await using var waiting = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))", other, tx);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        while (await waiting.ExecuteScalarAsync(timeout.Token) is not true)
+            await Task.Delay(20, timeout.Token);
+        await tx.CommitAsync(ct);
+        await Assert.ThrowsAsync<ForbiddenException>(() => submit);
+        Assert.False(await Db.Scripts.AnyAsync(s => s.ContributionTaskId == child.TaskId, ct));
+    }
+
+    [Fact]
     public async Task ChildLockAlsoProtectsRootFromConcurrentRefill()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -175,6 +220,19 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal(partialPair ? 1 : 0, retake.Progress.PendingReview);
         var review = await Db.WorkTasks.SingleAsync(t => t.RecordingTaskId == child.TaskId, ct);
         Assert.Equal(root.FinalReviewUntil, review.Deadline);
+        var original = root.RetakeUntil.Value;
+        root.RecordingUntil = root.ReviewUntil!.Value.AddDays(-1);
+        await Db.SaveChangesAsync(ct);
+        await Db.Entry(root).ReloadAsync(ct);
+        await Db.Entry(child).ReloadAsync(ct);
+        await Db.Entry(review).ReloadAsync(ct);
+        var plan = new RecordingSchedule(root.RecordingUntil.Value, root.ReviewUntil.Value,
+            original.AddHours(1), root.FinalReviewUntil!.Value.AddHours(1), root.ReserveUntil!.Value.AddHours(1));
+        await TaskService
+            .ScheduleAsync(root.TaskId, plan, ManagerUserId, true, ct);
+        Assert.Equal(root.FinalReviewUntil, review.Deadline);
+        Assert.False(await Tasks
+            .IsHardLockedAsync(child.TaskId, original.AddMinutes(1), ct));
         if (take != null) take.Status = RecordingStatus.Approved;
         child.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
         root.RetakeUntil = child.Deadline;

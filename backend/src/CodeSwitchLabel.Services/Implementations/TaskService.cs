@@ -821,8 +821,15 @@ public class TaskService(
         {
             if (schedule.ReserveUntil.HasValue || task.CoordinationStage != null)
             {
+                var oldRetake = task.RetakeUntil;
+                var oldReview = task.FinalReviewUntil;
+                var oldReserve = task.ReserveUntil;
                 CoordinationRules.SetRecording(task, schedule, now);
-                if(coordination!=null) await coordination.AllowLateReview(id,ct);
+                if (coordination != null)
+                {
+                    await coordination.AllowLateReview(id, ct);
+                    await coordination.ExtendChildren(task, oldRetake, oldReview, oldReserve, ct);
+                }
                 await tasks.SaveChangesAsync(ct);
                 if (tx is not null) await tx.CommitAsync(ct);
                 return CurrentStage(task, now);

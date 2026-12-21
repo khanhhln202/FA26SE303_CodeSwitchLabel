@@ -1243,6 +1243,8 @@ public class ScriptService(
         long? contributionTaskId = null;
         if (status == ScriptStatus.PendingValidation && request.TaskId is { } taskId)
         {
+            var locked = coordination == null ? null : await tasks.GetForUpdateAsync(taskId, ct);
+            now = clock.GetUtcNow();
             if (!await tasks.IsActiveTaskOfAsync(taskId, userId, TaskType.Contribution, ct))
             {
                 throw new ForbiddenException(
@@ -1257,7 +1259,7 @@ public class ScriptService(
                     $"Task #{taskId} đã quá hạn và bị khóa nộp. Nhờ Task Manager gia hạn.");
             }
 
-            if(coordination!=null) await coordination.GuardContribution(taskId,userId,ct);
+            if (locked != null) await coordination!.GuardContribution(locked, userId, ct);
             contributionTaskId = taskId;
         }
 

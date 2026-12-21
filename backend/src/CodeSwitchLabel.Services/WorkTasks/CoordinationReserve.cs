@@ -84,10 +84,10 @@ public sealed partial class CoordinationService
         return replacement.TaskScriptId;
     }
 
-    public async Task GuardContribution(long id, long speaker, CancellationToken ct)
+    internal async Task GuardContribution(WorkTask task, long speaker, CancellationToken ct)
     {
-        var task = await tasks.GetForUpdateAsync(id, ct);
-        if (task == null || (task.CoordinationStage == null && task.ParentTaskId == null)) return;
+        if (task.CoordinationStage == null && task.ParentTaskId == null) return;
+        var id = task.TaskId;
         var quota = await db.TaskAssignments.Where(a => a.TaskId == id && a.UserId == speaker &&
             (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed))
             .Select(a => a.TargetQty).FirstOrDefaultAsync(ct);
