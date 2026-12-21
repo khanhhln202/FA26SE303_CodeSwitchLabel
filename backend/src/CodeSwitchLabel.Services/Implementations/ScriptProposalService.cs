@@ -678,7 +678,7 @@ public class ScriptProposalService(
 
     private static SpeakerProposalHistoryDto ToHistoryItem(ScriptProposal p, long speakerId)
     {
-        var own = p.Reports.FirstOrDefault(r => r.SpeakerId == speakerId);
+        var own = p.Reports.Where(r => r.SpeakerId == speakerId).MaxBy(r => r.CreatedAt);
         var reason = own?.ErrorReason ?? p.ErrorReason;
         var script = p.Script;
         var proposedAlignment = DeserializeAlignment(p.ProposedAlignment)

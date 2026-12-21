@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -161,21 +162,24 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
 
         var total = await query.CountAsync(ct);
 
+        Expression<Func<ScriptProposal, DateTimeOffset>> submittedAt = p =>
+            p.Reports.Where(r => r.SpeakerId == proposerId).Max(r => (DateTimeOffset?)r.CreatedAt) ?? p.CreatedAt;
+
         var ordered = sort.Field switch
         {
             ProposalSortField.ProposalId => sort.Descending
                 ? query.OrderByDescending(p => p.ProposalId)
                 : query.OrderBy(p => p.ProposalId),
             ProposalSortField.CreatedAt => sort.Descending
-                ? query.OrderByDescending(p => p.CreatedAt)
-                : query.OrderBy(p => p.CreatedAt),
+                ? query.OrderByDescending(submittedAt)
+                : query.OrderBy(submittedAt),
             ProposalSortField.Kind => sort.Descending
                 ? query.OrderByDescending(p => p.Kind)
                 : query.OrderBy(p => p.Kind),
             ProposalSortField.ScriptId => sort.Descending
                 ? query.OrderByDescending(p => p.ScriptId)
                 : query.OrderBy(p => p.ScriptId),
-            _ => query.OrderByDescending(p => p.CreatedAt)
+            _ => query.OrderByDescending(submittedAt)
         };
 
         // nối tiếp proposalId để trang sau không lặp hoặc hụt dòng khi cột sắp xếp

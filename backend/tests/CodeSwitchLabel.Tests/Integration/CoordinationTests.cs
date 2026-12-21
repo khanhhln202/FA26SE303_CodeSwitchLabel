@@ -77,7 +77,15 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await ProposalService.CreateUnifiedAsync(Report(two, "d"), other.UserId, ct);
         Assert.Equal(4, await Db.TaskScripts.CountAsync(i => i.TaskId == root.TaskId && i.RootTaskScriptId != null, ct));
         Assert.Equal(4, await Db.Set<ScriptReportOccurrence>().CountAsync(r => r.RootTaskId == root.TaskId, ct));
-        var history = await ProposalService.ListForProposerAsync(other.UserId, new(), ct);
+        // The second speaker joined the oldest proposal after filing their own report.
+        var occurrence = await Db.Set<ScriptReportOccurrence>().SingleAsync(r =>
+            r.ProposalId == first.ProposalId && r.SpeakerId == other.UserId, ct);
+        occurrence.CreatedAt = now.AddMinutes(1);
+        await Db.SaveChangesAsync(ct);
+        var history = await ProposalService.ListForProposerAsync(other.UserId, new() { PageSize = 1 }, ct);
+        var oldest = await ProposalService.ListForProposerAsync(other.UserId,
+            new() { PageSize = 1, Sort = "CreatedAt", Dir = "asc" }, ct);
+        Assert.Equal("d", Assert.Single(oldest.Items).Comment);
         Assert.Equal("b", history.Items.Single(p => p.ProposalId == first.ProposalId).Comment);
         root.RecordingUntil = now.AddMinutes(-1);
         await Db.SaveChangesAsync(ct);
