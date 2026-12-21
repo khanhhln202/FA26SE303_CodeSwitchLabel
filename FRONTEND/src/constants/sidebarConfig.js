@@ -50,6 +50,8 @@ export const SIDEBAR_CONFIG = {
             name: 'Câu chờ ghi âm', to: '/speaker/review-text', icon: CheckSquare,
             activeOn: ['/speaker/record-speech', '/speaker/submit-task'],
           },
+          // Trang mẫu (dữ liệu minh hoạ, không gọi API): có thêm nhiệm vụ ghi âm lại
+          { name: 'Câu chờ ghi âm (mẫu)', to: '/speaker/review-text-sample', icon: CheckSquare },
           { name: 'Đóng góp văn bản', to: '/speaker/contribute', icon: PlusCircle },
           { name: 'Nhiệm vụ', to: '/speaker/task', icon: ListTodo },
           { name: 'Bảng xếp hạng', to: '/speaker/leaderboard', icon: Trophy },
@@ -99,8 +101,11 @@ export const SIDEBAR_CONFIG = {
         title: 'Kiểm duyệt',
         items: [
           { name: 'Duyệt ghi âm', to: '/reviewer/recording', icon: Headphones },
+          // Trang mẫu (dữ liệu minh hoạ, không gọi API): có thêm nhiệm vụ duyệt lại và câu báo lỗi
+          { name: 'Duyệt ghi âm (mẫu)', to: '/reviewer/recording-sample', icon: Headphones },
           // Đề xuất câu = 1 hàng chờ chung: câu đóng góp + câu có vấn đề (báo lỗi / đề xuất sửa).
           { name: 'Duyệt đề xuất câu', to: '/reviewer/contribution', icon: FileText },
+          { name: 'Duyệt đề xuất câu (mẫu)', to: '/reviewer/contribution-sample', icon: FileText },
           // Corpus hội thoại từ YouTube: nhận video đã phiên âm, sửa câu, gắn nhãn vi/en rồi duyệt
           { name: 'Duyệt hội thoại', to: '/reviewer/source-video', icon: Clapperboard },
           // Trang mẫu (dữ liệu minh hoạ, không gọi API) để xem thử thiết kế duyệt hội thoại mới

@@ -17,7 +17,7 @@ import { AdvanceDialog, ContributionSplitDialog, CreateTaskDialog, Dialog, Exten
 import StagePanel from "./StagePanels";
 import StageTimeline, { StageMini } from "./StageTimeline";
 import {
-  STAGES, actionOf, advance, assignRedo, dmy, fmt, handledOf, hasStages, lastStage, nextLabel, progressOf, stageNameOf, undoRedo,
+  STAGES, actionOf, advance, assignRedo, dmy, fmt, handledOf, hasStages, lastStage, nextLabel, progressOf, reportsWaiting, stageNameOf, undoRedo,
 } from "./stageLogic";
 import { DANGER_BTN, GHOST_BTN, PRIMARY_BTN } from "./styles";
 
@@ -291,6 +291,11 @@ export default function TaskManagerCoordinationSample() {
                                   task={t}
                                   stage={stage}
                                   pool={SPEAKERS}
+                                  reviewersPool={REVIEWERS}
+                                  onReportReviewers={(ids) => {
+                                    patch(t.taskId, (x) => ({ ...x, reportReviewerIds: ids }));
+                                    toast.success(`Đã giao ${fmt(reportsWaiting(t))} câu báo lỗi cho ${ids.map((id) => REVIEWERS.find((r) => r.userId === id)?.fullName).join(", ")}.`);
+                                  }}
                                   onAssign={(choices, n, swaps) => {
                                     patch(t.taskId, (x) => ({ ...assignRedo(x, choices), reserve: x.reserve - swaps }));
                                     toast.success(`Đã giao lại ${fmt(n)} câu cho ${new Set(choices.flatMap((c) => c.splits.map((p) => p.toId))).size} người.`);

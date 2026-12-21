@@ -149,8 +149,26 @@ export function reviewCounts(t) {
   const ratio = t.stage > 2 ? 1 : t.stage === 2 ? t.reviewRatio : 0;
   const reviewed = Math.round(total * ratio);
   const failed = Math.round(fails * ratio);
-  return { total, reviewed, passed: reviewed - failed, failed, waiting: total - reviewed, reported: t.speakers.reduce((n, s) => n + s.issues.filter(isReported).length, 0) };
+  return { total, reviewed, passed: reviewed - failed, failed, waiting: total - reviewed };
 }
+
+/* ---------- Câu speaker báo lỗi ---------- */
+// Số câu báo lỗi ít nên mặc định giao hết cho reviewer đầu tiên; manager đổi hoặc thêm người thì câu chưa duyệt chia đều lại
+export const reportReviewerIds = (t) => t.reportReviewerIds ?? t.reviewers.slice(0, 1).map((r) => r.userId);
+// reportReviewerIds = [] nghĩa là manager chưa giao cho ai.
+// Mỗi câu đúng 1 reviewer duyệt. outcome = null khi chưa duyệt
+export function reportsOf(t) {
+  const ids = reportReviewerIds(t);
+  const decided = t.reportDone || 0;
+  return t.speakers
+    .flatMap((s) => s.issues.filter(isReported).map((i) => ({ ...i, speakerName: s.fullName })))
+    .map((i, k) => ({
+      ...i,
+      reviewerId: k < decided || (t.stage > 2 && !ids.length) ? t.reviewers[0]?.userId : ids[(k - decided) % ids.length],
+      outcome: t.stage > 2 || k < decided ? i.outcome : null,
+    }));
+}
+export const reportsWaiting = (t) => reportsOf(t).filter((r) => !r.outcome).length;
 
 // Tiến độ ở hàng danh sách: mỗi giai đoạn đếm đúng việc của giai đoạn đó
 export function progressOf(t) {
@@ -187,11 +205,15 @@ export function actionOf(t) {
     return empty ? { label: "Chia việc", level: "must" } : null;
   }
   if (!t.speakers.length || !t.reviewers.length) return { label: "Chia việc", level: "must" };
+  if (t.stage <= 2 && !reportReviewerIds(t).length && reportsWaiting(t)) return { label: `Giao ${fmt(reportsWaiting(t))} câu báo lỗi`, level: "must" };
   if (t.stage === 1) {
     const slow = t.speakers.filter((s) => paceOf(s, t.schedule) === "slow").length;
     return slow ? { label: `${slow} speaker ghi chậm`, level: "watch" } : null;
   }
-  if (t.stage === 2) return null;
+  if (t.stage === 2) {
+    const waiting = reportsWaiting(t);
+    return waiting && diffDays(t.schedule.reviewEnd, todayISO()) <= 1 ? { label: `${fmt(waiting)} câu báo lỗi chờ duyệt`, level: "watch" } : null;
+  }
   if (t.stage === 3) {
     const open = (r) => r.items.length > r.done;
     const late = t.redos.filter((r) => r.stage === 3 && open(r)).length;
@@ -307,7 +329,9 @@ export function advanceNote(t) {
   }
   if (t.stage === 2) {
     const { waiting } = reviewCounts(t);
-    const head = waiting ? `Còn ${n(waiting)} bản chưa duyệt, bản mẫu coi như đã duyệt hết. ` : "";
+    const reports = reportsWaiting(t);
+    const rest = [waiting && `${n(waiting)} bản ghi`, reports && `${n(reports)} câu báo lỗi`].filter(Boolean).join(" và ");
+    const head = rest ? `Còn ${rest} chưa duyệt, bản mẫu coi như đã duyệt hết. ` : "";
     return `${head}Câu ghi sai và chưa ghi tự giao lại cho chính người đã ghi, ghi lại đến ${dm(t.schedule.redoEnd)}, reviewer cũ duyệt lại đến ${dm(t.schedule.redoReviewEnd)}.`;
   }
   const left = pendingCount(t) + redoOpen(t);
