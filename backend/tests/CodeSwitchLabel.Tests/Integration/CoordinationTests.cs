@@ -152,6 +152,10 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         recording.TaskId = root.TaskId;
         recording.Status = RecordingStatus.Rejected;
         recording.DiscardNote = "noise — Thu lại ở nơi yên tĩnh";
+        var sibling = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        sibling.TaskId = root.TaskId;
+        sibling.Status = RecordingStatus.Rejected;
+        sibling.DiscardNote = $"Loại theo cặp: bản {recording.RecordingId} bị từ chối nên thu lại cả cặp.";
         await Db.SaveChangesAsync(ct);
         var result = await Service.Execute(root.TaskId, new AdvanceRequest("Review", root.Version, "retake"), ManagerUserId, false, ct);
         var child = Assert.Single(result.ChildTaskIds);

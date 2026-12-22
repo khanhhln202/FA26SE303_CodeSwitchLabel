@@ -455,6 +455,11 @@ public class ScriptProposalService(
                 repository, script, cs, ve, alignment, ct,
                 allowRecorded: proposal.Kind == ProposalKind.Report);
 
+            if (proposal.Kind == ProposalKind.Report && plan.Cs == script.CsContent && plan.Vi == script.ViContent &&
+                (plan.Words is null || plan.Words.Select(w => (w.EnWord, w.ViWord)).SequenceEqual(
+                    script.Words.OrderBy(w => w.WordPosition).Select(w => (w.EnWord, w.ViWord)))))
+                throw new UnprocessableException("report_unchanged", "Sửa câu trước khi lưu hoặc từ chối báo lỗi.");
+
             // Lượt duyệt sửa ghi vào lịch sử câu: nội dung đổi lần hai nhờ đề xuất, người
             // chốt là Reviewer. Đây cũng là dấu vết cho màn hình lịch sử duyệt.
             review = new ScriptReview

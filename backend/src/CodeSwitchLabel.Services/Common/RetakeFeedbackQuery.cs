@@ -21,7 +21,9 @@ internal static class RetakeFeedbackQuery
             .ToListAsync(ct);
         return rejected.DistinctBy(r => (r.ScriptId, r.SentenceVariant))
             .GroupBy(r => r.ScriptId).ToDictionary(g => g.Key, g =>
-                g.SelectMany(r => r.DiscardNote == null ? r.Reviews : DiscardReasons(r.DiscardNote))
+                g.SelectMany(r => r.DiscardNote == null ||
+                    r.DiscardNote.StartsWith("Loại theo cặp:", StringComparison.Ordinal)
+                        ? r.Reviews : DiscardReasons(r.DiscardNote))
                     .Distinct().ToList());
     }
 

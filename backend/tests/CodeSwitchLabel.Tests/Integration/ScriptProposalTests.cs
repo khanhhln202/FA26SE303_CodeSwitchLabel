@@ -449,6 +449,24 @@ public sealed class ScriptProposalTests : IntegrationTestBase
         Assert.Equal("đọc quét", Assert.Single(tu).ViWord);
     }
 
+    [Fact]
+    public async Task ReportCannotAcceptUnchangedSentence()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var taskId = await CreateAssignedReviewTaskAsync();
+        var script = await CreateValidatedScriptAsync("[vi]Mình ở [en]office [vi]cũ.",
+            "[vi]Mình ở văn phòng cũ.", "DailyLife", SpeakerUserId);
+        var report = await ProposalService.CreateAsync(script.ScriptId, SpeakerUserId,
+            new CreateProposalRequest { Kind = ProposalKind.Report, ErrorReasonCode = "unnatural" }, ct);
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() => ProposalService.ResolveAsync(
+            report.ProposalId, ReviewerUserId, new ResolveProposalRequest
+            {
+                Decision = ProposalDecision.Accepted, ReviewTaskId = taskId,
+                AppliedCsContent = script.CsContent, AppliedViContent = script.ViContent
+            }, ct));
+        Assert.Equal("report_unchanged", error.Code);
+    }
+
     /// <summary>
     /// Client cũ vẫn gửi bản chốt trong request `applied*` — đường này phải tiếp tục chạy,
     /// và bản chốt được lưu lại thành nháp cuối để tra cứu sau.
