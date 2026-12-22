@@ -136,7 +136,7 @@ ID.imported = r.body?.scriptIds?.[0];
 
 record('2.2', 'Mã sinh đúng quy tắc: 2 từ tiếng Anh, chủ đề IT, quan hệ dịch trực tiếp',
   { status: 200, body: { scriptId: ID.imported } },
-  { status: 200, check: (b) => /^s_211\d{6}$/.test(b.scriptId ?? '') }, (b) => b);
+  { status: 200, check: (b) => /^s_211\d{9}$/.test(b.scriptId ?? '') }, (b) => b);
 
 r = record('2.3', 'Chi tiết câu vừa nhập', await call(T.admin, 'GET', `/api/scripts/${ID.imported}`),
   // Admin nhập file xong là câu vào thẳng Validated, kèm lượt duyệt Accepted tự động của chính Admin.
@@ -145,7 +145,7 @@ r = record('2.3', 'Chi tiết câu vừa nhập', await call(T.admin, 'GET', `/a
   (b) => ({ status: b.status, wordCount: b.wordCount, enWordCount: b.enWordCount, csPlain: b.csPlain, alignment: b.alignment.map((a) => `${a.source}→${a.target}`) }));
 
 record('2.4', 'Nhập lại đúng file đó', await call(T.admin, 'POST', '/api/scripts/import', jsonForm('input_text.json', sample)),
-  { status: 200, check: (b) => b.imported === 0 && b.skipped.length === 1 }, (b) => b.skipped);
+  { status: 422, check: (b) => b.imported === 0 && b.skipped.length === 1 && b.skipped[0].code === 'duplicate_content' }, (b) => b.skipped);
 
 record('2.5', 'Câu thuần Việt lại có nhãn [en]',
   await call(T.admin, 'POST', '/api/scripts', {
@@ -164,7 +164,7 @@ r = record('2.7', 'Admin thêm tay một cặp câu',
     domain: 'DailyLife',
     alignment: [{ source: 'link', target: 'đường dẫn' }]
     // Câu Admin thêm tay vào thẳng Validated, kèm một lượt duyệt Accepted tự động của chính Admin.
-  }), { status: 201, check: (b) => b.status === 'Validated' && /^s_13\d{7}$/.test(b.scriptId)
+  }), { status: 201, check: (b) => b.status === 'Validated' && /^s_13\d{10}$/.test(b.scriptId)
         && b.reviews.length === 1 && b.reviews[0].action === 'Accepted' },
   (b) => ({ scriptId: b.scriptId, status: b.status, enWordCount: b.enWordCount }));
 ID.manual = r.body?.scriptId;
@@ -182,9 +182,9 @@ r = record('3.0', 'speaker1 đóng góp một câu mới — chờ duyệt',
   }), { status: 201, check: (b) => b.status === 'PendingValidation' }, (b) => ({ scriptId: b.scriptId, status: b.status }));
 ID.contributed = r.body?.scriptId;
 
-record('3.1a', 'speaker1 duyệt câu nhưng chưa được phân chủ đề',
+record('3.1a', 'Speaker không có quyền duyệt câu',
   await call(T.speaker1, 'POST', `/api/scripts/${ID.contributed}/review`, { action: 'Accepted', comment: 'Câu tự nhiên' }),
-  { status: 422, code: 'reviewer_domain_required' });
+  { status: 403, code: 'forbidden' });
 
 record('3.1b', 'Không phân chủ đề cho Speaker được',
   await call(T.admin, 'PUT', `/api/users/${ID.speaker1}/domains`, { domains: ['ItTechnology'] }),
@@ -202,26 +202,33 @@ record('3.1', 'reviewer đúng chủ đề duyệt câu đóng góp sang Validat
 
 // ------------------------------------------------------------ thu âm cặp câu
 console.log('\n== Thu âm: mỗi cặp câu hai bản ==');
-r = record('4.1', 'speaker1 lấy cặp câu tiếp theo', await call(T.speaker1, 'GET', '/api/speaker/scripts/next'),
+const progress = await call(T.speaker1, 'GET', '/api/speaker/progress');
+const recordingTask = progress.body.activeTasks.find(t => t.taskType === 'Recording')?.taskId;
+if (!recordingTask) throw new Error('Thiếu task thu âm mẫu của speaker1');
+const nextScript = '/api/speaker/scripts/next?taskId=' + recordingTask;
+r = record('4.1', 'speaker1 lấy cặp câu tiếp theo', await call(T.speaker1, 'GET', nextScript),
   { status: 200, check: (b) => b.remainingVariants.length === 2 },
   (b) => ({ scriptId: b.scriptId, csPlain: b.csPlain, viPlain: b.viPlain, remaining: b.remainingVariants }));
 ID.script = r.body?.scriptId;
 
 r = record('4.2', 'Nộp bản đọc câu chen tiếng Anh',
-  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', ID.script, 'CodeSwitching')),
+  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', ID.script, 'CodeSwitching', recordingTask)),
   { status: 201, check: (b) => b.recording.recordingId.startsWith('r_cs_') && b.qcPassed && b.take === 1 },
   (b) => ({ recordingId: b.recording.recordingId, status: b.recording.status, take: b.take, duration: b.recording.durationSec }));
 ID.recCs = r.body?.recording?.recordingId;
 
 r = record('4.3', 'Nộp bản đọc câu thuần Việt',
-  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-4s.m4a', ID.script, 'PureVietnamese')),
+  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-4s.m4a', ID.script, 'PureVietnamese', recordingTask)),
   { status: 201, check: (b) => b.recording.recordingId.startsWith('r_vi_') },
   (b) => ({ recordingId: b.recording.recordingId, status: b.recording.status }));
 ID.recVi = r.body?.recording?.recordingId;
 
-record('4.4', 'Nộp lại đúng biến thể đó',
-  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', ID.script, 'CodeSwitching')),
-  { status: 409, code: 'recording_already_exists' });
+r = record('4.4', 'Thu lại trước khi reviewer bỏ phiếu',
+  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', ID.script, 'CodeSwitching', recordingTask)),
+  { status: 201, check: b => b.take === 2 && b.recording.recordingId !== ID.recCs });
+record('4.4b', 'Bản cũ đã bị thay thế', await call(T.admin, 'GET', '/api/recordings/' + ID.recCs),
+  { status: 200, check: b => b.status === 'Rejected' });
+ID.recCs = r.body.recording.recordingId;
 
 record('4.5', 'speaker2 thu cùng cặp câu — mỗi người một bản riêng',
   await call(T.speaker2, 'POST', '/api/recordings', audioForm('giong-3s.wav', ID.script, 'CodeSwitching')),
@@ -230,7 +237,7 @@ record('4.5', 'speaker2 thu cùng cặp câu — mỗi người một bản riê
   (b) => ({ recordingId: b.recording.recordingId, speakerId: b.recording.speakerId }));
 
 record('4.6', 'speaker1 lấy câu tiếp theo — cặp đang làm dở đã đủ hai bản',
-  await call(T.speaker1, 'GET', '/api/speaker/scripts/next'),
+  await call(T.speaker1, 'GET', nextScript),
   { status: 200, check: (b) => b.scriptId !== ID.script }, (b) => ({ scriptId: b.scriptId }));
 
 record('4.7', 'Link nghe tạm', await call(T.speaker1, 'GET', `/api/recordings/${ID.recCs}/audio-url`),
@@ -239,7 +246,7 @@ record('4.7', 'Link nghe tạm', await call(T.speaker1, 'GET', `/api/recordings/
 // ------------------------------------------------------------ duyệt ba vòng
 console.log('\n== Duyệt: ba lượt mù, chốt theo đa số ==');
 r = record('5.1', 'reviewer nhận bản ghi', await call(T.reviewer, 'GET', '/api/reviewer/recordings/next'),
-  { status: 200, check: (b) => b.round === 1 && b.roundsRequired === 3 },
+  { status: 200, check: (b) => [ID.recCs, ID.recVi].includes(b.recordingId) && b.round === 1 && b.roundsRequired === 3 },
   (b) => ({ recordingId: b.recordingId, round: b.round, variant: b.sentenceVariant, scriptText: b.scriptText }));
 ID.underReview = r.body?.recordingId;
 
@@ -268,12 +275,12 @@ record('5.7', 'speaker1 xem kết quả sau khi chốt',
   { status: 200, check: (b) => b.length === 3 && b.every((v) => v.reviewerId === null) },
   (b) => b.map((v) => ({ round: v.round, decision: v.decision, blind: v.isBlind })));
 
-// bản còn lại của cặp: duyệt đủ ba lượt để cặp câu hoàn thành
+// Hai lượt đồng ý đã đủ đa số. Lượt thứ ba phải bị chặn.
 const other = ID.underReview === ID.recCs ? ID.recVi : ID.recCs;
 for (const [i, who] of ['reviewer', 'reviewer2', 'reviewer3'].entries()) {
   record(`5.8${'abc'[i]}`, `Duyệt bản còn lại của cặp — lượt ${i + 1}`,
     await call(T[who], 'POST', `/api/recordings/${other}/reviews`, reviewPayload('Approved', i + 1)),
-    { status: 201 }, (b) => ({ round: b.round, isFinal: b.isFinal, status: b.recordingStatus }));
+    i === 2 ? { status: 409, code: 'recording_not_reviewable' } : { status: 201, check: b => b.isFinal === (i === 1) });
 }
 
 record('5.9', 'Bản ghi thứ hai đã đạt', await call(T.admin, 'GET', `/api/recordings/${other}`),
@@ -286,7 +293,7 @@ console.log('\n== Chiến dịch: điều kiện của mọi task ==');
 r = record('6.0a', 'admin tạo chiến dịch',
   await call(T.admin, 'POST', '/api/waves',
     { waveName: 'Thu dữ liệu đợt 1', targetQty: 2000, domain: 'ItTechnology' }),
-  { status: 201, check: (b) => b.status === 'Draft' },
+  { status: 201, check: (b) => b.status === 'Open' && b.assignedTo === null },
   (b) => ({ waveId: b.waveId, targetQty: b.targetQty, status: b.status, assignedTo: b.assignedTo }));
 ID.wave = r.body?.waveId;
 
@@ -306,7 +313,7 @@ record('6.0c', 'task manager tạo được chiến dịch và tự giao cho mì
 record('6.0d', 'Chiến dịch chưa giao thì manager chưa tạo được task',
   await call(T.manager, 'POST', '/api/tasks',
     { waveId: ID.wave, taskType: 'Recording', description: 'Task sớm quá', targetQty: 1, startDate: isoDate(0), deadline: deadline(7) }),
-  { status: 422, code: 'wave_not_assigned_to_manager' });
+  { status: 403, code: 'wave_not_assigned_to_manager' });
 
 record('6.0e', 'admin giao chiến dịch cho manager',
   await call(T.admin, 'POST', `/api/waves/${ID.wave}/assign`, { assignedToUserId: ID.manager }),
@@ -324,7 +331,7 @@ record('6.2', 'Tự lấp 2 cặp câu', await call(T.manager, 'POST', `/api/tas
   { status: 200, check: (b) => b.added >= 1 }, (b) => ({ added: b.added, items: b.task.items.map((i) => i.id) }));
 
 record('6.3', 'Giao cho speaker2', await call(T.manager, 'POST', `/api/tasks/${ID.task}/assign`, { userIds: [ID.speaker2] }),
-  { status: 200, check: (b) => b.summary.status === 'Open' }, (b) => ({ status: b.summary.status, assignees: b.summary.assignees }));
+  { status: 200, check: (b) => b.summary.status === 'InProgress' }, (b) => ({ status: b.summary.status, assignees: b.summary.assignees }));
 
 // Truy vấn này dùng mảng.Contains(...) trong LINQ — đúng chỗ C# 14 có thể đổi cách chọn hàm.
 record('6.3b', 'Tổng hợp theo người nhận', await call(T.manager, 'GET', '/api/tasks/by-assignee'),
@@ -339,9 +346,11 @@ for (const variant of ['CodeSwitching', 'PureVietnamese']) {
     await call(T.speaker2, 'POST', '/api/recordings', audioForm('giong-3s.wav', ID.taskScript, variant, ID.task)),
     { status: 201, check: (b) => b.recording.taskId === ID.task }, (b) => ({ recordingId: b.recording.recordingId }));
 
-  for (const [i, who] of ['reviewer', 'reviewer2', 'reviewer3'].entries()) {
-    await call(T[who], 'POST', `/api/recordings/${up.body.recording.recordingId}/reviews`,
-      reviewPayload('Approved', i + 1));
+  for (const [i, who] of ['reviewer', 'reviewer2'].entries()) {
+    record('6.5-' + variant + '-' + who, 'Duyệt bản thu trong task',
+      await call(T[who], 'POST', `/api/recordings/${up.body.recording.recordingId}/reviews`,
+        reviewPayload('Approved', i + 1)),
+      { status: 201, check: b => b.isFinal === (i === 1) });
   }
 }
 
@@ -349,25 +358,27 @@ record('6.6', 'Cặp câu đủ hai bản đạt → task hoàn thành', await c
   { status: 200, check: (b) => b.summary.status === 'Completed' && b.summary.progress.done === 1 },
   (b) => ({ status: b.summary.status, progress: b.summary.progress, items: b.items.map((i) => `${i.id} ${i.status}`) }));
 
-// ------------------------------------------------------------ lỗi nội dung đẩy câu về duyệt lại
-console.log('\n== Lý do nhóm content đẩy câu về duyệt lại ==');
-r = record('7.1', 'speaker1 nộp bản mới để thử', await call(T.speaker1, 'GET', '/api/speaker/scripts/next'), { status: 200 },
+// Sample: content_mismatch là lỗi đọc audio, không phải báo lỗi câu.
+console.log('== Đọc sai văn bản ==');
+r = record('7.1', 'speaker1 nộp bản mới để thử', await call(T.speaker1, 'GET', nextScript), { status: 200 },
   (b) => ({ scriptId: b.scriptId }));
 const testScript = r.body?.scriptId;
 
-r = await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', testScript, 'CodeSwitching'));
+r = await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', testScript, 'CodeSwitching', recordingTask));
 const testRec = r.body?.recording?.recordingId;
 
-for (const [i, who] of ['reviewer', 'reviewer2', 'reviewer3'].entries()) {
-  await call(T[who], 'POST', `/api/recordings/${testRec}/reviews`,
-    reviewPayload('Rejected', i + 1, { rejectionReasonCodes: ['content_mismatch'], comment: 'Câu sai chính tả' }));
+for (const [i, who] of ['reviewer', 'reviewer2'].entries()) {
+  record('7.1-' + who, 'Từ chối audio đọc sai',
+    await call(T[who], 'POST', '/api/recordings/' + testRec + '/reviews',
+      reviewPayload('Rejected', i + 1, { rejectionReasonCodes: ['content_mismatch'], comment: 'Đọc thiếu từ' })),
+    { status: 201, check: b => b.isFinal === (i === 1) });
 }
 
 record('7.2', 'Bản ghi bị từ chối', await call(T.admin, 'GET', `/api/recordings/${testRec}`),
   { status: 200, check: (b) => b.status === 'Rejected' }, (b) => ({ status: b.status }));
 
-record('7.3', 'Câu tự quay về trạng thái chờ duyệt nội dung', await call(T.admin, 'GET', `/api/scripts/${testScript}`),
-  { status: 200, check: (b) => b.status === 'PendingValidation' }, (b) => ({ status: b.status }));
+record('7.3', 'Đọc sai không làm mất trạng thái Validated của câu', await call(T.admin, 'GET', `/api/scripts/${testScript}`),
+  { status: 200, check: (b) => b.status === 'Validated' }, (b) => ({ status: b.status }));
 
 // ------------------------------------------------------------ thống kê và nhật ký
 console.log('\n== Thống kê và nhật ký ==');
@@ -389,25 +400,38 @@ console.log('9.3 bảng phân mảnh: ' + psql("select count(*) from pg_class wh
 
 // ------------------------------------------------------------ task duyệt: danh sách bản ghi trong task
 console.log('\n== Task duyệt: Reviewer xem danh sách bản ghi trong task ==');
-r = record('10.1', 'speaker1 lấy một câu còn trống', await call(T.speaker1, 'GET', '/api/speaker/scripts/next'),
+// Bản ghi trong gói demo đã có task duyệt riêng. Tạo gói chưa gắn reviewer để kiểm tra giao thủ công.
+const source = record('10.0a', 'Tạo gói thu riêng cho hai câu vừa duyệt',
+  await call(T.manager, 'POST', '/api/tasks', {
+    waveId: ID.wave, taskType: 'Recording', description: 'Thu hai câu IT', targetQty: 2,
+    startDate: isoDate(0), deadline: deadline(7)
+  }), { status: 201 }).body.summary.taskId;
+record('10.0b', 'Thêm hai câu vào gói',
+  await call(T.manager, 'POST', '/api/tasks/' + source + '/items', { ids: [ID.imported, ID.contributed] }),
+  { status: 200, check: b => b.added === 2 });
+record('10.0c', 'Giao gói cho speaker1',
+  await call(T.manager, 'POST', '/api/tasks/' + source + '/assign', { userIds: [ID.speaker1] }),
+  { status: 200, check: b => b.summary.status === 'InProgress' });
+const nextSource = '/api/speaker/scripts/next?taskId=' + source;
+r = record('10.1', 'speaker1 lấy một câu còn trống', await call(T.speaker1, 'GET', nextSource),
   { status: 200 }, (b) => ({ scriptId: b.scriptId }));
 const rvScript = r.body?.scriptId;
 
 r = record('10.2a', 'speaker1 nộp bản CodeSwitching, chưa ai duyệt',
-  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', rvScript, 'CodeSwitching')),
+  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', rvScript, 'CodeSwitching', source)),
   { status: 201, check: (b) => b.recording.status === 'PendingReview' }, (b) => ({ recordingId: b.recording.recordingId }));
 const rvRec = r.body?.recording?.recordingId;
 
 r = record('10.2b', 'speaker1 nộp luôn bản PureVietnamese của cặp đó',
-  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-4s.m4a', rvScript, 'PureVietnamese')),
+  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-4s.m4a', rvScript, 'PureVietnamese', source)),
   { status: 201 }, (b) => ({ recordingId: b.recording.recordingId }));
 const rvRec2 = r.body?.recording?.recordingId;
 
 r = record('10.2c', 'speaker1 lấy cặp câu khác',
-  await call(T.speaker1, 'GET', '/api/speaker/scripts/next'), { status: 200 }, (b) => ({ scriptId: b.scriptId }));
+  await call(T.speaker1, 'GET', nextSource), { status: 200 }, (b) => ({ scriptId: b.scriptId }));
 
 r = record('10.2d', 'speaker1 nộp thêm một bản nữa',
-  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', r.body?.scriptId, 'CodeSwitching')),
+  await call(T.speaker1, 'POST', '/api/recordings', audioForm('giong-3s.wav', r.body?.scriptId, 'CodeSwitching', source)),
   { status: 201 }, (b) => ({ recordingId: b.recording.recordingId }));
 const rvRec3 = r.body?.recording?.recordingId;
 
@@ -418,22 +442,28 @@ r = record('10.3', 'manager tạo task duyệt',
 const rvTask = r.body?.summary?.taskId;
 
 // Chỉ tiêu phải không vượt quá số mục trong task, nếu không bước giao việc trả 422 target_exceeds_items.
+record('10.3b', 'Từ chối mã bản ghi null trước khi thêm mục',
+  await call(T.manager, 'POST', '/api/tasks/' + rvTask + '/items', { ids: [rvRec, null] }),
+  { status: 422, code: 'invalid_item_id' });
 record('10.4', 'Đưa ba bản ghi vào task duyệt',
   await call(T.manager, 'POST', `/api/tasks/${rvTask}/items`, { ids: [rvRec, rvRec2, rvRec3] }),
   { status: 200, check: (b) => b.added === 3 }, (b) => ({ added: b.added, items: b.task.items.map((i) => i.id) }));
 
 record('10.5', 'Giao task duyệt cho reviewer', await call(T.manager, 'POST', `/api/tasks/${rvTask}/assign`, { userIds: [ID.reviewer] }),
-  { status: 200, check: (b) => b.summary.status === 'Open' }, (b) => ({ status: b.summary.status, assignees: b.summary.assignees }));
+  { status: 200, check: (b) => b.summary.status === 'InProgress' }, (b) => ({ status: b.summary.status, assignees: b.summary.assignees }));
 
 record('10.5b', 'Task duyệt hiện trong tiến độ của reviewer', await call(T.reviewer, 'GET', '/api/reviewer/progress'),
   { status: 200, check: (b) => b.activeTasks.some((t) => t.taskId === rvTask) },
   (b) => ({ totalReviews: b.totalReviews, tasks: b.activeTasks.map((t) => `#${t.taskId} ${t.done}/${t.targetQty}`) }));
 
-record('10.6', 'reviewer xem danh sách bản ghi trong task',
+// Sample nhóm theo cặp. Bản còn có thể duyệt đứng chính, bản kia nằm trong sibling.
+const variantsOf = items => items.flatMap(item => item.sibling ? [item, item.sibling] : [item]);
+record('10.6', 'Ba bản ghi được nhóm thành hai câu',
   await call(T.reviewer, 'GET', `/api/reviewer/tasks/${rvTask}/recordings`),
-  { status: 200, check: (b) => b.total === 3 && b.items.length === 3
-      && b.items.every((i) => i.canReview === true && i.reviewsDone === 0 && i.myReviewDone === false
-                              && i.blocker === 'None' && i.roundsRequired === 3 && i.queueStatus === 'Queued') },
+  { status: 200, check: (b) => b.total === 2 && b.items.length === 2
+      && b.items.every(i => i.roundsRequired === 3 && i.queueStatus === 'Queued')
+      && [rvRec, rvRec2, rvRec3].every(id => variantsOf(b.items).some(i =>
+        i.recordingId === id && i.canReview && i.reviewsDone === 0 && !i.myReviewDone && i.blocker === 'None')) },
   (b) => ({ total: b.total, items: b.items.map((i) => `${i.recordingId} ${i.sentenceVariant} ${i.reviewsDone}/${i.roundsRequired} canReview=${i.canReview}`) }));
 
 record('10.7', 'Danh sách không lộ quyết định của ai',
@@ -456,24 +486,22 @@ record('10.11', 'reviewer duyệt bản đó trong task',
   await call(T.reviewer, 'POST', `/api/recordings/${rvRec}/reviews`, reviewPayload('Approved', 1, { taskId: rvTask })),
   { status: 201, check: (b) => b.reviewsSoFar === 1 && b.isFinal === false }, (b) => ({ round: b.round, reviewsSoFar: b.reviewsSoFar }));
 
-// Thứ tự là bản gần đủ lượt lên trước, nên bản vừa duyệt nằm đầu danh sách.
 record('10.12', 'Danh sách đánh dấu đúng bản mình đã duyệt',
   await call(T.reviewer, 'GET', `/api/reviewer/tasks/${rvTask}/recordings`),
-  { status: 200, check: (b) => b.total === 3
-      && b.items[0].recordingId === rvRec && b.items[0].myReviewDone === true
-      && b.items[0].reviewsDone === 1 && b.items[0].canReview === false
-      && b.items[0].blocker === 'AlreadyReviewedByMe'
-      && b.items.filter((i) => i.canReview).length === 2 },
+  { status: 200, check: (b) => b.total === 2 && b.items.every(i => i.canReview)
+      && b.items.some(i => i.recordingId === rvRec2 && i.sibling?.recordingId === rvRec
+        && i.sibling.myReviewDone && i.sibling.reviewsDone === 1
+        && !i.sibling.canReview && i.sibling.blocker === 'AlreadyReviewedByMe') },
   (b) => ({ items: b.items.map((i) => `${i.recordingId} ${i.reviewsDone}/${i.roundsRequired} mine=${i.myReviewDone} ${i.blocker} ${i.queueStatus}`) }));
 
-record('10.13', 'Lọc bỏ bản mình đã duyệt',
+record('10.13', 'Giữ cả hai câu còn biến thể duyệt được',
   await call(T.reviewer, 'GET', `/api/reviewer/tasks/${rvTask}/recordings?onlyReviewable=true`),
-  { status: 200, check: (b) => b.total === 2 && b.items.every((i) => i.recordingId !== rvRec) },
+  { status: 200, check: (b) => b.total === 2 && [rvRec2, rvRec3].every(id => b.items.some(i => i.recordingId === id && i.canReview)) },
   (b) => ({ total: b.total, items: b.items.map((i) => i.recordingId) }));
 
 record('10.13b', 'Phân trang danh sách',
-  await call(T.reviewer, 'GET', `/api/reviewer/tasks/${rvTask}/recordings?page=2&pageSize=2`),
-  { status: 200, check: (b) => b.total === 3 && b.items.length === 1 && b.page === 2 && b.hasNext === false },
+  await call(T.reviewer, 'GET', `/api/reviewer/tasks/${rvTask}/recordings?page=2&pageSize=1`),
+  { status: 200, check: (b) => b.total === 2 && b.items.length === 1 && b.totalPages === 2 && b.page === 2 && b.hasNext === false },
   (b) => ({ total: b.total, page: b.page, pageSize: b.pageSize, totalPages: b.totalPages, tren_trang: b.items.length }));
 
 record('10.14', 'Mở lại bản đã duyệt thì bị chặn', await call(T.reviewer, 'GET', `/api/reviewer/recordings/${rvRec}`),

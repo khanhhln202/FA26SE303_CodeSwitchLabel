@@ -43,7 +43,7 @@ for (const n of ['admin', 'manager', 'speaker1']) T[n] = (await login(`${n}@code
 const adminId = (await call(T.admin, 'GET', '/api/auth/me')).body.userId;
 
 console.log('\n== Phân quyền ==');
-record('1.1', 'Task Manager gọi API quản lý người dùng', await call(T.manager, 'GET', '/api/users'), { status: 403 });
+record('1.1', 'Task Manager gọi API quản lý người dùng', await call(T.manager, 'GET', '/api/users'), { status: 200, check: b => b.items.some(u => u.role === 'Speaker') });
 record('1.2', 'Speaker gọi API quản lý người dùng', await call(T.speaker1, 'GET', '/api/users'), { status: 403 });
 record('1.3', 'Admin lọc tài khoản Speaker', await call(T.admin, 'GET', '/api/users?role=Speaker'),
   { status: 200, check: (b) => b.total === 2 }, (b) => ({ total: b.total, users: b.items.map((u) => u.email) }));
@@ -103,7 +103,7 @@ record('4.4', 'Task Manager đọc hồ sơ người đọc', await call(T.manag
 
 console.log('\n== Danh sách người giao được việc ==');
 record('5.1', 'Người nhận hợp lệ cho task thu âm', await call(T.manager, 'GET', '/api/tasks/assignable-users?taskType=Recording'),
-  { status: 200, check: (b) => b.length === 3 && b.every((u) => u.role === 'Speaker') && !('email' in b[0]) }, (b) => b);
+  { status: 200, check: (b) => b.length === 3 && b.every((u) => u.role === 'Speaker') && b.some(u => u.userId === s3 && u.email) }, (b) => b);
 record('5.2', 'Thiếu loại task', await call(T.manager, 'GET', '/api/tasks/assignable-users'), { status: 400 });
 
 console.log('\n== Đổi vai bị chặn khi đang nhận task ==');
@@ -119,7 +119,7 @@ r = await call(T.manager, 'POST', '/api/tasks', { waveId, taskType: 'Recording',
 const taskId = r.body.summary.taskId;
 await call(T.manager, 'POST', `/api/tasks/${taskId}/items`, { autoFill: { count: 2 } });
 record('6.1', 'Giao task cho speaker3', await call(T.manager, 'POST', `/api/tasks/${taskId}/assign`, { userIds: [s3] }),
-  { status: 200, check: (b) => b.summary.status === 'Open' }, (b) => ({ taskId, status: b.summary.status }));
+  { status: 200, check: (b) => b.summary.status === 'InProgress' }, (b) => ({ taskId, status: b.summary.status }));
 record('6.2', 'Số task hiện trong danh sách người giao được việc', await call(T.manager, 'GET', '/api/tasks/assignable-users?taskType=Recording'),
   { status: 200, check: (b) => b.find((u) => u.userId === s3)?.activeTasks === 1 }, (b) => b.find((u) => u.userId === s3));
 record('6.3', 'Đổi speaker3 sang Reviewer khi đang nhận task',

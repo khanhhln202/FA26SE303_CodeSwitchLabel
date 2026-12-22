@@ -1031,6 +1031,9 @@ public class TaskService(
                 "Task đóng góp nhận câu từ tình nguyện viên, không thêm mục thủ công.");
         }
 
+        if (request.Ids is null || request.Ids.Any(string.IsNullOrWhiteSpace))
+            throw new UnprocessableException("invalid_item_id", "Mã mục trong danh sách ids không được để trống.");
+
         var hasIds = request.Ids.Count > 0;
         var hasAutoFill = request.AutoFill is not null;
 

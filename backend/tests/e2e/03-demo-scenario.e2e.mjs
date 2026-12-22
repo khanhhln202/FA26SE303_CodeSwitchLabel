@@ -104,7 +104,12 @@ S('1.2', 'khách', 'GET', '/api/users', await call(null, 'GET', '/api/users'), 4
 S('1.3', 'khách', 'POST', '/api/auth/login', await login(mail('admin'), 'sai-mat-khau'), 400);
 r = S('1.4', 'khách', 'POST', '/api/auth/login', await login(mail('admin'), PW), 200, (b) => ({ userId: b.user.userId, role: b.user.role }));
 T.admin = r.body.accessToken;
-for (const n of ['manager', 'reviewer', 'reviewer2', 'reviewer3', 'speaker1', 'speaker2']) T[n] = (await login(mail(n), PW)).body.accessToken;
+const userIds = {};
+for (const n of ['manager', 'reviewer', 'reviewer2', 'reviewer3', 'speaker1', 'speaker2']) {
+  const { user, accessToken } = (await login(mail(n), PW)).body;
+  T[n] = accessToken;
+  userIds[n] = user.userId;
+}
 S('1.6', 'speaker1', 'GET', '/api/users', await call(T.speaker1, 'GET', '/api/users'), 403);
 
 console.log('\n== Màn 2 · Nhập kho câu');
@@ -120,7 +125,7 @@ Q('2b', 'select script_id, status, domain, en_word_count, import_batch_id from s
 Q('2c', `select s.script_id, s.cs_content, s.vi_content, w.en_word, w.vi_word, w.relation from script s left join script_word w on w.script_id = s.script_id where s.script_id = '${maNhap}';`, true);
 
 console.log('\n== Màn 3 · Duyệt câu trước khi thu');
-// Chuẩn bị cho 3.2–3.3: speaker1 phải có câu của chính mình thì mới tự từ chối được.
+// Chuẩn bị cho 3.2–3.3: Speaker gửi câu, Reviewer kiểm tra và từ chối có lý do.
 // Câu này không tính vào bảng kết quả — nó chỉ là dữ liệu dựng trước cho hai bước kế.
 const cauCuaSpeaker = await call(T.speaker1, 'POST', '/api/speaker/scripts/contribute', {
   csContent: '[vi]Chiều nay [en]deadline [vi]của em là mấy giờ ạ?',
@@ -131,8 +136,8 @@ const cauCuaSpeaker = await call(T.speaker1, 'POST', '/api/speaker/scripts/contr
   ]
 });
 const maCuaSpeaker = cauCuaSpeaker.body.scriptId;
-S('3.2', 'speaker1', 'POST', `/api/scripts/${maCuaSpeaker}/review`, await call(T.speaker1, 'POST', `/api/scripts/${maCuaSpeaker}/review`, { action: 'Rejected' }), 422);
-S('3.3', 'speaker1', 'POST', `/api/scripts/${maCuaSpeaker}/review`, await call(T.speaker1, 'POST', `/api/scripts/${maCuaSpeaker}/review`,
+S('3.2', 'reviewer', 'POST', `/api/scripts/${maCuaSpeaker}/review`, await call(T.reviewer, 'POST', `/api/scripts/${maCuaSpeaker}/review`, { action: 'Rejected' }), 422);
+S('3.3', 'reviewer', 'POST', `/api/scripts/${maCuaSpeaker}/review`, await call(T.reviewer, 'POST', `/api/scripts/${maCuaSpeaker}/review`,
   { action: 'Rejected', errorReasonCode: 'unnatural', comment: 'Người Việt không chêm "very" vào giữa câu như vậy' }), 200, (b) => ({ status: b.status }));
 // Câu đang chờ duyệt thì lấy từ hàng đợi của chính reviewer, không ghi cứng mã câu.
 const choDuyet = await call(T.reviewer, 'GET', '/api/reviewer/scripts/next');
@@ -175,13 +180,13 @@ r = S('4.0a', 'admin', 'POST', '/api/waves', await call(T.admin, 'POST', '/api/w
   (b) => ({ waveId: b.waveId, status: b.status, targetQty: b.targetQty }));
 const waveId = r.body.waveId;
 S('4.0b', 'manager', 'POST', '/api/tasks', await call(T.manager, 'POST', '/api/tasks',
-  { waveId, taskType: 'Recording', description: 'Chiến dịch chưa giao', targetQty: 1, startDate: batDau, deadline: DEADLINE }), 422);
+  { waveId, taskType: 'Recording', description: 'Chiến dịch chưa giao', targetQty: 1, startDate: batDau, deadline: DEADLINE }), 403);
 S('4.0c', 'admin', 'POST', '/api/waves/' + waveId + '/assign',
-  await call(T.admin, 'POST', '/api/waves/' + waveId + '/assign', { assignedToUserId: 2 }), 200, (b) => ({ assignedTo: b.assignedTo }));
+  await call(T.admin, 'POST', '/api/waves/' + waveId + '/assign', { assignedToUserId: userIds.manager }), 200, (b) => ({ assignedTo: b.assignedTo }));
 r = S('4.2', 'manager', 'POST', '/api/tasks', await call(T.manager, 'POST', '/api/tasks', { waveId, taskType: 'Recording', description: 'Thu âm câu chủ đề IT', targetQty: 1, startDate: batDau, deadline: DEADLINE }), 201, (b) => ({ taskId: b.summary.taskId }));
 const taskId = r.body.summary.taskId;
 S('4.3', 'manager', 'POST', `/api/tasks/${taskId}/items`, await call(T.manager, 'POST', `/api/tasks/${taskId}/items`, { autoFill: { count: 2, domain: 'ItTechnology' } }), 200, (b) => ({ added: b.added }));
-S('4.5', 'manager', 'POST', `/api/tasks/${taskId}/assign`, await call(T.manager, 'POST', `/api/tasks/${taskId}/assign`, { userIds: [6] }), 200, (b) => ({ status: b.summary.status }));
+S('4.5', 'manager', 'POST', `/api/tasks/${taskId}/assign`, await call(T.manager, 'POST', `/api/tasks/${taskId}/assign`, { userIds: [userIds.speaker1] }), 200, (b) => ({ status: b.summary.status }));
 Q('4a', "select task_id, task_type, target_qty, status, deadline at time zone 'Asia/Ho_Chi_Minh' as han_gio_vn from task;");
 Q('4b', `select script_id, status from task_script where task_id = ${taskId} order by script_id;`);
 Q('4c', `select user_id, assignment_status from task_assignment where task_id = ${taskId};`);
@@ -208,7 +213,7 @@ Q('6x', `select recording_id, status from recording where recording_id = '${recC
 S('6.11', 'reviewer3', 'POST', `/api/recordings/${recCs}/reviews`, await call(T.reviewer3, 'POST', `/api/recordings/${recCs}/reviews`,
   reviewPayload('Approved', 3, { comment: 'Tiếng quạt nhỏ, vẫn nghe rõ từng từ' })), 201, (b) => ({ isFinal: b.isFinal, recordingStatus: b.recordingStatus }));
 for (const [who, round] of [['reviewer', 1], ['reviewer2', 2], ['reviewer3', 3]]) {
-  S('6.13', who, 'POST', `/api/recordings/${recVi}/reviews`, await call(T[who], 'POST', `/api/recordings/${recVi}/reviews`, reviewPayload('Approved', round)), 201);
+  S('6.13', who, 'POST', `/api/recordings/${recVi}/reviews`, await call(T[who], 'POST', `/api/recordings/${recVi}/reviews`, reviewPayload('Approved', round)), round === 3 ? 409 : 201);
 }
 Q('6a', 'select recording_id, review_round, reviewer_id, decision, left(comment, 35) as ghi_chu from review order by review_id;');
 Q('6b', 'select r.recording_id, r.review_round, rr.reason_code, rr.category from review_rejection_reason x join review r on r.review_id = x.review_id join rejection_reason rr on rr.reason_id = x.reason_id;');
@@ -225,9 +230,21 @@ console.log('\n== Màn 8 · Cấu hình hệ thống');
 r = await call(T.admin, 'PUT', '/api/admin/config/recording.min_duration_sec', { value: '5' });
 S('8.2', 'admin', 'PUT', '/api/admin/config/recording.min_duration_sec', r, 204);
 Q('8a', "select config_key, config_value, updated_by, updated_at from system_config where config_key = 'recording.min_duration_sec';");
-r = S('8.3', 'speaker2', 'GET', '/api/speaker/scripts/next', await call(T.speaker2, 'GET', '/api/speaker/scripts/next'), 200, (b) => ({ scriptId: b.scriptId }));
+// Speaker thứ hai cần gói riêng để thử QC và các định dạng audio.
+const second = S('8.2a', 'manager', 'POST', '/api/tasks', await call(T.manager, 'POST', '/api/tasks', {
+  waveId, taskType: 'Recording', description: 'Kiểm tra audio', targetQty: 1, startDate: batDau, deadline: DEADLINE
+}), 201);
+const task2 = second.body.summary.taskId;
+for (const [step, action, payload] of [
+  ['8.2b', 'items', { autoFill: { count: 2, domain: 'ItTechnology' } }],
+  ['8.2c', 'assign', { userIds: [userIds.speaker2] }]
+]) {
+  const path = '/api/tasks/' + task2 + '/' + action;
+  S(step, 'manager', 'POST', path, await call(T.manager, 'POST', path, payload), 200);
+}
+r = S('8.3', 'speaker2', 'GET', '/api/speaker/scripts/next?taskId=' + task2, await call(T.speaker2, 'GET', '/api/speaker/scripts/next?taskId=' + task2), 200, (b) => ({ scriptId: b.scriptId }));
 const Y = r.body.scriptId;
-r = S('8.4', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm('giong-4s.m4a', Y, 'CodeSwitching')), 201, (b) => ({ recordingId: b.recording.recordingId, status: b.recording.status }));
+r = S('8.4', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm('giong-4s.m4a', Y, 'CodeSwitching', task2)), 201, (b) => ({ recordingId: b.recording.recordingId, status: b.recording.status }));
 const ry = r.body.recording.recordingId;
 Q('8b', `select recording_id, status, duration_sec from recording where recording_id = '${ry}';`);
 r = await call(T.admin, 'PUT', '/api/admin/config/recording.min_duration_sec', { value: '1' });
@@ -269,13 +286,13 @@ S('A.6c', 'admin', 'PUT', '/api/admin/config/import.max_scripts_per_batch', r, 2
 Q('A-lo', 'select batch_id, file_name, script_count, imported_by from import_batch order by batch_id;');
 
 console.log('\n== Bổ sung B · Nộp file âm thanh');
-r = S('B.1', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm(EXTRA + 'audio-giong-2s.webm', Y, 'CodeSwitching')), 201,
+r = S('B.1', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm(EXTRA + 'audio-giong-2s.webm', Y, 'CodeSwitching', task2)), 201,
   (b) => ({ recordingId: b.recording.recordingId, status: b.recording.status, durationSec: b.recording.durationSec, audioFormat: b.recording.audioFormat, qcPassed: b.qcPassed }));
 const recCs2 = r.body.recording.recordingId;
-S('B.2', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm(EXTRA + 'audio-qua-dai-35s.wav', Y, 'PureVietnamese')), 201,
+S('B.2', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm(EXTRA + 'audio-qua-dai-35s.wav', Y, 'PureVietnamese', task2)), 201,
   (b) => ({ recordingId: b.recording.recordingId, status: b.recording.status, durationSec: b.recording.durationSec, qcPassed: b.qcPassed, qcIssues: b.qcIssues }));
-S('B.3', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm(EXTRA + 'audio-rong.wav', Y, 'PureVietnamese')), 422);
-S('B.4', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm(EXTRA + 'audio-khong-phai-am-thanh.m4a', Y, 'PureVietnamese')), 422);
+S('B.3', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm(EXTRA + 'audio-rong.wav', Y, 'PureVietnamese', task2)), 422);
+S('B.4', 'speaker2', 'POST', '/api/recordings', await call(T.speaker2, 'POST', '/api/recordings', audioForm(EXTRA + 'audio-khong-phai-am-thanh.m4a', Y, 'PureVietnamese', task2)), 422);
 Q('B', `select recording_id, status, duration_sec, audio_format from recording where script_id = '${Y}' order by recorded_at;`);
 r = await call(T.speaker2, 'GET', `/api/recordings/${recCs2}/audio-url`);
 probe(`B ${recCs2} (gốc webm)`, r.body.url);

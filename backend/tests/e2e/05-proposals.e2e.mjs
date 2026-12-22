@@ -210,6 +210,16 @@ const reviewTask = B('4.1b', 'manager', 'POST', '/api/tasks',
     assigneeUserIds: [reviewer.userId]
   }), 201, (b) => ({ taskId: b.summary?.taskId, assignees: b.summary?.assignees?.length }));
 
+// Sample chỉ bật Lưu câu đã sửa sau khi nội dung thay đổi.
+const resolvePath = '/api/reviewer/proposals/' + baoLoi.body.proposalId + '/resolve';
+const unchanged = B('4.1c', 'reviewer', 'POST', resolvePath,
+  await goi(reviewer.token, 'POST', resolvePath, {
+    decision: 'Accepted', reviewTaskId: reviewTask.body.summary.taskId,
+    appliedCsContent: cauNhap[0].cs_transcript, appliedViContent: cauNhap[0].vi_equivalent,
+    appliedAlignment: cauNhap[0].alignment
+  }), 422);
+if (unchanged.body?.code !== 'report_unchanged') throw new Error('Sai lý do từ chối bản sửa không đổi');
+
 const duyet = B('4.2', 'reviewer', 'POST', `/api/reviewer/proposals/${baoLoi.body.proposalId}/resolve`,
   await goi(reviewer.token, 'POST', `/api/reviewer/proposals/${baoLoi.body.proposalId}/resolve`, {
     reviewTaskId: reviewTask.body.summary.taskId,
