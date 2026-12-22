@@ -71,7 +71,15 @@ public class CoordinationController(CoordinationService service) : ControllerBas
 
     /// <summary>Giao ghi bù, ghi dự phòng hoặc đóng góp bổ sung.</summary>
     /// <remarks>
-    /// Chọn loại việc và hạn phù hợp với giai đoạn hiện tại. Mỗi Speaker phải hoạt động, chỉ xuất hiện một
+    /// Gửi `kind` đúng chữ hoa, chữ thường theo giai đoạn hiện tại của nhiệm vụ cha (`coordinationStage`).
+    ///
+    /// - `Retake` — Ghi âm bù khi nhiệm vụ ghi âm ở giai đoạn `Retake`. Hạn giao không vượt quá `retakeUntil`.
+    /// - `Reserve` — Ghi âm dự phòng khi nhiệm vụ ghi âm ở giai đoạn `Reserve`. Hạn giao không vượt quá `reserveUntil`.
+    /// - `Supplement` — Đóng góp bổ sung khi nhiệm vụ không phải ghi âm ở giai đoạn `Review`. Hạn giao không vượt quá `reviewUntil`.
+    ///
+    /// Ví dụ bên dưới dùng `"kind": "Reserve"` để giao ghi âm dự phòng.
+    ///
+    /// Hạn giao phải sau thời điểm hiện tại. Mỗi Speaker phải hoạt động, chỉ xuất hiện một
     /// lần và có chỉ tiêu dương. Tổng giao không vượt phần thiếu. Nếu gặp 409 `item_unavailable`, tải lại các
     /// câu chưa giao và chưa chờ duyệt rồi lập phân công mới.
     ///
