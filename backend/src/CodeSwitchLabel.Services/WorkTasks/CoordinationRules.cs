@@ -92,7 +92,7 @@ public static class CoordinationRules
     public static string Next(WorkTask task, CoordinationTotals p, bool due)
     {
         var stage = task.CoordinationStage;
-        if (stage is "Recording" or "Contribution" && (due || p.Submitted >= p.TargetQty))
+        if (stage is "Recording" or "Contribution")
             return "Review";
         if (stage is "Review" or "Retake" or "Reserve" && Complete(task.TaskType, p)) return "Finished";
         if (task.TaskType == TaskType.Recording)

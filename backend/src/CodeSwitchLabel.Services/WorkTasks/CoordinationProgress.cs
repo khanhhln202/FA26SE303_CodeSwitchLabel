@@ -195,6 +195,16 @@ public sealed partial class CoordinationService
             .Select(a => new TaskAssigneeDto(a.UserId, a.User.FullName, a.TargetQty,
                 db.Reviews.Count(r => r.TaskId == a.TaskId && r.ReviewerId == a.UserId) +
                 db.ScriptReviews.Count(r => r.Script.ContributionTaskId == id && r.UserId == a.UserId), 0)).ToListAsync(ct);
+        if (root.TaskType == TaskType.Contribution && root.CoordinationStage is "Review" or "Finished")
+        {
+            // Supplement tasks have their own reviewers. Scale only the original panel's workload.
+            var submitted = state.Items.Count(i => i.TaskId == id);
+            reviewers = reviewers.ConvertAll(r => r with
+            {
+                TargetQty = (int)Math.Round((decimal)submitted * (r.TargetQty ?? 0) / Math.Max(1, root.TargetQty),
+                    MidpointRounding.AwayFromZero)
+            });
+        }
         return new(id, root.CoordinationStage, root.Version, root.Deadline <= now && root.Status == WorkTaskStatus.InProgress,
             root.RecordingUntil is { } end ? new(end, root.ReviewUntil!.Value, root.RetakeUntil!.Value, root.FinalReviewUntil!.Value, root.ReserveUntil, root.Version) : null,
             root.WriteUntil is { } write ? new(write, root.ReviewUntil!.Value, root.Version) : null,

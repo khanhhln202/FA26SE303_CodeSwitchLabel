@@ -18,6 +18,49 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
 {
     readonly string connectionString = fixture.ConnectionString;
     CoordinationService Service => Scope.ServiceProvider.GetRequiredService<CoordinationService>();
+
+    [Theory]
+    [InlineData(TaskType.Recording)]
+    [InlineData(TaskType.Contribution)]
+    public async Task ManagerCanStopAssignedWorkEarlyWithoutFillingMissingSlots(TaskType type)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTimeOffset.UtcNow;
+        var root = await CreateTaskAsync(WaveId, type, 4, ManagerUserId);
+        if (type == TaskType.Recording)
+            CoordinationRules.SetRecording(root, new(now.AddDays(1), now.AddDays(2), now.AddDays(3),
+                now.AddDays(4), now.AddDays(5)), now);
+        else
+            CoordinationRules.SetContribution(root, new(now.AddDays(1), now.AddDays(2)), now);
+        await Db.SaveChangesAsync(ct);
+        var request = new AdvanceRequest(root.CoordinationStage!, root.Version, "early");
+        await Assert.ThrowsAsync<ConflictException>(() =>
+            Service.Execute(root.TaskId, request, ManagerUserId, false, ct));
+        root.Assignments.Add(new() { UserId = SpeakerUserId, TargetQty = 4, AssignedAt = now,
+            AssignmentStatus = AssignmentStatus.Active });
+        if (type == TaskType.Contribution)
+        {
+            var pair = await CreateTaskAsync(WaveId, TaskType.Review, 4, ManagerUserId);
+            pair.ContributionTaskId = root.TaskId;
+            pair.Assignments.Add(new() { UserId = ReviewerUserId, TargetQty = 2, AssignedAt = now,
+                AssignmentStatus = AssignmentStatus.Active });
+            var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+                $"[vi]Em câu {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+            script.ContributionTaskId = root.TaskId;
+        }
+        await Db.SaveChangesAsync(ct);
+        Assert.False(await Tasks.IsHardLockedAsync(root.TaskId, now, ct));
+        var result = await Service.Execute(root.TaskId, request, ManagerUserId, false, ct);
+        Assert.Equal("Review", result.Stage);
+        Assert.True(await Tasks.IsHardLockedAsync(root.TaskId, now, ct));
+        Assert.Equal(type == TaskType.Recording ? 4 : 3, result.Progress.MissingQty);
+        if (type == TaskType.Contribution)
+        {
+            var page = await Service.Page(root.TaskId, ManagerUserId, false, null, null, null, 1, 50, ct);
+            Assert.Equal(1, Assert.Single(page.Reviewers).TargetQty);
+        }
+    }
+
     [Fact]
     public async Task ReportGroupingAssignmentAndResolutionRespectRootAndReviewer()
     {

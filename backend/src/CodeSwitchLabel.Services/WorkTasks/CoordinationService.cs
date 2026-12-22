@@ -113,7 +113,13 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
             case AdvanceRequest a:
                 if (a.Version != root.Version || a.ExpectedStage != root.CoordinationStage)
                     throw new ConflictException("stale_stage", "Giai đoạn hoặc phiên bản đã thay đổi.");
-                var next = Next(root, state.Progress, Until(root) <= now);
+                var due = Until(root) <= now;
+                if (!due && root.CoordinationStage is "Recording" or "Contribution" &&
+                    state.Progress.Submitted < state.Progress.TargetQty &&
+                    !await db.TaskAssignments.AnyAsync(x => x.TaskId == id &&
+                        (x.AssignmentStatus == AssignmentStatus.Active || x.AssignmentStatus == AssignmentStatus.Completed), ct))
+                    throw new ConflictException("stage_incomplete", "Cần chia việc trước khi chuyển sang kiểm duyệt.");
+                var next = Next(root, state.Progress, due);
                 root.CoordinationStage = next;
                 if (next == "Review" && root.TaskType == TaskType.Recording)
                     await EnsureReportReview(root, ct);
