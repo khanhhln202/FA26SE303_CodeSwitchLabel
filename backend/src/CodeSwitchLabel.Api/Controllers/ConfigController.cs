@@ -24,6 +24,9 @@ public class ConfigController(
     /// <remarks>
     /// Mọi vai được đọc, nhưng ghi vẫn chỉ Admin qua `PUT /api/admin/config/{key}`.
     /// Dùng để FE nạp cấu hình khi khởi động.
+    ///
+    /// Dùng khi cần nhiều tham số trong cùng lần tải. Đọc theo khóa và kiểu giá trị thay vì dựa vào thứ tự
+    /// các phần tử trả về.
     /// </remarks>
     [HttpGet]
     [ProducesResponseType(typeof(IEnumerable<SystemConfigDto>), StatusCodes.Status200OK)]
@@ -33,6 +36,9 @@ public class ConfigController(
     /// <summary>Một tham số theo khoá.</summary>
     /// <remarks>
     /// Trả 404 nếu khoá không tồn tại. Ghi vẫn chỉ Admin qua `PUT /api/admin/config/{key}`.
+    ///
+    /// Chọn cách đọc này khi chỉ cần làm mới một tham số. Nếu gặp 404, đối chiếu danh sách khóa thực tế trước
+    /// khi gửi yêu cầu cập nhật.
     /// </remarks>
     [HttpGet("{key}")]
     [ProducesResponseType(typeof(SystemConfigDto), StatusCodes.Status200OK)]
@@ -44,6 +50,9 @@ public class ConfigController(
     /// <remarks>
     /// FE dùng cho ô chọn chủ đề, thay cho `admin_topic_config_v2` local.
     /// `includeInactive=true` (màn Admin) trả cả chủ đề đã xóa mềm để hiển thị dữ liệu cũ.
+    ///
+    /// Dùng mã trong kết quả làm giá trị domain khi nhập câu. Giữ tên hiển thị cho giao diện để việc đổi tên
+    /// chủ đề không làm sai mã đã chọn.
     /// </remarks>
     [HttpGet("topics")]
     [ProducesResponseType(typeof(IEnumerable<TopicDto>), StatusCodes.Status200OK)]

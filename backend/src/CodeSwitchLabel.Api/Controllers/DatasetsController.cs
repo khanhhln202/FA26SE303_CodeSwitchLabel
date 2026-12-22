@@ -18,6 +18,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// <remarks>
     /// Dataset mới tạo ở trạng thái nháp. Mỗi cặp câu phải đủ cả hai bản cs và vi trước khi phát hành.
     /// Trả 409 nếu tên dataset đã tồn tại, 422 nếu không có bản duyệt đạt nào phù hợp.
+    ///
+    /// Chọn các `recordingId` đã được duyệt. Nếu một bản chưa đạt, xử lý ở khâu duyệt trước khi lập bộ dữ
+    /// liệu. Giữ `datasetId` trả về để kiểm tra danh sách trước khi phát hành.
     /// </remarks>
     [HttpPost]
     [Authorize(Roles = "Admin")]
@@ -35,6 +38,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// <remarks>
     /// `?sort=` nhận `datasetId`, `createdAt`, `status`, `datasetName`, `recordingCount`;
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra mới nhất trước.
+    ///
+    /// Lọc theo trạng thái tương ứng với việc cần làm. Chọn Draft khi chuẩn bị phát hành, sau đó mở từng
+    /// `datasetId` để kiểm tra nội dung.
     /// </remarks>
     [HttpGet]
     [Authorize(Roles = "Admin")]
@@ -46,6 +52,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// <summary>Chi tiết dataset, kèm các cặp câu còn thiếu một biến thể.</summary>
     /// <remarks>
     /// Dùng để Admin biết còn thiếu bản ghi nào để hoàn tất dataset. Trả 404 nếu dataset không tồn tại.
+    ///
+    /// Đối chiếu từng bản thu theo `scriptId` và biến thể. Tổng số bản ghi chẵn chưa đủ chứng minh mọi cặp
+    /// đều có cả CS và VI.
     /// </remarks>
     [HttpGet("{id:long}")]
     [Authorize(Roles = "Admin")]
@@ -58,6 +67,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// <remarks>
     /// Sau khi phát hành, dataset không được sửa nữa. Trả 409 nếu còn cặp thiếu biến thể
     /// hoặc dataset không ở trạng thái nháp.
+    ///
+    /// Nếu dataset đã ở trạng thái Released, dịch vụ trả lại thông tin hiện tại. Khi phát hành lần đầu, đối
+    /// chiếu các cặp còn thiếu trước khi thử lại yêu cầu bị từ chối.
     /// </remarks>
     [HttpPost("{id:long}/release")]
     [Authorize(Roles = "Admin")]
@@ -73,6 +85,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// <remarks>
     /// Chỉ dataset đã phát hành mới lưu trữ được. Dataset lưu trữ vẫn giữ dữ liệu, chỉ
     /// biến khỏi danh sách đang dùng.
+    ///
+    /// Chọn thao tác này khi cần ngừng sử dụng một bộ đã phát hành nhưng vẫn phải giữ dữ liệu để đối chiếu.
+    /// Kiểm tra trạng thái sau khi lưu trữ.
     /// </remarks>
     [HttpPost("{id:long}/archive")]
     [Authorize(Roles = "Admin")]
@@ -84,6 +99,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// <summary>Xoá dataset nháp. Dataset đã phát hành hoặc lưu trữ thì không xoá được.</summary>
     /// <remarks>
     /// Trả 409 nếu dataset đã phát hành hoặc đã lưu trữ. Việc xoá không khôi phục được.
+    ///
+    /// Kiểm tra `datasetId` và trạng thái Draft ngay trước khi xác nhận. Nếu bộ dữ liệu đã công bố, chuyển
+    /// sang quy trình lưu trữ.
     /// </remarks>
     [HttpDelete("{id:long}")]
     [Authorize(Roles = "Admin")]
@@ -103,6 +121,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// Mỗi cặp một thư mục `speaker_{id}_{ngày Bangkok}` gồm `text/{scriptId}.json` (đúng schema nhập)
     /// và `audio/{scriptId}-cs.wav`, `audio/{scriptId}-vi.wav`. Chỉ xuất cặp có đủ hai bản đã duyệt.
     /// Tối đa 500 cặp mỗi lần. Nếu không đọc được tệp âm thanh, trả 503 để có thể thử lại.
+    ///
+    /// Xác định trước phạm vi xuất là một tập bản ghi hay toàn bộ dữ liệu đủ điều kiện của nhóm người đọc.
+    /// Kiểm tra mã đầu vào để tránh xuất rộng hơn dự kiến.
     /// </remarks>
     [HttpPost("export")]
     [EnableRateLimiting("dataset-export")]
@@ -143,6 +164,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// <remarks>
     /// `?includeAudio=true` (mặc định): đóng gói cả file ghi âm vào thư mục `audio/`.
     /// `?includeAudio=false`: chỉ lấy metadata kèm link nghe tạm 15 phút.
+    ///
+    /// Khi chỉ cần đối chiếu metadata, bỏ phần audio để giảm kích thước tệp. Nếu cần phát lại, kiểm tra đường
+    /// dẫn từng bản với thư mục âm thanh trong gói.
     /// </remarks>
     [HttpGet("{id:long}/download")]
     [EnableRateLimiting("dataset-export")]

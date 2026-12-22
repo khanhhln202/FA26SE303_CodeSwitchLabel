@@ -28,6 +28,9 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
     /// Manager giao cho người khác thì không lấy được.
     ///
     /// Hết câu thì trả `204 No Content`, không phải danh sách rỗng.
+    ///
+    /// Chỉ lấy câu khi đã sẵn sàng duyệt vì thao tác có giữ chỗ. Dùng `scriptId` trả về để gửi quyết định
+    /// trước khi chọn câu khác.
     /// </remarks>
     [HttpGet("api/reviewer/scripts/next")]
     [Authorize(Roles = "Reviewer")]
@@ -58,6 +61,9 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
     ///
     /// Duyệt hoặc từ chối vẫn dùng `POST /api/scripts/{id}/review` với `action` là
     /// `Accepted` hoặc `Rejected` — không có endpoint riêng.
+    ///
+    /// Dùng để xem trước nhiều câu mà không nhận giữ từng mục. Khi bắt đầu duyệt, kiểm tra lại quyền xử lý vì
+    /// hàng đợi có thể đã thay đổi.
     /// </remarks>
     [HttpGet("api/reviewer/contributions")]
     [Authorize(Roles = "Reviewer")]
@@ -67,7 +73,12 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
         => Ok(await queue.ListPendingContributionsAsync(User.GetUserId(), request, ct));
 
     /// <summary>Danh sách câu đóng góp gắn với task Review được giao cho Reviewer.</summary>
-    /// <remarks>Truyền mã task Review để lấy các câu đang chờ duyệt trong task đóng góp ghép cặp. Hỗ trợ lọc theo chủ đề và phân trang.</remarks>
+    /// <remarks>
+    /// Truyền mã task Review để lấy các câu đang chờ duyệt trong task đóng góp ghép cặp. Hỗ trợ lọc theo chủ đề và phân trang.
+    ///
+    /// Truyền ID nhiệm vụ duyệt được giao, tránh nhầm với ID nhiệm vụ đóng góp tạo ra câu. Dùng kết quả để
+    /// kiểm tra đúng nguồn trước khi quyết định.
+    /// </remarks>
     [HttpGet("api/reviewer/tasks/{id:long}/contributions")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(PagedResult<ContributionReviewItemDto>), StatusCodes.Status200OK)]
@@ -83,6 +94,9 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
     /// Dùng `?type=contribution|report|all` (mặc định all), `?domain=` lọc chủ đề,
     /// `?page=` và `?pageSize=` phân trang. `report` chỉ có trong kho tự do; báo lỗi phát sinh
     /// trong task ghi âm sẽ tự quay về kho tự do sau khi Speaker gửi.
+    ///
+    /// Chọn rõ phạm vi khi chuyển giữa kho tự do và nhiệm vụ. Đặt lại trang đầu khi đổi `taskId` để tránh bỏ
+    /// qua các mục ở đầu danh sách mới.
     /// </remarks>
     [HttpGet("api/reviewer/pending-items")]
     [Authorize(Roles = "Reviewer")]
@@ -97,6 +111,9 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
     /// `textQueued`/`textClaimed` là hàng đợi duyệt văn bản thật.
     /// `recordingQueued` là số mục câu còn chờ thu trong các task thu âm đang mở — hàng đợi
     /// ghi âm không còn tồn tại nên `recordingClaimed` luôn 0; giữ trường để FE không gãy.
+    ///
+    /// Đọc số đang chờ riêng với số đã có người nhận. Khi chia thêm việc văn bản, chỉ dùng phần còn có thể
+    /// giao làm cơ sở tính số lượng.
     /// </remarks>
     [HttpGet("api/task-manager/text-queue/stats")]
     [Tags(ApiTags.Tasks)]
@@ -117,6 +134,9 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
     ///
     /// Có thể gọi nhiều lần để chia tiếp cho người khác trong cùng task.
     /// Hết câu thì `claimed` nhỏ hơn `requested`; đó là bình thường, không phải lỗi.
+    ///
+    /// Kiểm tra khối lượng còn trống và người nhận trước khi xác nhận. Sau khi chia, so sánh danh sách trong
+    /// nhiệm vụ với số còn lại ở kho tự do.
     /// </remarks>
     [HttpPost("api/tasks/{id:long}/text-items")]
     [Tags(ApiTags.Tasks)]

@@ -29,6 +29,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Gửi multipart/form-data: waveName, domain, file; targetQty cũ được nhận nhưng bỏ qua. Có thể kèm bufferQty,
     /// assignedToUserId và batchName. File nhận .json hoặc .txt (tối đa 20 MB).
     /// Trả 202 cùng Wave và import job vừa tạo.
+    ///
+    /// Kiểm tra chủ đề và người phụ trách trước khi gửi tệp. Lưu `waveId` từ kết quả để tra danh sách câu và
+    /// kiểm tra số lượng thực tế nhập được.
     /// </remarks>
     [HttpPost("import")]
     [Authorize(Roles = "Admin,TaskManager")]
@@ -79,7 +82,12 @@ public class WavesController(CodeSwitchLabelDbContext db,
     }
 
     /// <summary>Danh sách Wave cho trang Kho câu theo đợt.</summary>
-    /// <remarks>Admin và Task Manager có thể phân trang, sắp xếp và lọc các đợt theo trạng thái.</remarks>
+    /// <remarks>
+    /// Admin và Task Manager có thể phân trang, sắp xếp và lọc các đợt theo trạng thái.
+    ///
+    /// Chọn đợt theo trạng thái và người phụ trách. Dùng mã trên dòng kết quả để mở kho câu tương ứng trước
+    /// khi quyết định bổ sung hoặc gộp.
+    /// </remarks>
     [HttpGet("/api/admin/recording-batches")]
     [Tags(ApiTags.RecordingBatches)]
     [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
@@ -88,7 +96,12 @@ public class WavesController(CodeSwitchLabelDbContext db,
         => Ok(await waveService.SearchAsync(request, ct));
 
     /// <summary>Chi tiết Wave trong kho câu theo đợt.</summary>
-    /// <remarks>Admin và Task Manager truyền mã đợt để xem thông tin đợt, người phụ trách và trạng thái tính theo tiến độ các task. Trả 404 nếu đợt không tồn tại.</remarks>
+    /// <remarks>
+    /// Admin và Task Manager truyền mã đợt để xem thông tin đợt, người phụ trách và trạng thái tính theo tiến độ các task. Trả 404 nếu đợt không tồn tại.
+    ///
+    /// Đối chiếu nguồn câu và người quản lý của đợt. Mở danh sách scripts khi cần truy vết vì sao một câu
+    /// chưa thể giao.
+    /// </remarks>
     [HttpGet("/api/admin/recording-batches/{id:long}")]
     [Tags(ApiTags.RecordingBatches)]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
@@ -102,6 +115,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Dùng `includeDomainPool: true` để tính kho tự do là một nguồn. Chỉ câu đã duyệt,
     /// chưa ghi âm, chưa bị giữ trong task và chưa thuộc Free Batch khác được chuyển sang Wave mới.
     /// Chủ đề phải khớp. Nguồn không có câu sẵn sàng vẫn được gộp; task của Wave nguồn chuyển sang Wave mới.
+    ///
+    /// Kiểm tra đúng loại mã của từng nguồn. Sau khi gộp, dùng mã đợt đích để kiểm tra các câu đã chuyển và
+    /// những nguồn được ghi nhận.
     /// </remarks>
     [HttpPost("/api/admin/recording-batches/merge")]
     [Tags(ApiTags.RecordingBatches)]
@@ -118,7 +134,12 @@ public class WavesController(CodeSwitchLabelDbContext db,
     }
 
     /// <summary>Bổ sung câu sẵn sàng cùng chủ đề vào đợt.</summary>
-    /// <remarks>Admin có thể đặt số câu tối đa bằng `count`. Khi bỏ trống, hệ thống lấy mọi câu đủ điều kiện trong kho chung. Phản hồi cho biết số câu đã thêm và tổng số câu trong đợt.</remarks>
+    /// <remarks>
+    /// Admin có thể đặt số câu tối đa bằng `count`. Khi bỏ trống, hệ thống lấy mọi câu đủ điều kiện trong kho chung. Phản hồi cho biết số câu đã thêm và tổng số câu trong đợt.
+    ///
+    /// Xem số câu khả dụng của chủ đề trước khi đặt giới hạn. Đối chiếu lượng thực tế bổ sung với phần còn
+    /// thiếu sau khi xử lý.
+    /// </remarks>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill")]
     [Tags(ApiTags.RecordingBatches)]
     [Authorize(Roles = "Admin")]
@@ -130,7 +151,12 @@ public class WavesController(CodeSwitchLabelDbContext db,
         => Ok(await waveService.FillAvailableScriptsAsync(id, ct, count));
 
     /// <summary>Chuyển câu từ các Free Batch đã chọn vào đợt.</summary>
-    /// <remarks>Admin gửi `freeBatchIds`. Các câu đủ điều kiện cùng chủ đề chuyển vào đợt và được gỡ khỏi Free Batch. Đợt đã hoàn thành trả 422.</remarks>
+    /// <remarks>
+    /// Admin gửi `freeBatchIds`. Các câu đủ điều kiện cùng chủ đề chuyển vào đợt và được gỡ khỏi Free Batch. Đợt đã hoàn thành trả 422.
+    ///
+    /// Chọn lô tự do cùng chủ đề với đợt đích. Đọc lại danh sách câu của đợt để kiểm tra câu đã chuyển và
+    /// phần còn ở kho nguồn.
+    /// </remarks>
     [HttpPost("/api/admin/recording-batches/{id:long}/fill-from-free-batches")]
     [Tags(ApiTags.RecordingBatches)]
     [Authorize(Roles = "Admin")]
@@ -142,7 +168,12 @@ public class WavesController(CodeSwitchLabelDbContext db,
         => Ok(await waveService.FillAvailableScriptsFromFreeBatchesAsync(id, request, ct));
 
     /// <summary>Danh sách script thuộc Wave, có trạng thái và lịch sử.</summary>
-    /// <remarks>Admin và Task Manager truyền mã đợt để tra cứu các cặp câu và lịch sử xử lý theo trang, kể cả câu hiện chưa sẵn sàng giao.</remarks>
+    /// <remarks>
+    /// Admin và Task Manager truyền mã đợt để tra cứu các cặp câu và lịch sử xử lý theo trang, kể cả câu hiện chưa sẵn sàng giao.
+    ///
+    /// Tìm theo mã câu để đối chiếu lịch sử xử lý với trạng thái kho. Kiểm tra khả năng giao hiện tại trước
+    /// khi thêm câu vào nhiệm vụ.
+    /// </remarks>
     [HttpGet("/api/admin/recording-batches/{id:long}/scripts")]
     [Tags(ApiTags.RecordingBatches)]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
@@ -157,6 +188,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     ///
     /// Request cũ có thể gửi targetQty nhưng trường này bị bỏ qua. Trả `assigned_to_invalid_role`
     /// khi người được chọn không giữ vai Task Manager.
+    ///
+    /// Tạo đợt trước khi gắn các nhiệm vụ có chung kế hoạch. Lưu `waveId` làm khóa liên kết và kiểm tra người
+    /// chịu trách nhiệm trong chi tiết đợt.
     /// </remarks>
     [HttpPost]
     [Authorize(Roles = "Admin,TaskManager")]
@@ -172,7 +206,12 @@ public class WavesController(CodeSwitchLabelDbContext db,
     }
 
     /// <summary>Tạo đợt từ kho câu tự do của một chủ đề.</summary>
-    /// <remarks>Hệ thống chuyển các câu sẵn sàng của chủ đề vào đợt mới. `count` là số câu yêu cầu. Bỏ trống để lấy toàn bộ câu đủ điều kiện. Nếu không đủ câu, trả 422. Đợt do Task Manager tạo được giao cho chính người tạo.</remarks>
+    /// <remarks>
+    /// Hệ thống chuyển các câu sẵn sàng của chủ đề vào đợt mới. `count` là số câu yêu cầu. Bỏ trống để lấy toàn bộ câu đủ điều kiện. Nếu không đủ câu, trả 422. Đợt do Task Manager tạo được giao cho chính người tạo.
+    ///
+    /// Đối chiếu count với kho ngay trước khi tạo. Nếu gặp `domain_pool_insufficient_scripts`, làm mới số khả
+    /// dụng rồi giảm số lượng hoặc bổ sung nguồn.
+    /// </remarks>
     [HttpPost("from-domain-pool")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
     public async Task<ActionResult<WaveDto>> CreateFromDomainPool(CreateWaveFromDomainPoolRequest request, CancellationToken ct)
@@ -184,7 +223,12 @@ public class WavesController(CodeSwitchLabelDbContext db,
     }
 
     /// <summary>Gộp từ hai nguồn cùng chủ đề trở lên thành một đợt mới.</summary>
-    /// <remarks>Admin có thể chọn các đợt, batch nhập và Free Batch. Task Manager có thể chọn các đợt mình phụ trách. Dùng <c>includeDomainPool: true</c> để tính kho tự do cùng chủ đề là một nguồn và chuyển toàn bộ câu sẵn sàng từ kho đó. Hệ thống chuyển các câu đủ điều kiện và các task của đợt nguồn vào đợt mới.</remarks>
+    /// <remarks>
+    /// Admin có thể chọn các đợt, batch nhập và Free Batch. Task Manager có thể chọn các đợt mình phụ trách. Dùng <c>includeDomainPool: true</c> để tính kho tự do cùng chủ đề là một nguồn và chuyển toàn bộ câu sẵn sàng từ kho đó. Hệ thống chuyển các câu đủ điều kiện và các task của đợt nguồn vào đợt mới.
+    ///
+    /// Kiểm tra sự tương thích về chủ đề và quyền trên từng nguồn. Nếu gặp `wave_merge_forbidden`, rà lại
+    /// người phụ trách các đợt được chọn.
+    /// </remarks>
     [HttpPost("merge")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -201,6 +245,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     ///
     /// `?sort=` nhận `waveId`, `status`, `createdAt`;
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra đợt mới nhất trước.
+    ///
+    /// Chọn mã đợt từ kết quả để kiểm tra chi tiết phân công. Đọc tiến độ theo chỉ tiêu đã giao cho các nhiệm
+    /// vụ thay vì suy từ tên hoặc thời gian tạo đợt.
     /// </remarks>
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
@@ -212,6 +259,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// <remarks>
     /// Dùng để Task Manager biết còn đủ câu nào để lập đợt mới. `domain` là mã chủ đề, bắt buộc.
     /// Trả 404 nếu chủ đề không tồn tại.
+    ///
+    /// Số trả về phản ánh kho tại thời điểm đọc. Nếu có nhiều người cùng phân bổ, kiểm tra lại khi thao tác
+    /// tạo đợt báo thiếu câu.
     /// </remarks>
     [HttpGet("available-scripts")]
     [ProducesResponseType(typeof(AvailableScriptCountDto), StatusCodes.Status200OK)]
@@ -229,6 +279,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     ///
     /// `autoFill=true` (mặc định) tự lấp các cặp câu đã duyệt nội dung cho tới khi đủ chỉ tiêu task
     /// hoặc hết câu phù hợp; `autoFill=false` chỉ tạo task rỗng để Task Manager tự thêm mục.
+    ///
+    /// Dùng khi cần lấy đầu mối nhiệm vụ ghi âm cho đợt. Lưu `taskId` trả về để thao tác với gói câu và phân
+    /// công thay vì tạo thêm nhiệm vụ tương tự.
     /// </remarks>
     [HttpPost("{id:long}/recording-task")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -245,6 +298,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// <remarks>
     /// Trả thông tin đợt kèm thống kê task; các trường chỉ tiêu Wave cũ vẫn có để tương thích API.
     /// Trả 404 nếu đợt không tồn tại.
+    ///
+    /// Kiểm tra thông tin quản lý và số nhiệm vụ trước khi sửa đợt. Mở dashboard nếu cần phân tích thời lượng
+    /// hoặc chất lượng thu.
     /// </remarks>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
@@ -253,7 +309,12 @@ public class WavesController(CodeSwitchLabelDbContext db,
         => Ok(await waveService.GetAsync(id, ct: ct));
 
     /// <summary>Liệt kê cặp câu và lịch sử xử lý trong một đợt.</summary>
-    /// <remarks>Trả danh sách có phân trang, kèm trạng thái kho của từng câu.</remarks>
+    /// <remarks>
+    /// Trả danh sách có phân trang, kèm trạng thái kho của từng câu.
+    ///
+    /// Duyệt từng trang trong cùng `waveId`, đối chiếu `scriptId` với trạng thái kho để phân biệt câu đã có
+    /// trong đợt và câu còn có thể giao.
+    /// </remarks>
     [HttpGet("{id:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> WaveScripts(
@@ -264,6 +325,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// <remarks>
     /// Thống kê tổng quan cho màn hình quản lý đợt: số câu, tổng thời lượng audio, số người đọc tham gia.
     /// Trả 404 nếu đợt không tồn tại.
+    ///
+    /// Dùng khi cần phân tích riêng một đợt. Khi so sánh với thống kê toàn hệ thống, giữ cùng phạm vi thời
+    /// gian và đơn vị đo thời lượng.
     /// </remarks>
     [HttpGet("{id:long}/dashboard")]
     [ProducesResponseType(typeof(WaveDashboardDto), StatusCodes.Status200OK)]
@@ -280,6 +344,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// trong (chưa có nhiệm vụ nào → `Open`, có nhiệm vụ → `InProgress`, mọi nhiệm vụ đều
     /// `Completed` → `Completed`) và được tính lại mỗi khi nhiệm vụ đổi, nên không có
     /// đường nào để bấm tay đặt nó.
+    ///
+    /// Đọc thông tin hiện tại trước khi sửa. Nếu mục tiêu là điều chỉnh khối lượng từng người, cập nhật phân
+    /// công ở nhiệm vụ tương ứng.
     /// </remarks>
     [HttpPatch("{id:long}")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
@@ -293,8 +360,11 @@ public class WavesController(CodeSwitchLabelDbContext db,
     // Xoá đợt — các task con tự động thành task độc lập nhờ ON DELETE SET NULL
     /// <summary>Xoá đợt. Task đang gắn tự động thành task độc lập (wave_id = null).</summary>
     /// <remarks>
-    /// Chỉ Admin được gọi. Task trong đợt không bị xoá, chỉ chuyển thành task độc lập (wave_id = null).
+    /// Task trong đợt không bị xoá, chỉ chuyển thành task độc lập (wave_id = null).
     /// Trả 404 nếu đợt không tồn tại, 403 nếu không phải Admin.
+    ///
+    /// Kiểm tra các nhiệm vụ sẽ trở thành độc lập trước khi xóa. Giữ lại `taskId` cần theo dõi để có thể tìm
+    /// chúng sau khi đợt không còn tồn tại.
     /// </remarks>
     [HttpDelete("{id:long}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -311,6 +381,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Task biến mất khỏi đợt, trang Speaker/Reviewer và API chi tiết task. Lượt giao, mục công việc,
     /// hàng đợi và liên kết task_recording xoá theo task; bản ghi thu âm và lượt duyệt được giữ lại
     /// với task_id NULL. Xoá được cả task đã hoàn thành hoặc đã có dữ liệu nộp.
+    ///
+    /// Xác minh cả `waveId` và `taskId` trước khi xóa. Nếu chỉ cần chuyển nhiệm vụ sang đợt khác, dùng thao
+    /// tác thay đổi liên kết đợt.
     /// </remarks>
     [HttpDelete("{id:long}/tasks/{taskId:long}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -326,6 +399,9 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// <remarks>
     /// Truyền assignedToUserId = null để lấy lại (unassign). User phải có role task_manager.
     /// Database trigger sẽ chặn nếu gán cho role khác.
+    ///
+    /// Kiểm tra tài khoản người nhận trước khi bàn giao. Sau khi thay đổi, mở lại chi tiết đợt và đối chiếu
+    /// người phụ trách mới.
     /// </remarks>
     [HttpPost("{id:long}/assign")]
     [Authorize(Roles = "Admin")]

@@ -43,21 +43,36 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext db) : ControllerBase
 {
     /// <summary>Xem giai đoạn thu âm của nhiệm vụ.</summary>
-    /// <remarks>Chọn task Recording trong GET /api/tasks. Đọc các mốc trước khi điều chỉnh lịch.</remarks>
+    /// <remarks>
+    /// Chọn task Recording trong GET /api/tasks. Đọc các mốc trước khi điều chỉnh lịch.
+    ///
+    /// Dùng các mốc của chính nhiệm vụ để xác định giai đoạn còn mở. Giữ lại lịch vừa đọc khi chuẩn bị gia
+    /// hạn để đối chiếu thay đổi.
+    /// </remarks>
     [HttpGet("{id:long}/recording-schedule")]
     [Tags(ApiTags.Coordination)]
     public Task<RecordingStage> Schedule(long id, CancellationToken ct) =>
         taskService.ScheduleAsync(id, null, User.GetUserId(), User.IsInRole("Admin"), ct);
 
     /// <summary>Cập nhật lịch thu âm của nhiệm vụ.</summary>
-    /// <remarks>Đọc lịch hiện tại bằng GET cùng đường dẫn. Gửi các hạn ghi, duyệt, ghi bù, duyệt bù và dự phòng (reserveUntil), kèm múi giờ. Bỏ mốc dự phòng để giữ lịch cũ cho nhiệm vụ chưa điều phối.</remarks>
+    /// <remarks>
+    /// Đọc lịch hiện tại bằng GET cùng đường dẫn. Gửi các hạn ghi, duyệt, ghi bù, duyệt bù và dự phòng (reserveUntil), kèm múi giờ. Bỏ mốc dự phòng để giữ lịch cũ cho nhiệm vụ chưa điều phối.
+    ///
+    /// Kiểm tra thứ tự các mốc từ thu âm đến duyệt cuối. Khi thay đổi một hạn ở giữa, đối chiếu cả hai mốc
+    /// liền kề rồi đọc lại lịch đã lưu.
+    /// </remarks>
     [HttpPut("{id:long}/recording-schedule")]
     [Tags(ApiTags.Coordination)]
     public Task<RecordingStage> SetSchedule(long id, [FromBody] RecordingSchedule schedule, CancellationToken ct) =>
         taskService.ScheduleAsync(id, schedule, User.GetUserId(), User.IsInRole("Admin"), ct);
 
     /// <summary>Lấy số Reviewer tối thiểu cho task duyệt bản ghi.</summary>
-    /// <remarks>Trả một số nguyên theo cấu hình hiện hành để Task Manager hoặc Admin kiểm tra trước khi phân công.</remarks>
+    /// <remarks>
+    /// Trả một số nguyên theo cấu hình hiện hành để Task Manager hoặc Admin kiểm tra trước khi phân công.
+    ///
+    /// Dùng giá trị trả về để kiểm tra số người duyệt trước khi tạo phân công ghi âm kết hợp duyệt. Đọc lại
+    /// khi thay đổi cấu hình thay vì cố định con số trong giao diện.
+    /// </remarks>
     [HttpGet("recording-review/minimum-reviewers")]
     [Authorize(Roles = "TaskManager,Admin")]
     public async Task<ActionResult<int>> MinimumRecordingReviewers(CancellationToken ct) =>
@@ -89,6 +104,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     ///
     /// Không gửi `assigneeUserIds` thì task được tạo rỗng và có thể giao người sau.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để giảm tải khi task có nhiều câu.
+    ///
+    /// Xác định nguồn dữ liệu và loại nhiệm vụ trước khi đặt chỉ tiêu. Nếu tạo đợt từ tên nhiệm vụ, chỉ dùng
+    /// với Contribution, có tên và chủ đề, đồng thời để trống `waveId`.
     /// </remarks>
     [HttpPost]
     [Authorize(Roles = "TaskManager,Admin")]
@@ -110,6 +128,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// backend chỉ đưa bản ghi vào hàng chờ Review ghép với task Recording đó.
     /// Hai task được tạo trong một transaction và trả về cùng response.
     /// Mặc định phản hồi có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Giữ riêng ID của phần ghi và phần duyệt sau khi tạo. Dùng nhiệm vụ ghi cho gói của Speaker và nhiệm vụ
+    /// duyệt cho phân công của Reviewer.
     /// </remarks>
     [HttpPost("recording-review")]
     [Authorize(Roles = "TaskManager,Admin")]
@@ -175,6 +196,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// task đóng góp tương ứng. Hai task phải cùng thuộc một wave; cả hai có thể độc lập
     /// nếu cùng gửi waveId null.
     /// Mặc định phản hồi có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Dùng mã nhiệm vụ duyệt để tra các đóng góp của nhiệm vụ ghép cặp. Khi đối chiếu tiến độ viết và duyệt,
+    /// giữ riêng hai ID.
     /// </remarks>
     [HttpPost("contribution-review")]
     [Authorize(Roles = "TaskManager,Admin")]
@@ -236,6 +260,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// `?sort=` nhận `taskId`, `deadline`, `status`, `taskType`, `createdAt`, `targetQty`;
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra hạn gần nhất trước, task không đặt hạn ở cuối —
     /// sắp theo `deadline` cũng giữ nguyên quy tắc đó ở cả hai chiều.
+    ///
+    /// Dùng bộ lọc quá hạn để tìm phần việc cần can thiệp. Khi cần cả nhiệm vụ còn hạn và quá hạn, kiểm tra
+    /// tùy chọn `includeOverdue` trước khi so sánh tổng.
     /// </remarks>
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<TaskListItemDto>), StatusCodes.Status200OK)]
@@ -247,6 +274,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <remarks>
     /// Trả toàn bộ mục của task kèm trạng thái từng mục và người nhận. Trả 404 nếu task không tồn tại.
     /// Task Manager/Admin xem được mọi task; người nhận chỉ xem task đang giao cho mình.
+    ///
+    /// Kiểm tra người nhận, mục đã hoàn thành và mục còn chờ trước khi điều chỉnh chỉ tiêu. Lấy mã mục từ
+    /// danh sách trả về cho thao tác gỡ.
     /// </remarks>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -267,6 +297,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Giá trị bấm tay được giữ tới khi có việc thật đổi chỉ tiêu hoặc nộp bản ghi/duyệt —
     /// lúc đó hệ thống tính lại và có thể ghi đè. Sửa mô tả, hạn hay chủ đề không đụng tới nó.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// So sánh chỉ tiêu mới với số mục còn khả dụng và khối lượng đã giao. Nếu thiếu nguồn, bổ sung mục thích
+    /// hợp rồi mới tăng chỉ tiêu.
     /// </remarks>
     [HttpPatch("{id:long}")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -292,6 +325,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Task đã có người nhận thì tự lấp tránh script người đó đã thu, đã bỏ qua, hoặc đang có trong task khác.
     /// Tự lấp cho task duyệt lấy bản **cũ nhất trước**, không lấy bản do chính người nhận thu.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Chọn loại ID theo nội dung nhiệm vụ. Sau khi thêm, đọc lại danh sách items để xác nhận mỗi mục được
+    /// đưa vào đúng task.
     /// </remarks>
     [HttpPost("{id:long}/items")]
     [ProducesResponseType(typeof(AddTaskItemsResult), StatusCodes.Status200OK)]
@@ -306,6 +342,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <remarks>
     /// Chỉ gỡ được mục còn chờ trong task chưa hoàn thành. Mục đã xong hay đã bị bỏ qua thì giữ lại để còn dấu vết công việc.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Kiểm tra trạng thái mục ngay trước khi gỡ. Nếu người nhận vừa hoàn tất mục đó, cập nhật tiến độ thay
+    /// vì tiếp tục gửi yêu cầu cũ.
     /// </remarks>
     [HttpDelete("{id:long}/items/{itemId}")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -328,6 +367,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// giao task không còn làm đổi trạng thái nữa — task đã là `InProgress` ngay từ
     /// lúc tạo. Trạng thái chỉ đổi khi đạt chỉ tiêu, khi bị huỷ, hoặc khi Task Manager bấm tay.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Dùng khi cần giao cùng nhiệm vụ cho danh sách người nhận. Nếu mỗi người có chỉ tiêu riêng, dùng thao
+    /// tác assignments và khai báo số lượng từng người.
     /// </remarks>
     [HttpPost("{id:long}/assign")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -350,6 +392,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Với task thu âm hoặc đóng góp, dùng `pairedReviewers` để đồng thời cập nhật phân công task duyệt ghép cặp.
     /// Nếu chưa có task duyệt, hệ thống tạo task mới dựa trên task nguồn đã có hạn nộp.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Cộng chỉ tiêu của các dòng và so sánh với phần việc có thể giao. Sau khi lưu, đối chiếu chỉ tiêu cá
+    /// nhân trên từng phân công.
     /// </remarks>
     [HttpPut("{id:long}/assignments")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -419,6 +464,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Không gỡ được người nhận cuối cùng khi task đã có việc — làm vậy thì không ai làm
     /// tiếp được, dữ liệu đã làm thì còn nguyên nhưng không ai dùng. Muốn dừng hẳn thì dùng Huỷ.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Chọn đúng `userId` trong danh sách phân công của task. Sau khi rút, tra phần việc còn thiếu để quyết
+    /// định có cần phân cho người khác.
     /// </remarks>
     [HttpDelete("{id:long}/assign/{userId:long}")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -434,6 +482,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Task độc lập chỉ người tạo hoặc Admin được gắn; task đang gắn thì phải là Task Manager
     /// sở hữu đợt cũ (hoặc Admin). Gắn vào đợt kiểm tra quota + khung hạn như lúc tạo.
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Đối chiếu người phụ trách và mã đợt đích trước khi chuyển. Sau khi gắn, mở chi tiết đợt để kiểm tra
+    /// nhiệm vụ đã xuất hiện trong danh sách.
     /// </remarks>
     [HttpPatch("{id:long}/wave")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -453,6 +504,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// nhưng không còn giữ chỗ — bản ghi trong đó lại được thêm vào task khác.
     /// Task đã Completed thì không huỷ được (dùng `status = "InProgress"` để mở lại rồi huỷ).
     /// Phản hồi mặc định có kèm danh sách `items`; thêm `?includeItems=false` để nhận phản hồi gọn hơn.
+    ///
+    /// Chọn một trong hai cách hủy và kiểm tra trạng thái trả về. Nếu chỉ cần đổi người thực hiện, rút phân
+    /// công của người đó thay vì hủy toàn bộ nhiệm vụ.
     /// </remarks>
     [HttpPost("{id:long}/cancel")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -467,6 +521,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <remarks>
     /// Việc xoá không khôi phục được. Trả 403 nếu người gọi không phải Admin hoặc không được phép,
     /// 409 nếu task đã có dữ liệu nộp/duyệt thật hoặc chưa được gỡ khỏi đợt.
+    ///
+    /// Kiểm tra đúng mã và người phụ trách trước khi xác nhận. Nếu cần giữ nhiệm vụ để tra cứu về sau, cân
+    /// nhắc thao tác hủy.
     /// </remarks>
     [HttpDelete("{id:long}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -480,7 +537,12 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     }
 
     /// <summary>Danh sách video đã phiên âm và đang chờ duyệt transcript để đưa vào task video.</summary>
-    /// <remarks>Video chỉ xuất hiện nếu chưa thuộc task video đang chạy. Dùng `warehouseOnly=true` để áp dụng thêm điều kiện sẵn sàng và phạm vi của kho video.</remarks>
+    /// <remarks>
+    /// Video chỉ xuất hiện nếu chưa thuộc task video đang chạy. Dùng `warehouseOnly=true` để áp dụng thêm điều kiện sẵn sàng và phạm vi của kho video.
+    ///
+    /// Chọn video theo phạm vi kho hiện tại. Nếu một nguồn không còn xuất hiện khi làm mới, kiểm tra xem đã
+    /// có nhiệm vụ khác nhận nguồn đó chưa.
+    /// </remarks>
     [HttpGet("assignable-videos")]
     [ProducesResponseType(typeof(IReadOnlyList<SourceVideoListItem>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<SourceVideoListItem>>> AssignableVideos(
@@ -508,7 +570,12 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     }
 
     /// <summary>Danh sách người có thể giao việc theo loại task.</summary>
-    /// <remarks>Chỉ trả người đang hoạt động và đúng vai. Thông tin gồm liên hệ, số task và chỉ tiêu đang nhận để hỗ trợ phân công.</remarks>
+    /// <remarks>
+    /// Chỉ trả người đang hoạt động và đúng vai. Thông tin gồm liên hệ, số task và chỉ tiêu đang nhận để hỗ trợ phân công.
+    ///
+    /// Đối chiếu tải công việc và hạn của các nhiệm vụ đang làm trước khi chọn người nhận. Tra lại danh sách
+    /// mỗi khi đổi loại nhiệm vụ.
+    /// </remarks>
     [HttpGet("assignable-users")]
     [ProducesResponseType(typeof(IReadOnlyList<AssignableUserDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<AssignableUserDto>>> AssignableUsers(
@@ -519,6 +586,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <remarks>
     /// Mỗi người: số task đang làm, tổng chỉ tiêu, tổng đã xong, phần trăm, số task quá hạn.
     /// Dùng để Task Manager thấy ai đang quá tải hay chậm trước khi giao thêm.
+    ///
+    /// Tra danh sách nhiệm vụ để xem từng phân công cụ thể.
     /// </remarks>
     [HttpGet("by-assignee")]
     [ProducesResponseType(typeof(IReadOnlyList<AssigneeSummaryDto>), StatusCodes.Status200OK)]
@@ -529,6 +598,9 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <remarks>
     /// Dùng cho dashboard của Task Manager/Admin: danh sách đợt phụ trách, khối lượng của từng người
     /// và số task còn chạy. Trả 403 nếu không phải Task Manager/Admin.
+    ///
+    /// Dùng để chọn đợt hoặc người cần theo dõi sâu hơn. Đối chiếu bảng phân công theo người nhận khi tổng
+    /// tiến độ không xác định được phần việc đang chậm.
     /// </remarks>
     [HttpGet("/api/task-manager/overview")]
     [ProducesResponseType(typeof(TaskManagerOverviewDto), StatusCodes.Status200OK)]

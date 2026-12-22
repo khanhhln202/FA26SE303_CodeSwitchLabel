@@ -17,7 +17,12 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : ControllerBase
 {
     /// <summary>Liệt kê video nguồn trong kho của Task Manager.</summary>
-    /// <remarks>Task Manager thấy video do Admin hoặc chính mình nộp. Admin thấy video do Admin nộp. Danh sách có phân trang và cờ sẵn sàng giao. Dùng `assignableOnly=true` để chỉ lấy video có thể đưa vào task Video.</remarks>
+    /// <remarks>
+    /// Task Manager thấy video do Admin hoặc chính mình nộp. Admin thấy video do Admin nộp. Danh sách có phân trang và cờ sẵn sàng giao. Dùng `assignableOnly=true` để chỉ lấy video có thể đưa vào task Video.
+    ///
+    /// Chọn `sourceVideoId` từ danh sách thuộc phạm vi quản lý. Mở chi tiết để kiểm tra phân đoạn trước khi
+    /// đưa video vào nhiệm vụ.
+    /// </remarks>
     [HttpGet("source-videos")]
     public async Task<PagedResult<WarehouseVideoDto>> Videos(
         [FromQuery] PageRequest page, [FromQuery] bool assignableOnly, CancellationToken ct)
@@ -36,7 +41,12 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
     }
 
     /// <summary>Xem chi tiết video nguồn và các đoạn transcript.</summary>
-    /// <remarks>Trả văn bản, mốc thời gian, nhãn ngôn ngữ, nghĩa từ và tiến độ duyệt của từng đoạn theo thứ tự. Trả 404 nếu video không có trong kho người gọi được xem.</remarks>
+    /// <remarks>
+    /// Trả văn bản, mốc thời gian, nhãn ngôn ngữ, nghĩa từ và tiến độ duyệt của từng đoạn theo thứ tự. Trả 404 nếu video không có trong kho người gọi được xem.
+    ///
+    /// Đối chiếu thứ tự đoạn với thời gian bắt đầu và kết thúc trên nguồn. Xem riêng tiến độ transcript và
+    /// nhãn khi xác định phần việc còn lại.
+    /// </remarks>
     [HttpGet("source-videos/{id:long}")]
     public async Task<ActionResult<WarehouseVideoDetailDto>> Video(long id, CancellationToken ct)
     {
@@ -57,7 +67,12 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
     }
 
     /// <summary>Liệt kê câu sẵn sàng giao ghi âm trong kho của một đợt.</summary>
-    /// <remarks>Trả các cặp câu cs/vi có phân trang để chọn khi tạo task ghi âm. Admin và Task Manager xem được mọi đợt. Trả 404 nếu đợt không tồn tại.</remarks>
+    /// <remarks>
+    /// Trả các cặp câu cs/vi có phân trang để chọn khi tạo task ghi âm. Admin và Task Manager xem được mọi đợt. Trả 404 nếu đợt không tồn tại.
+    ///
+    /// Giữ `waveId` khi phân trang để tránh trộn câu từ nhiều đợt. Kiểm tra lại tính khả dụng trước khi chốt
+    /// danh sách `scriptId`.
+    /// </remarks>
     [HttpGet("waves/{id:long}/scripts")]
     public async Task<ActionResult<PagedResult<WarehouseScriptDto>>> WaveScripts(
         long id, [FromQuery] PageRequest page, CancellationToken ct)

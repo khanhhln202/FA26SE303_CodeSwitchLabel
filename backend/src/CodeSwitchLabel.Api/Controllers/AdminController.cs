@@ -18,6 +18,9 @@ public class ReasonsController(IReasonService reasonService) : ControllerBase
     /// Lý do thuộc nhóm **content** là lỗi của bản ghi — người đọc đọc lệch văn bản.
     /// Từ V18, từ chối bản ghi vì nhóm này **không** đưa cặp câu về chờ duyệt nội dung nữa;
     /// câu giữ nguyên `Validated` và chỉ cần thu lại. Câu viết sai thật thì dùng đề xuất sửa câu.
+    ///
+    /// Khi từ chối âm thanh, lưu mã lý do vào `rejectionReasonCodes`. Nếu bản thu sai dù câu nguồn đúng, chọn
+    /// lỗi bản thu để xử lý đúng đối tượng.
     /// </remarks>
     [HttpGet("api/rejection-reasons")]
     [ProducesResponseType(typeof(IEnumerable<ReasonDto>), StatusCodes.Status200OK)]
@@ -29,6 +32,9 @@ public class ReasonsController(IReasonService reasonService) : ControllerBase
     /// <remarks>
     /// Chỉ Reviewer và Task Manager cần dùng: lý do này gắn vào câu khi duyệt văn bản
     /// trước khi câu được phép thu âm. Mật khẩu không liên quan đến chất lượng âm thanh.
+    ///
+    /// Khi chính văn bản nguồn có lỗi, lấy mã ở đây cho `errorReasonCode`. Không dùng mã này thay cho lý do
+    /// từ chối chất lượng âm thanh.
     /// </remarks>
     [HttpGet("api/script-error-reasons")]
     [ProducesResponseType(typeof(IEnumerable<ReasonDto>), StatusCodes.Status200OK)]
@@ -46,8 +52,11 @@ public class SystemConfigController(ISystemConfigService configService) : Contro
 {
     /// <summary>Đổi giá trị một tham số.</summary>
     /// <remarks>
-    /// Chỉ Admin được gọi. Tham số được áp dụng ngay lập tức, không cần khởi động lại API.
+    /// Tham số được áp dụng ngay lập tức, không cần khởi động lại API.
     /// Trả 404 nếu khoá không tồn tại.
+    ///
+    /// Đọc giá trị và kiểu hiện tại bằng `GET /api/config/{key}` trước khi ghi. Sau khi cập nhật, đọc lại
+    /// chính khóa đó để kiểm tra giá trị ứng dụng sẽ nhận.
     /// </remarks>
     [HttpPut("{key}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -73,7 +82,9 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
     /// <summary>Bảng tổng quan: số câu, số bản ghi, tổng thời lượng đã duyệt đạt, số người tham gia.</summary>
     /// <remarks>
     /// Số liệu đọc thẳng từ view có sẵn trong lược đồ, nên luôn khớp với báo cáo SQL.
-    /// Chỉ Admin được xem.
+    ///
+    /// Dùng số tổng hợp làm mốc đối chiếu với báo cáo chi tiết. Khi số liệu khác nhau, kiểm tra phạm vi và
+    /// thời điểm truy vấn của từng báo cáo.
     /// </remarks>
     [HttpGet("dashboard")]
     [ProducesResponseType(typeof(DashboardDto), StatusCodes.Status200OK)]
@@ -82,7 +93,10 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
 
     /// <summary>Chất lượng theo từng người đọc: số bản nộp, số đạt, số bị từ chối, tỉ lệ đạt.</summary>
     /// <remarks>
-    /// Chỉ Admin được xem. Tỉ lệ đạt = số bản duyệt đạt / tổng số bản nộp của người đọc đó.
+    /// Tỉ lệ đạt = số bản duyệt đạt / tổng số bản nộp của người đọc đó.
+    ///
+    /// Đối chiếu số bản đã nộp với số bản đạt của cùng Speaker. Một cặp CS và VI có hai bản thu nên số bản
+    /// ghi không tương đương số cặp hoàn chỉnh.
     /// </remarks>
     [HttpGet("statistics/speakers")]
     [ProducesResponseType(typeof(IEnumerable<SpeakerQualityDto>), StatusCodes.Status200OK)]
@@ -91,7 +105,10 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
 
     /// <summary>Số lượt duyệt audio và số báo lỗi nội dung đã xử lý của từng Reviewer.</summary>
     /// <remarks>
-    /// Chỉ Admin được xem. Dùng để đánh giá năng suất và độ nghiêm của từng Reviewer.
+    /// Dùng để đánh giá năng suất và độ nghiêm của từng Reviewer.
+    ///
+    /// Đọc số lượt đánh giá cùng tỷ lệ chấp nhận. Một bản ghi có thể được nhiều người duyệt, vì vậy cộng lượt
+    /// của các Reviewer sẽ không cho số bản ghi duy nhất.
     /// </remarks>
     [HttpGet("statistics/reviewers")]
     [ProducesResponseType(typeof(IEnumerable<ReviewerQualityDto>), StatusCodes.Status200OK)]
@@ -100,7 +117,10 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
 
     /// <summary>Nguyên nhân từ chối phổ biến — xếp theo số lần bị dùng.</summary>
     /// <remarks>
-    /// Chỉ Admin được xem. Giúp nhóm quản trị biết lỗi thường gặp nhất để điều chỉnh hướng dẫn người đọc.
+    /// Giúp nhóm quản trị biết lỗi thường gặp nhất để điều chỉnh hướng dẫn người đọc.
+    ///
+    /// Đối chiếu mã với `GET /api/rejection-reasons`. Một quyết định có thể kèm nhiều mã, nên tránh suy ra số
+    /// bản bị loại bằng cách cộng mọi nhóm lý do.
     /// </remarks>
     [HttpGet("statistics/rejection-reasons")]
     [ProducesResponseType(typeof(IEnumerable<RejectionStatDto>), StatusCodes.Status200OK)]
@@ -109,7 +129,10 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
 
     /// <summary>Tiến độ từng đợt cùng các trường legacy và số task đã xong.</summary>
     /// <remarks>
-    /// Chỉ Admin được xem. Các trường chỉ tiêu Wave được giữ cho tương thích; chúng không giới hạn task.
+    /// Các trường chỉ tiêu Wave được giữ cho tương thích; chúng không giới hạn task.
+    ///
+    /// Dùng `waveId` để mở dashboard của đợt cần điều tra. Khi kiểm tra phần việc còn thiếu, đối chiếu thêm
+    /// chỉ tiêu và phân công ở từng task.
     /// </remarks>
     [HttpGet("statistics/waves")]
     [ProducesResponseType(typeof(IEnumerable<WaveProgressDto>), StatusCodes.Status200OK)]

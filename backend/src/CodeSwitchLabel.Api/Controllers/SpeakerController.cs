@@ -26,6 +26,9 @@ public class SpeakerController(
     ///
     /// Bản thu chỉ trả `recordingId`; gọi `GET /api/recordings/{id}/audio-url` khi cần nghe.
     /// Task không được giao cho người gọi trả **403**.
+    ///
+    /// Dùng làm danh sách làm việc khi mở nhiệm vụ. Giữ `taskId` của gói cùng `scriptId` khi nộp âm thanh để
+    /// tiến độ được tính đúng phân công.
     /// </remarks>
     [HttpGet("tasks/{taskId:long}/scripts")]
     [ProducesResponseType(typeof(SpeakerTaskScriptListDto), StatusCodes.Status200OK)]
@@ -36,7 +39,12 @@ public class SpeakerController(
         => Ok(await assignmentService.GetPackageAsync(User.GetUserId(), taskId, ct));
 
     /// <summary>Đặt hoặc gỡ cờ kiểm tra phát âm của riêng Speaker trong gói.</summary>
-    /// <remarks>Gửi giá trị JSON `true` để đánh dấu câu cần kiểm tra lại phát âm, hoặc `false` để gỡ cờ. Thành công trả 204.</remarks>
+    /// <remarks>
+    /// Gửi giá trị JSON `true` để đánh dấu câu cần kiểm tra lại phát âm, hoặc `false` để gỡ cờ. Thành công trả 204.
+    ///
+    /// Cờ áp dụng cho câu trong gói của người đang đăng nhập. Sau phản hồi thành công, tải lại gói để kiểm
+    /// tra `pronunciationFlagged` của câu đó.
+    /// </remarks>
     [HttpPut("tasks/{taskId:long}/scripts/{scriptId}/pronunciation-flag")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> SetPronunciationFlag(
@@ -51,6 +59,9 @@ public class SpeakerController(
     /// Câu vẫn nằm trong gói với trạng thái `skipped` và thu lại được bất cứ lúc nào.
     /// Bỏ qua lặp lại là idempotent. Câu đã thu đủ trả **409**, câu đang chờ Reviewer xử lý
     /// báo lỗi trả **409**.
+    ///
+    /// Chọn khi cần để lại một câu trong gói và tiếp tục làm các câu khác. Khi quay lại, tìm theo `scriptId`
+    /// để thu nốt biến thể còn thiếu.
     /// </remarks>
     [HttpPost("tasks/{taskId:long}/scripts/{scriptId}/skip")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -73,6 +84,9 @@ public class SpeakerController(
     ///
     /// Truyền `taskId` để lấy câu trong gói của task đó; task không được giao cho bạn trả
     /// **403**. Không truyền `taskId` trả **204** vì không còn hàng đợi chung.
+    ///
+    /// Dựa vào `remainingVariants` để chọn bản cần thu tiếp. Nếu cần chủ động chọn một câu cụ thể, đọc toàn
+    /// bộ gói theo `taskId`.
     /// </remarks>
     [HttpGet("scripts/next")]
     [ProducesResponseType(typeof(NextScriptDto), StatusCodes.Status200OK)]
@@ -96,6 +110,9 @@ public class SpeakerController(
     /// <remarks>
     /// Đánh dấu câu trong gói là `skipped` rồi trả câu kế tiếp. Câu vẫn thuộc gói của
     /// Speaker và thu lại được sau này. **204 No Content** nghĩa là đã hết câu phù hợp.
+    ///
+    /// Dùng khi muốn chuyển ngay sang câu kế tiếp. Giữ mã câu vừa bỏ qua để có thể mở lại từ gói mà không làm
+    /// mất tiến độ các câu khác.
     /// </remarks>
     [HttpPost("scripts/{scriptId}/skip")]
     [ProducesResponseType(typeof(NextScriptDto), StatusCodes.Status200OK)]
@@ -118,6 +135,9 @@ public class SpeakerController(
     /// `POST /api/speaker/scripts/{scriptId}/proposals` để báo lỗi hoặc đề xuất bản sửa,
     /// thay vì bỏ qua. Đường duyệt nội dung `POST /api/scripts/{id}/review` chỉ dành cho
     /// Admin và Reviewer.
+    ///
+    /// Chọn một cách nhập phù hợp với dữ liệu đang có. Kiểm tra câu đóng góp trong lịch sử của tài khoản và
+    /// chờ kết quả duyệt văn bản.
     /// </remarks>
     [HttpPost("scripts/contribute")]
     [ProducesResponseType(typeof(ScriptDetailDto), StatusCodes.Status201Created)]
@@ -139,6 +159,9 @@ public class SpeakerController(
     /// - `type = report`: gửi `scriptId`, `errorReasonCode` (bắt buộc), tùy chọn `comment`, `taskId`.
     ///   `taskId` ghi nhận một lần hoàn thành quota của mục câu đang được giao trong task.
     ///   Gửi đề xuất báo lỗi cho câu đã duyệt, giống `POST /api/speaker/scripts/{scriptId}/proposals` với kind = Report.
+    ///
+    /// Chọn type theo mục tiêu của lần gửi. Với câu mới, lưu mã câu để tra lịch sử đóng góp. Với yêu cầu sửa
+    /// câu cũ, theo dõi lịch sử đề xuất.
     /// </remarks>
     [HttpPost("scripts/submit")]
     [ProducesResponseType(typeof(UnifiedContributionResult), StatusCodes.Status200OK)]
@@ -165,6 +188,9 @@ public class SpeakerController(
     ///   Có thể gửi `taskId` để tính báo cáo vào quota của mục trong task thu âm.
     /// - `Edit`: bắt buộc gửi đủ `proposedCsContent` + `proposedViContent` (sửa là sửa cả
     ///   cặp); số từ tiếng Anh và quan hệ Anh–Việt phải giữ nguyên như câu gốc.
+    ///
+    /// Đối chiếu bản gốc trước khi đề nghị sửa. Sau khi Reviewer xử lý, tải lại cặp câu để thu theo văn bản
+    /// đã chốt.
     /// </remarks>
     [HttpPost("scripts/{scriptId}/proposals")]
     [ProducesResponseType(typeof(ProposalCreatedDto), StatusCodes.Status200OK)]
@@ -182,6 +208,9 @@ public class SpeakerController(
     /// cùng `description` và `waveName` — tên nhiệm vụ không phụ thuộc vào việc task có thuộc đợt hay không.
     /// Chỉ tiêu task thu âm đếm theo **cặp câu**: một cặp chỉ tính là xong khi **cả hai** bản
     /// cs và vi đều được duyệt đạt.
+    ///
+    /// Đối chiếu số đã nộp với số đạt để phân biệt khối lượng đã làm và kết quả đã được duyệt. Mở từng gói để
+    /// xem câu còn thiếu.
     /// </remarks>
     [HttpGet("progress")]
     [ProducesResponseType(typeof(SpeakerProgressDto), StatusCodes.Status200OK)]
@@ -193,6 +222,9 @@ public class SpeakerController(
     /// <c>target</c> là chỉ tiêu RIÊNG của người gọi — tổng quota trên các lượt giao task thu âm
     /// trong đợt, không phải chỉ tiêu cả đợt. <c>submitted</c> là số bản đã nộp thật và
     /// có thể vượt <c>target</c>.
+    ///
+    /// Dùng chỉ tiêu cá nhân khi hiển thị tiến độ của Speaker. Nếu có nhiều lượt giao trong đợt, đối chiếu
+    /// từng nhiệm vụ trước khi xác định phần còn phải làm.
     /// </remarks>
     [HttpGet("rounds/current")]
     [Tags(ApiTags.Rounds)]
@@ -205,7 +237,12 @@ public class SpeakerController(
     }
 
     /// <summary>Các đợt đang mở đăng ký.</summary>
-    /// <remarks>Trả tối đa ba đợt ở trạng thái `Open` gần đây nhất, kèm cờ cho biết Speaker hiện tại đã đăng ký hay chưa.</remarks>
+    /// <remarks>
+    /// Trả tối đa ba đợt ở trạng thái `Open` gần đây nhất, kèm cờ cho biết Speaker hiện tại đã đăng ký hay chưa.
+    ///
+    /// Kiểm tra cờ đăng ký của người hiện tại và mốc mở đăng ký trước khi bật thao tác tham gia. Dùng
+    /// `waveId` của đúng dòng được chọn.
+    /// </remarks>
     [HttpGet("rounds/upcoming")]
     [Tags(ApiTags.Rounds)]
     [ProducesResponseType(typeof(IEnumerable<UpcomingRoundDto>), StatusCodes.Status200OK)]
@@ -216,6 +253,9 @@ public class SpeakerController(
     /// <remarks>
     /// Bảng xếp hạng loại các bản trượt kiểm tra tự động. Mỗi dòng có `targetQty` là chỉ tiêu riêng
     /// và `submittedCapped` là số bản đã nộp tính theo chỉ tiêu. `top` mặc định là 5, giới hạn từ 1 đến 50.
+    ///
+    /// So sánh kết quả trong cùng `waveId`. Đọc chỉ tiêu trên từng dòng để tránh áp một mức mục tiêu chung
+    /// cho tất cả người đọc.
     /// </remarks>
     [HttpGet("rounds/{waveId:long}/leaderboard")]
     [Tags(ApiTags.Rounds)]
@@ -226,7 +266,12 @@ public class SpeakerController(
         => Ok(await roundsService.GetLeaderboardAsync(waveId, User.GetUserId(), top, ct));
 
     /// <summary>Đăng ký tham gia một đợt.</summary>
-    /// <remarks>Ghi nhận đăng ký của Speaker hiện tại và trả thông tin đợt. Trả 404 nếu đợt không tồn tại hoặc 409 nếu Speaker đã đăng ký.</remarks>
+    /// <remarks>
+    /// Ghi nhận đăng ký của Speaker hiện tại và trả thông tin đợt. Trả 404 nếu đợt không tồn tại hoặc 409 nếu Speaker đã đăng ký.
+    ///
+    /// Sau khi nhận thông tin đợt, làm mới danh sách đăng ký để hiển thị trạng thái mới. Tra nhiệm vụ được
+    /// giao riêng trước khi bắt đầu thu.
+    /// </remarks>
     [HttpPost("rounds/{waveId:long}/register")]
     [Tags(ApiTags.Rounds)]
     [ProducesResponseType(typeof(SpeakerRoundDto), StatusCodes.Status200OK)]
@@ -237,7 +282,12 @@ public class SpeakerController(
         => Ok(await roundsService.RegisterAsync(waveId, User.GetUserId(), ct));
 
     /// <summary>Huỷ đăng ký một đợt.</summary>
-    /// <remarks>Xóa đăng ký của Speaker hiện tại trong đợt. Thành công trả 204. Trả 404 nếu Speaker chưa đăng ký đợt đó.</remarks>
+    /// <remarks>
+    /// Xóa đăng ký của Speaker hiện tại trong đợt. Thành công trả 204. Trả 404 nếu Speaker chưa đăng ký đợt đó.
+    ///
+    /// Khi thành công, cập nhật trạng thái đăng ký trên giao diện mà không đọc JSON từ phản hồi. Nếu nhận
+    /// 404, kiểm tra lại đợt và lượt đăng ký đang có.
+    /// </remarks>
     [HttpDelete("rounds/{waveId:long}/registration")]
     [Tags(ApiTags.Rounds)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -259,6 +309,9 @@ public class SpeakerController(
     ///   từng thu.
     /// - `canRecord` — thu lại được ngay chưa. False khi câu không còn ở trạng thái đã duyệt
     ///   nội dung; lúc đó phải chờ Reviewer duyệt lại câu, thu luôn sẽ bị từ chối.
+    ///
+    /// Đọc lý do của cặp và kiểm tra cả hai biến thể trước khi thu lại. Dùng `scriptId` để tìm câu tương ứng
+    /// trong gói.
     /// </remarks>
     [HttpGet("recordings/rejected")]
     [ProducesResponseType(typeof(IEnumerable<RejectedPairDto>), StatusCodes.Status200OK)]
@@ -272,6 +325,9 @@ public class SpeakerController(
     ///
     /// `?sort=` chỉ nhận `lastRecordedAt` và `scriptId` — trạng thái và thời lượng của
     /// cặp là thứ tính ra sau khi đã cắt trang, nên không sắp xếp được trước đó.
+    ///
+    /// Dùng mã từng bản thu để mở âm thanh. Khi có nhiều lần thu, đối chiếu thời điểm gần nhất và trạng thái
+    /// của cả hai bản trước khi kết luận đã xong.
     /// </remarks>
     [HttpGet("recordings/history")]
     [ProducesResponseType(typeof(PagedResult<SpeakerRecordingHistoryDto>), StatusCodes.Status200OK)]
@@ -280,7 +336,12 @@ public class SpeakerController(
         => Ok(await roundsService.GetRecordingHistoryAsync(User.GetUserId(), query, ct));
 
     /// <summary>Lịch sử đóng góp câu của chính mình.</summary>
-    /// <remarks>`?sort=` nhận `createdAt`, `scriptId`, `domain`, `status`.</remarks>
+    /// <remarks>
+    /// `?sort=` nhận `createdAt`, `scriptId`, `domain`, `status`.
+    ///
+    /// Tìm theo mã câu sau khi đóng góp để theo dõi kết quả duyệt. Nếu muốn kiểm tra một yêu cầu sửa câu đã
+    /// có, mở lịch sử đề xuất.
+    /// </remarks>
     [HttpGet("contributions/history")]
     [ProducesResponseType(typeof(PagedResult<SpeakerContributionHistoryDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<SpeakerContributionHistoryDto>>> ContributionHistory(
@@ -300,6 +361,9 @@ public class SpeakerController(
     ///
     /// `decidedAt` có mà `decidedByName` trống nghĩa là câu đã bị loại khỏi kho và đề xuất
     /// tự đóng theo, không phải Reviewer nào xử lý.
+    ///
+    /// Đối chiếu ID đề xuất với câu gốc và quyết định cuối cùng. Khi đề xuất còn chờ, tránh nộp âm thanh cho
+    /// văn bản có thể thay đổi.
     /// </remarks>
     [HttpGet("proposals/history")]
     [ProducesResponseType(typeof(PagedResult<SpeakerProposalHistoryDto>), StatusCodes.Status200OK)]
@@ -310,6 +374,9 @@ public class SpeakerController(
     /// <summary>Tổng hợp số bản đã nộp / đạt / bị từ chối / đang chờ của chính mình.</summary>
     /// <remarks>
     /// Thống kê cá nhân của Speaker, không cần phân quyền thêm. Dùng cho màn hình cá nhân của người đọc.
+    ///
+    /// Đọc số liệu theo tài khoản hiện tại. Khi cần xác định nguyên nhân một bản chưa đạt, tra lịch sử cặp và
+    /// phần bị từ chối thay vì suy từ tổng số.
     /// </remarks>
     [HttpGet("stats")]
     [ProducesResponseType(typeof(SpeakerStatsDto), StatusCodes.Status200OK)]
