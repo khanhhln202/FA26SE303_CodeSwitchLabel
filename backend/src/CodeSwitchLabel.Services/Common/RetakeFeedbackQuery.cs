@@ -12,7 +12,7 @@ internal static class RetakeFeedbackQuery
     {
         var rejected = await db.Recordings.AsNoTracking()
             .Where(r => r.TaskId == root && r.SpeakerId == speakerId && ids.Contains(r.ScriptId) &&
-                r.Status == RecordingStatus.Rejected)
+                r.Status == RecordingStatus.Rejected && r.DiscardedBy != speakerId)
             .OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
             .Select(r => new { r.ScriptId, r.SentenceVariant, r.DiscardNote,
                 Reviews = r.Reviews.Where(v => v.Decision == ReviewDecision.Rejected)

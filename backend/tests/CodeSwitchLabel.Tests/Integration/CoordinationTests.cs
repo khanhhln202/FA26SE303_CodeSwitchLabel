@@ -439,6 +439,13 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Recording? take = null;
         if (partialPair)
         {
+            var old = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+            old.TaskId = root.TaskId;
+            old.Status = RecordingStatus.Rejected;
+            old.DiscardedBy = SpeakerUserId;
+            old.DiscardedAt = DateTimeOffset.UtcNow;
+            old.DiscardNote = "Speaker thu lại, thay bằng bản mới.";
+            await Db.SaveChangesAsync(ct);
             take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
             take.TaskId = root.TaskId;
         }
@@ -449,6 +456,8 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal($"[Ghi âm lại] {root.Description ?? root.Domain}", child.Description);
         Assert.Equal(SpeakerUserId, (await Db.TaskScripts.SingleAsync(i => i.TaskId == child.TaskId, ct)).AssigneeUserId);
         Assert.Equal(partialPair ? 1 : 0, retake.Progress.PendingReview);
+        var package = await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, child.TaskId, ct);
+        Assert.Empty(Assert.Single(package.Items).RetakeReasons!);
         var review = await Db.WorkTasks.SingleAsync(t => t.RecordingTaskId == child.TaskId, ct);
         Assert.Equal($"Duyệt lại ghi âm – {root.Description ?? root.Domain}", review.Description);
         Assert.Equal(root.FinalReviewUntil, review.Deadline);
