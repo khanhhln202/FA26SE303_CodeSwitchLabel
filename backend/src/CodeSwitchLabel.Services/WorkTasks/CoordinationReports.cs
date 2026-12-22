@@ -29,7 +29,7 @@ public sealed partial class CoordinationService
             {
                 ReportRootTaskId = root.TaskId, TaskType = TaskType.Review, CreatedBy = root.CreatedBy,
                 AssignedManagerId = root.AssignedManagerId, Domain = root.Domain, WaveId = root.WaveId,
-                Description = $"Câu báo lỗi – {root.Description ?? root.Domain}",
+                Description = $"(Câu báo lỗi) {root.Description ?? root.Domain}",
                 CreatedAt = clock.GetUtcNow(), StartDate = root.StartDate, Deadline = deadline,
                 EnforceDeadline = true, Status = WorkTaskStatus.InProgress, TargetQty = pending.Count
             };
