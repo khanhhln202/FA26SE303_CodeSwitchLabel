@@ -79,6 +79,10 @@ public class CoordinationController(CoordinationService service) : ControllerBas
     ///
     /// Ví dụ bên dưới dùng `"kind": "Reserve"` để giao ghi âm dự phòng.
     ///
+    /// Tên nhiệm vụ con do hệ thống đặt theo mẫu `(Ghi âm lại) {tên gốc}` cho Speaker (Retake/Reserve)
+    /// hoặc `(Đóng góp bổ sung) {tên gốc}` cho Supplement. Nhiệm vụ duyệt đi kèm có tiền tố
+    /// `(Duyệt lại ghi âm)` hoặc `(Duyệt đóng góp bổ sung)`; nhiệm vụ câu báo lỗi có tiền tố `(Câu báo lỗi)`.
+    ///
     /// Hạn giao phải sau thời điểm hiện tại. Mỗi Speaker phải hoạt động, chỉ xuất hiện một
     /// lần và có chỉ tiêu dương. Tổng giao không vượt phần thiếu. Nếu gặp 409 `item_unavailable`, tải lại các
     /// câu chưa giao và chưa chờ duyệt rồi lập phân công mới.

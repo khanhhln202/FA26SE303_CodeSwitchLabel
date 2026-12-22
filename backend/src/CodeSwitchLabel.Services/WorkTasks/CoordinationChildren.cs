@@ -128,7 +128,9 @@ public sealed partial class CoordinationService
             CreatedBy = root.CreatedBy,
             AssignedManagerId = root.AssignedManagerId,
             CreatedAt = now,
-            Description = recording ? $"[Ghi âm lại] {root.Description ?? root.Domain}" : $"{root.Description ?? root.Domain} - Đóng góp bổ sung",
+            Description = recording
+                ? $"(Ghi âm lại) {root.Description ?? root.Domain}"
+                : $"(Đóng góp bổ sung) {root.Description ?? root.Domain}",
             Domain = root.Domain,
             TargetQty = (int)qty,
             Deadline = request.Deadline.ToUniversalTime(),
@@ -203,8 +205,9 @@ public sealed partial class CoordinationService
             AssignedManagerId = root.AssignedManagerId,
             Domain = root.Domain,
             WaveId = root.WaveId,
-            Description = child.ChildKind == "Retake" ? $"Duyệt lại ghi âm – {root.Description ?? root.Domain}"
-                : child.Description + " - Kiểm duyệt",
+            Description = recording
+                ? $"(Duyệt lại ghi âm) {root.Description ?? root.Domain}"
+                : $"(Duyệt đóng góp bổ sung) {root.Description ?? root.Domain}",
             TaskType = TaskType.Review,
             RecordingTaskId = recording ? child.TaskId : null,
             ContributionTaskId = recording ? null : child.TaskId,

@@ -19,7 +19,7 @@ Khi tạo cặp nhiệm vụ theo Sample, gửi `days` ở cấp ngoài cùng th
 
 Ngày `startDate` của recording hoặc contribution là ngày thứ nhất theo giờ Việt Nam. Ví dụ bắt đầu 01/05/2030, ngày ghi âm cuối là 07/05, hạn nộp là 00:00 ngày 08/05. Hai đối tượng vẫn cần `deadline` theo schema tạo task. Khi có `days`, API tính lại hạn của nhiệm vụ nguồn theo mốc cuối. Gửi hạn của review tương ứng với kế hoạch duyệt.
 
-Khi chuyển sang Retake, nhiệm vụ của Speaker có tiền tố `[Ghi âm lại]` và hạn `retakeUntil`. Reviewer cũ có hạn `finalReviewUntil`. Chỉ giao cho Speaker khác khi nhiệm vụ gốc đã sang Reserve.
+Khi chuyển sang Retake, nhiệm vụ của Speaker có tên `(Ghi âm lại) {tên nhiệm vụ gốc}` và hạn `retakeUntil`. Reviewer cũ có hạn `finalReviewUntil`; nhiệm vụ duyệt lại có tên `(Duyệt lại ghi âm) {tên nhiệm vụ gốc}`. Nhiệm vụ câu báo lỗi có tên `(Câu báo lỗi) {tên nhiệm vụ gốc}`. Chỉ giao cho Speaker khác khi nhiệm vụ gốc đã sang Reserve; nhiệm vụ ghi dự phòng cũng dùng tiền tố `(Ghi âm lại)`, nhiệm vụ duyệt đi kèm dùng `(Duyệt lại ghi âm)`. Đóng góp bổ sung dùng `(Đóng góp bổ sung) {tên nhiệm vụ gốc}` và nhiệm vụ duyệt đi kèm dùng `(Duyệt đóng góp bổ sung) {tên nhiệm vụ gốc}`.
 
 `PUT /api/tasks/101/recording-schedule`
 

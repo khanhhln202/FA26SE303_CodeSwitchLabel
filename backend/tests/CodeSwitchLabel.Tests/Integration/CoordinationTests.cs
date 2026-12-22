@@ -134,6 +134,7 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await Db.SaveChangesAsync(ct);
         await Service.Execute(root.TaskId, new AdvanceRequest("Recording", root.Version, "advance"), ManagerUserId, false, ct);
         var review = await Db.WorkTasks.SingleAsync(t => t.ReportRootTaskId == root.TaskId, ct);
+        Assert.Equal($"(Câu báo lỗi) {root.Description ?? root.Domain}", review.Description);
         Assert.Equal(3, review.TargetQty);
         var query = new ProposalQueueQuery { ReviewTaskId = review.TaskId };
         Assert.Equal(3, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
@@ -338,6 +339,9 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal(task.TaskId, result.Child?.ParentTaskId);
         Assert.NotNull(result.Child!.ReviewTaskId);
         Assert.Equal(ReviewerUserId, Assert.Single(result.Child.Reviewers!).UserId);
+        Assert.Equal($"(Đóng góp bổ sung) {task.Description ?? task.Domain}", result.Child.Description);
+        Assert.Equal($"(Duyệt đóng góp bổ sung) {task.Description ?? task.Domain}",
+            (await Db.WorkTasks.SingleAsync(t => t.TaskId == result.Child.ReviewTaskId, ct)).Description);
         var page = await Service.Page(task.TaskId, ManagerUserId, false, null, null, null, 1, 50, ct);
         Assert.Equal(result.Child.ReviewTaskId, Assert.Single(page.Children).ReviewTaskId);
         Assert.Equal(0, result.Progress.UnassignedQty);
@@ -496,13 +500,13 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await Db.SaveChangesAsync(ct);
         var retake = await Service.Execute(root.TaskId, new AdvanceRequest("Review", 0, "retake"), ManagerUserId, false, ct);
         var child = await Db.WorkTasks.SingleAsync(t => t.TaskId == retake.Child!.TaskId, ct);
-        Assert.Equal($"[Ghi âm lại] {root.Description ?? root.Domain}", child.Description);
+        Assert.Equal($"(Ghi âm lại) {root.Description ?? root.Domain}", child.Description);
         Assert.Equal(SpeakerUserId, (await Db.TaskScripts.SingleAsync(i => i.TaskId == child.TaskId, ct)).AssigneeUserId);
         Assert.Equal(partialPair ? 1 : 0, retake.Progress.PendingReview);
         var package = await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, child.TaskId, ct);
         Assert.Empty(Assert.Single(package.Items).RetakeReasons!);
         var review = await Db.WorkTasks.SingleAsync(t => t.RecordingTaskId == child.TaskId, ct);
-        Assert.Equal($"Duyệt lại ghi âm – {root.Description ?? root.Domain}", review.Description);
+        Assert.Equal($"(Duyệt lại ghi âm) {root.Description ?? root.Domain}", review.Description);
         Assert.Equal(root.FinalReviewUntil, review.Deadline);
         var original = root.RetakeUntil.Value;
         root.RecordingUntil = root.ReviewUntil!.Value.AddDays(-1);
@@ -586,6 +590,9 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         var result = await Service.Execute(root.TaskId, AssignTo(third.UserId), ManagerUserId, false, ct);
         Assert.Equal(1, result.Progress.Approved);
         Assert.Equal(third.UserId, (await Db.TaskScripts.SingleAsync(i => i.TaskId == result.Child!.TaskId, ct)).AssigneeUserId);
+        Assert.Equal($"(Ghi âm lại) {root.Description ?? root.Domain}", result.Child!.Description);
+        Assert.Equal($"(Duyệt lại ghi âm) {root.Description ?? root.Domain}",
+            (await Db.WorkTasks.SingleAsync(t => t.RecordingTaskId == result.Child.TaskId, ct)).Description);
     }
 
     [Fact]
