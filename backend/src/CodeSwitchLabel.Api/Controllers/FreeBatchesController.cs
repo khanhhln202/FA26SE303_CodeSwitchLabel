@@ -15,7 +15,12 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBase
 {
     /// <summary>Danh sách Free Batch và số câu hiện còn sẵn sàng giao.</summary>
-    /// <remarks>Task Manager và Admin có thể lọc theo trạng thái và phân trang.</remarks>
+    /// <remarks>
+    /// Lọc theo trạng thái và phân trang để giới hạn số lô cần kiểm tra.
+    ///
+    /// Dùng danh sách để chọn lô nguồn. Trước khi gộp hoặc giao, mở chi tiết lô để kiểm tra các câu còn khả
+    /// dụng.
+    /// </remarks>
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<FreeBatchDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchDto>>> List(
@@ -25,7 +30,12 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.SearchAsync(request, status, ct));
 
     /// <summary>Câu Speaker đóng góp ngoài task, đã được duyệt và còn sẵn sàng theo chủ đề.</summary>
-    /// <remarks>Task Manager và Admin dùng để xem câu có thể giao ghi âm. Có lọc theo chủ đề và phân trang.</remarks>
+    /// <remarks>
+    /// Danh sách gồm các câu có thể giao ghi âm, phân trang theo chủ đề.
+    ///
+    /// Chọn chủ đề của nhiệm vụ dự kiến rồi đối chiếu nội dung từng cặp. Chỉ tính câu còn khả dụng vào số
+    /// lượng có thể giao.
+    /// </remarks>
     [HttpGet("contribution-pool")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> ContributionPool(
@@ -33,14 +43,24 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.GetContributionPoolAsync(query, ct));
 
     /// <summary>Liệt kê kho câu tự do theo từng chủ đề.</summary>
-    /// <remarks>Mỗi chủ đề đang hoạt động có số câu sẵn sàng, đã vào task, đã có bản ghi, đang bị khóa, chờ duyệt hoặc có nguồn Free Batch.</remarks>
+    /// <remarks>
+    /// Mỗi chủ đề đang hoạt động có số câu sẵn sàng, đã vào task, đã có bản ghi, đang bị khóa, chờ duyệt hoặc có nguồn Free Batch.
+    ///
+    /// So sánh số câu sẵn sàng với chỉ tiêu dự kiến. Khi cần xem vì sao một câu bị loại khỏi nguồn giao, mở
+    /// danh sách chi tiết theo domain.
+    /// </remarks>
     [HttpGet("domain-pools")]
     [ProducesResponseType(typeof(IReadOnlyList<DomainPoolDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<DomainPoolDto>>> DomainPools(CancellationToken ct)
         => Ok(await freeBatches.GetDomainPoolsAsync(ct));
 
     /// <summary>Danh sách câu trong kho tự do của một Domain.</summary>
-    /// <remarks>Truyền mã chủ đề để xem câu có phân trang. Mỗi câu có nội dung cs/vi, nguồn và cờ cho biết câu sẵn sàng giao hoặc đang chờ duyệt.</remarks>
+    /// <remarks>
+    /// Truyền mã chủ đề để xem câu có phân trang. Mỗi câu có nội dung cs/vi, nguồn và cờ cho biết câu sẵn sàng giao hoặc đang chờ duyệt.
+    ///
+    /// Dùng thông tin nguồn để phân biệt câu cùng chủ đề đến từ các lô khác nhau. Chỉ đưa mã câu có thể giao
+    /// vào danh sách lựa chọn.
+    /// </remarks>
     [HttpGet("domain-pools/{domain}/scripts")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> DomainPoolScripts(
@@ -48,14 +68,24 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.GetDomainPoolScriptsAsync(domain, request, ct));
 
     /// <summary>Danh sách kho câu theo từng Task đóng góp.</summary>
-    /// <remarks>Trả tổng số câu và số câu theo từng trạng thái sử dụng. Task Manager thấy các task mình tạo hoặc phụ trách. Admin thấy toàn bộ.</remarks>
+    /// <remarks>
+    /// Trả tổng số câu và số câu theo từng trạng thái sử dụng. Task Manager thấy các task mình tạo hoặc phụ trách. Admin thấy toàn bộ.
+    ///
+    /// Chọn task nguồn theo mã nhiệm vụ và đối chiếu số câu khả dụng của từng task trước khi tổng hợp nhu
+    /// cầu.
+    /// </remarks>
     [HttpGet("task-pools")]
     [ProducesResponseType(typeof(IReadOnlyList<TaskPoolDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<TaskPoolDto>>> TaskPools(CancellationToken ct)
         => Ok(await freeBatches.GetTaskPoolsAsync(User.GetUserId(), User.IsInRole("Admin"), ct));
 
     /// <summary>Danh sách câu thuộc kho của một Task đóng góp.</summary>
-    /// <remarks>Trả nội dung cs/vi và trạng thái sẵn sàng giao của từng câu, có phân trang. Trả 404 nếu task đóng góp không tồn tại hoặc nằm ngoài phạm vi của người gọi.</remarks>
+    /// <remarks>
+    /// Trả nội dung cs/vi và trạng thái sẵn sàng giao của từng câu, có phân trang. Trả 404 nếu task đóng góp không tồn tại hoặc nằm ngoài phạm vi của người gọi.
+    ///
+    /// Giữ `taskId` của kho nguồn khi chuyển trang. Khi câu đã đổi trạng thái từ lúc tải danh sách, làm mới
+    /// trang trước khi giao.
+    /// </remarks>
     [HttpGet("task-pools/{taskId:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -64,7 +94,12 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.GetTaskPoolScriptsAsync(taskId, request, User.GetUserId(), User.IsInRole("Admin"), ct));
 
     /// <summary>Chi tiết câu trong Free Batch, giữ mã và nguồn gốc của từng script.</summary>
-    /// <remarks>Trả chi tiết lô và trạng thái sẵn sàng của các câu. Trả 404 nếu Free Batch không tồn tại.</remarks>
+    /// <remarks>
+    /// Trả chi tiết lô và trạng thái sẵn sàng của các câu. Trả 404 nếu Free Batch không tồn tại.
+    ///
+    /// Đối chiếu thông tin nguồn và lượng câu còn dùng được trước khi chọn lô. Tra danh sách scripts nếu cần
+    /// kiểm tra từng cặp.
+    /// </remarks>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(FreeBatchDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -72,7 +107,12 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.GetAsync(id, ct));
 
     /// <summary>Câu trong Free Batch, có phân trang.</summary>
-    /// <remarks>Truyền mã Free Batch để xem nội dung cs/vi, nguồn và trạng thái sẵn sàng của từng câu trong lô.</remarks>
+    /// <remarks>
+    /// Truyền mã Free Batch để xem nội dung cs/vi, nguồn và trạng thái sẵn sàng của từng câu trong lô.
+    ///
+    /// Kiểm tra cả hai bản câu và nguồn của từng `scriptId`. Dùng ID của lô trên URL để mở đúng trang khi
+    /// nhiều lô trùng tên.
+    /// </remarks>
     [HttpGet("{id:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -81,7 +121,12 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
         => Ok(await freeBatches.GetScriptsAsync(id, request, ct));
 
     /// <summary>Tạo Free Batch từ các câu đã duyệt, chưa ghi âm và chưa thuộc task ghi âm đang chạy.</summary>
-    /// <remarks>Chỉ Admin được gọi. Câu phải đã duyệt nội dung, chưa thuộc task ghi âm nào đang chạy.</remarks>
+    /// <remarks>
+    /// Câu phải đã duyệt nội dung, chưa thuộc task ghi âm nào đang chạy.
+    ///
+    /// Tra trạng thái câu ngay trước khi tạo lô. Khi có câu vừa được đưa vào nhiệm vụ khác, cập nhật danh
+    /// sách nguồn và chọn lại các câu phù hợp.
+    /// </remarks>
     [HttpPost("/api/admin/free-batches")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(FreeBatchDto), StatusCodes.Status201Created)]
@@ -94,7 +139,12 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     }
 
     /// <summary>Gộp các Free Batch và Wave đã hoàn thành; chỉ câu cùng chủ đề còn sẵn sàng được chuyển.</summary>
-    /// <remarks>Gửi ít nhất hai nguồn tổng cộng trong `batchIds` và `waveIds`. Chi tiết lô mới lưu mã nguồn để tra lịch sử.</remarks>
+    /// <remarks>
+    /// Gửi ít nhất hai nguồn tổng cộng trong `batchIds` và `waveIds`. Chi tiết lô mới lưu mã nguồn để tra lịch sử.
+    ///
+    /// Tách mã lô và mã đợt theo đúng hai danh sách nguồn. Sau khi gộp, dùng ID trả về để kiểm tra lô đích và
+    /// truy vết các nguồn của nó.
+    /// </remarks>
     [HttpPost("/api/admin/free-batches/merge")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(FreeBatchDto), StatusCodes.Status201Created)]

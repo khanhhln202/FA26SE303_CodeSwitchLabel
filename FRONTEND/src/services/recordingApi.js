@@ -1,7 +1,7 @@
 import { httpClient } from "../utils/setting";
 
 // Nộp một bản ghi âm: POST /api/recordings (multipart/form-data)
-// values: { audio: Blob, scriptId, variant: "CodeSwitching" | "PureVietnamese", taskId }
+// Mỗi request gửi một biến thể. Khi thu bù trong nhiệm vụ con, taskId là child.taskId của Speaker.
 // Trả về { recording, qcPassed, qcIssues: [{ code, message }], take }
 // qcPassed = false: bản đã lưu nhưng trượt kiểm tra tự động (quá ngắn, quá nhỏ...) -> mời thu lại
 export const uploadRecordingApi = async ({ audio, scriptId, variant, taskId }) => {

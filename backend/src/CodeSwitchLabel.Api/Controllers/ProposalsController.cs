@@ -26,23 +26,30 @@ public class ProposalsController(IScriptProposalService proposalService) : Contr
     /// có `proposed` null — Reviewer tự đưa ra bản chốt khi duyệt. `draft` là bản nháp
     /// Reviewer đã lưu trên máy chủ (nếu có).
     ///
+    /// Với nhiệm vụ báo lỗi, dùng reviewTaskId để lọc theo nhiệm vụ. Mỗi câu chỉ xuất hiện cho người được phân công, kèm reports[].
     /// Lọc theo `kind`, `domain`, tìm theo `keyword` (nội dung câu, bản sửa, tên người gửi).
     /// `?sort=` nhận `proposalId`, `createdAt`, `kind`, `scriptId`.
     /// `?taskId=` chỉ lấy đề xuất thuộc task đóng góp đó; `?freePoolOnly=true`
     /// chỉ lấy kho duyệt tự do (bao gồm câu Speaker báo lỗi không thuộc task).
+    ///
+    /// So sánh phần người dùng muốn thay đổi với cặp gốc trước khi quyết định. Dùng ID của đề xuất cho các
+    /// thao tác nháp và xử lý cuối.
     /// </remarks>
     [HttpGet("api/reviewer/proposals")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(PagedResult<ProposalQueueItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ProposalQueueItemDto>>> Queue(
         [FromQuery] ProposalQueueQuery query, CancellationToken ct)
-        => Ok(await proposalService.ListAsync(query, ct));
+        => Ok(await proposalService.ListAsync(query, ct, User.GetUserId()));
 
     /// <summary>Lưu bản nháp Reviewer đã kiểm luật lên máy chủ.</summary>
     /// <remarks>
     /// Bản nháp phải đúng luật của cặp câu (giữ số từ tiếng Anh, quan hệ Anh–Việt) và chỉ
     /// lưu được khi đề xuất còn chờ. Quyết định duyệt đọc bản nháp này thay vì tin nội dung
     /// client gửi kèm ở bước chốt.
+    ///
+    /// Lưu thử phần chỉnh sửa rồi đọc lại đề xuất để kiểm tra bản nháp. Việc lưu nháp chưa phải là quyết định
+    /// duyệt và chưa thay thế câu gốc.
     /// </remarks>
     [HttpPut("api/reviewer/proposals/{id:long}/draft")]
     [Authorize(Roles = "Reviewer")]
@@ -75,8 +82,11 @@ public class ProposalsController(IScriptProposalService proposalService) : Contr
     /// Với đề xuất `report`, gửi `reviewTaskId` của task Review đang giao cho Reviewer;
     /// kết quả cuối được tính vào quota của task đó đúng một lần.
     ///
-    /// Cả ba đường đều trả câu về hàng đợi ghi âm khi câu còn dùng được và chưa có bản ghi.
+    /// Sau khi chốt, Speaker chỉ được nộp nếu câu vẫn đủ điều kiện ghi âm.
     /// Quyết định rồi thì không đổi được nữa — gọi lại trả **409**.
+    ///
+    /// Trước khi chốt, kiểm tra bản nháp mới nhất để tránh áp dụng một chỉnh sửa cũ. Sau quyết định, kiểm tra
+    /// lịch sử đề xuất và nội dung câu tương ứng.
     /// </remarks>
     [HttpPost("api/reviewer/proposals/{id:long}/resolve")]
     [Authorize(Roles = "Reviewer")]

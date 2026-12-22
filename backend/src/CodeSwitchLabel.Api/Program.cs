@@ -150,6 +150,7 @@ builder.Services.AddHostedService<AiReviewWorker>();
 // Tải audio YouTube + phiên âm cho corpus hội thoại. Chạy tuần tự từng video.
 builder.Services.AddHostedService<SourceVideoWorker>();
 builder.Services.AddHostedService<LabelRetryWorker>();
+builder.Services.AddHostedService<CoordinationWorker>();
 builder.Services.AddHostedService<ScriptImportWorker>();
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -165,12 +166,19 @@ builder.Services.AddSwaggerGen(options =>
         Description = """
             Hệ thống thu thập và kiểm soát chất lượng dữ liệu tiếng nói Việt–Anh (code-switching).
 
-            Đăng nhập ở **Authentication** và dùng **Authorize** để thử các API yêu cầu JWT.
-            Dùng ô lọc để tìm nhóm theo nghiệp vụ, ví dụ **Tasks**, **Speaker** hoặc **Source Corpus**.
+            **Bắt đầu** — Mở Authentication → POST /api/auth/login → Try it out. Thay email và password, nhấn Execute.
+            Sao chép riêng `accessToken` vào **Authorize** (không thêm `Bearer`). Gọi GET /api/auth/me để kiểm tra tài khoản.
+
+            **Dữ liệu mẫu** — Thay ID, thời hạn và danh mục bằng dữ liệu của môi trường đang dùng. Mở Schema để xem kiểu, enum và ràng buộc.
+            Với danh sách phân trang, kiểm tra `hasNext` trước khi tăng `page`. Thao tác ghi thay đổi dữ liệu thật.
+
+            **Khi gặp lỗi** — Với ProblemDetails, đọc `title`, `code` hoặc `errors` nếu có. Gửi `traceId` khi báo lỗi, không gửi JWT hoặc mật khẩu.
+
+            Dùng ô lọc để tìm nhóm theo nghiệp vụ, ví dụ **Tasks** (giao việc), **Task Coordination** (lịch và giao bù) hoặc **Reviewer Reports** (lịch sử duyệt).
             """
     });
 
-    // Nút Authorize. Không có nó thì mọi endpoint đều trả 401 và không thử được gì.
+    // Swagger UI dùng định nghĩa này để gửi JWT. Middleware xác thực vẫn chạy độc lập.
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
         Name = "Authorization",
@@ -190,7 +198,8 @@ builder.Services.AddSwaggerGen(options =>
 
     // Nhóm endpoint xếp theo thứ tự khai báo ở ApiTags, không theo thứ tự chữ cái.
     options.DocumentFilter<ApiTagsDocumentFilter>();
-    options.OrderActionsBy(description => description.RelativePath);
+    options.DocumentFilter<ApiFieldGuide>();
+    options.OrderActionsBy(description => ApiTags.Order(description.RelativePath));
 
     // Kéo chú thích /// trong controller lên trang Swagger.
     var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
@@ -202,7 +211,7 @@ builder.Services.AddSwaggerGen(options =>
     options.OperationFilter<ApiUsageOperationFilter>();
 });
 
-// Frontend nằm ở repo khác và chạy cổng khác, nên phải mở CORS.
+// Trình duyệt kiểm tra CORS khi SPA và API khác origin, kể cả khi chỉ khác cổng.
 // Danh sách origin đọc từ cấu hình — không mở toàn bộ bằng AllowAnyOrigin.
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
 
@@ -275,7 +284,8 @@ if (builder.Configuration.GetValue("Swagger:Enabled", app.Environment.IsDevelopm
         // Mở localhost là vào thẳng Swagger, khỏi phải gõ thêm /swagger.
         options.RoutePrefix = string.Empty;
 
-        options.DefaultModelsExpandDepth(-1);
+        options.DefaultModelsExpandDepth(0);
+        options.EnableDeepLinking();
     });
 }
 
@@ -332,7 +342,7 @@ app.MapGet("/health", async (CodeSwitchLabelDbContext db, CancellationToken ct) 
 })
    .WithTags(ApiTags.Health)
    .WithSummary("Kiểm tra kết nối cơ sở dữ liệu của API")
-   .WithDescription("Trả 200 cùng trạng thái và thời gian UTC khi API kết nối được PostgreSQL. Trả 503 khi không thể kết nối.");
+   .WithDescription("Dùng để kiểm tra kết nối PostgreSQL. Phản hồi 200 có status và utc theo giờ máy chủ. Khi nhận 503, không đọc JSON vì phản hồi không có body. Muốn kiểm tra thêm kho âm thanh, gọi GET /ready.");
 
 app.MapGet("/ready", async (CodeSwitchLabelDbContext db, IObjectStorage storage, CancellationToken ct) =>
 {
@@ -353,6 +363,6 @@ app.MapGet("/ready", async (CodeSwitchLabelDbContext db, IObjectStorage storage,
 })
    .WithTags(ApiTags.Health)
    .WithSummary("Kiểm tra PostgreSQL và quyền truy cập kho âm thanh")
-   .WithDescription("Trả 200 khi cả hai dịch vụ sẵn sàng. Khi gặp 503, kiểm tra dependency để biết lỗi database hay storage.");
+   .WithDescription("Kiểm tra PostgreSQL trước rồi mới truy cập kho âm thanh. Với 503, đọc dependency. Giá trị database nghĩa là chưa kiểm tra kho, còn storage nghĩa là đã kết nối được cơ sở dữ liệu nhưng bước kiểm tra kho thất bại.");
 
 app.Run();

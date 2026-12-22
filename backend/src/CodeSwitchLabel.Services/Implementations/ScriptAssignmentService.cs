@@ -15,7 +15,7 @@ namespace CodeSwitchLabel.Services.Implementations;
 /// </summary>
 public class ScriptAssignmentService(
     ITaskRepository taskRepository,
-    ISystemConfigService config) : IScriptAssignmentService
+    ISystemConfigService config, CodeSwitchLabelDbContext db) : IScriptAssignmentService
 {
     public async Task<SpeakerTaskScriptListDto> GetPackageAsync(
         long speakerId, long taskId, CancellationToken ct = default)
@@ -28,12 +28,20 @@ public class ScriptAssignmentService(
         var items = await taskRepository.GetSpeakerPackageItemsAsync(taskId, speakerId, ct);
         var guidance = await GuidanceAsync(ct);
 
+        var package = items.Select(item => ToItem(item, speakerId)).ToList();
+        if (row.ChildKind == "Retake" && row.ParentTaskId is long root)
+        {
+            var ids = items.Select(i => i.ScriptId).ToArray();
+            var feedback = await RetakeFeedbackQuery.LoadAsync(db, root, speakerId, ids, ct);
+            package = package.Select(i => i with { RetakeReasons = feedback.GetValueOrDefault(i.ScriptId) ?? [] }).ToList();
+        }
+
         return new SpeakerTaskScriptListDto(
             taskId,
             row.Description,
             row.Deadline,
             guidance,
-            [.. items.Select(item => ToItem(item, speakerId))]);
+            package, row.ParentTaskId,row.ChildKind,row.Stage);
     }
 
     public async Task SetPronunciationFlagAsync(

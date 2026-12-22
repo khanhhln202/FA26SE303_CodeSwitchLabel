@@ -20,19 +20,15 @@ public class RecordingsController(
 {
     /// <summary>Nộp một bản ghi âm cho một biến thể của cặp câu.</summary>
     /// <remarks>
-    /// `sentenceVariant` chọn bạn đang đọc bản nào:
-    /// **CodeSwitching** là câu chen tiếng Anh, **PureVietnamese** là câu thuần Việt.
-    /// Mỗi cặp câu cần đủ cả hai bản cho mỗi người đọc. Nhiều Speaker được thu cùng cặp;
-    /// mỗi người có bản riêng.
-    ///
     /// Gửi nguyên file trình duyệt ghi ra (WebM, OGG, MP4, WAV đều được) — **không chuyển định dạng
     /// ở frontend**. Backend tự chuyển sang WAV 16 kHz mono, đo thời lượng, kiểm tra tự động rồi lưu.
     ///
     /// Mã bản ghi sinh theo mã câu: `r_cs_..._u&lt;speakerId&gt;` hoặc `r_vi_..._u&lt;speakerId&gt;`,
     /// thu lại lần hai trở đi thêm hậu tố `_t2`.
     ///
-    /// **201 kèm qcPassed = false** nghĩa là bản ghi đã lưu nhưng trượt kiểm tra tự động, và
-    /// sẽ không vào hàng đợi của Reviewer.
+    /// Chỉ thu câu đã duyệt và không có đề xuất đang chờ. Khi gặp `script_has_pending_proposal`, chờ xử lý
+    /// rồi tải lại văn bản. Khi gặp `recording_locked_in_dataset`, bản đang dùng đã thuộc bộ phát hành hoặc
+    /// lưu trữ nên không được thay bằng lần thu mới.
     /// </remarks>
     [HttpPost]
     [Authorize(Roles = "Speaker")]
@@ -68,6 +64,9 @@ public class RecordingsController(
     ///
     /// `?sort=` nhận `recordingId`, `recordedAt`, `status`, `scriptId`, `durationSec`;
     /// `?dir=asc|desc` (mặc định `asc`). Bỏ trống `sort` thì ra bản thu mới nhất trước.
+    ///
+    /// Dùng bộ lọc để thu hẹp danh sách trước khi lấy `recordingId`. Phân biệt các lần thu của cùng Speaker
+    /// và cùng biến thể để tránh mở nhầm bản cũ.
     /// </remarks>
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<RecordingDto>), StatusCodes.Status200OK)]
@@ -79,6 +78,9 @@ public class RecordingsController(
     /// <remarks>
     /// Speaker chỉ xem được bản của chính mình; Reviewer, Task Manager và Admin xem tất cả.
     /// Trả 404 nếu bản ghi không tồn tại hoặc không thuộc quyền xem của người gọi.
+    ///
+    /// Đọc trạng thái và biến thể của đúng `recordingId` trước khi nghe hoặc duyệt. Muốn đối chiếu hai bản,
+    /// tra thêm bản còn lại theo người đọc và mã câu.
     /// </remarks>
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(RecordingDto), StatusCodes.Status200OK)]
@@ -90,6 +92,9 @@ public class RecordingsController(
     /// <remarks>
     /// Cột cloud_link trong database là địa chỉ cố định của file và không mở trực tiếp được.
     /// Endpoint này ký một link có hạn; trình duyệt tải thẳng từ kho lưu trữ, API không truyền file.
+    ///
+    /// Xin URL ngay trước lúc phát. Nếu trình phát báo hết hạn, yêu cầu URL mới bằng `recordingId` cũ thay vì
+    /// sửa đường dẫn hoặc tải bản ghi lên lại.
     /// </remarks>
     [HttpGet("{id}/audio-url")]
     [ProducesResponseType(typeof(AudioUrlDto), StatusCodes.Status200OK)]
@@ -99,15 +104,15 @@ public class RecordingsController(
 
     /// <summary>TEAM_010 (yêu cầu 2.4) — nút CHỈ XÓA AUDIO.</summary>
     /// <remarks>
-    /// Bản ghi bị loại nhưng **câu văn bản được giữ lại** và quay về hàng đợi ghi âm để
-    /// thu lại. Người đọc cũ tự thu lại bản của mình; Speaker khác vẫn thu được bản
-    /// riêng trên cùng cặp câu.
+    /// Giữ nguyên câu để Speaker thu lại. Các bản ghi của Speaker khác không bị ảnh hưởng.
     ///
     /// Bắt buộc chọn ít nhất một lý do. Lý do lưu vào `recording.discard_note`, CỐ Ý
     /// không ghi thành lượt duyệt — đây là quyết định dứt điểm, không phải phiếu bầu.
     ///
-    /// Chỉ áp dụng khi bản ghi còn `pending_review`. Bản đã chốt rồi thì dùng
-    /// `POST /api/recordings/{id}/reviews` như bình thường.
+    /// Chỉ áp dụng khi bản ghi còn pending_review.
+    ///
+    /// Chọn khi nội dung câu vẫn dùng được nhưng phần âm thanh phải thu lại. Ghi rõ nguyên nhân để người đọc
+    /// biết cần sửa gì khi mở danh sách bị từ chối.
     /// </remarks>
     [HttpPost("{id}/reject-audio")]
     [Authorize(Roles = "Reviewer,TaskManager,Admin")]
@@ -128,6 +133,9 @@ public class RecordingsController(
     ///
     /// Mọi bản ghi của cặp câu chuyển sang `rejected` và mọi task chứa câu đó bị trừ
     /// chỉ tiêu, nên task có thể tự rời trạng thái `Completed`.
+    ///
+    /// Kiểm tra cả văn bản CS và VI trước khi loại cặp. Với tiếng ồn hoặc lỗi phát âm của riêng một người,
+    /// chuyển sang reject-audio để giữ câu cho các lượt thu sau.
     /// </remarks>
     [HttpPost("{id}/discard-pair")]
     [Authorize(Roles = "Reviewer,TaskManager,Admin")]
@@ -144,7 +152,10 @@ public class RecordingsController(
     /// <remarks>
     /// Trạng thái cặp do BE chốt bằng cùng luật với lịch sử Reviewer/Speaker: một bản bị từ chối
     /// thì cả cặp từ chối; đủ cả hai bản đạt mới là đạt; còn lại là đang chờ. Mỗi biến thể chỉ
-    /// lấy lần thu MỚI NHẤT; lượt duyệt trả kèm tên người duyệt. Chỉ Admin được gọi.
+    /// lấy lần thu MỚI NHẤT; lượt duyệt trả kèm tên người duyệt.
+    ///
+    /// Kiểm tra ID và trạng thái từng biến thể trước khi chọn dữ liệu xuất. Dùng trạng thái tổng hợp của cặp
+    /// để lọc, tránh kết luận từ riêng bản CS.
     /// </remarks>
     [HttpGet("/api/admin/recordings")]
     [Authorize(Roles = "Admin")]

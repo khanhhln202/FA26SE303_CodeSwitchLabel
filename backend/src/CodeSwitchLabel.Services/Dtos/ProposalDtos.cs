@@ -35,7 +35,10 @@ public record ProposalQueueItemDto(
     DateTimeOffset CreatedAt,
     ProposalSentenceDto Original,
     ProposalSentenceDto? Proposed,
-    ProposalSentenceDto? Draft);
+    ProposalSentenceDto? Draft,
+    long? ReviewTaskId = null, IReadOnlyList<ReportDetail>? Reports = null);
+
+public record ReportDetail(long SpeakerId, string ReasonCode, string? Comment, DateTimeOffset CreatedAt);
 
 /// <summary>
 /// Một đề xuất trong lịch sử của chính Speaker: phần nội dung giống hàng chờ của Reviewer,
@@ -159,6 +162,7 @@ public record ResolveProposalRequest
 
 public record SaveProposalDraftRequest
 {
+    public long? ReviewTaskId { get; init; }
     [Required(ErrorMessage = "Phải gửi câu chen tiếng Anh đã chốt.")]
     [StringLength(1000, MinimumLength = 3)]
     public string? CsContent { get; init; }
@@ -182,6 +186,7 @@ public record ProposalDraftDto(
 
 public record ProposalQueueQuery : PageRequest
 {
+    public long? ReviewTaskId { get; init; }
     public ProposalKind? Kind { get; init; }
     public string? Domain { get; init; }
     public string? Keyword { get; init; }

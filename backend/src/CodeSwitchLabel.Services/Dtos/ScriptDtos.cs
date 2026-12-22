@@ -204,7 +204,7 @@ public record SpeakerTaskScriptListDto(
     string? Description,
     DateTimeOffset? Deadline,
     RecordingGuidanceDto Guidance,
-    IReadOnlyList<SpeakerTaskScriptItemDto> Items);
+    IReadOnlyList<SpeakerTaskScriptItemDto> Items,long? ParentTaskId=null,string? ChildKind=null,string? Stage=null);
 
 public record SpeakerTaskScriptItemDto(
     long TaskScriptId,
@@ -220,7 +220,10 @@ public record SpeakerTaskScriptItemDto(
     IReadOnlyList<AlignmentItem> Alignment,
     string? SemanticWarning,
     IReadOnlyList<SpeakerTakeDto> Variants,
-    bool PronunciationFlagged);
+    bool PronunciationFlagged,
+    IReadOnlyList<RetakeFeedback>? RetakeReasons = null);
+
+public record RetakeFeedback(string Code, string? Comment);
 
 /// <summary>Bản thu đang hiệu lực của một biến thể; null nghĩa là Speaker chưa thu biến thể đó.</summary>
 public record SpeakerTakeDto(
@@ -416,7 +419,7 @@ public record ContributeOrReportRequest(
     long? TaskId,
     string? ScriptId,
     string? ErrorReasonCode,
-    string? Comment);
+    string? Comment, long? TaskScriptId=null, string? RequestId=null);
 
 /// <summary>Kết quả của POST /api/speaker/scripts/submit.</summary>
 public record UnifiedContributionResult(
@@ -424,7 +427,8 @@ public record UnifiedContributionResult(
     string Type,
     string Status,
     DateTimeOffset CreatedAt,
-    IReadOnlyList<ScriptListItemDto>? ReplacementScripts = null);
+    IReadOnlyList<ScriptListItemDto>? ReplacementScripts = null, long? ReplacementTaskScriptId=null,
+    int? ReserveRemaining=null, int? MissingQty=null, long? ProposalId=null, bool Merged=false);
 
 /// <summary>
 /// Một mục trong hàng đợi chờ của Reviewer, thống nhất giữa đóng góp (contribution) và báo lỗi (report).

@@ -233,12 +233,12 @@ public class ScriptReview
 /// Chỉ áp dụng cho câu chưa có bản ghi âm nào, và mỗi câu tối đa MỘT đề xuất chờ —
 /// hai bất biến đó do trigger của database giữ (fn_script_proposal_guard,
 /// uq_script_proposal_pending), không phải service.
-///
-/// Giải quyết xong (Accepted/Rejected) là câu tự quay lại hàng đợi ghi âm, không ai
-/// phải thêm hàng bằng tay — xem fn_script_proposal_sync.
+/// Đề xuất đang chờ chặn nộp bản ghi để tránh dùng nội dung cũ.
 /// </summary>
 public class ScriptProposal
 {
+    public long? AssignedReviewerId { get; set; }
+    public List<ScriptReportOccurrence> Reports { get; set; } = [];
     public long ProposalId { get; set; }
     public string ScriptId { get; set; } = string.Empty;
     public long ProposerId { get; set; }

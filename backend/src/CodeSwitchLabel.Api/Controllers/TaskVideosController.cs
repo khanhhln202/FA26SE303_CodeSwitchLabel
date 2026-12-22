@@ -18,7 +18,12 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider clock) : ControllerBase
 {
     /// <summary>Xem các video đã gắn với task video.</summary>
-    /// <remarks>Reviewer chỉ thấy video được giao cho mình trong task. Task Manager chỉ xem được task do mình phụ trách.</remarks>
+    /// <remarks>
+    /// Reviewer chỉ thấy video được giao cho mình trong task. Task Manager chỉ xem được task do mình phụ trách.
+    ///
+    /// Đọc danh sách trong ngữ cảnh task hiện tại. Cùng một nhiệm vụ, hai Reviewer được chia các video khác
+    /// nhau có thể nhận hai danh sách khác nhau.
+    /// </remarks>
     [HttpGet]
     [Authorize(Roles = "TaskManager,Admin,Reviewer")]
     [ProducesResponseType(typeof(IReadOnlyList<TaskVideoDto>), StatusCodes.Status200OK)]
@@ -51,7 +56,12 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
     }
 
     /// <summary>Gán mỗi video cho một Reviewer chịu trách nhiệm cả transcript và nhãn.</summary>
-    /// <remarks>Task Manager chỉ cập nhật được task do mình phụ trách và chỉ thêm được video đủ điều kiện trong kho của mình. Tiến độ task chỉ tính video đã hoàn tất cả hai bước.</remarks>
+    /// <remarks>
+    /// Task Manager chỉ cập nhật được task do mình phụ trách và chỉ thêm được video đủ điều kiện trong kho của mình. Tiến độ task chỉ tính video đã hoàn tất cả hai bước.
+    ///
+    /// Đọc danh sách hiện hành trước khi thay đổi. Kiểm tra từng video và người được giao sau khi lưu để phát
+    /// hiện mục bị bỏ sót.
+    /// </remarks>
     [HttpPut]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(IReadOnlyList<TaskVideoDto>), StatusCodes.Status200OK)]

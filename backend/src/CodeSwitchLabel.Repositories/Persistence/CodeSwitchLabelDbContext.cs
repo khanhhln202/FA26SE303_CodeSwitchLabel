@@ -53,6 +53,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
     public DbSet<Wave> Waves => Set<Wave>();
     public DbSet<WaveRegistration> WaveRegistrations => Set<WaveRegistration>();
+    public DbSet<TaskRework> Rework => Set<TaskRework>();
+    public DbSet<CoordinationEvent> CoordinationEvents => Set<CoordinationEvent>();
     public DbSet<WorkTask> WorkTasks => Set<WorkTask>();
     public DbSet<TaskAssignment> TaskAssignments => Set<TaskAssignment>();
     public DbSet<TaskScript> TaskScripts => Set<TaskScript>();
@@ -386,6 +388,14 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
 
         // đề xuất câu. Khoá ngoại tới app_user phải chỉ tường minh vì tên
         // `DecidedByUser` + cột `decided_by` không khớp quy ước EF (<Navigation>Id).
+        modelBuilder.Entity<ScriptReportOccurrence>(e =>
+        {
+            e.ToTable("script_report_occurrence");
+            e.HasKey(x => new { x.ProposalId, x.TaskScriptId });
+            e.HasOne<ScriptProposal>().WithMany(x => x.Reports).HasForeignKey(x => x.ProposalId);
+            e.HasOne(x => x.ErrorReason).WithMany().HasForeignKey(x => x.ErrorReasonId);
+        });
+
         modelBuilder.Entity<ScriptProposal>(e =>
         {
             e.ToTable("script_proposal");

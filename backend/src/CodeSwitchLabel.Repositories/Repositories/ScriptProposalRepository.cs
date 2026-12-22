@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -8,13 +9,7 @@ namespace CodeSwitchLabel.Repositories.Repositories;
 /// <summary>
 /// TEAM_015 — hàng chờ đề xuất của Reviewer.
 ///
-/// Hàng chờ là truy vấn trên bảng script_proposal (status = 'pending'), KHÔNG phải một
-/// chặng của script_queue. Lý do: đề xuất là việc riêng chờ quyết định, không phải bước
-/// mà mọi câu đều phải đi qua — ghép vào script_queue sẽ trộn lẫn thứ tự FIFO của chặng
-/// ghi âm với thứ tự xử lý đề xuất, hai thứ không liên quan đến nhau.
-///
-/// Việc "đề xuất chờ thì câu tạm rút khỏi hàng đợi ghi âm" do trigger database lo
-/// (fn_script_proposal_sync), không phải repository này — cùng lý do với /// đường ghi SQL thẳng cũng phải tuân, không chỉ đường ghi qua service.
+/// Lọc script_proposal theo trạng thái Pending để xử lý độc lập với hàng duyệt văn bản.
 /// </summary>
 public interface IScriptProposalRepository
 {
@@ -34,7 +29,7 @@ public interface IScriptProposalRepository
     Task<(IReadOnlyList<ScriptProposal> Items, int Total)> ListPendingAsync(
         ProposalKind? kind, string? domain, string? keyword,
         int page, int pageSize, SortSpec<ProposalSortField> sort,
-        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default);
+        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default, long? reviewerId = null, long? reviewTaskId = null);
 
     /// <summary>
     /// Lịch sử đề xuất của MỘT người gửi — mọi trạng thái, mặc định mới nhất trước.
@@ -75,14 +70,21 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
     public async Task<(IReadOnlyList<ScriptProposal> Items, int Total)> ListPendingAsync(
         ProposalKind? kind, string? domain, string? keyword,
         int page, int pageSize, SortSpec<ProposalSortField> sort,
-        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default)
+        long? taskId = null, bool freePoolOnly = false, CancellationToken ct = default, long? reviewerId = null, long? reviewTaskId = null)
     {
         var query = db.ScriptProposals.AsNoTracking()
+            .Include(p => p.Reports).ThenInclude(r => r.ErrorReason)
             .Include(p => p.Script).ThenInclude(s => s.Words)
             .Include(p => p.Proposer)
             .Include(p => p.ErrorReason)
             .Where(p => p.Status == ProposalStatus.Pending);
 
+        if (reviewTaskId.HasValue) query = query.Where(p => p.ReviewTaskId == reviewTaskId);
+        query = query.Where(p => p.Kind != ProposalKind.Report ||
+            (p.ReviewTaskId == null && (p.ReportTaskScript == null ||
+                (p.ReportTaskScript.Task.CoordinationStage == null && p.ReportTaskScript.Task.ParentTaskId == null))) ||
+            (p.AssignedReviewerId != null && p.AssignedReviewerId == reviewerId &&
+                p.ReviewTask!.Status != WorkTaskStatus.Cancelled));
         if (kind.HasValue) query = query.Where(p => p.Kind == kind.Value);
         if (domain is not null) query = query.Where(p => p.Script.Domain == domain);
         if (taskId.HasValue)
@@ -148,16 +150,20 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
         int page, int pageSize, SortSpec<ProposalSortField> sort, CancellationToken ct = default)
     {
         var query = db.ScriptProposals.AsNoTracking()
+            .Include(p => p.Reports).ThenInclude(r => r.ErrorReason)
             .Include(p => p.Script).ThenInclude(s => s.Words)
             .Include(p => p.Proposer)
             .Include(p => p.ErrorReason)
             .Include(p => p.DecidedByUser)
-            .Where(p => p.ProposerId == proposerId);
+            .Where(p => p.ProposerId == proposerId || p.Reports.Any(r => r.SpeakerId == proposerId));
 
         if (kind.HasValue) query = query.Where(p => p.Kind == kind.Value);
         if (status.HasValue) query = query.Where(p => p.Status == status.Value);
 
         var total = await query.CountAsync(ct);
+
+        Expression<Func<ScriptProposal, DateTimeOffset>> submittedAt = p =>
+            p.Reports.Where(r => r.SpeakerId == proposerId).Max(r => (DateTimeOffset?)r.CreatedAt) ?? p.CreatedAt;
 
         var ordered = sort.Field switch
         {
@@ -165,15 +171,15 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
                 ? query.OrderByDescending(p => p.ProposalId)
                 : query.OrderBy(p => p.ProposalId),
             ProposalSortField.CreatedAt => sort.Descending
-                ? query.OrderByDescending(p => p.CreatedAt)
-                : query.OrderBy(p => p.CreatedAt),
+                ? query.OrderByDescending(submittedAt)
+                : query.OrderBy(submittedAt),
             ProposalSortField.Kind => sort.Descending
                 ? query.OrderByDescending(p => p.Kind)
                 : query.OrderBy(p => p.Kind),
             ProposalSortField.ScriptId => sort.Descending
                 ? query.OrderByDescending(p => p.ScriptId)
                 : query.OrderBy(p => p.ScriptId),
-            _ => query.OrderByDescending(p => p.CreatedAt)
+            _ => query.OrderByDescending(submittedAt)
         };
 
         // nối tiếp proposalId để trang sau không lặp hoặc hụt dòng khi cột sắp xếp

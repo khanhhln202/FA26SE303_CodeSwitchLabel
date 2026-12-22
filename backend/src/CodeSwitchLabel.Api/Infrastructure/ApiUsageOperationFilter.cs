@@ -5,6 +5,7 @@ using static CodeSwitchLabel.Api.Infrastructure.ApiRequestExamples;
 
 namespace CodeSwitchLabel.Api.Infrastructure;
 
+/// <summary>Gắn hướng dẫn thử API và ví dụ đầu vào khi tạo OpenAPI. Giá trị mẫu chỉ phục vụ Swagger UI, không đặt mặc định cho model binding.</summary>
 public sealed class ApiUsageOperationFilter : IOperationFilter
 {
     public void Apply(OpenApiOperation operation, OperationFilterContext context)
@@ -61,7 +62,7 @@ public sealed class ApiUsageOperationFilter : IOperationFilter
                 ? "Chọn **Try it out**, điền các trường và chọn tệp trên máy. Xóa các giá trị tùy chọn không dùng."
                 : "Chọn **Try it out** và sửa JSON mẫu theo dữ liệu thử nghiệm. Nếu gặp 400, kiểm tra trường bắt buộc và kiểu dữ liệu.");
             if (path == "/api/recordings")
-                steps.Add("Lấy ScriptId từ GET /api/speaker/scripts/next và TaskId từ GET /api/tasks/by-assignee. Xóa TaskId khi thu tự do.");
+                steps.Add("Lấy ScriptId từ GET /api/speaker/scripts/next và TaskId từ activeTasks của GET /api/speaker/progress. Xóa TaskId khi thu tự do.");
             if (path == "/api/auth/consent")
                 steps.Add("Lấy Version từ GET /api/consent rồi chọn bản PDF đã ký trong document.");
             if (path.StartsWith("/api/scripts/import") || path == "/api/waves/import")
@@ -69,7 +70,7 @@ public sealed class ApiUsageOperationFilter : IOperationFilter
             if (body.Values.FirstOrDefault()?.Schema is OpenApiSchemaReference request)
             {
                 var hint = BodyHint(request.Reference.Id);
-                if (hint != null) steps.Add(hint);
+                if (hint != null && !SharesEndpoint(operation.Description, hint)) steps.Add(hint);
             }
         }
         else if (operation.Parameters?.Count > 0)
@@ -87,9 +88,15 @@ public sealed class ApiUsageOperationFilter : IOperationFilter
             string.Join("\n", steps.Select((step, i) => $"{i + 1}. {step}"));
     }
 
+    // Chú thích của action được ưu tiên nếu đã chỉ rõ API lấy dữ liệu đầu vào.
+    private static bool SharesEndpoint(string? remarks, string hint)
+    {
+        var routes = hint.Split('`').Where(part => part.StartsWith("GET /api/", StringComparison.Ordinal)).ToArray();
+        return routes.Length > 0 && routes.All(route => remarks?.Contains(route, StringComparison.Ordinal) == true);
+    }
+
     static string? BodyHint(string? schema) => schema switch
     {
-        "SubmitReviewRequest" => "Lấy tiêu chí tại `GET /api/reviewer/review-checklist`. Thay kết quả mẫu bằng đánh giá thực tế và kiểm tra vòng duyệt.",
         "ApproveCombinedSourceVideoReviewRequest" => "Đối chiếu từng câu trả lời với `GET /api/reviewer/source-videos/checklist` trước khi duyệt.",
         "RejectAudioRequest" or "DiscardPairRequest" => "Lấy mã lý do tại `GET /api/rejection-reasons`.",
         "CreateDatasetRequest" or "ExportSpeakerDataRequest" => "Chọn mã bản ghi từ `GET /api/admin/recordings`, mã người nói từ `GET /api/users/speakers` hoặc mã đợt từ `GET /api/waves`.",
@@ -102,7 +109,6 @@ public sealed class ApiUsageOperationFilter : IOperationFilter
         "AssignWaveRequest" => "Dùng userId của Task Manager từ `GET /api/users`.",
         "ResolveProposalRequest" => "Chọn nhiệm vụ duyệt từ `GET /api/reviewer/tasks`.",
         "RecordConsentRequest" or "RegisterSpeakerRequest" => "Đọc `GET /api/consent`. Chỉ xác nhận khi tự nguyện đồng ý và dùng chữ ký thật của bạn nếu cần.",
-        "GoogleLoginRequest" => "Thay credential bằng ID token Google còn hiệu lực.",
         "LoginRequest" => "Thay email và mật khẩu mẫu bằng thông tin tài khoản thử nghiệm.",
         "LlmSave" or "LlmEntry" or "KeyUpdate" => "Thay thông tin mẫu bằng cấu hình thử nghiệm. Không gửi khóa thật tới địa chỉ minh họa.",
         "CreateTaskRequest" or "CreateContributionReviewTasksRequest" or "CreateRecordingReviewTasksRequest" or "CreateRecordingTaskRequest" or "RecordingSchedule" => "Điều chỉnh ngày bắt đầu và các hạn theo lịch thực tế. Tra mã đợt tại `GET /api/waves` nếu cần.",
@@ -124,7 +130,7 @@ public sealed class ApiUsageOperationFilter : IOperationFilter
         "id" when path.Contains("/waves/") => ("waveId từ GET /api/waves.", 101),
         "waveid" when path.Contains("/speaker/") => ("waveId từ GET /api/speaker/rounds/current hoặc upcoming.", 101),
         "waveid" => ("Mã đợt từ GET /api/waves.", 101),
-        "taskid" when path.Contains("/speaker/") => ("Mã nhiệm vụ được giao từ GET /api/tasks/by-assignee.", 101),
+        "taskid" when path.Contains("/speaker/") => ("Mã nhiệm vụ được giao từ activeTasks của GET /api/speaker/progress.", 101),
         "id" or "taskid" when path.Contains("/reviewer/") => ("Mã nhiệm vụ từ GET /api/reviewer/tasks.", 101),
         "id" or "taskid" => ("Mã nhiệm vụ từ GET /api/tasks.", 101),
         "itemid" => ("Mã mục từ items của GET /api/tasks/{id}.", Script),
@@ -192,6 +198,11 @@ public sealed class ApiUsageOperationFilter : IOperationFilter
             operation.Responses!["200"] = JsonResponse("Phiên bản cấu hình hiện tại.",
                 new { version = 1, source = "Database", items = new[] { new { id = ModelId, name = "Máy chủ thử nghiệm", hasKey = true } } });
 
+        if (operation.Security is not { Count: 0 })
+        {
+            operation.Responses!.TryAdd("401", new OpenApiResponse());
+            operation.Responses.TryAdd("403", new OpenApiResponse());
+        }
         foreach (var (code, value) in operation.Responses!)
         {
             if (value is not OpenApiResponse response) continue;
@@ -202,17 +213,33 @@ public sealed class ApiUsageOperationFilter : IOperationFilter
                 response.Description = "Tải tệp bằng Download file.";
                 continue;
             }
+            if (path == "/api/auth/login" && code == "200" &&
+                response.Content?.TryGetValue("application/json", out var json) == true && json != null)
+            {
+                json.Example = JsonSerializer.SerializeToNode(new
+                {
+                    accessToken = "<JWT minh họa, thay bằng token từ Execute>",
+                    expiresAt = "2030-05-01T12:00:00Z",
+                    user = new { userId = 101, email = "minhanh@example.com", fullName = "Minh Anh", role = "Speaker", hasSpeakerProfile = true }
+                });
+            }
+            // Ưu tiên nội dung riêng từ XML và các phản hồi được khai báo ở trên.
+            if (!string.IsNullOrWhiteSpace(response.Description) && int.TryParse(code, out var status) &&
+                response.Description != Microsoft.AspNetCore.WebUtilities.ReasonPhrases.GetReasonPhrase(status) &&
+                response.Description != "Success") continue;
             response.Description = code switch
             {
-                "200" => "Thành công. Xem dữ liệu trả về trong Response body.",
+                "200" when path == "/api/auth/login" => "Dùng accessToken để Authorize rồi gọi GET /api/auth/me.",
+                "201" when path == "/api/recordings" => "Đã lưu. Kiểm tra qcPassed, qcIssues và take trước khi chuyển câu. Nếu QC thất bại, bản ghi chưa vào hàng đợi duyệt.",
+                "200" => $"Thành công. {operation.Summary}",
                 "201" => "Đã tạo tài nguyên.",
                 "204" => "Thành công, không có nội dung trả về.",
-                "400" => "Kiểm tra định dạng và các trường bắt buộc.",
+                "400" => "Đối chiếu kiểu dữ liệu, trường bắt buộc và giới hạn trong Schema. Nếu có errors, sửa từng trường được liệt kê rồi gửi lại.",
                 "401" => "Đăng nhập lại và cập nhật JWT.",
                 "403" => "Kiểm tra vai trò và quyền trên dữ liệu.",
                 "404" => "Kiểm tra mã và sự tồn tại của tài nguyên.",
                 "409" => "Dữ liệu bị trùng hoặc trạng thái đã thay đổi. Đọc lại trước khi gửi.",
-                "422" => "Kiểm tra điều kiện nghiệp vụ trong thông báo lỗi.",
+                "422" => "Đọc title và code trong ProblemDetails nếu có. Kiểm tra điều kiện nghiệp vụ và trạng thái hiện tại trước khi gửi lại.",
                 "429" => "Đợi trước khi gửi lại.",
                 _ => response.Description
             };

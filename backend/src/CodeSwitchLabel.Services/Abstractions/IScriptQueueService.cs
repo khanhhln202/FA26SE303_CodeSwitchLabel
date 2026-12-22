@@ -7,10 +7,7 @@ using CodeSwitchLabel.Services.Dtos;
 namespace CodeSwitchLabel.Services.Abstractions;
 
 /// <summary>
-/// TEAM_010 — hàng đợi chung cho MỌI câu văn bản (yêu cầu 2.1).
-///
-/// Một câu đi hai chặng: duyệt văn bản (1 lượt) rồi ghi âm. Hai chặng dùng chung
-/// một bảng để thứ tự FIFO và cơ chế giữ chỗ chỉ phải có một bản duy nhất.
+/// Giữ chỗ câu cho Reviewer duyệt nội dung. Phân công ghi âm nằm trong task_script.
 ///
 /// Việc giữ chỗ do hàm database làm (FOR UPDATE SKIP LOCKED), không phải ở đây:
 /// "hai người không được nhận cùng một câu" chỉ đúng khi đọc hàng và ghi chủ nằm

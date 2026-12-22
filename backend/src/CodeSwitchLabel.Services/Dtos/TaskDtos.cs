@@ -5,7 +5,7 @@ using CodeSwitchLabel.Services.Abstractions;
 namespace CodeSwitchLabel.Services.Dtos;
 
 public record RecordingSchedule(DateTimeOffset RecordingUntil, DateTimeOffset ReviewUntil,
-    DateTimeOffset RetakeUntil, DateTimeOffset FinalReviewUntil);
+    DateTimeOffset RetakeUntil, DateTimeOffset FinalReviewUntil, DateTimeOffset? ReserveUntil = null, long? Version = null);
 
 public record RecordingStage(long RecordingTaskId, string Stage, RecordingSchedule? Schedule);
 
@@ -116,6 +116,9 @@ public record CreateRecordingTaskRequest
 /// <summary>Tạo hai task cùng chiến dịch để bản ghi thu âm được chuyển sang hàng chờ duyệt.</summary>
 public record CreateRecordingReviewTasksRequest
 {
+    public RecordingDays? Days { get; init; }
+    public RecordingSchedule? Schedule { get; init; }
+    public List<string>? ReserveScriptIds { get; init; }
     [Required]
     public CreateTaskRequest? Recording { get; init; }
 
@@ -125,6 +128,8 @@ public record CreateRecordingReviewTasksRequest
 
 public record CreateContributionReviewTasksRequest
 {
+    public ContributionDays? Days { get; init; }
+    public ContributionSchedule? Schedule { get; init; }
     [Required]
     public CreateTaskRequest? Contribution { get; init; }
 
@@ -299,7 +304,10 @@ public record TaskListItemDto(
     string? BatchName = null,
     IReadOnlyList<TaskAssigneeDto>? Reviewers = null,
     long? RecordingTaskId = null,
-    long? ContributionTaskId = null);
+    long? ContributionTaskId = null,
+    long? ParentTaskId = null,
+    string? ChildKind = null,
+    string? Stage = null, long? ReviewTaskId=null);
 
 public record TaskAssignmentDto(
     long AssignmentId,
@@ -335,6 +343,7 @@ public record TaskDetailDto(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RecordingStage? RecordingStage { get; init; }
+    public int? ReserveRemaining { get; init; }
 }
 
 public record SkippedItemDto(string Id, string Reason);
@@ -383,7 +392,7 @@ public record SpeakerActiveTaskDto(
     DateTimeOffset? Deadline,
     TaskProgressDto MyProgress,
     TaskProgressDto TeamProgress,
-    IReadOnlyList<TaskAssigneeDto> Assignees);
+    IReadOnlyList<TaskAssigneeDto> Assignees, long? ParentTaskId=null,string? ChildKind=null,string? Stage=null);
 
 public record SpeakerProgressDto(
     int TotalSubmitted,

@@ -49,6 +49,7 @@ public class Wave
 
 public class WorkTask
 {
+    public long? ReportRootTaskId { get; set; }
     public long TaskId { get; set; }
 
     /// <summary>NULL = task độc lập, chưa gắn chiến dịch nào; gắn sau hoặc gỡ ra đều được.</summary>
@@ -85,6 +86,14 @@ public class WorkTask
     public DateTimeOffset? RecordingUntil { get; set; }
     public DateTimeOffset? ReviewUntil { get; set; }
     public DateTimeOffset? RetakeUntil { get; set; }
+    public long? ParentTaskId { get; set; }
+    public string? ChildKind { get; set; }
+    public string? CoordinationStage { get; set; }
+    public DateTimeOffset? WriteUntil { get; set; }
+    public DateTimeOffset? ReserveUntil { get; set; }
+    public long Version { get; set; }
+    public int? CoordinatedDone { get; set; }
+    public int? CoordinatedSubmitted { get; set; }
     public DateTimeOffset? FinalReviewUntil { get; set; }
     public int ImportedQty { get; set; }
     public WorkTaskStatus Status { get; set; }
@@ -126,6 +135,7 @@ public class TaskScript
 {
     /// <summary>Khoá thay thế: cùng một cặp câu có thể xuất hiện một lần cho mỗi Speaker.</summary>
     public long TaskScriptId { get; set; }
+    public long? RootTaskScriptId { get; set; }
 
     public long TaskId { get; set; }
     public string ScriptId { get; set; } = string.Empty;

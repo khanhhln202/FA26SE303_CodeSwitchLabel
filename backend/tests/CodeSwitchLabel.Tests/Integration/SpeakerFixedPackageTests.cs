@@ -1,3 +1,5 @@
+using CodeSwitchLabel.Repositories.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using System.Net;
 using System.Net.Http.Json;
 using CodeSwitchLabel.Repositories.Entities;
@@ -86,6 +88,25 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
         return await RecordingService.UploadAsync(new UploadRecordingCommand(
             speaker.UserId, scriptId, SentenceVariant.CodeSwitching, taskId,
             audio, "take.wav", audio.Length), ct);
+    }
+
+    [Fact]
+    public async Task Upload_RechecksScriptAfterStorageAndCleansUpOrphan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, speaker, scripts) = await TaoGoiAsync(1, "recheck", ct);
+        var script = scripts.Single();
+        var storage = Mock.Get(Services.GetRequiredService<IObjectStorage>());
+        storage.Setup(s => s.UploadAsync(It.IsAny<string>(), It.IsAny<string>(), "audio/wav", ct))
+            .Returns(async () =>
+            {
+                script.Status = ScriptStatus.Deactivated;
+                await Db.SaveChangesAsync(ct);
+            });
+        var error = await Assert.ThrowsAsync<ConflictException>(() => NopAsync(speaker, script.ScriptId, task.TaskId, ct));
+        Assert.Equal("script_not_recordable", error.Code);
+        Assert.False(await Db.Recordings.AnyAsync(r => r.ScriptId == script.ScriptId, ct));
+        storage.Verify(s => s.DeleteAsync(It.IsAny<string>(), CancellationToken.None), Times.Once);
     }
 
     private Task<TaskScript> LoadItemAsync(long taskId, string scriptId, CancellationToken ct) =>

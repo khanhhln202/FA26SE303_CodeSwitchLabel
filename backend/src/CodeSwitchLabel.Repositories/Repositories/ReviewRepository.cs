@@ -168,8 +168,10 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
     public static IQueryable<long?> BlockedRecordingTasks(CodeSwitchLabelDbContext db, DateTimeOffset now)
     {
         return db.WorkTasks.Where(t => t.RecordingUntil != null &&
-            (t.Status == WorkTaskStatus.Cancelled || now < t.RecordingUntil ||
-             (now >= t.ReviewUntil && now < t.RetakeUntil) || now >= t.FinalReviewUntil))
+            (t.Status == WorkTaskStatus.Cancelled || (t.CoordinationStage != null
+                ? t.CoordinationStage == "Recording" && now < t.RecordingUntil
+                : now < t.RecordingUntil ||
+             (now >= t.ReviewUntil && now < t.RetakeUntil) || now >= t.FinalReviewUntil)))
             .Select(t => (long?)t.TaskId);
     }
 
@@ -241,7 +243,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         long taskId, long reviewerId, CancellationToken ct = default) =>
         db.WorkTasks.AsNoTracking().AnyAsync(t =>
             t.TaskId == taskId &&
-            t.TaskType == TaskType.Review &&
+            t.TaskType == TaskType.Review && t.ReportRootTaskId == null &&
             // chỉ task đã huỷ mới chặn — task đủ chỉ tiêu vẫn duyệt thêm được.
             t.Status != WorkTaskStatus.Cancelled &&
             t.Assignments.Any(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled), ct);
@@ -278,7 +280,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
     public Task<List<TaskRecording>> GetQueuedItemsAsync(string recordingId, CancellationToken ct = default) =>
         db.TaskRecordings
             .Where(tr => tr.RecordingId == recordingId && tr.Status == TaskRecordingStatus.Queued)
-            .ToListAsync(ct);
+            .Include(tr=>tr.Task).ToListAsync(ct);
 
     public Task<bool> HasEligibleReviewerLeftAsync(
         long taskId, string recordingId, long speakerId, CancellationToken ct = default) =>
@@ -521,6 +523,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         await db.Recordings
             .AsNoTracking()
             .Include(r => r.Script)
+            .Include(r => r.Reviews)
             .Where(r => r.ScriptId == scriptId && r.SpeakerId == speakerId)
             .OrderBy(r => r.SentenceVariant)
             .ToListAsync(ct);
@@ -565,11 +568,13 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 a.TaskId,
                 a.Task.Description,
                 a.TargetQty ?? a.Task.TargetQty,
-                db.Reviews.Where(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId)
-                    .Select(v => v.RecordingId).Distinct().Count(),
+                a.Task.ReportRootTaskId != null
+                    ? db.ScriptProposals.Count(p => p.ReviewTaskId == a.TaskId && p.DecidedBy == reviewerId)
+                    : db.Reviews.Where(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId)
+                        .Select(v => v.RecordingId).Distinct().Count(),
                 a.Task.Deadline,
                 TaskType.Review,
-                null,
+                a.Task.ReportRootTaskId != null ? "Report" : null,
                 a.Task.RecordingTaskId,
                 a.Task.ContributionTaskId))
             .ToListAsync(ct);

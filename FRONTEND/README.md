@@ -2,7 +2,17 @@
 
 SPA cho nền tảng thu thập tiếng nói Việt–Anh code-switching: Speaker thu âm theo cặp câu, Reviewer duyệt mù, Task Manager giao việc, Admin quản trị. Deploy trên Vercel, gọi API backend qua HTTPS.
 
-> React SPA for the CodeSwitchLabel platform. Talks to the backend REST API (see root `README.md` and `docs/FE-INTEGRATION.md`).
+Khi sửa luồng ghi âm, đối chiếu [hợp đồng API](../docs/FE-INTEGRATION.md) với [hàm tải audio](src/services/recordingApi.js). Mỗi lần nộp chỉ gửi một biến thể. Nếu `qcPassed` là `false`, hiển thị `qcIssues` và cho thu lại dù HTTP đã trả thành công.
+
+Với [task điều phối](../docs/task-coordination-api.md), dùng `child.taskId` để nộp bài và `child.reviewTaskId` để phân công người duyệt.
+
+## Nối màn hình với API
+
+Tra [danh mục API](../docs/api-index.md) theo thao tác rồi tìm đường dẫn trong [services](src/services). Đọc cả hàm gọi và nơi sử dụng để biết màn hình nhận dữ liệu gốc hay dữ liệu đã chuyển đổi.
+
+- **Phiên đăng nhập** — [authApi](src/services/authApi.js) xử lý lỗi đăng nhập tại biểu mẫu. [httpClient](src/utils/setting.js) xóa phiên và chuyển về trang đăng nhập khi nhận 401 nếu không có skipAuthRedirect. Với 403, kiểm tra vai trò và quyền trên tài nguyên.
+- **Giao việc** — [taskService](src/services/taskService.js) tạo Axios client riêng. Khi sửa cách lưu token hoặc xử lý phiên hết hạn, kiểm tra cả trang quản lý và trang Speaker.
+- **Thu âm** — [recordingApi](src/services/recordingApi.js) gửi FormData. Khi ghi bù, lấy taskId từ nhiệm vụ con của Speaker. Dùng Network để đối chiếu ScriptId, SentenceVariant và TaskId trước khi kiểm tra tiến độ.
 
 ## Stack
 

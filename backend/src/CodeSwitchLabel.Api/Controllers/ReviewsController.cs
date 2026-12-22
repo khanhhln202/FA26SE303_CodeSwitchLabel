@@ -13,7 +13,12 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class ReviewsController(IReviewService reviewService, IReviewerStatsService statsService) : ControllerBase
 {
     /// <summary>Checklist duyệt hiện hành và các ngưỡng audio đang cấu hình.</summary>
-    /// <remarks>Reviewer dùng các tiêu chí và ngưỡng này để kiểm tra bản ghi trước khi gửi quyết định duyệt.</remarks>
+    /// <remarks>
+    /// Reviewer dùng các tiêu chí và ngưỡng này để kiểm tra bản ghi trước khi gửi quyết định duyệt.
+    ///
+    /// Tải phiên bản đang dùng trước khi nghe. Phân biệt các ngưỡng máy có thể kiểm tra với các tiêu chí cần
+    /// người duyệt trực tiếp đánh giá.
+    /// </remarks>
     [HttpGet("api/reviewer/review-checklist")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewChecklistDto), StatusCodes.Status200OK)]
@@ -33,6 +38,9 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     ///
     /// Endpoint này **không giữ chỗ** — hai Reviewer có thể nhận cùng một bản. Người bấm duyệt sau
     /// nhận 409 và chỉ việc gọi lại để lấy bản khác.
+    ///
+    /// Sau khi nhận bản, lưu `recordingId` cùng vòng duyệt để gửi đúng quyết định. Muốn mở lại một mục đã
+    /// chọn, truy vấn theo ID thay vì liên tục gọi next.
     /// </remarks>
     [HttpGet("api/reviewer/recordings/next")]
     [Authorize(Roles = "Reviewer")]
@@ -96,6 +104,9 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     ///
     /// `?sort=` nhận `recordedAt`, `status`, `reviewCount`, `scriptId`. Bỏ trống `sort`
     /// thì ra bản gần đủ lượt duyệt trước — cùng thứ tự với `GET .../recordings/next`.
+    ///
+    /// Chọn bản từ danh sách của đúng phân công. Mở nội dung duyệt theo `recordingId` để nghe và lấy thông
+    /// tin hiện hành trước khi bỏ phiếu.
     /// </remarks>
     [HttpGet("api/reviewer/tasks/{taskId:long}/recordings")]
     [Authorize(Roles = "Reviewer")]
@@ -106,7 +117,12 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await reviewService.GetTaskRecordingsAsync(taskId, User.GetUserId(), query, ct));
 
     /// <summary>Lấy thông tin tổng quát và toàn bộ mục của task duyệt được giao cho mình.</summary>
-    /// <remarks>Truyền mã task để mở chi tiết phân công. Trả 403 nếu Reviewer hiện tại không được giao task đó.</remarks>
+    /// <remarks>
+    /// Truyền mã task để mở chi tiết phân công. Trả 403 nếu Reviewer hiện tại không được giao task đó.
+    ///
+    /// Dùng khi cần kiểm tra nhiệm vụ cụ thể từ danh sách cá nhân. Nếu mất quyền truy cập, tải lại danh sách
+    /// nhiệm vụ để kiểm tra phân công mới nhất.
+    /// </remarks>
     [HttpGet("api/reviewer/tasks/{taskId:long}")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(TaskDetailDto), StatusCodes.Status200OK)]
@@ -115,7 +131,12 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await reviewService.GetTaskAsync(taskId, User.GetUserId(), ct));
 
     /// <summary>Liệt kê các task đang được giao cho reviewer hiện tại, gồm Review, Contribution và Video.</summary>
-    /// <remarks>Trả danh sách task đang hoạt động cùng tiến độ của Reviewer trong từng task.</remarks>
+    /// <remarks>
+    /// Trả danh sách task đang hoạt động cùng tiến độ của Reviewer trong từng task.
+    ///
+    /// Lấy `taskId` từ dòng đang làm để mở chi tiết hoặc danh sách bản ghi của nhiệm vụ. So sánh tiến độ
+    /// trong từng nhiệm vụ riêng biệt.
+    /// </remarks>
     [HttpGet("api/reviewer/tasks")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IReadOnlyList<ReviewTaskProgressDto>), StatusCodes.Status200OK)]
@@ -133,6 +154,9 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// - **409 `no_more_rounds`** — đã đủ số lượt.
     ///
     /// Đường `next` là một segment cố định nên không đụng vào `{id}` ở đây.
+    ///
+    /// Dùng khi quay lại từ danh sách nhiệm vụ hoặc khi tải lại trang. Nếu bản không còn đủ điều kiện, làm
+    /// mới danh sách trước khi chọn mục kế tiếp.
     /// </remarks>
     [HttpGet("api/reviewer/recordings/{id}")]
     [Authorize(Roles = "Reviewer")]
@@ -157,6 +181,9 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     ///
     /// Dùng `isFinal` để biết bản ghi đã chốt hay chưa. Đọc `recordingStatus` khi
     /// `isFinal` là true, kể cả khi chưa đến lượt cuối theo cấu hình.
+    ///
+    /// Kiểm tra bản ghi và vòng duyệt ngay trước khi gửi. Khi kết nối bị ngắt sau khi gửi, tra lịch sử của
+    /// bản đó trước khi thử lại để tránh bỏ phiếu trùng.
     /// </remarks>
     [HttpPost("api/recordings/{id}/reviews")]
     [Authorize(Roles = "Reviewer")]
@@ -180,6 +207,9 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// - **Reviewer** — bản đã chốt thì thấy toàn bộ; bản còn đang duyệt thì chỉ thấy lượt của chính mình,
     ///   để không ai xem trộm ý kiến người khác trước khi tự quyết định.
     /// - **Speaker** — chỉ bản của mình, chỉ sau khi đã chốt, và không thấy ai là người duyệt.
+    ///
+    /// Dùng khi cần kiểm tra một bản cụ thể đã có quyết định nào trong phạm vi được xem. Đối chiếu vòng duyệt
+    /// và thời điểm thay vì chỉ so sánh tên người duyệt.
     /// </remarks>
     [HttpGet("api/recordings/{id}/reviews")]
     [ProducesResponseType(typeof(IReadOnlyList<ReviewDto>), StatusCodes.Status200OK)]
@@ -191,32 +221,54 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// <remarks>
     /// Số đã duyệt, chỉ tiêu, phần trăm và thời gian còn lại cho từng task chưa quá hạn,
     /// gồm task duyệt câu, đóng góp và video. Video chỉ tăng tiến độ khi đã xong cả transcript lẫn nhãn.
+    ///
+    /// Đối chiếu phần đã hoàn thành với hạn của từng nhiệm vụ. Khi một nhiệm vụ biến mất khỏi bảng tiến độ,
+    /// kiểm tra hạn và trạng thái phân công.
     /// </remarks>
     [HttpGet("api/reviewer/progress")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewerProgressDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ReviewerProgressDto>> Progress(CancellationToken ct)
         => Ok(await reviewService.GetProgressAsync(User.GetUserId(), ct));
 
     /// <summary>Đếm lượt duyệt đạt và lượt từ chối của Reviewer hiện tại.</summary>
-    /// <remarks>Thống kê dựa trên các quyết định duyệt bản ghi do tài khoản đang đăng nhập thực hiện.</remarks>
+    /// <remarks>
+    /// Thống kê dựa trên các quyết định duyệt bản ghi do tài khoản đang đăng nhập thực hiện.
+    ///
+    /// Dùng làm mốc tổng hợp cho báo cáo cá nhân. Khi đối chiếu với lịch sử theo cặp, lưu ý một cặp có thể
+    /// phát sinh nhiều quyết định riêng.
+    /// </remarks>
     [HttpGet("api/reviewer/stats/totals")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewerTotalsDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ReviewerTotalsDto>> Totals(CancellationToken ct)
         => Ok(await statsService.GetTotalsAsync(User.GetUserId(), ct));
 
     /// <summary>Lý do từ chối tôi dùng nhiều nhất, kèm tỉ lệ.</summary>
-    /// <remarks>Gộp các lý do theo nhóm và tính phần trăm trên tổng số lần Reviewer chọn lý do từ chối.</remarks>
+    /// <remarks>
+    /// Gộp các lý do theo nhóm và tính phần trăm trên tổng số lần Reviewer chọn lý do từ chối.
+    ///
+    /// Đọc tỷ trọng theo số lần chọn lý do. Khi một phiếu có nhiều lý do, từng lựa chọn đóng góp riêng vào
+    /// phân bố.
+    /// </remarks>
     [HttpGet("api/reviewer/stats/reject-reasons")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<RejectReasonStatDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<RejectReasonStatDto>>> RejectReasons(CancellationToken ct)
         => Ok(await statsService.GetRejectReasonsAsync(User.GetUserId(), ct));
 
     /// <summary>Các câu tôi từ chối nhiều nhất.</summary>
-    /// <remarks>Xếp theo số lượt từ chối của Reviewer hiện tại và kèm thống kê lý do theo nhóm. `limit` mặc định là 8, giới hạn từ 1 đến 20.</remarks>
+    /// <remarks>
+    /// Xếp theo số lượt từ chối của Reviewer hiện tại và kèm thống kê lý do theo nhóm. `limit` mặc định là 8, giới hạn từ 1 đến 20.
+    ///
+    /// Dùng `scriptId` để mở lại đúng câu và đối chiếu những lỗi lặp lại. Xem thêm nhóm lý do trước khi kết
+    /// luận văn bản nguồn có vấn đề.
+    /// </remarks>
     [HttpGet("api/reviewer/stats/top-rejected-sentences")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<TopRejectedSentenceDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<TopRejectedSentenceDto>>> TopRejectedSentences(
@@ -224,8 +276,14 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
         => Ok(await statsService.GetTopRejectedSentencesAsync(User.GetUserId(), limit, ct));
 
     /// <summary>Các người đọc có bản ghi tôi từ chối nhiều nhất.</summary>
-    /// <remarks>Xếp Speaker theo số lượt từ chối của Reviewer hiện tại và kèm thống kê lý do theo nhóm. `limit` mặc định là 8, giới hạn từ 1 đến 20.</remarks>
+    /// <remarks>
+    /// Xếp Speaker theo số lượt từ chối của Reviewer hiện tại và kèm thống kê lý do theo nhóm. `limit` mặc định là 8, giới hạn từ 1 đến 20.
+    ///
+    /// So sánh số lượt từ chối với tổng khối lượng đã duyệt của từng Speaker. Thứ hạng theo số lượt không thể
+    /// thay thế tỷ lệ trên tổng số bản nộp.
+    /// </remarks>
     [HttpGet("api/reviewer/stats/top-rejected-speakers")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(IEnumerable<TopRejectedSpeakerDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<TopRejectedSpeakerDto>>> TopRejectedSpeakers(
@@ -244,8 +302,12 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     ///
     /// `?sort=` nhận `reviewedAt`, `decision`, `scriptId` — trạng thái của cặp
     /// không sắp xếp được vì phải tính sau khi cắt trang.
+    ///
+    /// Dùng mã bản ghi của từng biến thể để truy vết phiếu tương ứng. Khi so sánh với thống kê theo lượt, giữ
+    /// riêng số cặp và số quyết định.
     /// </remarks>
     [HttpGet("api/reviewer/history/recordings")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Admin,Reviewer")]
     [ProducesResponseType(typeof(PagedResult<ReviewerHistoryItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ReviewerHistoryItemDto>>> History(
@@ -260,8 +322,12 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// cùng `comment`.
     ///
     /// `?sort=` nhận `reviewedAt`, `action`, `status`, `domain`.
+    ///
+    /// Dùng mã câu để tra lại nội dung đã xử lý. Khi kiểm tra quyết định có chỉnh sửa, đối chiếu văn bản cuối
+    /// cùng với phần đóng góp ban đầu.
     /// </remarks>
     [HttpGet("api/reviewer/history/contributions")]
+    [Tags(ApiTags.ReviewerReports)]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(PagedResult<ReviewerScriptHistoryItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ReviewerScriptHistoryItemDto>>> ScriptHistory(

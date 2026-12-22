@@ -8,6 +8,7 @@ namespace CodeSwitchLabel.Repositories.Repositories;
 
 public interface IRecordingRepository
 {
+    Task<bool> LockAndCheckDatasetMembershipAsync(string scriptId, CancellationToken ct);
     /// <summary>
     /// chuyển mọi bản ghi của cặp câu sang rejected — dùng cho nút
     /// "Xóa hoàn toàn". Trả về số bản bị đổi.
@@ -76,6 +77,17 @@ public interface IRecordingRepository
 
 public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingRepository
 {
+    public async Task<bool> LockAndCheckDatasetMembershipAsync(string scriptId, CancellationToken ct)
+    {
+        // Match release lock order. A separate statement sees releases committed while waiting.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT recording_id FROM recording WHERE script_id = {scriptId}
+            ORDER BY recording_id FOR UPDATE
+            """, ct);
+        return await db.DatasetRecordings.AnyAsync(dr => dr.Recording.ScriptId == scriptId &&
+            (dr.Dataset.Status == DatasetStatus.Released || dr.Dataset.Status == DatasetStatus.Archived), ct);
+    }
+
     /// <summary>
     /// ExecuteUpdate nên không nạp hàng: không cần đọc file audio hay review của bản
     /// ghi, chỉ cần đổi cột trạng thái.
@@ -208,7 +220,8 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
     public Task<long?> FindOwnTaskContainingScriptAsync(
         long speakerId, string scriptId, CancellationToken ct = default) =>
         FindRecordableTasks(speakerId, scriptId)
-            .OrderBy(t => t.Deadline ?? DateTimeOffset.MaxValue)
+            .OrderByDescending(t=>t.ParentTaskId!=null)
+            .ThenBy(t => t.Deadline ?? DateTimeOffset.MaxValue)
             .ThenBy(t => t.TaskId)
             .Select(t => (long?)t.TaskId)
             .FirstOrDefaultAsync(ct);
@@ -225,7 +238,8 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
                 ts.ScriptId == scriptId &&
                 ts.AssigneeUserId == speakerId &&
                 ts.Status != TaskScriptStatus.Rejected &&
-                ts.Status != TaskScriptStatus.Buffer));
+                ts.Status != TaskScriptStatus.Buffer &&
+                (ts.Status != TaskScriptStatus.Reported || (t.CoordinationStage==null && t.ParentTaskId==null))));
 
     public void Add(Recording recording) => db.Recordings.Add(recording);
 

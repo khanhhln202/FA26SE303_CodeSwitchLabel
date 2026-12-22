@@ -55,7 +55,7 @@ public class ScriptService(
     IWaveRepository waves,
     ILabelingService labeling,
     TimeProvider clock,
-    ILogger<ScriptService> logger) : IScriptService
+    ILogger<ScriptService> logger, CodeSwitchLabel.Services.WorkTasks.CoordinationService? coordination=null) : IScriptService
 {
     private readonly CodeSwitchLabelDbContext _db = db;
 
@@ -147,6 +147,9 @@ public class ScriptService(
                 $"Cặp câu {scriptId} đã có người duyệt nội dung rồi. Mỗi câu chỉ duyệt một lượt.");
         }
 
+        if (script.ContributionTaskId is {} source && coordination!=null &&
+            await _db.WorkTasks.AnyAsync(t=>t.TaskId==source && t.CoordinationStage=="Contribution" && t.WriteUntil>clock.GetUtcNow(),ct))
+            throw new ConflictException("review_not_started","Chưa đến giai đoạn kiểm duyệt.");
         if (!await queue.CanReviewAsync(scriptId, userId, ct))
         {
             throw new ForbiddenException(
@@ -1235,9 +1238,13 @@ public class ScriptService(
         var scriptId = await repository.GenerateIdAsync(enWordCount, domain, relation, ct);
         var now = clock.GetUtcNow();
 
+        await using var submission = request.TaskId.HasValue && coordination!=null
+            ? await repository.BeginTransactionIfNeededAsync(ct) : null;
         long? contributionTaskId = null;
         if (status == ScriptStatus.PendingValidation && request.TaskId is { } taskId)
         {
+            var locked = coordination == null ? null : await tasks.GetForUpdateAsync(taskId, ct);
+            now = clock.GetUtcNow();
             if (!await tasks.IsActiveTaskOfAsync(taskId, userId, TaskType.Contribution, ct))
             {
                 throw new ForbiddenException(
@@ -1252,6 +1259,7 @@ public class ScriptService(
                     $"Task #{taskId} đã quá hạn và bị khóa nộp. Nhờ Task Manager gia hạn.");
             }
 
+            if (locked != null) await coordination!.GuardContribution(locked, userId, ct);
             contributionTaskId = taskId;
         }
 
@@ -1306,6 +1314,10 @@ public class ScriptService(
             await repository.SaveChangesAsync(ct);
         }
 
+        if(contributionTaskId is {} submittedId && coordination!=null &&
+            await _db.WorkTasks.AnyAsync(t=>t.TaskId==submittedId && (t.ParentTaskId!=null || t.CoordinationStage!=null),ct))
+            await taskTracker.RefreshStatusAsync(submittedId,ct);
+        if(submission!=null) await submission.CommitAsync(ct);
         return (await repository.GetWithReviewsAsync(scriptId, ct))!.ToDetail();
     }
 

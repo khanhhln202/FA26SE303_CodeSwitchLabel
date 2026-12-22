@@ -17,6 +17,9 @@ public class DomainsController(IDomainService domainService) : ControllerBase
     /// <remarks>
     /// Trả 409 nếu chủ đề đã tồn tại. Mã chủ đề (`code`) dùng để gắn vào mã câu, không đổi
     /// sau khi tạo.
+    ///
+    /// Sau khi thêm chủ đề, tra `GET /api/config/topics` và lưu lại code để nhập câu hoặc lọc kho. Dùng cùng
+    /// mã trong các lần đổi tên sau.
     /// </remarks>
     [HttpPost]
     [ProducesResponseType(typeof(TopicDto), StatusCodes.Status201Created)]
@@ -32,6 +35,9 @@ public class DomainsController(IDomainService domainService) : ControllerBase
     /// <summary>Đổi tên hiển thị. `code` và chữ số trong mã câu không đổi.</summary>
     /// <remarks>
     /// Trả 404 nếu chủ đề không tồn tại, 409 nếu tên mới đã trùng với chủ đề khác.
+    ///
+    /// Gửi mã hiện có trên URL và tên muốn hiển thị trong nội dung yêu cầu. Làm mới danh mục sau khi đổi để
+    /// biểu mẫu chọn chủ đề hiện tên mới.
     /// </remarks>
     [HttpPut("{code}")]
     [ProducesResponseType(typeof(TopicDto), StatusCodes.Status200OK)]
@@ -45,6 +51,9 @@ public class DomainsController(IDomainService domainService) : ControllerBase
     /// <remarks>
     /// Trả 404 nếu chủ đề không tồn tại, 409 nếu chủ đề đang được dùng bởi câu nào đó.
     /// Dữ liệu cũ giữ nguyên code để truy vết.
+    ///
+    /// Tra kho câu theo mã chủ đề trước khi xóa. Nếu gặp xung đột, kiểm tra những câu đang tham chiếu mã này
+    /// trước khi thay đổi danh mục.
     /// </remarks>
     [HttpDelete("{code}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]

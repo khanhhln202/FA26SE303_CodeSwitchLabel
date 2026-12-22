@@ -25,7 +25,7 @@ public interface IScriptProposalService
 
     /// <summary>Hàng chờ đề xuất của Reviewer — mặc định cũ nhất trước (chờ lâu nhất xử lý trước).</summary>
     Task<PagedResult<ProposalQueueItemDto>> ListAsync(
-        ProposalQueueQuery query, CancellationToken ct = default);
+        ProposalQueueQuery query, CancellationToken ct = default, long? reviewerId = null);
 
     /// <summary>
     /// Lịch sử đề xuất của chính Speaker — mọi trạng thái, mới nhất trước. Hàng chờ của
@@ -43,8 +43,7 @@ public interface IScriptProposalService
 
     /// <summary>
     /// Reviewer chốt một đề xuất: duyệt thì ghi nội dung mới vào câu (kèm lượt duyệt sửa
-    /// trong lịch sử), từ chối thì giữ nguyên câu, xoá thì deactivate câu. Cả ba đường đều
-    /// trả câu về hàng đợi ghi âm khi câu còn dùng được.
+    /// trong lịch sử), từ chối thì giữ nguyên câu, xoá thì vô hiệu hóa câu.
     /// </summary>
     Task<ProposalResolutionDto> ResolveAsync(
         long proposalId, long reviewerId, ResolveProposalRequest request, CancellationToken ct = default);

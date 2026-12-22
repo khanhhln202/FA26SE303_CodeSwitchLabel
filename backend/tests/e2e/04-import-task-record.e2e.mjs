@@ -187,6 +187,10 @@ B('3.5', 'manager', 'POST', `/api/tasks/${maTask}/assign`,
   await goi(manager.token, 'POST', `/api/tasks/${maTask}/assign`, { userIds: [speaker.userId] }), 200,
   (b) => ({ trangThai: b.summary.status, giaoCho: speaker.hoTen }));
 
+const coordination = '/api/tasks/' + maTask + '/coordination';
+B('3.5a', 'manager', 'GET', coordination, await goi(manager.token, 'GET', coordination), 200);
+B('3.5b', 'speaker1', 'GET', coordination, await goi(speaker.token, 'GET', coordination), 403);
+
 B('3.6', 'manager', 'GET', `/api/tasks/${maTask}`,
   await goi(manager.token, 'GET', `/api/tasks/${maTask}`), 200,
   (b) => ({ trangThai: b.summary.status, soCauTrongTask: b.items.length, soNguoiNhan: b.assignments.length }));

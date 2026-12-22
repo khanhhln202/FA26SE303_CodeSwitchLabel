@@ -303,9 +303,10 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
 
         if (wave is null) return;
 
-        var taskCount = await db.WorkTasks.CountAsync(t => t.WaveId == waveId, ct);
-        var completed = await db.WorkTasks.CountAsync(
-            t => t.WaveId == waveId && t.Status == WorkTaskStatus.Completed, ct);
+        var roots=db.WorkTasks.Where(t=>t.WaveId==waveId && t.ParentTaskId==null &&
+            !db.WorkTasks.Any(c=>c.ParentTaskId!=null && (c.TaskId==t.RecordingTaskId || c.TaskId==t.ContributionTaskId)));
+        var taskCount = await roots.CountAsync(ct);
+        var completed = await roots.CountAsync(t => t.Status == WorkTaskStatus.Completed, ct);
 
         wave.Status = WaveStateMachine.Evaluate(taskCount, completed);
 

@@ -628,6 +628,11 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
 
         // Bản thuần Việt được duyệt ĐẠT trước: hai phiếu là quá bán, chốt ngay.
         await DuyetAsync(vi.RecordingId, rv1.UserId, task.TaskId, 1, ct);
+        var detail = await ReviewService.GetForReviewAsync(cs.RecordingId, rv1.UserId, ct);
+        var sibling = Assert.Single(detail.Pair, item => item.RecordingId == vi.RecordingId);
+        Assert.Equal(1, sibling.ReviewsDone);
+        Assert.True(sibling.MyReviewDone);
+        Assert.Equal(1, detail.Round);
         var viChot = await DuyetAsync(vi.RecordingId, rv2.UserId, task.TaskId, 2, ct);
 
         Assert.Equal(RecordingStatus.Approved, viChot.RecordingStatus);

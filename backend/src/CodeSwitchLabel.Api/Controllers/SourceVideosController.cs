@@ -21,6 +21,12 @@ namespace CodeSwitchLabel.Api.Controllers;
 public class SourceVideosController(ISourceVideoService sourceVideos) : ControllerBase
 {
     /// <summary>Gửi MP3 hoặc MP4 vào cùng hàng đợi phiên âm. Tối đa 24 MB.</summary>
+    /// <remarks>
+    /// Gửi trường file có đuôi .mp3 hoặc .mp4. Dịch vụ kiểm tra phần đầu tệp, từ chối tệp quá ngắn hoặc sai
+    /// định dạng với `invalid_media` và tệp vượt 24.000.000 byte với `media_too_large`. Nội dung được băm để
+    /// nhận diện tệp trùng kể cả khi đổi tên. Speaker có tối đa ba nguồn ở trạng thái Queued hoặc Processing.
+    /// Khi nhận 201, giữ `sourceVideoId` để theo dõi phiên âm nền qua `GET /api/source-videos/{id}`.
+    /// </remarks>
     [HttpPost("upload")]
     [RequestSizeLimit(25_000_000)]
     public async Task<ActionResult<SourceVideoDto>> Upload(IFormFile file, CancellationToken ct)
@@ -32,8 +38,9 @@ public class SourceVideosController(ISourceVideoService sourceVideos) : Controll
 
     /// <summary>Gửi một video YouTube, TikTok hoặc Facebook vào corpus hội thoại.</summary>
     /// <remarks>
-    /// Chỉ ghi hàng đợi rồi trả về ngay; việc tải và phiên âm do BackgroundJobs làm nền.
-    /// Người gửi phải là Speaker, Task Manager hoặc Admin. Video trùng URL đã từng gửi thì trả 409.
+    /// Dịch vụ kiểm tra URL và đưa nguồn hợp lệ vào hàng đợi tải, phiên âm. URL đã gửi có thể gây 409. Với
+    /// Speaker, tổng số nguồn Queued và Processing phải dưới ba khi gửi. Nếu gặp `source_video_queue_limit`,
+    /// chờ một nguồn rời hàng đợi. Giữ `sourceVideoId` trả về để kiểm tra tiến độ.
     /// </remarks>
     [HttpPost]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status201Created)]
@@ -50,6 +57,9 @@ public class SourceVideosController(ISourceVideoService sourceVideos) : Controll
     /// <remarks>
     /// Trả trạng thái xử lý/duyệt của cả hai bước, số lần thử và liên kết với corpus
     /// nếu đã hoàn tất. Speaker chỉ xem video của chính mình; Admin xem được mọi video.
+    ///
+    /// Dùng ID từ lần gửi URL hoặc tải tệp. Khi nguồn còn xử lý, theo dõi trạng thái của cùng ID thay vì tạo
+    /// thêm yêu cầu nhập.
     /// </remarks>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(SourceVideoDto), StatusCodes.Status200OK)]

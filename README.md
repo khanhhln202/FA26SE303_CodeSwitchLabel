@@ -3,7 +3,18 @@
 Nền tảng web thu thập và kiểm soát chất lượng dữ liệu tiếng nói Việt–Anh code-switching.
 Đồ án tốt nghiệp **FA26SE303**.
 
-> Web platform for collecting and quality-controlling Vietnamese–English code-switching speech data: Speakers record script pairs (`cs` + `vi`), Reviewers blind-review each recording 3 times by majority vote, Task Managers assign work via Waves/Tasks, Admins manage texts, users, datasets and stats.
+> Speakers record Vietnamese and code-switched versions of each script. Reviewers assess each recording independently. Two matching votes settle a decision, so only split votes need a third review.
+
+[Frontend](FRONTEND/README.md) · [Backend](backend/README.md) · [Tích hợp API](docs/FE-INTEGRATION.md) · [Điều phối task](docs/task-coordination-api.md) · [Kiểm thử E2E](backend/tests/e2e/README.md) · [Triển khai](deploy/README.md)
+
+## Chọn tài liệu theo công việc
+
+| Công việc | Bắt đầu ở đâu | Cách kiểm tra |
+| --- | --- | --- |
+| Chạy ứng dụng trên máy cá nhân | [Backend](backend/README.md) và [Frontend](FRONTEND/README.md) | Mở Swagger, gọi GET /ready rồi đăng nhập từ SPA. |
+| Tìm API cho một màn hình | [Danh mục theo nghiệp vụ](docs/api-index.md) và [quy ước tích hợp](docs/FE-INTEGRATION.md) | Đối chiếu vai trò, tham số và kiểu dữ liệu với Swagger của máy chủ đang dùng. |
+| Điều chỉnh lịch hoặc giao bù | [Điều phối nhiệm vụ](docs/task-coordination-api.md) | Đọc lại tiến độ của nhiệm vụ gốc và kiểm tra ID nhiệm vụ con. |
+| Thay đổi dữ liệu hoặc phát hành | [Sơ đồ dữ liệu](docs/logical-erd.md) và [triển khai](deploy/README.md) | Kiểm tra phiên bản lược đồ, sau đó chạy [kiểm thử đầu–cuối](backend/tests/e2e/README.md) trên môi trường thử nghiệm. |
 
 ## Tính năng theo vai (Features by role)
 
@@ -17,9 +28,9 @@ Nền tảng web thu thập và kiểm soát chất lượng dữ liệu tiếng
 Luồng dữ liệu cốt lõi:
 
 ```
-Mọi câu văn bản (nhập file · đóng góp · báo lỗi) → HÀNG ĐỜI CHUNG (FIFO)
-  → Task Manager chia lô (~100 câu/người) → 1 lượt duyệt của người được giao lô
-  → validated → HÀNG ĐỢI GHI ÂM (FIFO) → Speaker thu 2 bản cs + vi
+Câu chờ duyệt nội dung → Reviewer duyệt trong lô được giao hoặc hàng đợi chung
+  → validated → Task Manager phân gói câu cố định cho từng Speaker
+  → Speaker thu hai bản cs và vi cho mỗi cặp trong gói
   → mỗi bản duyệt mù tối đa 3 lượt → chốt ngay khi một bên đủ 2 phiếu → approved | rejected
   → lý do nhóm "content" kéo cặp câu về hàng đợi duyệt văn bản
   → cả cs và vi đạt → cặp câu XONG
@@ -30,7 +41,7 @@ Mọi câu văn bản (nhập file · đóng góp · báo lỗi) → HÀNG ĐỜ
 | Nút | Endpoint | Tác dụng |
 |---|---|---|
 | **Chấp nhận** | `POST /api/recordings/{id}/reviews` | Thông qua cả văn bản và audio |
-| **Chỉ xóa audio** | `POST /api/recordings/{id}/reject-audio` | Bỏ audio hỏng, **giữ câu**, câu quay về hàng đợi để **cùng người đọc cũ** thu lại |
+| **Chỉ xóa audio** | `POST /api/recordings/{id}/reject-audio` | Loại bản ghi lỗi, giữ câu để Speaker thu lại theo phân công |
 | **Xóa hoàn toàn** | `POST /api/recordings/{id}/discard-pair` | Loại cả câu lẫn audio khỏi kho (xoá mềm: `script.status = deactivated`) |
 
 Lý do loại **không** ghi vào bảng `review`: hai nút này là quyết định dứt điểm, không
@@ -76,7 +87,7 @@ FA26SE303_CodeSwitchLabel/
 │   ├── Requirement.txt           # yêu cầu 4 actor + mẫu input_text.json
 │   ├── diagrams/                 # sơ đồ kiến trúc, ERD, trạng thái, luồng nghiệp vụ (Mermaid)
 │   └── demo-test-api.html
-├── migrations/                   # V2..V66 (schema nâng cấp cho máy đang chạy; job import câu chạy nền)
+├── migrations/                   # Nâng cấp database hiện có theo thứ tự phiên bản
 ├── deploy/                       # prod: docker-compose.prod.yml, Caddyfile, deploy.sh, .env.example, README.md
 ├── demo/                         # input_text_demo.json + wav/m4a mẫu + test-them/; demo-live-import.json (7 câu, 3 câu lỗi cố ý) do kịch bản demo tự sinh, .gitignore loại ra
 └── .github/workflows/            # backend.yml (CI), deploy.yml (triển khai)
@@ -103,7 +114,7 @@ Tài liệu chi tiết:
 
 **API quản lý LLM** chỉ dành cho Admin. Dùng `GET /api/llm/configs` để đọc cấu hình và `PUT /api/llm/configs` để lưu toàn bộ `{ version, items }` theo thứ tự ưu tiên trong từng nhóm. Bỏ qua `apiKey` để giữ khóa đã lưu, gửi chuỗi rỗng để xóa. Dùng `POST /api/llm/models` và `POST /api/llm/test` với một cấu hình, `POST /api/llm/test-all` với mảng cấu hình và `GET /api/llm/usage` để xem hạn mức.
 
-Với DB cũ, chạy lần lượt [V74](migrations/V74__llm_configurations.sql) để thêm cấu hình LLM và [V75](migrations/V75__recording_schedule.sql) để thêm các cột lịch ghi âm, rồi chạy [V76](migrations/V76__llm_label_retry.sql) để lưu trạng thái model và hàng đợi gán nhãn trước khi cập nhật API. DB tạo mới đã có sẵn các bảng và cột này.
+Với DB đã có dữ liệu, chỉ chạy các migration còn thiếu theo thứ tự phiên bản trước khi cập nhật API. Từ V73, thứ tự là [V74](migrations/V74__llm_configurations.sql) → [V75](migrations/V75__recording_schedule.sql) → [V76](migrations/V76__llm_label_retry.sql) → [V77](migrations/V77__task_coordination.sql). Chạy V77 trong một giao dịch. DB mới dùng [schema đầy đủ](docs/FA26SE303_CodeSwitchLabel.sql), đã bao gồm V77.
 
 - Trước lần lưu đầu tiên, API dùng cấu hình môi trường. Lần lưu đầu tiên chuyển cả hai nhóm sang PostgreSQL, kể cả khi danh sách trống. Thay đổi có hiệu lực từ tác vụ mới.
 - Khi `LLM_ENCRYPTION_KEY` trống, API dùng HKDF-SHA256 để dẫn xuất khóa mã hóa từ `Jwt:Key`. Giữ cùng khóa ký trên mọi instance. Đổi hoặc mất khóa ký sẽ khiến các API key lưu theo cách này cần được nhập lại.
@@ -206,21 +217,21 @@ Luồng chính (7 bước):
 ## Khái niệm cốt lõi (Core concepts)
 
 - **Một `script` là một CẶP CÂU**: `cs_content` (giữ nhãn `[vi]/[en]`) + `vi_content` + `alignment` JSON (`scan → quét`).
-- **HÀNG ĐỢI CHUNG (`script_queue`)** — mọi câu văn bản đi qua hai chặng: `text_review` → `recording`. Hàng do **trigger** sinh chứ không phải service, nên không đường ghi nào (kể cả SQL thẳng) tạo được câu lọt qua việc duyệt. Thứ tự lấy là FIFO theo `enqueued_at`.
+- **Duyệt văn bản** dùng `script_queue` theo thứ tự `enqueued_at`. **Ghi âm** dùng `task_script` để xác định câu của từng Speaker trong task.
   - **Giữ chỗ bằng `fn_queue_claim_next`** — đọc hàng và ghi chủ nằm trong cùng một transaction, dùng `FOR UPDATE SKIP LOCKED` để hai người không cùng giữ một hàng. Task thu âm giao thẳng qua `task_script` nên nhiều Speaker vẫn nhận cùng câu, mỗi người một dòng.
   - Claim có hạn (`queue.claim_ttl_minutes`, mặc định 30). Người mở câu rồi đóng tab không giữ câu vĩnh viễn.
 - **Duyệt văn bản chỉ MỘT lượt mỗi vòng.** Câu đã chia lô (`text_review.batch_size`, mặc định 100 câu/người) thì chỉ người nhận lô đó được duyệt; câu còn trong hàng đợi chung thì Reviewer đủ chủ đề nào cũng duyệt được. Câu bị đa số từ chối bản ghi vì lý do nội dung quay về chờ duyệt là một **vòng mới**: lượt duyệt cũ không còn tính và câu duyệt lại được.
 - **Mã câu có nghĩa** do DB sinh (`fn_generate_script_id`): `s_211000000001` = 3 chữ số nghĩa (số từ EN + chữ số chủ đề 1–9 lấy từ bảng `domain` + quan hệ Anh–Việt) + 9 chữ số thứ tự. Trigger database kiểm tra mã khớp số từ, chữ số chủ đề và quan hệ, nên không ghi được mã sai ý nghĩa kể cả bằng SQL tay. ID cũ 9 chữ số (`s_211000001`) vẫn hợp lệ; frontend coi ID là chuỗi mờ, đừng cắt theo độ dài.
 - **Mỗi cặp cần 2 bản ghi âm cho mỗi Speaker**: `r_cs_…_u<speakerId>` + `r_vi_…_u<speakerId>` (`_tN` khi thu lại). Nhiều Speaker được đọc cùng một cặp; mỗi người chỉ có tối đa một bản `pending_review`/`approved` cho mỗi cặp + biến thể (`uq_recording_active_variant`), bản của người khác không chặn.
 - **Duyệt mù tối đa 3 lượt của 3 người khác nhau, chốt ngay khi một bên đủ 2 phiếu** bởi trigger `trg_review_majority`. Lượt thứ ba chỉ cần khi hai phiếu đầu lệch nhau; hoà ở số vòng chẵn thì tính là trượt. Từ chối bắt buộc ≥1 lý do; lý do nhóm `content` kéo cặp câu về `pending_validation`. **Trạng thái do DATABASE chốt, code chỉ ghi lượt rồi đọc lại.** Auto-QC chỉ chạy lúc nộp bản ghi. Trong vòng duyệt, máy chỉ tham gia khi bật `ai_review.enabled`: lúc đó máy là **phiếu thứ ba** nếu hai phiếu đầu lệch nhau, không phải lượt kiểm tra luôn chạy.
-- **Đề xuất câu (yêu cầu 2.5)**: Speaker báo lỗi (kèm lý do lỗi) hoặc gửi bản sửa cho một câu đã duyệt nội dung nhưng **chưa có bản ghi âm** — đề xuất vào thẳng hàng chờ Reviewer. Trong lúc chờ, câu **bị rút khỏi hàng đợi ghi âm** (`dropped`) nên không ai thu nhầm nội dung cũ; Reviewer chốt xong (duyệt kèm bản chốt, hoặc từ chối kèm lý do) câu **tự quay lại hàng đợi ghi âm**. Mỗi câu tối đa một đề xuất chờ; duyệt đề xuất sửa ghi thêm một lượt `Edited` vào lịch sử câu. Ba bất biến này do trigger database giữ (`fn_script_proposal_guard` / `_sync` / `_close_on_script`), không chỉ ở service.
+- **Đề xuất câu** áp dụng cho câu đã duyệt nội dung và chưa có bản ghi. Speaker có thể báo lỗi hoặc gửi bản sửa. Mỗi câu chỉ có một đề xuất đang chờ. Trong thời gian đó, hệ thống chặn nộp bản ghi để tránh thu nội dung cũ.
 - **Task**: `InProgress → Completed (+Cancelled)`, tự tính lại từ số liệu thật. Task thu âm đếm theo cặp (cả cs+vi đạt mới tính), task duyệt đếm theo bản ghi. Khi tạo cặp Recording + Review, bản ghi **chờ duyệt** chỉ vào hàng chờ Review được liên kết với task Recording đó (kể cả task đã đủ chỉ tiêu). Task cũ chưa liên kết vẫn dùng định tuyến theo đợt.
 - **Một task giao cho NHIỀU người.** `task.target_qty` là chỉ tiêu của **cả nhóm**, không nhân theo số người; mỗi lượt giao giữ **quota riêng** trong `task_assignment.target_qty`, tổng quota bằng đúng chỉ tiêu task. Giao không kèm quota thì backend chia phần nguyên + dư (100 cho 3 người = 34/33/33); sửa cả bảng phân công bằng `PUT /api/tasks/{id}/assignments`. Mỗi người thấy **tiến độ của chính mình** (`myProgress`, tính trên quota của mình) lẫn của cả nhóm (`teamProgress`). Ràng buộc còn lại: cùng một người không được nhận trùng một task.
 - **Lượt giao tự chuyển `Completed` khi đạt quota riêng** (V17): `done >= task_assignment.target_qty` → `Completed`, tụt xuống dưới (bản ghi bị từ chối, nâng chỉ tiêu) → `Active`. `Completed` **vẫn là người nhận** — không khoá việc, mọi truy vấn "còn trong task" tính cả `Active` lẫn `Completed`; chỉ `Reassigned`/`Cancelled` mới rời task.
 - **Có thể giao người nhận ngay khi tạo task** bằng `assigneeUserIds` trong `POST /api/tasks`. Với task thu âm, backend lấy các cặp câu `Validated` theo chủ đề mà từng Speaker chưa có bản chờ duyệt/đạt, tối đa quota; kho ít hơn chỉ tiêu thì vẫn tạo task, mỗi người nhận tối đa số câu còn thu được. Nhiều Speaker có thể nhận cùng một cặp (mỗi người một dòng `task_script` và một bản ghi riêng); một Speaker không nhận trùng cặp trong cùng task. Task duyệt chỉ tạo phân công Reviewer.
 - **Chỉ tiêu trên trang chủ Speaker là của riêng người đọc.** `target` của `GET /api/speaker/rounds/current` và `targetQty` trong bảng xếp hạng là tổng quota các lượt giao trong đợt, **không phải** `wave.target_qty`; số đã nộp vẫn là số thật và có thể vượt mốc.
 - **Chỉ tiêu tụt thì task tự mở lại.** Bản ghi bị từ chối → mục câu lùi `Completed → Pending`, mục duyệt `Reviewed → Skipped`; `TaskStateMachine` tính lại và kéo task rời `Completed`. Trước đây chỉ tiêu không bao giờ tụt nên task treo ở "Hoàn thành" dù người nhận chưa làm đủ.
-- **Không dùng EF migration** - sửa lược đồ thì sửa `docs/FA26SE303_CodeSwitchLabel.sql` trước, rồi sửa `DbContext` cho khớp. Database đã chạy nhận nâng cấp qua migration SQL có thứ tự; V66 thêm alignment và dữ liệu học vai trò từ cho segment video; V65 thêm lượt duyệt video kết hợp và checklist chất lượng. V58 chuyển ngày bắt đầu/kết thúc về task; V57 tách quota contribution; V51 thêm `source_segment.tagged_text`; V29 chuyển `script_domain` sang bảng `domain`; V24–V26 thêm bảng `ai_review`.
+- **Thay đổi schema** cần cập nhật [SQL khởi tạo](docs/FA26SE303_CodeSwitchLabel.sql), ánh xạ EF Core trong `CodeSwitchLabelDbContext` và thêm [migration SQL](migrations/) cho DB hiện có. Dự án không dùng EF migrations.
 
 ## Cấu hình (Configuration)
 
@@ -252,9 +263,9 @@ docker exec csl-postgres psql -U csl -d codeswitchlabel -c "select changed_at, u
 
 ## API
 
-- Swagger là nguồn sự thật khi backend chạy: `http://localhost:5053` (dev) / `https://api.<domain>` (prod). Export: `curl -o swagger.json http://localhost:5053/swagger/v1/swagger.json`
-- `docs/FE-INTEGRATION.md`: auth, format lỗi (`401/403` rỗng, `400` validation `errors`, nghiệp vụ `code+title+traceId`), recording/review/tasks/enum
-- 15 controller: `Auth, Scripts, Recordings, Reviews, ScriptQueue, Speaker, Tasks, Waves, Datasets, Users, Admin, AiReview, Config, Domains, Proposals` - xem chi tiết trong [`backend/README.md`](backend/README.md). Thêm controller thì đếm lại: `ls backend/src/CodeSwitchLabel.Api/Controllers/*.cs | wc -l`
+- [Danh mục API](docs/api-index.md) liệt kê từng thao tác theo nhóm Swagger, kèm quyền, tham số truy vấn và định dạng thân yêu cầu.
+- [Hướng dẫn tích hợp](docs/FE-INTEGRATION.md) mô tả đăng nhập, định dạng lỗi và luồng thu âm, duyệt, giao việc.
+- [Swagger cục bộ](http://localhost:5053) hiển thị hợp đồng của bản đang chạy khi bật Swagger. Xem [cách cập nhật danh mục](backend/README.md#duy-trì-hợp-đồng-api) sau khi sửa [controller](backend/src/CodeSwitchLabel.Api/Controllers).
 
 ## Deploy
 

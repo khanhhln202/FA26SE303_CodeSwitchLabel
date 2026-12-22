@@ -13,10 +13,13 @@ public class AiReviewController(IAiReviewService aiReview) : ControllerBase
 {
     /// <summary>Máy xử lý mọi bản ghi của một cặp đang cần AI phá thế.</summary>
     /// <remarks>
-    /// Chỉ Task Manager và Admin được gọi. Máy lấy audio từ kho, gọi ASR chuyển thành chữ,
+    /// Máy lấy audio từ kho, gọi ASR chuyển thành chữ,
     /// so với văn bản đáng ra phải đọc và tính tỉ lệ sai từ (WER). Hai kết quả có thể: `approved`
     /// (WER dưới ranh giới) hoặc `rejected` (WER trên ngưỡng, lý do `content_mismatch`).
     /// Trả 409 nếu chưa tới lượt máy hoặc máy đã phán rồi.
+    ///
+    /// Đối chiếu hai biến thể của cùng cặp. Kiểm tra riêng transcript và văn bản đích của mỗi bản để xác định
+    /// bản nào cần nghe lại.
     /// </remarks>
     [HttpPost("api/recordings/{id}/ai-review-pair")]
     [Authorize(Roles = "TaskManager,Admin")]
@@ -49,6 +52,9 @@ public class AiReviewController(IAiReviewService aiReview) : ControllerBase
     /// Phiếu của máy đi qua đúng đường mà người dùng đi, nên vẫn chịu mọi ràng buộc: không duyệt
     /// hai lần, không duyệt bản mình thu. Và vì là lượt thứ ba, **trigger đa số của database chốt
     /// bản ghi ngay** sau phiếu này.
+    ///
+    /// Dùng khi cần xử lý một bản ghi cụ thể. Đọc quyết định cùng lời giải thích của máy, vì WER riêng lẻ
+    /// không thể hiện đầy đủ kết quả phân xử.
     /// </remarks>
     /// <response code="422">Tính năng đang tắt, chưa cấu hình ASR, hoặc ASR gọi không được.</response>
     /// <response code="409">Chưa tới lượt máy (`ai_review_not_tiebreak`), bản ghi không còn chờ duyệt, hoặc máy đã duyệt rồi.</response>
@@ -70,6 +76,9 @@ public class AiReviewController(IAiReviewService aiReview) : ControllerBase
     ///
     /// Một bản lỗi không làm đổ cả lô — nó vào danh sách `skipped` kèm mã lỗi, và vì không ghi
     /// dòng bằng chứng nào nên lượt chạy sau vẫn thử lại được.
+    ///
+    /// Kiểm tra danh sách pending trước khi chạy. Sau khi xử lý, đối chiếu số bản đã phân tích với phần còn
+    /// lại trong hàng đợi, kể cả khi máy không bỏ phiếu.
     /// </remarks>
     [HttpPost("api/ai-review/run")]
     [Authorize(Roles = "Admin")]
@@ -90,6 +99,9 @@ public class AiReviewController(IAiReviewService aiReview) : ControllerBase
     ///
     /// Danh sách rỗng là trạng thái BÌNH THƯỜNG — nghĩa là chưa có bản ghi nào mà hai người
     /// duyệt cho kết quả khác nhau.
+    ///
+    /// Dùng danh sách này để ước lượng khối lượng xử lý trước khi chạy. Hàng đợi có thể thay đổi khi Reviewer
+    /// gửi thêm phiếu.
     /// </remarks>
     [HttpGet("api/ai-review/pending")]
     [Authorize(Roles = "TaskManager,Admin")]
@@ -102,6 +114,9 @@ public class AiReviewController(IAiReviewService aiReview) : ControllerBase
     /// <remarks>
     /// Trả về kết quả mới nhất đã lưu, gồm transcript ASR, văn bản chuẩn hoá, WER và lời giải thích.
     /// Để giữ quy trình duyệt mù, chỉ hiển thị bằng chứng sau khi người duyệt đã bỏ phiếu.
+    ///
+    /// Dùng để xem lại bằng chứng của lần phân tích đã lưu. Nếu văn bản hoặc âm thanh đã thay đổi, kiểm tra
+    /// thời điểm phân tích trước khi dùng kết quả cũ.
     /// </remarks>
     /// <response code="200">Đã có kết quả phân tích.</response>
     /// <response code="204">Chưa có kết quả. Không đọc nội dung JSON trong trường hợp này.</response>

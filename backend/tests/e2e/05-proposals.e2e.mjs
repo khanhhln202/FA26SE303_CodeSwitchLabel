@@ -1,7 +1,6 @@
 // Kịch bản demo chức năng ĐỀ XUẤT CÂU (yêu cầu 2.5) cho buổi báo cáo:
 // Speaker báo lỗi / đề xuất sửa một câu đã duyệt → đề xuất vào thẳng hàng chờ của Reviewer,
-// câu tạm rút khỏi hàng đợi ghi âm → Reviewer chốt (duyệt kèm bản sửa, hoặc từ chối có lý do)
-// → câu quay lại hàng đợi ghi âm với nội dung đã chốt.
+// Chặn nộp khi đề xuất đang chờ. Sau khi Reviewer xử lý, thử nộp với nội dung đã chốt.
 //
 // Giống bộ 04: KHÔNG cần database vừa dựng lại — mỗi lần chạy tự tạo dữ liệu riêng (nội dung
 // câu gắn thời điểm chạy) nên chạy lại bao nhiêu lần cũng được. Sau mỗi màn có câu truy vấn
@@ -125,13 +124,12 @@ if (nhap.status !== 200 || !nhap.body?.scriptIds?.length) {
 }
 const [cauBaoLoi, cauDeXuatSua] = nhap.body.scriptIds;
 
-sql('Hai câu vừa nhập đã Sẵn sàng và hàng đợi ghi âm của chúng (chưa ai thu)',
+sql('Trạng thái duyệt văn bản của hai câu vừa nhập',
   `select s.script_id, s.status, q.stage, q.state from script s join script_queue q on q.script_id = s.script_id where s.script_id in ('${cauBaoLoi}','${cauDeXuatSua}') order by s.script_id, q.queue_id;`);
 
 // ============================================================ MÀN 2 · SPEAKER GỬI ĐỀ XUẤT
 man('MÀN 2 · SPEAKER GỬI ĐỀ XUẤT  (báo lỗi + kèm bản sửa)');
-console.log('  Đề xuất rơi THẲNG vào hàng chờ của Reviewer. Trong lúc chờ, câu bị rút khỏi');
-console.log('  hàng đợi ghi âm — không ai thu bản cũ.\n');
+console.log('  Reviewer nhận đề xuất trực tiếp. Trong lúc chờ, Speaker không thể nộp bản ghi.')
 
 const baoLoi = B('2.1', 'speaker1', 'POST', `/api/speaker/scripts/${cauBaoLoi}/proposals`,
   await goi(speaker.token, 'POST', `/api/speaker/scripts/${cauBaoLoi}/proposals`,
@@ -165,7 +163,7 @@ B('2.4', 'speaker1', 'POST', '/api/recordings',
 
 sql('Hai đề xuất trong bảng script_proposal',
   `select proposal_id, script_id, kind, status, error_reason_id, left(coalesce(proposed_cs_content,''), 34) as de_xuat from script_proposal where script_id in ('${cauBaoLoi}','${cauDeXuatSua}') order by proposal_id;`);
-sql('Câu đang chờ đề xuất thì hàng ghi âm bị rút (state = dropped)',
+sql('Trạng thái hàng duyệt văn bản khi có đề xuất chờ',
   `select q.script_id, q.stage, q.state from script_queue q where q.script_id in ('${cauBaoLoi}','${cauDeXuatSua}') order by q.script_id, q.queue_id;`);
 
 // ============================================================ MÀN 3 · HÀNG CHỜ REVIEWER
@@ -212,6 +210,16 @@ const reviewTask = B('4.1b', 'manager', 'POST', '/api/tasks',
     assigneeUserIds: [reviewer.userId]
   }), 201, (b) => ({ taskId: b.summary?.taskId, assignees: b.summary?.assignees?.length }));
 
+// Sample chỉ bật Lưu câu đã sửa sau khi nội dung thay đổi.
+const resolvePath = '/api/reviewer/proposals/' + baoLoi.body.proposalId + '/resolve';
+const unchanged = B('4.1c', 'reviewer', 'POST', resolvePath,
+  await goi(reviewer.token, 'POST', resolvePath, {
+    decision: 'Accepted', reviewTaskId: reviewTask.body.summary.taskId,
+    appliedCsContent: cauNhap[0].cs_transcript, appliedViContent: cauNhap[0].vi_equivalent,
+    appliedAlignment: cauNhap[0].alignment
+  }), 422);
+if (unchanged.body?.code !== 'report_unchanged') throw new Error('Sai lý do từ chối bản sửa không đổi');
+
 const duyet = B('4.2', 'reviewer', 'POST', `/api/reviewer/proposals/${baoLoi.body.proposalId}/resolve`,
   await goi(reviewer.token, 'POST', `/api/reviewer/proposals/${baoLoi.body.proposalId}/resolve`, {
     reviewTaskId: reviewTask.body.summary.taskId,
@@ -237,7 +245,7 @@ sql('Hai đề xuất sau khi chốt',
   `select proposal_id, script_id, kind, status, decided_by, left(coalesce(decision_note,''), 40) as ly_do from script_proposal where proposal_id in (${baoLoi.body.proposalId}, ${deXuatSua.body.proposalId}) order by proposal_id;`);
 sql('Câu báo lỗi nhận nội dung đã chốt + có lượt duyệt Edited trong lịch sử',
   `select r.script_review_id, r.script_id, r.action, r.user_id, left(r.edited_cs_content, 44) as noi_dung_moi from script_review r where r.script_id = '${cauBaoLoi}' order by r.script_review_id;`);
-sql('Cả hai câu quay lại hàng đợi ghi âm với mốc FIFO mới',
+sql('Trạng thái hàng duyệt văn bản sau khi chốt đề xuất',
   `select q.script_id, q.stage, q.state, q.enqueued_at from script_queue q where q.script_id in ('${cauBaoLoi}','${cauDeXuatSua}') order by q.script_id, q.queue_id;`);
 
 // Sau khi chốt, câu lại thu được — bản thu của nội dung mới.
@@ -257,11 +265,11 @@ console.log('═'.repeat(78));
 console.log(`
   Đã chứng minh:
     1. GỬI ĐỀ XUẤT — báo lỗi (#${baoLoi.body?.proposalId}) và đề xuất sửa (#${deXuatSua.body?.proposalId}) nằm trong bảng script_proposal,
-       đúng một đề xuất chờ cho mỗi câu; câu bị rút khỏi hàng đợi ghi âm (script_queue.state = dropped)
+       mỗi câu có đúng một đề xuất chờ
        và đường nộp bản ghi bị chặn — không ai thu nội dung cũ trong lúc chờ
     2. HÀNG CHỜ    — Reviewer thấy đề xuất kèm cả câu gốc lẫn bản đề xuất; lọc theo loại; Speaker không mở được hàng chờ
     3. CHỐT        — duyệt báo lỗi kèm bản chốt ghi nội dung mới vào câu + một lượt duyệt Edited trong script_review;
        từ chối bắt buộc có lý do và không đụng vào câu; chốt rồi không đổi được (409)
-    4. TRẢ VỀ QUEUE — cả hai câu quay lại hàng đợi ghi âm, và bản thu nội dung mới nộp được ngay sau đó
+    4. GHI ÂM — nộp được bản thu nội dung mới sau khi chốt
 `);
 process.exit(hong ? 1 : 0);

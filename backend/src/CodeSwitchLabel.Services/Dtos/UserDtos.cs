@@ -74,7 +74,7 @@ public record AssignableUserDto(
     int TotalTarget,
     decimal? ApprovalRatePct,
     int OverdueTasks,
-    int ActiveVideoCount = 0);
+    int ActiveVideoCount = 0, long ReviewedCount=0, long ApprovedCount=0);
 
 public record UserSearchRequest : PageRequest
 {

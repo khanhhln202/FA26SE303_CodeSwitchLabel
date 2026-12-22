@@ -21,6 +21,19 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     {
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task ReviewItems_RejectInvalidIdBeforeLookup(string? invalidId)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var task = await CreateTaskAsync(WaveId, TaskType.Review, 1, ManagerUserId);
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.AddItemsAsync(
+            task.TaskId, new AddTaskItemsRequest { Ids = ["unknown", invalidId!] }, ct, ManagerUserId));
+        Assert.Equal("invalid_item_id", error.Code);
+    }
+
     [Fact]
     public async Task WaveRecordingTask_GoiLai_KhongTaoTaskThuHai()
     {
