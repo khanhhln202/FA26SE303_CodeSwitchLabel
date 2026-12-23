@@ -134,12 +134,6 @@ const routes = [
       },
       // Trang mẫu (dữ liệu minh hoạ, không gọi API)
       {
-        path: "recording-sample",
-        element: lazy(
-          () => import("../pages/ReviewerTemplate/Review/ReviewSample/RecordingSample"),
-        ),
-      },
-      {
         path: "contribution-sample",
         element: lazy(
           () => import("../pages/ReviewerTemplate/Review/ReviewSample/ProposalSample"),
@@ -251,6 +245,10 @@ const routes = [
       {
         path: "coordination",
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerCoordination/index")),
+      },
+      {
+        path: "task-management",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerTaskManagement/index")),
       },
       // Trang mẫu (dữ liệu minh hoạ, không gọi API): điều phối theo 4 giai đoạn
       {

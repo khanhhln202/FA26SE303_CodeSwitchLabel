@@ -1,7 +1,7 @@
 import { Flag, MessageCircle, Pause, Type, VolumeX } from "lucide-react";
 import { DANGER } from "../../../constants/theme";
 
-// Danh sách "Để được duyệt" dùng chung cho bảng "Cách ghi" ở trang Câu chờ ghi âm và trang Hướng dẫn.
+// Danh sách "Để được duyệt" của phần Ghi âm ở trang Hướng dẫn.
 export const RECORD_TIPS = [
   { id: "reading", Icon: MessageCircle, title: "Cách đọc", text: "Đọc tự nhiên như đang trò chuyện, đúng từng từ, phát âm chuẩn từ tiếng Anh." },
   { id: "silence", Icon: Pause, title: "Khoảng lặng", text: "Chừa 0,5 đến 1 giây ở đầu và cuối câu." },
