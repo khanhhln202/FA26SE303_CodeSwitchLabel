@@ -338,8 +338,9 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal(1, active.MyProgress.TotalItems);
         Assert.Equal(1, active.MyProgress.UsableItems);
         Assert.Equal(0, active.MyProgress.Done);
-        Assert.Equal(spare.ScriptId, Assert.Single((await ScriptAssignmentService.GetPackageAsync(
-            SpeakerUserId, root.TaskId, ct)).Items).ScriptId);
+        var package = await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, root.TaskId, ct);
+        Assert.Equal(2, package.Items.Count(i => i.Status == SpeakerScriptStatus.Reported));
+        Assert.Equal(spare.ScriptId, Assert.Single(package.Items, i => i.Status == SpeakerScriptStatus.Pending).ScriptId);
     }
 
     [Fact]
@@ -364,7 +365,8 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await Db.SaveChangesAsync(ct);
         await Pair();
         async Task<SpeakerTaskScriptItemDto> Open() =>
-            Assert.Single((await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, root.TaskId, ct)).Items);
+            Assert.Single((await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, root.TaskId, ct)).Items,
+                item => item.Status == SpeakerScriptStatus.Pending);
         var current = await Open();
         Assert.NotEqual(original.ScriptId, current.ScriptId);
         Assert.Equal(current.TaskScriptId, (await Open()).TaskScriptId);
@@ -375,7 +377,9 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             var result = await ProposalService.CreateUnifiedAsync(new ContributeOrReportRequest(
                 "report", null, null, null, null, root.TaskId, current.ScriptId, reason.ReasonCode, "test",
                 TaskScriptId: current.TaskScriptId, RequestId: $"repeat-{i}"), SpeakerUserId, ct);
-            var next = Assert.Single((await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, root.TaskId, ct)).Items);
+            var package = await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, root.TaskId, ct);
+            Assert.Equal(i + 2, package.Items.Count(item => item.Status == SpeakerScriptStatus.Reported));
+            var next = Assert.Single(package.Items, item => item.Status == SpeakerScriptStatus.Pending);
             Assert.Equal(result.ReplacementTaskScriptId, next.TaskScriptId);
             Assert.NotEqual(current.ScriptId, next.ScriptId);
             current = next;

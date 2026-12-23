@@ -27,8 +27,9 @@ public class ScriptAssignmentService(
                   ?? throw new NotFoundException("task_not_found", $"Không tìm thấy task #{taskId}.");
 
         var items = await taskRepository.GetSpeakerPackageItemsAsync(taskId, speakerId, ct);
-        // A reported row is visible only until it has a live replacement.
-        if (items.Any(i => i.Status == TaskScriptStatus.Reported))
+        // Giữ lịch sử báo lỗi, chỉ tìm câu thay thế nếu lượt mới nhất vẫn bị báo lỗi.
+        if (items.GroupBy(i => i.RootTaskScriptId ?? i.TaskScriptId)
+            .Any(group => group.MaxBy(i => i.TaskScriptId)!.Status == TaskScriptStatus.Reported))
         {
             await coordination.RecoverReports(taskId, speakerId, ct);
             // Another tab may have filled the slot while this request waited for the lock.

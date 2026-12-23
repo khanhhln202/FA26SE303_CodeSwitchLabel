@@ -132,11 +132,12 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
         await AddCandidate();
         var partial = await Open();
         Assert.Single(partial.Items, i => i.Status == SpeakerScriptStatus.Pending);
-        Assert.Single(partial.Items, i => i.Status == SpeakerScriptStatus.Reported);
+        Assert.Equal(2, partial.Items.Count(i => i.Status == SpeakerScriptStatus.Reported));
         await AddCandidate();
         var full = await Open();
-        Assert.Equal(2, full.Items.Count);
-        Assert.All(full.Items, i => Assert.Equal(SpeakerScriptStatus.Pending, i.Status));
+        Assert.Equal(4, full.Items.Count);
+        Assert.Equal(2, full.Items.Count(i => i.Status == SpeakerScriptStatus.Pending));
+        Assert.Equal(2, full.Items.Count(i => i.Status == SpeakerScriptStatus.Reported));
         Assert.Equal(full.Items.Select(i => i.TaskScriptId), (await Open()).Items.Select(i => i.TaskScriptId));
     }
 
@@ -163,7 +164,7 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
         var list = await ScriptAssignmentService.GetPackageAsync(speaker.UserId, task.TaskId, ct);
 
         // Chỉ một câu dự phòng thay cho lượt báo lỗi, câu dư vẫn ẩn.
-        Assert.Equal(4, list.Items.Count);
+        Assert.Equal(5, list.Items.Count);
 
         var pending = Assert.Single(list.Items, i => i.ScriptId == scripts[0].ScriptId);
         Assert.Equal(SpeakerScriptStatus.Pending, pending.Status);
@@ -177,7 +178,8 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
 
         Assert.Equal(SpeakerScriptStatus.Skipped,
             Assert.Single(list.Items, i => i.ScriptId == scripts[2].ScriptId).Status);
-        Assert.DoesNotContain(list.Items, i => i.ScriptId == scripts[3].ScriptId);
+        Assert.Equal(SpeakerScriptStatus.Reported,
+            Assert.Single(list.Items, i => i.ScriptId == scripts[3].ScriptId).Status);
         var replacement = Assert.Single(list.Items, i =>
             i.ScriptId == scripts[4].ScriptId || i.ScriptId == scripts[5].ScriptId);
         Assert.Equal(SpeakerScriptStatus.Pending, replacement.Status);
