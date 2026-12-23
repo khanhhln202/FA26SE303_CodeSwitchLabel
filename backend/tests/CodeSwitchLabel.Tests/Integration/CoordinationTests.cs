@@ -343,6 +343,47 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
     }
 
     [Fact]
+    public async Task RecoverReportedSlotOnceAndReplaceAgainFromWarehouse()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+        async Task<Script> Pair()
+        {
+            var script = await CreateValidatedScriptAsync(
+                $"[vi]Tôi [en]report {Guid.NewGuid():N} [vi]câu.",
+                $"[vi]Tôi báo lỗi câu {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+            script.WaveId = WaveId;
+            await Db.SaveChangesAsync(ct);
+            return script;
+        }
+        var original = await Pair();
+        await TaskService.AddItemsAsync(root.TaskId, new AddTaskItemsRequest { Ids = [original.ScriptId] }, ct, ManagerUserId);
+        await TaskService.AssignAsync(root.TaskId, [SpeakerUserId], ct, ManagerUserId);
+        var slot = await Db.TaskScripts.SingleAsync(i => i.TaskId == root.TaskId, ct);
+        slot.Status = TaskScriptStatus.Reported;
+        await Db.SaveChangesAsync(ct);
+        await Pair();
+        async Task<SpeakerTaskScriptItemDto> Open() =>
+            Assert.Single((await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, root.TaskId, ct)).Items);
+        var current = await Open();
+        Assert.NotEqual(original.ScriptId, current.ScriptId);
+        Assert.Equal(current.TaskScriptId, (await Open()).TaskScriptId);
+        var reason = await Db.ScriptErrorReasons.FirstAsync(x => x.IsActive, ct);
+        for (var i = 0; i < 2; i++)
+        {
+            await Pair();
+            var result = await ProposalService.CreateUnifiedAsync(new ContributeOrReportRequest(
+                "report", null, null, null, null, root.TaskId, current.ScriptId, reason.ReasonCode, "test",
+                TaskScriptId: current.TaskScriptId, RequestId: $"repeat-{i}"), SpeakerUserId, ct);
+            var next = Assert.Single((await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, root.TaskId, ct)).Items);
+            Assert.Equal(result.ReplacementTaskScriptId, next.TaskScriptId);
+            Assert.NotEqual(current.ScriptId, next.ScriptId);
+            current = next;
+        }
+        Assert.Equal(4, await Db.TaskScripts.CountAsync(i => i.TaskId == root.TaskId, ct));
+    }
+
+    [Fact]
     public async Task ContributionDeadlineAllowsOnlyMissingQuantityAndReplaysChild()
     {
         var ct = TestContext.Current.CancellationToken;

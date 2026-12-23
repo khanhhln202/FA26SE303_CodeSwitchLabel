@@ -6,6 +6,7 @@ using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Audio;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
+using CodeSwitchLabel.Services.WorkTasks;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
@@ -15,7 +16,7 @@ namespace CodeSwitchLabel.Services.Implementations;
 /// </summary>
 public class ScriptAssignmentService(
     ITaskRepository taskRepository,
-    ISystemConfigService config, CodeSwitchLabelDbContext db) : IScriptAssignmentService
+    ISystemConfigService config, CodeSwitchLabelDbContext db, CoordinationService coordination) : IScriptAssignmentService
 {
     public async Task<SpeakerTaskScriptListDto> GetPackageAsync(
         long speakerId, long taskId, CancellationToken ct = default)
@@ -26,6 +27,13 @@ public class ScriptAssignmentService(
                   ?? throw new NotFoundException("task_not_found", $"Không tìm thấy task #{taskId}.");
 
         var items = await taskRepository.GetSpeakerPackageItemsAsync(taskId, speakerId, ct);
+        // A reported row is visible only until it has a live replacement.
+        if (items.Any(i => i.Status == TaskScriptStatus.Reported))
+        {
+            await coordination.RecoverReports(taskId, speakerId, ct);
+            // Another tab may have filled the slot while this request waited for the lock.
+            items = await taskRepository.GetSpeakerPackageItemsAsync(taskId, speakerId, ct);
+        }
         var guidance = await GuidanceAsync(ct);
 
         var package = items.Select(item => ToItem(item, speakerId)).ToList();

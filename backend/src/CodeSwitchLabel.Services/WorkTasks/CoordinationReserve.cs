@@ -11,6 +11,56 @@ namespace CodeSwitchLabel.Services.WorkTasks;
 
 public sealed partial class CoordinationService
 {
+    IQueryable<Script> ReserveCandidates(WorkTask root)
+    {
+        var available = TaskRepository.AvailableWarehouseScripts(db).Where(s =>
+            s.Domain == root.Domain && (!root.WarehouseWaveOnly || s.WaveId == root.WaveId) &&
+            (root.ImportBatchId == null || s.ImportBatchId == root.ImportBatchId) &&
+            (s.WaveId == null || s.WaveId == root.WaveId) && !s.TaskScripts.Any(i => i.TaskId == root.TaskId));
+        if (root.WaveId is { } waveId && !root.WarehouseWaveOnly)
+            available = TaskRepository.EligibleForWave(db, available, waveId, false);
+        return available;
+    }
+
+    async Task<string?> TakeWarehouseScript(WorkTask root, CancellationToken ct)
+    {
+        var available = ReserveCandidates(root).Where(s =>
+            !s.TaskScripts.Any(i => i.Task.ParentTaskId == root.TaskId));
+        // Recheck eligibility after locking: another task may have claimed the same script.
+        var tried = new List<string>();
+        while (true)
+        {
+            var id = await available.Where(s => !tried.Contains(s.ScriptId))
+                .OrderBy(s => s.ScriptId).Select(s => s.ScriptId).FirstOrDefaultAsync(ct);
+            if (id == null) return null;
+            var locked = await db.Scripts.FromSqlInterpolated(
+                $"SELECT * FROM script WHERE script_id = {id} FOR UPDATE SKIP LOCKED")
+                .AsNoTracking().ToListAsync(ct);
+            if (locked.Count != 0 && await available.AnyAsync(s => s.ScriptId == id, ct)) return id;
+            tried.Add(id);
+        }
+    }
+
+    internal async Task RecoverReports(long taskId, long speakerId, CancellationToken ct)
+    {
+        await using var tx = await tasks.BeginTransactionAsync(ct);
+        var task = await tasks.GetForUpdateAsync(taskId, ct);
+        if (task == null || !await tasks.IsActiveTaskOfAsync(taskId, speakerId, TaskType.Recording, ct))
+            throw new ForbiddenException("task_not_recordable", "Nhiệm vụ không được giao cho bạn.");
+        if (task.Status != WorkTaskStatus.InProgress) return;
+        var missing = await db.TaskScripts.AsNoTracking().Where(i =>
+            i.TaskId == taskId && i.AssigneeUserId == speakerId && i.Status == TaskScriptStatus.Reported &&
+            !db.TaskScripts.Any(n => n.RootTaskScriptId == (i.RootTaskScriptId ?? i.TaskScriptId) &&
+                n.TaskScriptId > i.TaskScriptId && n.Task.Status != WorkTaskStatus.Cancelled))
+            .OrderBy(i => i.TaskScriptId).ToListAsync(ct);
+        foreach (var item in missing)
+        {
+            var id = await Replace(item, ct);
+            if (id == null) break;
+        }
+        if (tx != null) await tx.CommitAsync(ct);
+    }
+
     async Task<int> AddReserve(WorkTask root, List<string> ids, CancellationToken ct)
     {
         if (root.TaskType != TaskType.Recording || ids.Count is 0 or > 100000 || ids.Distinct().Count() != ids.Count)
@@ -18,12 +68,7 @@ public sealed partial class CoordinationService
         var keys = ids.ToArray();
         await db.Scripts.FromSqlInterpolated($"SELECT * FROM script WHERE script_id = ANY ({keys}) ORDER BY script_id FOR UPDATE")
             .AsNoTracking().ToListAsync(ct);
-        var available = TaskRepository.AvailableWarehouseScripts(db).Where(s => keys.Contains(s.ScriptId) &&
-            s.Domain == root.Domain && (!root.WarehouseWaveOnly || s.WaveId == root.WaveId) &&
-            (root.ImportBatchId == null || s.ImportBatchId == root.ImportBatchId) &&
-            (s.WaveId == null || s.WaveId == root.WaveId) && !s.TaskScripts.Any(i => i.TaskId == root.TaskId));
-        if (root.WaveId is { } waveId && !root.WarehouseWaveOnly)
-            available = TaskRepository.EligibleForWave(db, available, waveId, false);
+        var available = ReserveCandidates(root).Where(s => keys.Contains(s.ScriptId));
         if (await available.CountAsync(ct) != ids.Count) throw Invalid("Câu trùng, sai nguồn hoặc không còn khả dụng.");
         foreach (var key in ids)
             db.TaskScripts.Add(new TaskScript
@@ -68,15 +113,21 @@ public sealed partial class CoordinationService
         if (root.Status != WorkTaskStatus.InProgress || await db.TaskScripts.AnyAsync(i =>
             i.RootTaskScriptId == key && i.TaskScriptId > old.TaskScriptId && i.Task.Status != WorkTaskStatus.Cancelled, ct)) return null;
         var buffer = await AvailableBuffers(root.TaskId).FirstOrDefaultAsync(ct);
-        if (buffer == null) return null;
-        // Dùng dòng mới để thứ tự lần giao luôn tăng, kể cả khi kho đã được giữ từ đầu.
-        db.TaskScripts.Remove(buffer);
-        await db.SaveChangesAsync(ct);
+        var scriptId = buffer?.ScriptId;
+        if (buffer != null)
+        {
+            db.TaskScripts.Remove(buffer);
+            await db.SaveChangesAsync(ct);
+        }
+        else if (old.Status == TaskScriptStatus.Reported)
+            scriptId = await TakeWarehouseScript(root, ct);
+        if (scriptId == null) return null;
+
         var replacement = new TaskScript
         {
             TaskId = task.TaskId,
             RootTaskScriptId = key,
-            ScriptId = buffer.ScriptId,
+            ScriptId = scriptId,
             AssigneeUserId = old.AssigneeUserId,
             Status = TaskScriptStatus.Pending,
             IncludedAt = clock.GetUtcNow()
