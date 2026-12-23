@@ -317,7 +317,7 @@ POST /api/reviewer/proposals/12/resolve             (Reviewer)
   sai như cũ, trả `422 applied_content_required`). Bản sửa theo đúng luật sửa nội dung — số từ tiếng
   Anh (`en_word_count_locked`) và quan hệ Anh–Việt (`relation_locked`) khoá theo mã câu.
 - **Từ chối (Rejected)** bắt buộc ghi lý do (`422 decision_note_required`); câu không đổi gì.
-  Riêng Report bị từ chối thì mục `task_script` trở lại `pending` trong gói của Speaker.
+  Khi Reviewer từ chối báo lỗi, Speaker vẫn giữ câu thay thế hoặc chờ Manager bổ sung câu.
 - **Chốt rồi** thì không đổi quyết định được nữa (`409 proposal_already_decided`). Câu bị loại khỏi kho
   trong lúc chờ thì đề xuất tự đóng.
 - Ba bất biến trên do **trigger database** giữ (`fn_script_proposal_guard` /
@@ -344,11 +344,16 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
   rồi dùng các mã gốc trong `scriptIds` hoặc `POST /api/tasks/{id}/items`. Câu đang ghi âm hoặc
   đã ghi âm không được thêm vào task ghi âm mới; database tuần tự hoá các lần giữ cùng câu.
   Script còn thành viên Free Batch không thể xoá cứng để giữ lại lịch sử/provenance.
-- **Báo lỗi được tính vào quota thu âm một lần**: báo cáo từ mục đang chờ của task đặt
-  `task_script.status = reported` cùng lúc tạo `script_proposal`; task/progress không tăng lại
-  khi Reviewer xử lý hoặc client thử gửi/duyệt lại. Mỗi `task_script` chỉ liên kết tối đa một
-  báo cáo. Tiến độ Reviewer theo task đếm bản ghi khác nhau, không đếm lại một recording nếu có
-  nhiều lượt.
+- **Speaker báo lỗi thì tiến độ và chỉ tiêu giữ nguyên.** Task thường và task điều phối đều
+  lấy câu dự phòng cho đúng Speaker. Speaker có thể báo lỗi tiếp trên câu thay thế. Khi hết
+  câu dự phòng, Speaker tiếp tục làm các câu còn lại. Manager bổ sung câu qua
+  `POST /api/tasks/{id}/reserve` để giao lại các vị trí đang thiếu.
+- **Duyệt ghi âm và duyệt bù tính theo cặp câu.** Với task gắn qua `recordingTaskId`,
+  mỗi Reviewer hoàn thành một câu khi duyệt đạt cả hai bản của cùng Speaker hoặc từ chối
+  một bản. Quyết định cá nhân và kết quả biểu quyết chung được tính riêng.
+  API `GET /api/reviewer/tasks` trả `taskType = Report` cho task duyệt câu báo lỗi.
+  Khi nâng cấp database từ V78, chạy [V79](../migrations/V79__recording_review_pair_quotas.sql)
+  để sửa chỉ tiêu gấp đôi của task đang chạy và các lượt giao tương ứng.
 - **Một task giao cho NHIỀU người** (TEAM_010): `POST /api/tasks/{id}/assign` nhận
   `{ "userIds": [6, 7] }` và giao **thêm**, không đuổi người đang nhận. Index
   `uq_task_assignment_active_user` chặn giao trùng một người trên cả `active` lẫn `completed`

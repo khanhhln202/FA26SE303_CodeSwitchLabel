@@ -266,16 +266,29 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             tv.Status != TaskVideoStatus.Reassigned &&
             tv.Status != TaskVideoStatus.Cancelled, ct);
 
+    // The reviewer who rejected a pair has finished it. Other reviewers still vote independently.
+    private IQueryable<string> RejectedPairRecordings(long reviewerId, long? taskId) =>
+        db.TaskRecordings.Where(tr => (taskId == null || tr.TaskId == taskId) && tr.Task.RecordingTaskId != null &&
+            db.Reviews.Any(v => v.TaskId == tr.TaskId && v.ReviewerId == reviewerId &&
+                v.Decision == ReviewDecision.Rejected &&
+                v.Recording.ScriptId == tr.Recording.ScriptId &&
+                v.Recording.SpeakerId == tr.Recording.SpeakerId))
+            .Select(tr => tr.RecordingId);
+
     public Task<TaskRecording?> GetQueuedTaskRecordingAsync(
-        long taskId, long reviewerId, string recordingId, CancellationToken ct = default) =>
-        db.TaskRecordings.Include(tr => tr.Task).FirstOrDefaultAsync(tr =>
-            tr.TaskId == taskId &&
+        long taskId, long reviewerId, string recordingId, CancellationToken ct = default)
+    {
+        var rejected = RejectedPairRecordings(reviewerId, taskId);
+        return db.TaskRecordings.Where(tr => !rejected.Contains(tr.RecordingId))
+            .Include(tr => tr.Task)
+            .FirstOrDefaultAsync(tr => tr.TaskId == taskId &&
             tr.RecordingId == recordingId &&
             tr.Status == TaskRecordingStatus.Queued &&
             tr.Task.TaskType == TaskType.Review &&
             // task đã đủ chỉ tiêu vẫn nhận duyệt thêm.
             tr.Task.Status != WorkTaskStatus.Cancelled &&
             tr.Task.Assignments.Any(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled), ct);
+    }
 
     public Task<List<TaskRecording>> GetQueuedItemsAsync(string recordingId, CancellationToken ct = default) =>
         db.TaskRecordings
@@ -294,7 +307,9 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         int roundsRequired, DateTimeOffset? hideTiesNewerThan, CancellationToken ct = default)
     {
         var blocked = BlockedRecordingTasks();
+        var rejected = RejectedPairRecordings(reviewerId, taskId);
         var query = db.Recordings
+            .Where(r => !rejected.Contains(r.RecordingId))
             .AsNoTracking()
             .Include(r => r.Script)
             .Where(r => !r.TaskId.HasValue || !blocked.Contains(r.TaskId))
@@ -401,7 +416,9 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
     {
         var query = db.TaskRecordings.AsNoTracking().Where(tr => tr.TaskId == taskId);
 
+        var rejected = RejectedPairRecordings(reviewerId, taskId);
         if (!onlyReviewable) return query;
+        query = query.Where(tr => !rejected.Contains(tr.RecordingId));
         var blocked = BlockedRecordingTasks();
         query = query.Where(tr => !tr.Recording.TaskId.HasValue || !blocked.Contains(tr.Recording.TaskId));
 
@@ -440,9 +457,11 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         return query;
     }
 
-    private static IQueryable<TaskReviewRow> TaskReviewRows(
-        IQueryable<TaskRecording> query, long reviewerId) =>
-        query.Select(tr => new TaskReviewRow(
+    private IQueryable<TaskReviewRow> TaskReviewRows(
+        IQueryable<TaskRecording> query, long reviewerId)
+    {
+        var rejected = RejectedPairRecordings(reviewerId, null);
+        return query.Select(tr => new TaskReviewRow(
             tr.RecordingId,
             tr.Recording.SpeakerId,
             tr.Recording.ScriptId,
@@ -454,7 +473,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             tr.Recording.Status,
             tr.Status,
             tr.Recording.Reviews.Count,
-            tr.Recording.Reviews.Any(v => v.ReviewerId == reviewerId)));
+            tr.Recording.Reviews.Any(v => v.ReviewerId == reviewerId) || rejected.Contains(tr.RecordingId)));
+    }
 
     public async Task<(List<TaskReviewRow> Rows, int Total, List<TaskReviewPairKey> PairOrder)> GetTaskReviewPairsAsync(
         long taskId, long reviewerId, bool onlyReviewable, int roundsRequired,
@@ -533,6 +553,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
     {
         if (scriptIds.Length == 0) return Task.FromResult(new List<RecordingSummaryRow>());
 
+        var rejected = RejectedPairRecordings(viewerId, null);
         return db.Recordings
             .AsNoTracking()
             .Where(r => scriptIds.Contains(r.ScriptId))
@@ -548,13 +569,15 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 r.Status,
                 r.RecordedAt,
                 r.Reviews.Count,
-                r.Reviews.Any(v => v.ReviewerId == viewerId)))
+                r.Reviews.Any(v => v.ReviewerId == viewerId) || rejected.Contains(r.RecordingId)))
             .ToListAsync(ct);
     }
 
     public Task<List<ReviewTaskProgress>> GetActiveTaskProgressAsync(
-        long reviewerId, DateTimeOffset now, CancellationToken ct = default) =>
-        db.TaskAssignments
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default)
+    {
+        var completed = ReviewProgress.Completed(db);
+        return db.TaskAssignments
             .AsNoTracking()
             .Where(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)
             .Where(a => a.Task.TaskType == TaskType.Review)
@@ -570,14 +593,15 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 a.TargetQty ?? a.Task.TargetQty,
                 a.Task.ReportRootTaskId != null
                     ? db.ScriptProposals.Count(p => p.ReviewTaskId == a.TaskId && p.DecidedBy == reviewerId)
-                    : db.Reviews.Where(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId)
-                        .Select(v => v.RecordingId).Distinct().Count(),
+                    : completed.Count(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId),
                 a.Task.Deadline,
                 TaskType.Review,
                 a.Task.ReportRootTaskId != null ? "Report" : null,
                 a.Task.RecordingTaskId,
                 a.Task.ContributionTaskId))
             .ToListAsync(ct);
+
+    }
 
     public Task<List<ReviewTaskProgress>> GetActiveContributionTaskProgressAsync(
         long reviewerId, DateTimeOffset now, CancellationToken ct = default) =>

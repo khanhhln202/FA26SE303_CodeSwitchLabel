@@ -439,7 +439,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
                 Domain = summary.Domain,
                 ManagerId = summary.ManagerId,
                 Description = name.Length <= 1000 ? name : name[..1000],
-                TargetQty = recording ? summary.Progress.TargetQty * 2 : summary.Progress.TargetQty,
+                TargetQty = summary.Progress.TargetQty,
                 StartDate = summary.StartDate,
                 Deadline = summary.Deadline,
                 RecordingTaskId = recording ? id : null,

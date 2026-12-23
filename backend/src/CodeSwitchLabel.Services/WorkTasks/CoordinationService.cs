@@ -103,7 +103,8 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
                 throw new ConflictException("request_id_reused", "requestId đã dùng cho yêu cầu khác.");
             return JsonSerializer.Deserialize<CoordinationResult>(previous.Result)!;
         }
-        if (root.CoordinationStage == null || root.Status != WorkTaskStatus.InProgress)
+        var ordinaryReserve = root.CoordinationStage == null && root.TaskType == TaskType.Recording && command is ReserveRequest;
+        if ((!ordinaryReserve && root.CoordinationStage == null) || root.Status != WorkTaskStatus.InProgress)
             throw new ConflictException("task_inactive", "Nhiệm vụ chưa có lịch hoặc đã kết thúc.");
         var state = await Read(root, ct);
         var children = new List<long>();
@@ -137,7 +138,7 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         }
         root.Version++;
         await db.SaveChangesAsync(ct);
-        var current = await Refresh(root, ct);
+        var current = ordinaryReserve ? (await Read(root, ct)).Progress : await Refresh(root, ct);
         var child = children.Count == 1 ? (await Family([children[0]], ct))[children[0]] : null;
         var result = new CoordinationResult(id, root.CoordinationStage, root.Version, now, current, children.ToArray(), assigned, child);
         db.CoordinationEvents.Add(new CoordinationEvent

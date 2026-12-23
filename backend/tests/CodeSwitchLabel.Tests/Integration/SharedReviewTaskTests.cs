@@ -233,6 +233,56 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         return task;
     }
 
+    [Theory]
+    [InlineData("approve")]
+    [InlineData("reject")]
+    [InlineData("remove")]
+    public async Task LinkedReviewCountsOneSentencePerReviewer(string action)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 4, manager.UserId);
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        cs.TaskId = vi.TaskId = source.TaskId;
+        var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, cs.RecordingId, [ReviewerUserId], 4, ct);
+        task.RecordingTaskId = source.TaskId;
+        Db.TaskRecordings.Add(new TaskRecording { TaskId = task.TaskId, RecordingId = vi.RecordingId,
+            Status = TaskRecordingStatus.Queued });
+        await Db.SaveChangesAsync(ct);
+
+        async Task Check(int expected)
+        {
+            var progress = Assert.Single((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
+                p => p.TaskId == task.TaskId);
+            Assert.Equal(4, progress.TargetQty);
+            Assert.Equal(expected, progress.Done);
+            var row = (await Tasks.GetRowAsync(task.TaskId, ct))!;
+            Assert.Equal(expected, Assert.Single(row.Assignees).Done);
+        }
+
+        await Check(0);
+        if (action == "remove")
+            await ReviewService.RejectAudioAsync(cs.RecordingId, ReviewerUserId,
+                new() { TaskId = task.TaskId, RejectionReasonCodes = ["background_noise"] }, ct);
+        else if (action == "reject")
+            await DuyetAsync(cs.RecordingId, ReviewerUserId, task.TaskId, 1, ct, ReviewDecision.Rejected);
+        else
+        {
+            await DuyetAsync(cs.RecordingId, ReviewerUserId, task.TaskId, 1, ct);
+            await Check(0);
+            await DuyetAsync(vi.RecordingId, ReviewerUserId, task.TaskId, 1, ct);
+        }
+        await Check(1);
+        if (action != "approve")
+        {
+            Assert.Null(await Reviews.GetQueuedTaskRecordingAsync(task.TaskId, ReviewerUserId, vi.RecordingId, ct));
+            Assert.Null(await Reviews.GetNextForReviewerAsync(ReviewerUserId, task.TaskId, null, false, 3, null, ct));
+        }
+    }
+
     private Task<SubmitReviewResult> DuyetAsync(
         string recordingId, long reviewerId, long taskId, int vong, CancellationToken ct,
         ReviewDecision quyetDinh = ReviewDecision.Approved) =>

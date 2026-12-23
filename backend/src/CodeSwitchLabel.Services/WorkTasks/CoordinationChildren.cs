@@ -211,7 +211,7 @@ public sealed partial class CoordinationService
             TaskType = TaskType.Review,
             RecordingTaskId = recording ? child.TaskId : null,
             ContributionTaskId = recording ? null : child.TaskId,
-            TargetQty = recording ? 2 * child.TargetQty : child.TargetQty,
+            TargetQty = child.TargetQty,
             StartDate = child.StartDate,
             Deadline = child.ChildKind == "Retake" ? root.FinalReviewUntil : child.Deadline,
             CreatedAt = child.CreatedAt,

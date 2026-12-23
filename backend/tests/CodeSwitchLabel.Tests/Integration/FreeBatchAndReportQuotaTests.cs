@@ -283,7 +283,7 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
     }
 
     [Fact]
-    public async Task CorrectedReportBeforeFirstTake_ReturnsToSameSpeaker()
+    public async Task CorrectedReportBeforeFirstTake_WaitsForReplacement()
     {
         var ct = TestContext.Current.CancellationToken;
         var script = await CreateValidatedScriptAsync("[vi]Tôi [en]accept [vi]câu.",
@@ -303,12 +303,12 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
         }, ct);
         var item = await Db.TaskScripts.AsNoTracking().SingleAsync(x => x.TaskId == task.TaskId, ct);
         Assert.Equal(SpeakerUserId, item.AssigneeUserId);
-        Assert.Equal(TaskScriptStatus.Pending, item.Status);
+        Assert.Equal(TaskScriptStatus.Reported, item.Status);
         Assert.Equal(0, (await Tasks.GetRowAsync(task.TaskId, ct))!.Done);
     }
 
     [Fact]
-    public async Task SpeakerReportCreditsTaskOnce_AndReviewerRetryCannotRecount()
+    public async Task SpeakerReportDoesNotCreditTask_AndReviewerRetryCannotRecount()
     {
         var ct = TestContext.Current.CancellationToken;
         var script = await CreateValidatedScriptAsync(
@@ -329,9 +329,9 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
         var item = await Db.TaskScripts.SingleAsync(x => x.TaskId == task.TaskId, ct);
         Assert.Equal(TaskScriptStatus.Reported, item.Status);
         var row = await Tasks.GetRowAsync(task.TaskId, ct);
-        Assert.Equal(1, row!.Done);
-        Assert.Equal(WorkTaskStatus.Completed, row.Status);
-        Assert.Equal(AssignmentStatus.Completed,
+        Assert.Equal(0, row!.Done);
+        Assert.Equal(WorkTaskStatus.InProgress, row.Status);
+        Assert.Equal(AssignmentStatus.Active,
             (await Db.TaskAssignments.SingleAsync(x => x.TaskId == task.TaskId, ct)).AssignmentStatus);
         Assert.True(await Tasks.HasSubmittedWorkAsync(task.TaskId, ct));
 
@@ -364,13 +364,12 @@ public sealed class FreeBatchAndReportQuotaTests(DatabaseFixture fixture) : Inte
             ProposalService.ResolveAsync(proposalId, ReviewerUserId, decision, ct));
         Assert.Equal(1, (await stats.GetReviewerQualityAsync(ct))
             .Single(x => x.UserId == ReviewerUserId).ReportsProcessed);
-        // Report bị từ chối trả câu về gói: việc của task mở lại, không còn tính là xong.
         Assert.Equal(0, (await Tasks.GetRowAsync(task.TaskId, ct))!.Done);
         Assert.Equal(WorkTaskStatus.InProgress,
             (await Db.WorkTasks.SingleAsync(x => x.TaskId == task.TaskId, ct)).Status);
         Assert.Equal(AssignmentStatus.Active,
             (await Db.TaskAssignments.SingleAsync(x => x.TaskId == task.TaskId, ct)).AssignmentStatus);
-        Assert.Equal(TaskScriptStatus.Pending, (await Db.TaskScripts
+        Assert.Equal(TaskScriptStatus.Reported, (await Db.TaskScripts
             .SingleAsync(x => x.TaskId == task.TaskId, ct)).Status);
     }
 

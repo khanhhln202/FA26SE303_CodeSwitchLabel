@@ -27,7 +27,7 @@ internal static class TaskMapper
 
         return new(r.TaskType switch
             {
-                TaskType.Review => "bản ghi",
+                TaskType.Review when r.RecordingTaskId == null => "bản ghi",
                 TaskType.Video => "video",
                 _ => "cặp câu"
             },
@@ -90,7 +90,7 @@ internal static class TaskMapper
     // Chỉ trả một bộ thì hoặc người đó tưởng mình làm cả nhiệm vụ, hoặc tưởng nhóm
     // mình không làm gì cả.
     public static SpeakerActiveTaskDto ToSpeakerActiveTask(
-        this TaskRow r, DateTimeOffset now, int myDone, int mySubmitted, int myTargetQty) =>
+        this TaskRow r, DateTimeOffset now, int mySubmitted, int myTargetQty, int teamSubmitted) =>
         new(r.TaskId,
             r.Domain,
             r.Description,
@@ -105,8 +105,8 @@ internal static class TaskMapper
             //
             // V12: chỉ tiêu của riêng người nhận nằm ở task_assignment.target_qty, không
             // còn lấy chỉ tiêu của cả nhóm cho myProgress.
-            r.ProgressOf(now, myDone, mySubmitted, myTargetQty),
-            r.ProgressOf(now, r.Stage==null ? r.SubmittedPairs : r.Done),
+            r.ProgressOf(now, mySubmitted, mySubmitted, myTargetQty),
+            r.ProgressOf(now, teamSubmitted, teamSubmitted),
             [.. r.Assignees.Select(a => new TaskAssigneeDto(a.UserId, a.FullName, a.TargetQty, a.Done, a.Failed))],r.ParentTaskId,r.ChildKind,r.Stage);
 }
 
@@ -185,6 +185,8 @@ public class TaskService(
             var expectedSourceType = request.RecordingTaskId.HasValue ? TaskType.Recording : TaskType.Contribution;
             if (sourceTask.TaskType != expectedSourceType)
                 throw new UnprocessableException("review_source_task_type_mismatch", "Loại task nguồn không khớp.");
+            if (request.RecordingTaskId.HasValue && targetQty == 2L * sourceTask.TargetQty)
+                targetQty = sourceTask.TargetQty;
             if (sourceTask.WaveId != request.WaveId)
                 throw new UnprocessableException("review_source_wave_mismatch", "Task Review và task nguồn phải cùng đợt.");
             if (!isAdmin && !sourceTask.WaveId.HasValue &&
@@ -2039,10 +2041,6 @@ public class TaskService(
             // đếm riêng phần việc của người này. Task có 3 người nhận thì
             // cả ba sẽ thấy cùng TaskRow.Done nếu không tra riêng.
             var nop = await tasks.GetAssigneeSubmittedAsync(row.TaskId, row.TaskType, ct);
-            // Đóng góp được tính ngay sau khi gửi; bản ghi âm vẫn chỉ tính khi cặp đã duyệt đạt.
-            var mine = row.TaskType == TaskType.Contribution
-                ? nop
-                : await tasks.GetAssigneeDoneAsync(row.TaskId, row.TaskType, ct);
 
             // V12: quota nằm trên lượt giao. Dữ liệu cũ chưa có quota thì lấy đúng phần
             // của người này trong phép chia (cùng thứ tự Assignees đã sắp xếp), để tổng
@@ -2052,7 +2050,7 @@ public class TaskService(
                            ?? SplitQuotaAt(row.TargetQty, row.Assignees.Count, myIndex);
 
             active.Add(row.ToSpeakerActiveTask(
-                now, mine.GetValueOrDefault(speakerId), nop.GetValueOrDefault(speakerId), myTarget));
+                now, nop.GetValueOrDefault(speakerId), myTarget, nop.Values.Sum()));
         }
 
         var (submitted, approved) = await tasks.GetSpeakerTotalsAsync(speakerId, ct);
@@ -2464,7 +2462,7 @@ public class TaskService(
             row.ContributionTaskId)
         {
             RecordingStage = scheduled is null ? null : CurrentStage(scheduled, now),
-            ReserveRemaining = row.Stage!=null && row.TaskType==TaskType.Recording && includeItems ? items.Count(i=>i.Status=="Buffer") : null
+            ReserveRemaining = row.TaskType==TaskType.Recording && includeItems ? items.Count(i=>i.Status=="Buffer") : null
         };
     }
 

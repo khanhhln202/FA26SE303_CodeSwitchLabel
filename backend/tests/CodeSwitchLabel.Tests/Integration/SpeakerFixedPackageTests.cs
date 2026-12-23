@@ -460,7 +460,7 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task BaoLoi_TrenCauDaThu_ThanhReported_RoiTraVePending()
+    public async Task BaoLoi_TrenCauDaThu_ChoCauThayThe()
     {
         var ct = TestContext.Current.CancellationToken;
         var (task, speaker, scripts) = await TaoGoiAsync(1, "report", ct);
@@ -489,7 +489,7 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
             () => ScriptAssignmentService.SkipAsync(speaker.UserId, scriptId, task.TaskId, ct));
         Assert.Equal("item_reported", cam.Code);
 
-        // Reviewer kết luận câu không lỗi: mục trở lại pending trong gói.
+        // Kết quả duyệt báo lỗi không giao lại câu cũ.
         var reviewTaskId = await CreateAssignedReviewTaskAsync();
         var ketQua = await ProposalService.ResolveAsync(baoLoi.ProposalId, ReviewerUserId,
             new ResolveProposalRequest
@@ -502,10 +502,10 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
         Assert.Equal(ProposalStatus.Rejected, ketQua.Status);
 
         await Db.Entry(item).ReloadAsync(ct);
-        Assert.Equal(TaskScriptStatus.Pending, item.Status);
+        Assert.Equal(TaskScriptStatus.Reported, item.Status);
 
         var sau = await ScriptAssignmentService.GetPackageAsync(speaker.UserId, task.TaskId, ct);
-        Assert.Equal(SpeakerScriptStatus.Pending,
+        Assert.Equal(SpeakerScriptStatus.Reported,
             Assert.Single(sau.Items, i => i.ScriptId == scriptId).Status);
     }
 
@@ -628,14 +628,14 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
             r => Assert.Equal(RecordingStatus.Rejected, r.Status));
 
         await Db.Entry(item).ReloadAsync(ct);
-        Assert.Equal(TaskScriptStatus.Pending, item.Status);
+        Assert.Equal(TaskScriptStatus.Reported, item.Status);
         var goi = await ScriptAssignmentService.GetPackageAsync(speaker.UserId, task.TaskId, ct);
-        Assert.Equal(SpeakerScriptStatus.Pending,
+        Assert.Equal(SpeakerScriptStatus.Reported,
             Assert.Single(goi.Items, i => i.ScriptId == scriptId).Status);
     }
 
     [Fact]
-    public async Task BaoLoi_TrenCapDaDuyet_TuChoi_GiuCompleted()
+    public async Task BaoLoi_TrenCapDaDuyet_TuChoi_GiuBanGhiVaChoCauThayThe()
     {
         var ct = TestContext.Current.CancellationToken;
         var (task, speaker, scripts) = await TaoGoiAsync(1, "report-no", ct);
@@ -667,7 +667,7 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
             }, ct);
 
         await Db.Entry(item).ReloadAsync(ct);
-        Assert.Equal(TaskScriptStatus.Completed, item.Status);
+        Assert.Equal(TaskScriptStatus.Reported, item.Status);
         Assert.All(
             await Db.Recordings.AsNoTracking().Where(r => r.ScriptId == scriptId).ToListAsync(ct),
             r => Assert.Equal(RecordingStatus.Approved, r.Status));

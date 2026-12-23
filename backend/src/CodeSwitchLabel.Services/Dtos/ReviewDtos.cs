@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Services.Reviews;
 
@@ -171,7 +172,10 @@ public record ReviewTaskProgressDto(
     double? HoursRemaining,
     bool IsOverdue)
 {
+    [JsonIgnore]
     public TaskType TaskType { get; init; } = TaskType.Review;
+    [JsonPropertyName("taskType")]
+    public string ApiTaskType => Stage == "Report" ? "Report" : TaskType.ToString();
     public string? Stage { get; init; }
     public long? RecordingTaskId { get; init; }
     public long? ContributionTaskId { get; init; }

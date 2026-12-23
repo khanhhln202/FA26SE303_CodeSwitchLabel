@@ -208,7 +208,7 @@ public class ScriptProposalService(
                     var owner=await tasks.GetForUpdateAsync(reportTaskScript.TaskId,ct);
                     if (owner?.ParentTaskId is long parentId)
                         await coordination.EnsureReportReview(await db.WorkTasks.SingleAsync(t => t.TaskId == parentId, ct), ct);
-                    if(owner?.CoordinationStage!=null || owner?.ParentTaskId!=null)
+                    if (owner != null)
                     {
                         var rootId=owner.ParentTaskId??owner.TaskId;
                         remaining=await db.TaskScripts.CountAsync(i=>i.TaskId==rootId && i.Status==TaskScriptStatus.Buffer,ct);
@@ -236,7 +236,6 @@ public class ScriptProposalService(
                 "proposal_pending_exists",
                 $"Cặp câu {request.ScriptId} vừa có người khác gửi đề xuất. Chờ đề xuất đó xong rồi gửi tiếp.");
         }
-
 
     }
 
@@ -404,31 +403,13 @@ public class ScriptProposalService(
         var script = proposal.Script;
         ScriptReview? review = null;
         long? scriptReviewId = null;
-        TaskScript? reportedItem = null;
         List<long>? affectedTaskIds = null;
 
         if (decision == ProposalDecision.Rejected)
         {
             proposal.DecisionNote = RequireDecisionNote(request);
+            // A report retires the slot's old script even when the text is valid.
             proposal.Status = ProposalStatus.Rejected;
-
-            // Reviewer kết luận câu không lỗi: trả mục về pending để Speaker thu tiếp
-            // thay vì để câu treo reported vĩnh viễn trong gói. Report trên cặp đã
-            // duyệt đạt thì mục về lại completed — không bắt thu lại bản đang đúng.
-            if (proposal.Kind == ProposalKind.Report && proposal.ReportTaskScriptId is { } reportItemId)
-            {
-                reportedItem = await db.TaskScripts.FirstOrDefaultAsync(
-                    ts => ts.TaskScriptId == reportItemId && ts.Task.CoordinationStage==null && ts.Task.ParentTaskId==null, ct);
-                if (reportedItem is not null)
-                {
-                    reportedItem.Status =
-                        reportedItem.AssigneeUserId is { } assignee &&
-                        await tasks.IsScriptFullyApprovedForSpeakerAsync(
-                            script.ScriptId, assignee, ct)
-                            ? TaskScriptStatus.Completed
-                            : TaskScriptStatus.Pending;
-                }
-            }
         }
         else if (decision == ProposalDecision.Deleted)
         {
@@ -509,18 +490,9 @@ public class ScriptProposalService(
 
                 await db.TaskScripts
                     .Where(ts => ts.ScriptId == script.ScriptId &&
-                                 (ts.Status == TaskScriptStatus.Completed ||
-                                  (ts.Status == TaskScriptStatus.Reported && ts.Task.CoordinationStage==null && ts.Task.ParentTaskId==null)))
+                                 ts.Status == TaskScriptStatus.Completed)
                     .ExecuteUpdateAsync(
                         s => s.SetProperty(ts => ts.Status, TaskScriptStatus.Pending), ct);
-            }
-
-            else if (proposal.Kind == ProposalKind.Report && proposal.ReportTaskScriptId is { } correctedId)
-            {
-                // A speaker can report incorrect text before uploading either variant.
-                reportedItem = await db.TaskScripts.SingleOrDefaultAsync(
-                    x => x.Task.CoordinationStage==null && x.Task.ParentTaskId==null && x.TaskScriptId == correctedId && x.Status == TaskScriptStatus.Reported, ct);
-                if (reportedItem is not null) reportedItem.Status = TaskScriptStatus.Pending;
             }
 
             // Bản đã chốt cũng là bản nháp cuối cùng — giữ lại để lần sau tra được
@@ -554,9 +526,6 @@ public class ScriptProposalService(
             foreach (var taskId in affectedTaskIds)
                 await taskTracker.RefreshStatusAsync(taskId, ct);
         }
-
-        if (reportedItem is not null)
-            await taskTracker.RefreshStatusAsync(reportedItem.TaskId, ct);
 
         // deactivate câu phải đóng luôn mục task_script/task_recording của nó —
         // cùng việc ScriptService.DeactivateAsync làm, nếu không task không bao giờ đạt.
@@ -595,7 +564,6 @@ public class ScriptProposalService(
     }
 
     // ----------------------------------------------------------------- nội bộ
-
 
     private static (string Cs, string Ve) RequireProposedPair(CreateProposalRequest request)
     {

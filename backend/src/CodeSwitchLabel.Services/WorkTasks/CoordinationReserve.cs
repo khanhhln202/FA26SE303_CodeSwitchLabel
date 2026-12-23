@@ -62,7 +62,7 @@ public sealed partial class CoordinationService
     public async Task<long?> Replace(TaskScript old, CancellationToken ct)
     {
         var task = await tasks.GetForUpdateAsync(old.TaskId, ct);
-        if (task == null || (task.CoordinationStage == null && task.ParentTaskId == null)) return null;
+        if (task == null || (task.CoordinationStage == null && task.ParentTaskId == null && old.Status != TaskScriptStatus.Reported)) return null;
         var root = task.ParentTaskId is { } parent ? (await tasks.GetForUpdateAsync(parent, ct))! : task;
         var key = old.RootTaskScriptId ?? old.TaskScriptId;
         if (root.Status != WorkTaskStatus.InProgress || await db.TaskScripts.AnyAsync(i =>
