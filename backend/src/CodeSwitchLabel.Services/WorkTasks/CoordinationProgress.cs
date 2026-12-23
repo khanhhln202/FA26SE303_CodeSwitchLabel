@@ -190,10 +190,11 @@ public sealed partial class CoordinationService
         var filtered = state.Items.Where(i => (userId == null || i.UserId == userId) &&
             (status == null || i.Status == status) && (stage == null || stage ==
             (i.TaskId == id ? root.CoordinationStage : kinds[i.TaskId]))).ToList();
-        var reviewers = await db.TaskAssignments.Where(a => (a.Task.RecordingTaskId == id || a.Task.ContributionTaskId == id) &&
+        var reviewers = root.TaskType == TaskType.Recording
+            ? summary.Reviewers?.ToList() ?? []
+            : await db.TaskAssignments.Where(a => a.Task.ContributionTaskId == id &&
             (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed))
             .Select(a => new TaskAssigneeDto(a.UserId, a.User.FullName, a.TargetQty,
-                db.Reviews.Count(r => r.TaskId == a.TaskId && r.ReviewerId == a.UserId) +
                 db.ScriptReviews.Count(r => r.Script.ContributionTaskId == id && r.UserId == a.UserId), 0)).ToListAsync(ct);
         if (root.TaskType == TaskType.Contribution && root.CoordinationStage is "Review" or "Finished")
         {

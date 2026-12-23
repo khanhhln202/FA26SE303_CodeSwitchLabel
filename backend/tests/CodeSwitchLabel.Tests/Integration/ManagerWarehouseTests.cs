@@ -117,6 +117,7 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
             ScriptIds = null,
             AssigneeUserIds = null
         }, ManagerUserId, false, ct);
+        Assert.Equal(1, review.Summary.Progress.TargetQty);
         var recording = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
         recording.TaskId = recordingTask.Summary.TaskId;
         await Db.SaveChangesAsync(ct);

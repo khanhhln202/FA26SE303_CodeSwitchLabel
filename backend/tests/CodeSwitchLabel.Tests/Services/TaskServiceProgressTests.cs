@@ -83,14 +83,12 @@ public sealed class TaskServiceProgressTests
         // riêng phần việc của người 9 trong task.
         _tasks.Setup(t => t.GetAssigneeSubmittedAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<long, int> { [9] = 5, [10] = 6, [11] = 7 });
-        _tasks.Setup(t => t.GetAssigneeDoneAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<long, int> { [9] = 4 });
 
         var result = await _service.GetSpeakerProgressAsync(9, TestContext.Current.CancellationToken);
 
         var progress = Assert.Single(result.ActiveTasks).MyProgress;
-        Assert.Equal(4, progress.Done);
-        Assert.Equal(40, progress.Percent);
+        Assert.Equal(5, progress.Done);
+        Assert.Equal(50, progress.Percent);
         Assert.Equal(8, result.TotalSubmitted);
     }
 
@@ -103,9 +101,7 @@ public sealed class TaskServiceProgressTests
         _tasks.Setup(t => t.GetSpeakerTotalsAsync(9, It.IsAny<CancellationToken>()))
             .ReturnsAsync((10, 0));
         _tasks.Setup(t => t.GetAssigneeSubmittedAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<long, int> { [9] = 5, [10] = 6, [11] = 7 });
-        _tasks.Setup(t => t.GetAssigneeDoneAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<long, int> { [9] = 10 });
+            .ReturnsAsync(new Dictionary<long, int> { [9] = 11, [10] = 6, [11] = 7 });
 
         var result = await _service.GetSpeakerProgressAsync(9, TestContext.Current.CancellationToken);
 
@@ -136,27 +132,25 @@ public sealed class TaskServiceProgressTests
             .ReturnsAsync((12, 9));
         _tasks.Setup(t => t.GetAssigneeSubmittedAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<long, int> { [9] = 5, [10] = 6, [11] = 7 });
-        _tasks.Setup(t => t.GetAssigneeDoneAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<long, int> { [9] = 3, [10] = 4, [11] = 5 });
 
         var result = await _service.GetSpeakerProgressAsync(9, TestContext.Current.CancellationToken);
 
         var task = Assert.Single(result.ActiveTasks);
 
-        // Riêng người 9: 3 cặp câu trên quota 10 → 30%.
-        Assert.Equal(3, task.MyProgress.Done);
+        // Riêng người 9: 5 cặp câu trên quota 10 → 50%.
+        Assert.Equal(5, task.MyProgress.Done);
         Assert.Equal(10, task.MyProgress.TargetQty);
-        Assert.Equal(30, task.MyProgress.Percent);
+        Assert.Equal(50, task.MyProgress.Percent);
 
-        // Cả nhóm: 12 cặp câu đã thu đủ trên tổng 30 → 40%.
-        Assert.Equal(12, task.TeamProgress.Done);
+        // Cả nhóm đã nộp 5 + 6 + 7 cặp câu.
+        Assert.Equal(18, task.TeamProgress.Done);
         Assert.Equal(30, task.TeamProgress.TargetQty);
-        Assert.Equal(40, task.TeamProgress.Percent);
+        Assert.Equal(60, task.TeamProgress.Percent);
 
         // Số đã NỘP cũng phải là của riêng người xem, không phải của cả task.
         // Đây là lỗi đội frontend báo: task ba người thì cả ba cùng thấy tổng của nhóm.
         Assert.Equal(5, task.MyProgress.Submitted);
-        Assert.Equal(8, task.TeamProgress.Submitted);
+        Assert.Equal(18, task.TeamProgress.Submitted);
 
         // Thấy rõ các người cùng nhận.
         Assert.Equal(3, task.Assignees.Count);
@@ -186,15 +180,13 @@ public sealed class TaskServiceProgressTests
             .ReturnsAsync((12, 3));
         _tasks.Setup(t => t.GetAssigneeSubmittedAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<long, int> { [9] = 5, [10] = 4, [11] = 3 });
-        _tasks.Setup(t => t.GetAssigneeDoneAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<long, int> { [9] = 3, [10] = 2, [11] = 1 });
 
         var result = await _service.GetSpeakerProgressAsync(9, TestContext.Current.CancellationToken);
         var task = Assert.Single(result.ActiveTasks);
 
         Assert.Equal(20, task.MyProgress.TargetQty);
-        Assert.Equal(3, task.MyProgress.Done);
-        Assert.Equal(15, task.MyProgress.Percent);
+        Assert.Equal(5, task.MyProgress.Done);
+        Assert.Equal(25, task.MyProgress.Percent);
         Assert.Equal(30, task.TeamProgress.TargetQty);
     }
 

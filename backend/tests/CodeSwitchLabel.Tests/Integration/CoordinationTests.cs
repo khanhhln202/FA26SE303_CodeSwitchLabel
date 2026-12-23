@@ -136,6 +136,10 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         var review = await Db.WorkTasks.SingleAsync(t => t.ReportRootTaskId == root.TaskId, ct);
         Assert.Equal($"(Câu báo lỗi) {root.Description ?? root.Domain}", review.Description);
         Assert.Equal(3, review.TargetQty);
+        var reportTask = Assert.Single((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
+            t => t.TaskId == review.TaskId);
+        Assert.Equal("Report", System.Text.Json.JsonSerializer.SerializeToElement(reportTask)
+            .GetProperty("taskType").GetString());
         var query = new ProposalQueueQuery { ReviewTaskId = review.TaskId };
         Assert.Equal(3, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
         await TaskService.SetAssignmentsAsync(review.TaskId, new SetTaskAssignmentsRequest
@@ -206,6 +210,10 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         var package = await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, child, ct);
         Assert.Equal(new RetakeFeedback("noise", "Thu lại ở nơi yên tĩnh"),
             Assert.Single(Assert.Single(package.Items).RetakeReasons!));
+        var childReview = await Db.WorkTasks.SingleAsync(t => t.RecordingTaskId == child, ct);
+        Assert.Equal(1, childReview.TargetQty);
+        Assert.All(await Db.TaskAssignments.Where(a => a.TaskId == childReview.TaskId).ToListAsync(ct),
+            a => Assert.Equal(1, a.TargetQty));
         var reviewers = await Db.TaskAssignments.Where(a => a.Task.RecordingTaskId == child)
             .Select(a => a.UserId).ToListAsync(ct);
         Assert.Equal(3, reviewers.Count);
@@ -276,8 +284,10 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         }
     }
 
-    [Fact]
-    public async Task ReportIsIdempotentAndMissingItemCanBeReplenished()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportIsIdempotentAndMissingItemCanBeReplenished(bool scheduled)
     {
         var ct = TestContext.Current.CancellationToken;
         var root = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
@@ -288,8 +298,9 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await TaskService.AddItemsAsync(root.TaskId, new AddTaskItemsRequest { Ids = [original.ScriptId] }, ct, ManagerUserId);
         await TaskService.AssignAsync(root.TaskId, [SpeakerUserId], ct, ManagerUserId);
         var now = DateTimeOffset.UtcNow;
-        await TaskService.ScheduleAsync(root.TaskId, new RecordingSchedule(now.AddDays(1), now.AddDays(2),
-            now.AddDays(3), now.AddDays(4), now.AddDays(5)), ManagerUserId, false, ct);
+        if (scheduled)
+            await TaskService.ScheduleAsync(root.TaskId, new RecordingSchedule(now.AddDays(1), now.AddDays(2),
+                now.AddDays(3), now.AddDays(4), now.AddDays(5)), ManagerUserId, false, ct);
         var reason = await Db.ScriptErrorReasons.FirstAsync(x => x.IsActive, ct);
         var request = new ContributeOrReportRequest("report", null, null, null, null, root.TaskId, original.ScriptId,
             reason.ReasonCode, "test", RequestId: "report-1");
@@ -311,6 +322,24 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal(0, result.Progress.Approved);
         Assert.Equal(WorkTaskStatus.InProgress, root.Status);
         Assert.True(await Db.TaskScripts.AnyAsync(i => i.ScriptId == next.ScriptId && i.AssigneeUserId == SpeakerUserId, ct));
+        var spare = await Pair();
+        spare.WaveId = WaveId;
+        await Db.SaveChangesAsync(ct);
+        await Service.Execute(root.TaskId, new ReserveRequest([spare.ScriptId], "spare"), ManagerUserId, false, ct);
+        var again = await ProposalService.CreateUnifiedAsync(request with
+        {
+            ScriptId = next.ScriptId, RequestId = "report-2"
+        }, SpeakerUserId, ct);
+        Assert.NotNull(again.ReplacementTaskScriptId);
+        Assert.Equal(0, again.MissingQty);
+        Assert.Equal(0, (await Tasks.GetRowAsync(root.TaskId, ct))!.Done);
+        var active = (await TaskService.GetSpeakerProgressAsync(SpeakerUserId, ct)).ActiveTasks
+            .Single(t => t.TaskId == root.TaskId);
+        Assert.Equal(1, active.MyProgress.TotalItems);
+        Assert.Equal(1, active.MyProgress.UsableItems);
+        Assert.Equal(0, active.MyProgress.Done);
+        Assert.Equal(spare.ScriptId, Assert.Single((await ScriptAssignmentService.GetPackageAsync(
+            SpeakerUserId, root.TaskId, ct)).Items).ScriptId);
     }
 
     [Fact]

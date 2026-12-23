@@ -491,6 +491,8 @@ public class ReviewService(
         await reviews.SaveChangesAsync(ct);
 
         await taskTracker.OnRecordingReturnedAsync(recording, taskRecording?.TaskId, ct);
+        if (taskRecording?.Task.RecordingTaskId != null)
+            await LoaiBanConLaiCuaCapAsync(recording, reviewerId, ct);
 
         if (transaction is not null) await transaction.CommitAsync(ct);
 

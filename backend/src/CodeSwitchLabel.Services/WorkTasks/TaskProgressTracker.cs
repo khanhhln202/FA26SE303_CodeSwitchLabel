@@ -224,7 +224,7 @@ public class TaskProgressTracker(
         var replacedItems = scriptItems
             .Where(i => i.AssigneeUserId.HasValue &&
                         i.Status is TaskScriptStatus.Pending or TaskScriptStatus.Skipped or
-                            TaskScriptStatus.Completed or TaskScriptStatus.Reported)
+                            TaskScriptStatus.Completed)
             .ToList();
 
         // xoá cả cặp thì MỌI bản ghi của câu bị loại, nên mục đang chờ ở các task

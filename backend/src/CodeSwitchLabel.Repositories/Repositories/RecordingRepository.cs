@@ -239,7 +239,7 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
                 ts.AssigneeUserId == speakerId &&
                 ts.Status != TaskScriptStatus.Rejected &&
                 ts.Status != TaskScriptStatus.Buffer &&
-                (ts.Status != TaskScriptStatus.Reported || (t.CoordinationStage==null && t.ParentTaskId==null))));
+                ts.Status != TaskScriptStatus.Reported));
 
     public void Add(Recording recording) => db.Recordings.Add(recording);
 
