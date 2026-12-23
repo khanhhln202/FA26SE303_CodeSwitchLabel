@@ -7,7 +7,7 @@ const RULE_SCENES = { words: WordsScene, english: EnglishScene, sound: SoundScen
 
 // Theo tài liệu "Hướng dẫn duyệt câu ghi âm" và mục Duyệt câu của "Hướng dẫn ghi âm dành cho Speaker".
 // steps = làm lần lượt (đánh số), tips = các lỗi phải từ chối.
-// Câu chữ của tips nằm ở rejectRules.js (dùng chung với bảng "Cách duyệt").
+// Câu chữ của tips nằm ở rejectRules.js.
 export const GUIDES = {
   review: {
     tab: "Duyệt ghi âm",

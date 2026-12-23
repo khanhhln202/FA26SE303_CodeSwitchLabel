@@ -1,5 +1,5 @@
-// DỮ LIỆU MINH HOẠ cho 2 trang mẫu của Reviewer: Duyệt ghi âm (mẫu) và Duyệt đề xuất câu (mẫu). Không gọi API, tải lại trang là về ban đầu.
-// Tiền tố trong tên nhiệm vụ cho biết loại việc: "(Duyệt lại ghi âm)" và "(Câu báo lỗi)"; không có tiền tố là việc duyệt lần đầu.
+// DỮ LIỆU MINH HOẠ cho trang mẫu Duyệt đề xuất câu (mẫu) của Reviewer. Không gọi API, tải lại trang là về ban đầu.
+// Tiền tố trong tên nhiệm vụ cho biết loại việc: "(Câu báo lỗi)"; không có tiền tố là việc duyệt câu đóng góp.
 
 // [câu có nhãn, câu tiếng Việt, nghĩa từ]
 const LIFE = [
@@ -19,29 +19,6 @@ const sentenceOf = ([csContent, viPlain, words]) => ({
   viPlain,
   alignment: words.map(([source, target]) => ({ source, target })),
 });
-
-/* ---------- Duyệt ghi âm ---------- */
-const SPEAKER_IDS = [13, 15, 17];
-const pairs = (startId, count, extra = () => ({})) =>
-  Array.from({ length: count }, (_, i) => ({ scriptId: startId + i, speakerId: SPEAKER_IDS[i % 3], reviewsDone: i % 3, ...sentenceOf(LIFE[i % LIFE.length]), ...extra(i) }));
-
-// previous = lý do bản ghi lần trước bị từ chối; null = lần trước speaker chưa ghi kịp
-const PREVIOUS = [
-  { reason: "Đọc thiếu / Sai văn bản", comment: "Thiếu từ “ghé” ở bản VI-EN" },
-  { reason: "Tạp âm / Tiếng ồn môi trường", comment: "Có tiếng xe máy ở giây thứ 2" },
-  { reason: "Phát âm sai (Code-Switching)", comment: "“shipper” bị nuốt âm cuối" },
-  null,
-];
-export const RECORDING_TASKS = [
-  { taskId: 21, kind: "redo", description: "(Duyệt lại ghi âm) Ghi âm hàng ngày", done: 2, targetQty: 6, items: pairs(501, 4, (i) => ({ reviewsDone: 0, previous: PREVIOUS[i] })) },
-  { taskId: 20, kind: "first", description: "Ghi âm hàng ngày", done: 26, targetQty: 40, items: pairs(401, 14) },
-];
-export const REJECT_REASONS = [
-  { code: "content_mismatch", title: "Đọc thiếu / Sai văn bản", hint: "Thiếu, dư hoặc đổi từ; đọc thành tiếng nhãn [vi], [en].", example: "Ví dụ: Thiếu từ “trước” ở bản VI-EN" },
-  { code: "background_noise", title: "Tạp âm / Tiếng ồn môi trường", hint: "Quạt, xe, chuông điện thoại lẫn vào bản ghi.", example: "Ví dụ: Tiếng xe máy ở giây thứ 2" },
-  { code: "mispronunciation", title: "Phát âm sai (Code-Switching)", hint: "Từ tiếng Anh đọc chưa chuẩn.", example: "Ví dụ: “deadline” bị nuốt âm cuối" },
-  { code: "other", title: "Lỗi khác", hint: "Nói nhỏ, rè, vấp, ngắt quãng… Ghi rõ ở ô mô tả.", example: "Ghi rõ lỗi gì, ví dụ: Đọc vấp ở giữa câu", needsComment: true },
-];
 
 /* ---------- Duyệt đề xuất câu ---------- */
 // comment chỉ có khi speaker chọn "Lỗi khác"; các lý do còn lại đã đủ rõ nên không có ghi chú

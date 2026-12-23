@@ -8,7 +8,7 @@ import { RECORD_TIPS } from "./recordTips";
 const TIP_SCENES = { reading: ReadingScene, silence: SilenceScene, acronym: AcronymScene, place: PlaceScene, report: ReportScene };
 
 // Mỗi mục: một tiêu đề, một câu ngắn, một hình. steps = làm lần lượt (đánh số), tips = lưu ý để được duyệt.
-// Lưu ý của phần Ghi âm nằm ở recordTips.js (dùng chung với bảng "Cách ghi").
+// Lưu ý của phần Ghi âm nằm ở recordTips.js.
 export const GUIDES = {
   record: {
     tab: "Ghi âm",

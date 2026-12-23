@@ -8,9 +8,7 @@ import WaveformInline from "../../../components/AudioPlayer/WaveformInline";
 import Loading from "../../../components/Loading/Loading";
 import ErrorState from "../../../components/ErrorState/ErrorState";
 import EmptyState from "../../../components/EmptyState/EmptyState";
-import GuidePopover from "../../../components/Guide/GuidePopover";
-import GuideTour from "../../../components/Guide/GuideTour";
-import { RECORD_TIPS } from "../SpeakerGuide/recordTips";
+import RetakeNotice from "../../../components/RetakeNotice/RetakeNotice";
 import {
   SPEAKER_ACCENT as ACCENT,
   SURFACE_PAGE,
@@ -79,15 +77,6 @@ const renderTagged = (content) =>
     TAG_COLORS[piece] ? <span key={i} className="font-label" style={{ color: TAG_COLORS[piece] }}>{piece}</span> : piece,
   );
 
-// Hướng dẫn trên trang: lưu ý trong bảng nổi "Cách ghi" (RECORD_TIPS, dùng chung với trang Hướng dẫn) + các bước tô sáng nút thật (lần đầu vào trang tự chạy)
-const GUIDE_SEEN_KEY = "csl_speaker_record_tour_seen";
-const GUIDE_STEPS = [
-  { target: "record-cs", title: "Ghi câu Việt-Anh", text: "Đọc thầm câu một lượt (nhãn [vi], [en] không đọc). Bấm “Sẵn sàng ghi”, rồi “Bắt đầu ghi”; đọc xong bấm “Dừng”." },
-  { target: "record-vi", title: "Ghi câu tiếng Việt", text: "Làm tương tự. Ghi xong bấm phát để nghe lại; vấp, sai từ hoặc có tiếng ồn thì bấm “Ghi lại”." },
-  { target: "submit", title: "Gửi cả cặp", text: "Ghi đủ hai câu thì nút này sáng lên. Bấm để gửi đi duyệt và sang câu tiếp theo." },
-  { target: "help", title: "Xem lại lúc nào cũng được", text: "Bấm “Cách ghi” để xem lưu ý để được duyệt, hoặc mở lại hướng dẫn này." },
-];
-
 const OUTLINE_BTN = "shrink-0 whitespace-nowrap h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-ui font-label transition-all hover:brightness-95 disabled:opacity-40";
 // Micro, dừng và nút phát lại cùng một chỗ, cùng cỡ: tay không phải di chuột
 const ROUND_BTN = "shrink-0 whitespace-nowrap h-9 -ml-1 pl-1 pr-3 rounded-full inline-flex items-center gap-2.5 text-ui font-label bg-white transition-all hover:brightness-95 disabled:opacity-40";
@@ -114,12 +103,6 @@ export default function ReviewText() {
   const [drafts, setDrafts] = useState({}); // bản ghi chưa gửi: { [scriptId]: { cs?: { url, blob }, vi?: { url, blob } } }
   const [readyPart, setReadyPart] = useState(null); // đã bấm "Sẵn sàng ghi", chờ bấm "Bắt đầu ghi" ("cs" | "vi")
   const [showReport, setShowReport] = useState(false);
-  // Hướng dẫn từng bước: lần đầu vào trang tự chạy (khi đã có câu để ghi), sau đó mở lại từ bảng "Cách ghi"
-  const [showTour, setShowTour] = useState(() => !localStorage.getItem(GUIDE_SEEN_KEY));
-  const closeTour = useCallback(() => {
-    localStorage.setItem(GUIDE_SEEN_KEY, "1");
-    setShowTour(false);
-  }, []);
   const recorder = useRecorder();
 
   // Nhiệm vụ ghi âm đang giao
@@ -426,17 +409,6 @@ export default function ReviewText() {
             {status.label}
           </span>
           <span className="ml-auto" />
-          <GuidePopover
-            label="Cách ghi"
-            title="Để được duyệt"
-            items={RECORD_TIPS}
-            accent={ACCENT}
-            onTour={() => setShowTour(true)}
-            guideTo="/speaker/guide"
-            tourId="help"
-            buttonClassName={OUTLINE_BTN}
-            buttonStyle={(open) => (open ? { color: ACCENT, background: `${ACCENT}14`, border: `1px solid ${ACCENT}66` } : { color: TEXT_BODY, background: "#FFFFFF", border: `1px solid ${BORDER_LIGHT}` })}
-          />
           {/* Cờ riêng của Speaker: tự đánh dấu câu muốn nghe lại phần phát âm tiếng Anh */}
           <button
             type="button"
@@ -466,6 +438,8 @@ export default function ReviewText() {
 
         {/* 2 thẻ chia đều chiều cao: câu ở giữa, âm thanh gắn liền đáy thẻ */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 flex flex-col gap-3">
+          {/* Nhiệm vụ ghi âm lại: nhắc lần trước sai gì để lần này sửa đúng chỗ */}
+          {canRecord && <RetakeNotice feedback={sentence.retakeReasons ?? []} />}
           {PARTS.map((part) => {
             const live = recorder.part === part.key;
             const dimmed = isRecording && !live;
@@ -479,7 +453,6 @@ export default function ReviewText() {
             return (
               <div
                 key={part.key}
-                data-tour={`record-${part.key}`}
                 className="flex-1 min-h-fit rounded-2xl flex flex-col transition-all"
                 style={{ border: `1.5px solid ${tone ?? BORDER_LIGHT}`, boxShadow: tone ? `0 0 0 4px ${tone}14` : "none" }}
               >
@@ -568,7 +541,7 @@ export default function ReviewText() {
         </div>
 
         {/* NÚT LỚN: chỉ để gửi, chưa đủ 2 bản thì nhạt màu và nói còn thiếu gì */}
-        <div data-tour="submit" className="shrink-0 px-4 pt-3 pb-4 flex flex-col items-center gap-2">
+        <div className="shrink-0 px-4 pt-3 pb-4 flex flex-col items-center gap-2">
           {primary ? (
             <button
               type="button"
@@ -619,9 +592,6 @@ export default function ReviewText() {
         </section>
 
       </div>
-
-      {/* Chỉ chạy khi đã có câu để ghi, để tô sáng đúng nút thật */}
-      {showTour && sentence && canRecord && <GuideTour steps={GUIDE_STEPS} accent={ACCENT} onClose={closeTour} />}
 
       {showReport && sentence && (
         <ReportDialog
