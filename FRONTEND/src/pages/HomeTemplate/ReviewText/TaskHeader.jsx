@@ -6,7 +6,7 @@ const formatDate = (iso) => (iso ? new Date(iso).toLocaleDateString("vi-VN") : "
 
 /**
  * Đầu cột danh sách: đang làm nhiệm vụ nào, tới đâu, hạn khi nào. Bấm vào tên để đổi nhiệm vụ.
- * tasks = [{ taskId, description }]; recorded / total = số cặp câu đã ghi đủ / cả gói.
+ * tasks = [{ taskId, description }]; recorded / total = số cặp câu đã ghi đủ / chỉ tiêu cá nhân.
  */
 export default function TaskHeader({ tasks, taskId, title, deadline, recorded, total, onChange }) {
 
