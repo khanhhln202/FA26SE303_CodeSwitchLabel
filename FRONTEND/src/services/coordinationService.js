@@ -63,7 +63,6 @@ export const coordinationService = {
   setRecordingSchedule: (id, body) => put(`/api/tasks/${id}/recording-schedule`, body),
   setContributionSchedule: (id, body) => put(`/api/tasks/${id}/contribution-schedule`, body),
   advance: (id, expectedStage, version) => post(`/api/tasks/${id}/advance`, { expectedStage, version, requestId: requestId() }),
-  addReserve: (id, scriptIds) => post(`/api/tasks/${id}/reserve`, { scriptIds, requestId: requestId() }),
   // kind: Reserve (ghi dự phòng) hoặc Supplement (đóng góp bổ sung)
   assignChild: (id, body) => post(`/api/tasks/${id}/children`, { ...body, requestId: requestId() }),
 };

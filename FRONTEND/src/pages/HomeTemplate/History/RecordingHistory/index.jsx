@@ -366,7 +366,7 @@ export default function RecordingHistory() {
                 <tr>
                   <td colSpan={7}>
                     {allRecordings.length === 0 ? (
-                      <EmptyState title="Chưa có bản ghi nào" description="Ghi âm câu đầu tiên ở mục Câu chờ ghi âm." />
+                      <EmptyState title="Chưa có bản ghi nào" description="Ghi âm câu đầu tiên ở mục Ghi âm." />
                     ) : (
                       <EmptyState title="Không có bản ghi phù hợp bộ lọc" description="Thử đổi từ khoá hoặc bộ lọc." />
                     )}

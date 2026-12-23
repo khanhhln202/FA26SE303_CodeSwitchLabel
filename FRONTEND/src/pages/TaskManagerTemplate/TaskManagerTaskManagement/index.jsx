@@ -22,7 +22,7 @@ import {
   speakersOf, stageNameOf,
 } from "./stageModel";
 import { DANGER_BTN, GHOST_BTN, PANEL, PRIMARY_BTN } from "./styles";
-import { addReserve, createTask, useTaskAction, useTaskData } from "./useTaskManagement";
+import { createTask, useTaskAction, useTaskData } from "./useTaskManagement";
 
 // Hộp chia việc cần số đã làm của từng người để không cho giao thấp hơn
 const forSplit = (t) => ({
@@ -298,7 +298,6 @@ export default function TaskManagerTaskManagement() {
                                   task={t} viewStage={viewStage} onView={setViewStage} speakers={speakers} reviewers={reviewers} busy={busy}
                                   onAssign={(picked) => handleAssign(t, picked)}
                                   onWithdraw={(childId) => run(() => api.cancelTask(childId), "Đã rút lại phần đã giao.", "Không rút lại được.")}
-                                  onReplace={(n) => run(() => addReserve(t, n), (added) => `Đã bổ sung ${fmt(added)} câu thay.`, "Không bổ sung được câu thay.")}
                                   onReportReviewers={(ids, n) => run(() => api.setAssignments(t.reports.reportReviewTaskId, { assignments: ids.map((userId) => ({ userId })) }), `Đã giao ${fmt(n)} câu báo lỗi.`, "Không giao được câu báo lỗi.")}
                                 />
                               ) : <SimpleDetail task={t} />}

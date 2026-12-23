@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, CheckSquare, Headphones,
   History, PlusCircle, Mic, FileText, FileSearch, FolderKanban, Users, Sliders,
-  ListTodo, Trophy, Clapperboard, Boxes, ClipboardList, Inbox, BookOpen
+  ListTodo, Trophy, Clapperboard, Boxes, ClipboardList, Inbox, BookAudio, BookText
 } from 'lucide-react';
 import {
   SIDEBAR_BG_SPEAKER,
@@ -40,21 +40,18 @@ export const SIDEBAR_CONFIG = {
     promoTitle: SIDEBAR_PROMO_TITLE_SPEAKER,
     footerActiveBg: SPEAKER_ACCENT_SOFT_BG,
     logoVariant: 'dark',
-    // Menu chia nhóm, phẳng (không dropdown) - tên gọi hướng tới tình nguyện viên
+    // Menu chia nhóm, phẳng (không dropdown): cần làm gì -> đã làm được gì -> làm như thế nào
     sections: [
       {
-        title: 'Đóng góp',
+        title: 'Công việc',
         items: [
+          { name: 'Nhiệm vụ', to: '/speaker/task', icon: ListTodo },
           // activeOn: vẫn sáng mục này khi đang ở các bước sau của luồng Duyệt -> Ghi âm -> Gửi
           {
-            name: 'Câu chờ ghi âm', to: '/speaker/review-text', icon: CheckSquare,
+            name: 'Ghi âm', to: '/speaker/review-text', icon: Mic,
             activeOn: ['/speaker/record-speech', '/speaker/submit-task'],
           },
-          // Trang mẫu (dữ liệu minh hoạ, không gọi API): có thêm nhiệm vụ ghi âm lại
-          { name: 'Câu chờ ghi âm (mẫu)', to: '/speaker/review-text-sample', icon: CheckSquare },
-          { name: 'Đóng góp văn bản', to: '/speaker/contribute', icon: PlusCircle },
-          { name: 'Nhiệm vụ', to: '/speaker/task', icon: ListTodo },
-          { name: 'Bảng xếp hạng', to: '/speaker/leaderboard', icon: Trophy },
+          { name: 'Đóng góp câu', to: '/speaker/contribute', icon: PlusCircle },
         ],
       },
       {
@@ -62,16 +59,18 @@ export const SIDEBAR_CONFIG = {
         items: [
           { name: 'Lịch sử ghi âm', to: '/speaker/recording-history', icon: Headphones },
           { name: 'Lịch sử đóng góp', to: '/speaker/contribution-history', icon: FileText },
+          { name: 'Bảng xếp hạng', to: '/speaker/leaderboard', icon: Trophy },
+        ],
+      },
+      {
+        title: 'Hướng dẫn',
+        items: [
+          { name: 'Cách ghi âm', to: '/speaker/guide-recording', icon: BookAudio },
+          { name: 'Cách đóng góp câu', to: '/speaker/guide-contribution', icon: BookText },
         ],
       },
     ],
-    // Mục trợ giúp ở chân sidebar, ngay trên "Trung tâm hỗ trợ"
-    footerItems: [{ name: 'Hướng dẫn', to: '/speaker/guide', icon: BookOpen }],
-    promo: {
-      icon: Mic,
-      title: 'Vì sao giọng nói của bạn quan trọng',
-      description: 'Mỗi phút ghi âm giúp AI nhận diện tiếng Việt chính xác hơn.',
-    },
+    promo: null,
   },
 
   // Reviewer dùng chung giao diện sidebar trắng + xanh lá của Speaker (cùng màu logo) - 2 vai trông như một app
@@ -103,12 +102,8 @@ export const SIDEBAR_CONFIG = {
           { name: 'Duyệt ghi âm', to: '/reviewer/recording', icon: Headphones },
           // Đề xuất câu = 1 hàng chờ chung: câu đóng góp + câu có vấn đề (báo lỗi / đề xuất sửa).
           { name: 'Duyệt đề xuất câu', to: '/reviewer/contribution', icon: FileText },
-          // Trang mẫu (dữ liệu minh hoạ, không gọi API): có thêm nhiệm vụ câu báo lỗi
-          { name: 'Duyệt đề xuất câu (mẫu)', to: '/reviewer/contribution-sample', icon: FileText },
           // Corpus hội thoại từ YouTube: nhận video đã phiên âm, sửa câu, gắn nhãn vi/en rồi duyệt
           { name: 'Duyệt hội thoại', to: '/reviewer/source-video', icon: Clapperboard },
-          // Trang mẫu (dữ liệu minh hoạ, không gọi API) để xem thử thiết kế duyệt hội thoại mới
-          { name: 'Duyệt hội thoại (mẫu)', to: '/reviewer/source-video-sample', icon: Clapperboard },
         ],
       },
       {
@@ -118,9 +113,14 @@ export const SIDEBAR_CONFIG = {
           { name: 'Lịch sử duyệt đề xuất', to: '/reviewer/history-contribution', icon: FileSearch },
         ],
       },
+      {
+        title: 'Hướng dẫn',
+        items: [
+          { name: 'Cách duyệt ghi âm', to: '/reviewer/guide-recording', icon: BookAudio },
+          { name: 'Cách duyệt đóng góp', to: '/reviewer/guide-contribution', icon: BookText },
+        ],
+      },
     ],
-    // Mục trợ giúp ở chân sidebar, ngay trên "Trung tâm hỗ trợ"
-    footerItems: [{ name: 'Hướng dẫn', to: '/reviewer/guide', icon: BookOpen }],
     promo: null,
   },
 

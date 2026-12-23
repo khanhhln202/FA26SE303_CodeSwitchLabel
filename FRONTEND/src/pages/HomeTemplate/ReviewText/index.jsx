@@ -382,7 +382,7 @@ export default function ReviewText() {
           className="py-0!"
         />
         <Link
-          to="/speaker/guide"
+          to="/speaker/guide-recording"
           className="mt-4 h-9 px-4 rounded-full inline-flex items-center gap-1.5 text-ui font-label transition-all hover:brightness-95"
           style={{ color: ACCENT, background: `${ACCENT}1A` }}
         >

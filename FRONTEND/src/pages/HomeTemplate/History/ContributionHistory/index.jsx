@@ -246,7 +246,7 @@ export default function ContributionHistory() {
                 <tr>
                   <td colSpan={5}>
                     {withStatus.length === 0 ? (
-                      <EmptyState title="Chưa có câu đóng góp nào" description="Đóng góp câu đầu tiên ở mục Đóng góp văn bản." />
+                      <EmptyState title="Chưa có câu đóng góp nào" description="Đóng góp câu đầu tiên ở mục Đóng góp câu." />
                     ) : (
                       <EmptyState title="Không có câu phù hợp bộ lọc" description="Thử đổi từ khoá hoặc bộ lọc." />
                     )}
