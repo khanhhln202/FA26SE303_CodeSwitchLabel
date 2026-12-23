@@ -1,12 +1,12 @@
 // Nội dung từng giai đoạn trong phần mở rộng của một nhiệm vụ
 import { useState } from "react";
-import { Check, PackagePlus, Plus, X } from "lucide-react";
+import { Check, Plus, X } from "lucide-react";
 import { ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskList";
 import { DONE } from "../../AdminTemplate/AdminAssignTasks/taskShared";
 import { AssignPanel, AssignedChildren } from "./AssignPanel";
 import { Chip, Head, Note, PersonRow, PhaseTag, ReviewCard, ReviewerList } from "./shared";
 import { Count } from "./StageTimeline";
-import { BAR, childrenOf, dm, evenSplit, fmt, isContribution, mergeReviewers, missingContrib, needsReplacement, rangeOf, redoGroups, speakerPace, speakersOf } from "./stageModel";
+import { BAR, childrenOf, dm, evenSplit, fmt, isContribution, mergeReviewers, missingContrib, rangeOf, redoGroups, speakerPace, speakersOf } from "./stageModel";
 import { CANCEL_BTN, PANEL, PRIMARY_BTN, SELECT } from "./styles";
 
 /* ---------- 1. Ghi âm / Đóng góp ---------- */
@@ -45,19 +45,6 @@ function WorkPanel({ task }) {
           </li>
         ))}
       </ul>
-    </div>
-  );
-}
-
-/* ---------- Câu báo lỗi đã hết câu thay ---------- */
-function ReplacePanel({ task, count, busy, onReplace }) {
-  return (
-    <div className={`${PANEL} px-4 py-3 flex flex-wrap items-center gap-3 type-meta`}>
-      <p className="mr-auto text-[#16171C] dark:text-gray-100">
-        <b className="font-label">{fmt(count)} câu báo lỗi chưa có câu thay.</b>{" "}
-        <span className="text-[#6E7078] dark:text-gray-400">{task.batchId ? `Lấy câu sẵn sàng từ ${task.batchName || "kho"} để speaker ghi tiếp.` : "Nhiệm vụ không gắn với kho nào nên không lấy thêm câu được."}</span>
-      </p>
-      {task.batchId && <button type="button" disabled={busy} onClick={() => onReplace(count)} className={PRIMARY_BTN}><PackagePlus className="w-4 h-4" /> Bổ sung {fmt(count)} câu</button>}
     </div>
   );
 }
@@ -221,14 +208,12 @@ function FuturePanel({ task, stage }) {
   return <div className={PANEL}><Note>Bắt đầu ngày {dm(from)}. {text}</Note></div>;
 }
 
-export default function StagePanel({ task, stage, pool, reviewersPool, busy, onAssign, onWithdraw, onReplace, onReportReviewers }) {
+export default function StagePanel({ task, stage, pool, reviewersPool, busy, onAssign, onWithdraw, onReportReviewers }) {
   if (!task.assignees.length) return <div className={PANEL}><Note>Chưa chia cho ai. Bấm “Chia việc” để chọn speaker và reviewer.</Note></div>;
   if (stage > task.stage) return <FuturePanel task={task} stage={stage} />;
-  const lack = task.closed || task.cancelled ? 0 : needsReplacement(task);
   const common = { task, pool, busy, onAssign, onWithdraw };
   return (
     <div className="space-y-3">
-      {lack > 0 && <ReplacePanel task={task} count={lack} busy={busy} onReplace={onReplace} />}
       {stage === 1 ? <WorkPanel task={task} />
         : isContribution(task) ? <ContributionReview {...common} />
           : stage === 2 ? <RecordingReview task={task} reviewersPool={reviewersPool} busy={busy} onReportReviewers={onReportReviewers} />

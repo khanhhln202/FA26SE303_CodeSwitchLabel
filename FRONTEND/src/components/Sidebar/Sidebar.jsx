@@ -249,21 +249,6 @@ export default function Sidebar({ role, isOpen, onClose }) {
 
       {/* Footer dùng chung cho mọi role */}
       <div className="space-y-1 pt-4 border-t border-[#E5E2D8] dark:border-gray-800 text-left shrink-0">
-        {/* Mục trợ giúp riêng của role (vd. Hướng dẫn) - nằm trên Trung tâm hỗ trợ */}
-        {(config.footerItems ?? []).map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            onClick={onClose}
-            className={({ isActive }) =>
-              `flex items-center gap-3 px-3 py-2.5 w-full text-[13px] font-semibold rounded-lg transition-colors cursor-pointer ${
-                isActive ? 'bg-[var(--sidebar-footer-active-bg)] text-[var(--sidebar-active-text)]' : idleCls
-              }`
-            }
-          >
-            <item.icon className="w-4 h-4 shrink-0" /> {item.name}
-          </NavLink>
-        ))}
         <NavLink
           to="help-center"
           onClick={onClose}

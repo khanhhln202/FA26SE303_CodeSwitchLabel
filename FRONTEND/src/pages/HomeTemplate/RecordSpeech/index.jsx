@@ -376,7 +376,7 @@ function RerecordView({ recordingId }) {
       </button>
 
       {!item ? (
-        <EmptyState title="Bản ghi này không còn cần ghi lại" description="Có thể bạn đã gửi bản ghi lại. Xem các câu còn lại ở mục Câu chờ ghi âm." />
+        <EmptyState title="Bản ghi này không còn cần ghi lại" description="Có thể bạn đã gửi bản ghi lại. Xem các câu còn lại ở mục Ghi âm." />
       ) : (
         <>
           {/* Lý do bị từ chối */}

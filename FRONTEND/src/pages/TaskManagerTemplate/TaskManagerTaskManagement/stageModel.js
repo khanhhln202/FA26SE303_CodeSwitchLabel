@@ -174,8 +174,6 @@ export const speakerPace = (t, p) => {
   return paceOf(p.recorded, p.targetQty, from, to);
 };
 
-export const needsReplacement = (t) => countIn(t.items, "NeedsReplacement");
-
 // Kết quả của 1 nhiệm vụ con (ghi lại, dự phòng, đóng góp bổ sung)
 export function childStats(t, child) {
   const items = t.items.filter((i) => i.taskId === child.taskId);
@@ -292,8 +290,6 @@ export function actionOf(t) {
   if (isUnsplit(t) && (t.taskType !== "Video" || t.videos.length)) return { label: "Chia việc", level: "must" };
   if (!t.staged) return t.deadline && t.deadline < todayISO() ? { label: "Quá hạn", level: "watch" } : null;
   if (!t.totals) return null;
-  const lack = needsReplacement(t);
-  if (lack) return { label: `Bổ sung ${fmt(lack)} câu thay`, level: "must" };
   if (t.stage === 1) {
     if (t.totals.submitted >= t.totals.targetQty) return { label: "Chuyển được rồi", level: "must" };
     const slow = speakersOf(t).filter((p) => speakerPace(t, p) === "slow").length;

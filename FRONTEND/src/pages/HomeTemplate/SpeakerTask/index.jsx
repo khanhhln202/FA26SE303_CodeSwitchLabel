@@ -27,7 +27,7 @@ function remainingText(hours) {
 // Loại nhiệm vụ của Speaker: ghi âm hoặc đóng góp câu
 function taskKind(task) {
   if (task.taskType === 'Contribution') {
-    return { label: 'Đóng góp văn bản', Icon: PlusCircle, unit: task.unit || 'câu', action: 'Vào đóng góp', path: `/speaker/contribute?taskId=${task.taskId}` };
+    return { label: 'Đóng góp câu', Icon: PlusCircle, unit: task.unit || 'câu', action: 'Vào đóng góp', path: `/speaker/contribute?taskId=${task.taskId}` };
   }
   return { label: 'Ghi âm', Icon: Mic, unit: task.unit || 'cặp câu', action: 'Vào ghi âm', path: `/speaker/review-text?taskId=${task.taskId}` };
 }

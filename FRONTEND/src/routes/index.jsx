@@ -42,8 +42,12 @@ const routes = [
         element: SpeakerIndexRedirect,
       },
       {
-        path: "guide",
-        element: lazy(() => import("../pages/HomeTemplate/SpeakerGuide/index")),
+        path: "guide-recording",
+        element: lazy(() => import("../pages/HomeTemplate/SpeakerGuide/RecordGuide")),
+      },
+      {
+        path: "guide-contribution",
+        element: lazy(() => import("../pages/HomeTemplate/SpeakerGuide/ContributeGuide")),
       },
       {
         path: "leaderboard",
@@ -159,9 +163,13 @@ const routes = [
       },
       // Lịch sử kiểm duyệt
       {
-        // Hướng dẫn duyệt ghi âm (nội dung tĩnh)
-        path: "guide",
-        element: lazy(() => import("../pages/ReviewerTemplate/ReviewerGuide/index")),
+        // Hướng dẫn (nội dung tĩnh)
+        path: "guide-recording",
+        element: lazy(() => import("../pages/ReviewerTemplate/ReviewerGuide/RecordingGuide")),
+      },
+      {
+        path: "guide-contribution",
+        element: lazy(() => import("../pages/ReviewerTemplate/ReviewerGuide/ContributionGuide")),
       },
       {
         path: "history-recording",

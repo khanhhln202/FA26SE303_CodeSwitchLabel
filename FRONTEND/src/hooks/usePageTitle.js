@@ -14,7 +14,8 @@ const SITE_NAME = 'CodeSwitchLabel';
 export const PAGE_TITLES = {
   // Speaker
   '/': 'Trang chủ',
-  '/speaker/guide': 'Hướng dẫn',
+  '/speaker/guide-recording': 'Cách ghi âm',
+  '/speaker/guide-contribution': 'Cách đóng góp câu',
   '/speaker/task': 'Nhiệm vụ',
   '/speaker/review-text-sample': 'Câu chờ ghi âm (mẫu)',
   '/speaker/leaderboard': 'Bảng xếp hạng',
@@ -34,7 +35,8 @@ export const PAGE_TITLES = {
   '/reviewer/contribution': 'Đề xuất câu',
   '/reviewer/contribution-sample': 'Duyệt đề xuất câu (mẫu)',
   '/reviewer/source-video': 'Duyệt hội thoại',
-  '/reviewer/guide': 'Hướng dẫn',
+  '/reviewer/guide-recording': 'Cách duyệt ghi âm',
+  '/reviewer/guide-contribution': 'Cách duyệt đóng góp',
   '/reviewer/history-recording': 'Lịch sử kiểm duyệt ghi âm',
   '/reviewer/history-contribution': 'Lịch sử duyệt đề xuất câu',
   '/reviewer/profile': 'Hồ sơ cá nhân',

@@ -74,7 +74,7 @@ export function useTaskAction() {
       return result;
     } catch (err) {
       const conflict = err?.response?.status === 409;
-      toast.error(err?.response ? apiMessage(err, fallback) : err?.userMessage || fallback, conflict ? { description: "Đã tải lại dữ liệu mới nhất." } : undefined);
+      toast.error(err?.response ? apiMessage(err, fallback) : fallback, conflict ? { description: "Đã tải lại dữ liệu mới nhất." } : undefined);
       await refresh();
       return null;
     } finally {
@@ -83,8 +83,6 @@ export function useTaskAction() {
   };
   return { run, busy: running };
 }
-
-const fail = (message) => Object.assign(new Error(message), { userMessage: message });
 
 /* ---------- Tạo nhiệm vụ: trả về mã nhiệm vụ gốc ---------- */
 export async function createTask(form, managerId, topics) {
@@ -118,12 +116,4 @@ export async function createTask(form, managerId, topics) {
     ...(ids.length > target ? { reserveScriptIds: ids.slice(target) } : {}),
   });
   return created.recording.summary.taskId;
-}
-
-// Lấy thêm câu sẵn sàng trong kho để thay câu bị báo lỗi; trả về số câu đã thêm
-export async function addReserve(task, count) {
-  const ids = await api.getAvailableScriptIds(task.batchId, count);
-  if (!ids.length) throw fail("Kho không còn câu sẵn sàng để thay.");
-  await api.addReserve(task.taskId, ids);
-  return ids.length;
 }
