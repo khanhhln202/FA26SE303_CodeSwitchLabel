@@ -63,6 +63,7 @@ export const getAllReviewTaskRecordingsApi = async (taskId) => {
 // Trả về { recordingId, speakerId, round, roundsRequired, scriptTagged, scriptText, sentenceVariant, durationSec, audioUrl, audioUrlExpiresAt,
 //   pair: [{ recordingId, sentenceVariant, scriptText, scriptTagged, durationSec, audioUrl, audioUrlExpiresAt, status, reviewsDone, myReviewDone }] }
 // pair = cặp câu đầy đủ (bản cs + bản vi); bản chưa thu thì audioUrl null
+// retakeReasons = [{ code, comment }]: lý do lần trước bị từ chối, chỉ có ở nhiệm vụ duyệt lại ghi âm (null / rỗng = không có)
 // `round` phải gửi lại nguyên vẹn (expectedRound) khi nộp kết quả duyệt
 export const getReviewRecordingApi = async (recordingId) => {
   try {

@@ -58,6 +58,8 @@ export const getNextScriptApi = async (taskId) => {
   }
 };
 
+// Gói câu của một nhiệm vụ ghi âm: GET /api/speaker/tasks/{taskId}/scripts
+// items[].retakeReasons = [{ code, comment }]: lý do lần trước bị từ chối, chỉ có ở nhiệm vụ ghi âm lại (null / rỗng = không có)
 export const getSpeakerPackageApi = async (taskId) => {
   try {
     const response = await httpClient.get(`/api/speaker/tasks/${taskId}/scripts`);

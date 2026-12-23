@@ -1,6 +1,6 @@
 import { Info, Languages, Pause, Type, VolumeX } from "lucide-react";
 
-// Danh sách "Từ chối khi" dùng chung cho bảng "Cách duyệt" ở trang Duyệt ghi âm và trang Hướng dẫn.
+// Danh sách "Từ chối khi" của phần Duyệt ghi âm ở trang Hướng dẫn.
 export const REJECT_RULES = [
   { id: "words", Icon: Type, title: "Sai, thiếu, dư từ", text: "Chỉ cần một từ khác câu chữ, kể cả đọc thành tiếng nhãn [vi], [en]." },
   { id: "english", Icon: Languages, title: "Phát âm tiếng Anh sai", text: "Từ tiếng Anh đọc theo cách phổ biến là được." },

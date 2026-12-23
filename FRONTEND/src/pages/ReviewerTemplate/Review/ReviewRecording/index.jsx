@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import {
   CheckCircle2,
   XCircle,
@@ -19,9 +19,7 @@ import Loading from "../../../../components/Loading/Loading";
 import ErrorState from "../../../../components/ErrorState/ErrorState";
 import EmptyState from "../../../../components/EmptyState/EmptyState";
 import Pagination from "../../../../components/Pagination/Pagination";
-import GuidePopover from "../../../../components/Guide/GuidePopover";
-import GuideTour from "../../../../components/Guide/GuideTour";
-import { REJECT_RULES } from "../../ReviewerGuide/rejectRules";
+import RetakeNotice from "../../../../components/RetakeNotice/RetakeNotice";
 import {
   SPEAKER_ACCENT_ACTIVE_ICON as ACCENT, // xanh lá thương hiệu
   AUDIO_PRIMARY,
@@ -45,13 +43,6 @@ import {
 
 // API duyệt mù chỉ trả speakerId, không có tên người đọc
 const speakerLabel = (speakerId) => `Người đọc #${speakerId}`;
-
-// Hướng dẫn trên trang: lưu ý trong bảng nổi "Cách duyệt" (REJECT_RULES, dùng chung với trang Hướng dẫn) + các bước tô sáng phần thật (lần đầu vào trang tự chạy)
-const GUIDE_SEEN_KEY = "csl_reviewer_recording_tour_seen";
-const GUIDE_STEPS = [
-  { target: "review-pair", title: "Nghe cả hai bản", text: "Phát bản VI-EN rồi bản VI. Dò từng từ người đọc nói với câu chữ trên màn hình." },
-  { target: "review-actions", title: "Duyệt hoặc từ chối", text: "Cả hai bản đều đạt thì bấm “Duyệt”. Chỉ cần một lỗi là bấm “Từ chối”. Các lỗi phải từ chối xem ở nút “Cách duyệt”." },
-];
 
 // Lý do từ chối: giải thích ngắn + gợi ý ô mô tả + tiêu chí checklist tự đánh "không đạt" (popup không hỏi tiêu chí).
 // Lý do mới từ backend chưa có ở đây vẫn hiện đúng mô tả backend trả về, tiêu chí lấy mục đầu checklist.
@@ -138,12 +129,6 @@ export default function ReviewRecording() {
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [rejectComment, setRejectComment] = useState("");
-  // Hướng dẫn từng bước: lần đầu vào trang tự chạy (khi đã có cặp câu duyệt được), sau đó mở lại từ bảng "Cách duyệt"
-  const [showTour, setShowTour] = useState(() => !localStorage.getItem(GUIDE_SEEN_KEY));
-  const closeTour = useCallback(() => {
-    localStorage.setItem(GUIDE_SEEN_KEY, "1");
-    setShowTour(false);
-  }, []);
 
   // Call API lấy nhiệm vụ duyệt đang giao - chọn theo ?taskId= trên URL, mặc định nhiệm vụ đầu tiên
   const {
@@ -221,6 +206,12 @@ export default function ReviewRecording() {
     siblingTarget && siblingDetail ? { recordingId: siblingDetail.recordingId, round: siblingDetail.round } : null,
   ].filter(Boolean);
   const pairReady = pairTargets.length > 0 && (!current?.canReview || Boolean(detail)) && (!siblingTarget || Boolean(siblingDetail));
+
+  // Lý do lần trước bị từ chối (chỉ nhiệm vụ duyệt lại mới có); 2 bản của cặp trả cùng phản hồi khung vàng tự gộp lại
+  const previousFeedback = [
+    ...((current?.canReview && detail?.retakeReasons) || []),
+    ...((siblingTarget && siblingDetail?.retakeReasons) || []),
+  ];
 
   // Call API lấy lý do từ chối - chỉ khi mở popup; hiện đúng mô tả backend trả về
   const {
@@ -387,22 +378,9 @@ export default function ReviewRecording() {
             {speakerIds.map((id) => <option key={id} value={id}>{speakerLabel(id)}</option>)}
           </select>
         </div>
-        <div className="ml-auto">
-          <GuidePopover
-            label="Cách duyệt"
-            title="Từ chối khi"
-            items={REJECT_RULES}
-            accent={ACCENT}
-            onTour={() => setShowTour(true)}
-            guideTo="/reviewer/guide"
-            tourId="help"
-            buttonClassName="h-7 px-2.5 rounded-lg type-label flex items-center gap-1.5 whitespace-nowrap border transition-colors cursor-pointer"
-            buttonStyle={(open) => (open ? { color: ACCENT, background: `${ACCENT}1A`, borderColor: `${ACCENT}66` } : { color: ACCENT, borderColor: "#E5E2D8" })}
-          />
-        </div>
         <button
           onClick={() => navigate("/reviewer/task")}
-          className="type-label flex items-center gap-1.5 hover:underline shrink-0 whitespace-nowrap cursor-pointer"
+          className="ml-auto type-label flex items-center gap-1.5 hover:underline shrink-0 whitespace-nowrap cursor-pointer"
           style={{ color: ACCENT }}
         >
           <ArrowLeft className="w-3.5 h-3.5" />
@@ -497,7 +475,7 @@ export default function ReviewRecording() {
                 ) : !current.canReview ? (
                   <span className="type-label shrink-0 text-[#6E7078]">{BLOCKER_TEXT[current.blocker] ?? "Không duyệt được"}</span>
                 ) : (
-                  <div data-tour="review-actions" className="shrink-0 flex items-center gap-1.5">
+                  <div className="shrink-0 flex items-center gap-1.5">
                     <button onClick={() => setShowRejectModal(true)} disabled={!pairReady || isSubmitting || isLoadingSibling} className="h-7 px-2.5 rounded-lg type-label flex items-center gap-1 bg-white border border-[#E5E2D8] text-[#C63B3B] hover:bg-[#FDEAEA] hover:border-[#F3C9C9] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
                       <XCircle className="w-3.5 h-3.5" /> Từ chối
                     </button>
@@ -508,7 +486,8 @@ export default function ReviewRecording() {
                 )}
               </div>
 
-              <div data-tour="review-pair" className="flex-1 px-5 py-5 flex flex-col gap-3">
+              <div className="flex-1 px-5 py-5 flex flex-col gap-3">
+                {canReviewCurrent && <RetakeNotice feedback={previousFeedback} />}
                 {canReviewCurrent && isLoadingDetail ? (
                   <Loading variant="inline" />
                 ) : canReviewCurrent && isDetailError ? (
@@ -568,9 +547,6 @@ export default function ReviewRecording() {
           </div>
         )}
       </div>
-
-      {/* Hướng dẫn từng bước - chỉ chạy khi có cặp câu duyệt được, để tô sáng đúng phần thật */}
-      {showTour && canReviewCurrent && <GuideTour steps={GUIDE_STEPS} accent={ACCENT} onClose={closeTour} />}
 
       {/* ================= MODAL TỪ CHỐI ================= */}
       {showRejectModal && current && (
