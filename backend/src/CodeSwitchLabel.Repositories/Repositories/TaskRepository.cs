@@ -844,10 +844,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
     private IQueryable<TaskScript> SpeakerPackageItems(long taskId) =>
         db.TaskScripts
             .Where(ts => ts.TaskId == taskId && ts.AssigneeUserId != null &&
-                         ts.Status != TaskScriptStatus.Buffer && ts.Status != TaskScriptStatus.Rejected &&
-                         (ts.Status != TaskScriptStatus.Reported || !db.TaskScripts.Any(next =>
-                             next.RootTaskScriptId == (ts.RootTaskScriptId ?? ts.TaskScriptId) &&
-                             next.TaskScriptId > ts.TaskScriptId && next.Task.Status != WorkTaskStatus.Cancelled)));
+                         ts.Status != TaskScriptStatus.Buffer && ts.Status != TaskScriptStatus.Rejected);
 
     public Task<List<TaskScript>> GetSpeakerPackageItemsAsync(
         long taskId, long speakerId, CancellationToken ct = default) =>
