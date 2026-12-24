@@ -81,6 +81,9 @@ internal static class TaskMapper
             r.RecordingTaskId, r.ContributionTaskId, r.ParentTaskId, r.ChildKind, r.Stage);
     }
 
+    public static string RecordingPreview(this TaskRecording i) =>
+        $"{i.Recording.SentenceVariant} · {i.Recording.Status} · {i.Recording.DurationSec:0.##} giây";
+
     // Speaker thấy task của chính mình nên không cần thời điểm tạo.
     // Tiến độ đếm cặp câu đã THU ĐỦ, không đợi duyệt: gửi xong hai bản là cộng 1.
     //
@@ -862,7 +865,7 @@ public class TaskService(
         return CurrentStage(task, now);
     }
 
-    private static RecordingStage CurrentStage(WorkTask task, DateTimeOffset now)
+    internal static RecordingStage CurrentStage(WorkTask task, DateTimeOffset now)
     {
         var plan = task.RecordingUntil is null ? null : new RecordingSchedule(task.RecordingUntil.Value,
             task.ReviewUntil!.Value, task.RetakeUntil!.Value, task.FinalReviewUntil!.Value, task.ReserveUntil, task.Version);
@@ -2049,6 +2052,9 @@ public class TaskService(
             var myTarget = row.Assignees.FirstOrDefault(a => a.UserId == speakerId)?.TargetQty
                            ?? SplitQuotaAt(row.TargetQty, row.Assignees.Count, myIndex);
 
+            if (row.TaskType == TaskType.Recording && nop.GetValueOrDefault(speakerId) >= myTarget)
+                continue;
+
             active.Add(row.ToSpeakerActiveTask(
                 now, nop.GetValueOrDefault(speakerId), myTarget, nop.Values.Sum()));
         }
@@ -2427,7 +2433,7 @@ public class TaskService(
                         new TaskItemDto(
                             i.RecordingId,
                             i.Status.ToString(),
-                            $"{i.Recording.SentenceVariant} · {i.Recording.Status} · {i.Recording.DurationSec:0.##} giây",
+                            i.RecordingPreview(),
                             i.IncludedAt))];
 
         var summary = row.ToListItem(now);

@@ -49,9 +49,13 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             script.ContributionTaskId = root.TaskId;
         }
         await Db.SaveChangesAsync(ct);
+        Assert.Contains((await TaskService.GetSpeakerProgressAsync(SpeakerUserId, ct)).ActiveTasks,
+            t => t.TaskId == root.TaskId);
         Assert.False(await Tasks.IsHardLockedAsync(root.TaskId, now, ct));
         var result = await Service.Execute(root.TaskId, request, ManagerUserId, false, ct);
         Assert.Equal("Review", result.Stage);
+        Assert.DoesNotContain((await TaskService.GetSpeakerProgressAsync(SpeakerUserId, ct)).ActiveTasks,
+            t => t.TaskId == root.TaskId);
         Assert.True(await Tasks.IsHardLockedAsync(root.TaskId, now, ct));
         Assert.Equal(type == TaskType.Recording ? 4 : 3, result.Progress.MissingQty);
         if (type == TaskType.Contribution)
@@ -403,8 +407,12 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             AssignmentStatus = AssignmentStatus.Active
         });
         await Db.SaveChangesAsync(ct);
+        Assert.DoesNotContain((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
+            t => t.TaskId == pair.TaskId);
         await Service.Tick(task.TaskId, ct);
         Assert.Equal("Review", task.CoordinationStage);
+        Assert.Contains((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
+            t => t.TaskId == pair.TaskId);
         var request = new ChildRequest("Supplement", [new() { UserId = SpeakerUserId, TargetQty = 20 }],
             task.ReviewUntil.Value, "supplement");
         await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(task.TaskId,
@@ -412,6 +420,10 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         var result = await Service.Execute(task.TaskId, request, ManagerUserId, false, ct);
         Assert.Equal(task.TaskId, result.Child?.ParentTaskId);
         Assert.NotNull(result.Child!.ReviewTaskId);
+        Assert.Contains((await TaskService.GetSpeakerProgressAsync(SpeakerUserId, ct)).ActiveTasks,
+            t => t.TaskId == result.Child.TaskId);
+        Assert.Contains((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
+            t => t.TaskId == result.Child.ReviewTaskId);
         Assert.Equal(ReviewerUserId, Assert.Single(result.Child.Reviewers!).UserId);
         Assert.Equal($"(Đóng góp bổ sung) {task.Description ?? task.Domain}", result.Child.Description);
         Assert.Equal($"(Duyệt đóng góp bổ sung) {task.Description ?? task.Domain}",

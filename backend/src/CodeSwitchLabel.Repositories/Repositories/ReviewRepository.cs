@@ -10,7 +10,7 @@ namespace CodeSwitchLabel.Repositories.Repositories;
 public record ReviewTaskProgress(
     long TaskId, string? Description, int TargetQty, int Done, DateTimeOffset? Deadline,
     TaskType TaskType = TaskType.Review, string? Stage = null,
-    long? RecordingTaskId = null, long? ContributionTaskId = null);
+    long? RecordingTaskId = null, long? ContributionTaskId = null, long? RetakeRootId = null);
 
 /// <summary>
 /// Một hàng trong danh sách bản ghi của task duyệt. Chỉ mang con số lượt đã có và cờ
@@ -76,6 +76,10 @@ public interface IReviewRepository
 
     /// <summary>Task video còn được giao cho reviewer qua cả hai bước video.</summary>
     Task<bool> IsVideoReviewTaskOfAsync(long taskId, long reviewerId, CancellationToken ct = default);
+
+    /// <summary>Các task duyệt cùng nhóm thu lại (Retake) với task này, kể cả đã quá hạn hoặc khác giai đoạn.</summary>
+    Task<List<ReviewTaskProgress>> GetRetakeGroupAsync(
+        long taskId, long reviewerId, CancellationToken ct = default);
 
     Task<TaskRecording?> GetQueuedTaskRecordingAsync(
         long taskId, long reviewerId, string recordingId, CancellationToken ct = default);
@@ -145,7 +149,7 @@ public interface IReviewRepository
         string[] scriptIds, long viewerId, CancellationToken ct = default);
 
     Task<List<ReviewTaskProgress>> GetActiveTaskProgressAsync(
-        long reviewerId, DateTimeOffset now, CancellationToken ct = default);
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default, bool includeOtherStages = false);
 
     Task<List<ReviewTaskProgress>> GetActiveContributionTaskProgressAsync(
         long reviewerId, DateTimeOffset now, CancellationToken ct = default);
@@ -266,22 +270,73 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             tv.Status != TaskVideoStatus.Reassigned &&
             tv.Status != TaskVideoStatus.Cancelled, ct);
 
-    // The reviewer who rejected a pair has finished it. Other reviewers still vote independently.
-    private IQueryable<string> RejectedPairRecordings(long reviewerId, long? taskId) =>
-        db.TaskRecordings.Where(tr => (taskId == null || tr.TaskId == taskId) && tr.Task.RecordingTaskId != null &&
+    // Retake review tasks share one group by the retake children's parent; deadline and stage do not matter.
+    private IQueryable<long> RetakeTaskIds(long taskId, long reviewerId)
+    {
+        var members = from review in db.WorkTasks
+                      join child in db.WorkTasks on review.RecordingTaskId equals (long?)child.TaskId
+                      where child.ChildKind == "Retake" && child.ParentTaskId != null &&
+                            review.TaskType == TaskType.Review && review.Status != WorkTaskStatus.Cancelled &&
+                            review.Assignments.Any(a => a.UserId == reviewerId &&
+                                a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                                a.AssignmentStatus != AssignmentStatus.Cancelled)
+                      select new { review.TaskId, child.ParentTaskId };
+        var roots = members.Where(m => m.TaskId == taskId).Select(m => m.ParentTaskId);
+        return members.Where(m => roots.Contains(m.ParentTaskId)).Select(m => m.TaskId);
+    }
+
+    public Task<List<ReviewTaskProgress>> GetRetakeGroupAsync(
+        long taskId, long reviewerId, CancellationToken ct = default)
+    {
+        var completed = ReviewProgress.Completed(db);
+        var ids = RetakeTaskIds(taskId, reviewerId);
+        return db.TaskAssignments
+            .AsNoTracking()
+            .Where(a => a.UserId == reviewerId &&
+                        a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                        a.AssignmentStatus != AssignmentStatus.Cancelled &&
+                        ids.Contains(a.TaskId))
+            .OrderBy(a => a.TaskId)
+            .Select(a => new ReviewTaskProgress(
+                a.TaskId,
+                a.Task.Description,
+                a.TargetQty ?? a.Task.TargetQty,
+                completed.Count(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId),
+                a.Task.Deadline,
+                TaskType.Review,
+                null,
+                a.Task.RecordingTaskId,
+                a.Task.ContributionTaskId,
+                db.WorkTasks.Where(c => c.TaskId == a.Task.RecordingTaskId && c.ChildKind == "Retake")
+                    .Select(c => c.ParentTaskId).FirstOrDefault()))
+            .ToListAsync(ct);
+    }
+
+    // Only expand an ID when both assignments belong to this reviewer.
+    private IQueryable<long> ReviewScope(long taskId, long reviewerId) =>
+        db.WorkTasks.Where(t => t.TaskId == taskId).Select(t => t.TaskId)
+            .Union(RetakeTaskIds(taskId, reviewerId));
+
+    // A rejection completes the pair only for the reviewer who rejected it.
+    private IQueryable<string> RejectedPairRecordings(long reviewerId, long? taskId)
+    {
+        var scope = ReviewScope(taskId.GetValueOrDefault(), reviewerId);
+        return db.TaskRecordings.Where(tr => (taskId == null || scope.Contains(tr.TaskId)) && tr.Task.RecordingTaskId != null &&
             db.Reviews.Any(v => v.TaskId == tr.TaskId && v.ReviewerId == reviewerId &&
                 v.Decision == ReviewDecision.Rejected &&
                 v.Recording.ScriptId == tr.Recording.ScriptId &&
                 v.Recording.SpeakerId == tr.Recording.SpeakerId))
             .Select(tr => tr.RecordingId);
+    }
 
     public Task<TaskRecording?> GetQueuedTaskRecordingAsync(
         long taskId, long reviewerId, string recordingId, CancellationToken ct = default)
     {
         var rejected = RejectedPairRecordings(reviewerId, taskId);
+        var scope = ReviewScope(taskId, reviewerId);
         return db.TaskRecordings.Where(tr => !rejected.Contains(tr.RecordingId))
             .Include(tr => tr.Task)
-            .FirstOrDefaultAsync(tr => tr.TaskId == taskId &&
+            .FirstOrDefaultAsync(tr => scope.Contains(tr.TaskId) &&
             tr.RecordingId == recordingId &&
             tr.Status == TaskRecordingStatus.Queued &&
             tr.Task.TaskType == TaskType.Review &&
@@ -347,8 +402,9 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
 
         if (taskId.HasValue)
         {
+            var scope = ReviewScope(taskId.Value, reviewerId);
             query = query.Where(r => r.TaskRecordings.Any(tr =>
-                tr.TaskId == taskId.Value && tr.Status == TaskRecordingStatus.Queued));
+                scope.Contains(tr.TaskId) && tr.Status == TaskRecordingStatus.Queued));
         }
 
         // Không chọn ngẫu nhiên thì ưu tiên bản gần đủ vòng nhất rồi tới bản cũ nhất,
@@ -414,7 +470,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         long taskId, long reviewerId, bool onlyReviewable, int roundsRequired,
         DateTimeOffset? hideTiesNewerThan)
     {
-        var query = db.TaskRecordings.AsNoTracking().Where(tr => tr.TaskId == taskId);
+        var scope = ReviewScope(taskId, reviewerId);
+        var query = db.TaskRecordings.AsNoTracking().Where(tr => scope.Contains(tr.TaskId));
 
         var rejected = RejectedPairRecordings(reviewerId, taskId);
         if (!onlyReviewable) return query;
@@ -574,16 +631,18 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
     }
 
     public Task<List<ReviewTaskProgress>> GetActiveTaskProgressAsync(
-        long reviewerId, DateTimeOffset now, CancellationToken ct = default)
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default, bool includeOtherStages = false)
     {
         var completed = ReviewProgress.Completed(db);
+        var visible = ActiveTaskVisibility.Sources(db, forReviewer: true);
         return db.TaskAssignments
             .AsNoTracking()
             .Where(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)
             .Where(a => a.Task.TaskType == TaskType.Review)
             .Where(a => a.Task.ContributionTaskId == null)
-            // trả cả task đã đủ chỉ tiêu — Reviewer vẫn vào duyệt thêm được,
-            // màn hình cá nhân phải còn thấy task để mở.
+            .Where(a => includeOtherStages || a.Task.ReportRootTaskId != null ||
+                        a.Task.RecordingTaskId == null || visible.Contains(a.Task.RecordingTaskId.Value))
+            // Keep finished children until the service has combined retake progress.
             .Where(a => a.Task.Status != WorkTaskStatus.Cancelled)
             .Where(a => a.Task.Deadline == null || a.Task.Deadline > now)
             .OrderBy(a => a.Task.Deadline)
@@ -598,20 +657,24 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 TaskType.Review,
                 a.Task.ReportRootTaskId != null ? "Report" : null,
                 a.Task.RecordingTaskId,
-                a.Task.ContributionTaskId))
+                a.Task.ContributionTaskId,
+                db.WorkTasks.Where(c => c.TaskId == a.Task.RecordingTaskId && c.ChildKind == "Retake")
+                    .Select(c => c.ParentTaskId).FirstOrDefault()))
             .ToListAsync(ct);
 
     }
 
     public Task<List<ReviewTaskProgress>> GetActiveContributionTaskProgressAsync(
-        long reviewerId, DateTimeOffset now, CancellationToken ct = default) =>
-        db.TaskAssignments
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default)
+    {
+        var visible = ActiveTaskVisibility.Sources(db, forReviewer: true);
+        return db.TaskAssignments
             .AsNoTracking()
             .Where(a => a.UserId == reviewerId &&
                         a.AssignmentStatus != AssignmentStatus.Reassigned &&
                         a.AssignmentStatus != AssignmentStatus.Cancelled)
             .Where(a => a.Task.TaskType == TaskType.Review &&
-                        a.Task.ContributionTaskId != null &&
+                        a.Task.ContributionTaskId != null && visible.Contains(a.Task.ContributionTaskId.Value) &&
                         a.Task.Status != WorkTaskStatus.Cancelled &&
                         (a.Task.Deadline == null || a.Task.Deadline > now))
             .OrderBy(a => a.Task.Deadline)
@@ -630,6 +693,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 null,
                 a.Task.ContributionTaskId))
             .ToListAsync(ct);
+    }
 
     public async Task<List<ReviewTaskProgress>> GetActiveVideoTaskProgressAsync(
         long reviewerId, DateTimeOffset now, CancellationToken ct = default)
