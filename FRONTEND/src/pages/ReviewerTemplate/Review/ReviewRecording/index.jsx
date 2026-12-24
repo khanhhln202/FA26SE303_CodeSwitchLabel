@@ -40,6 +40,7 @@ import {
   GET_REJECTION_REASONS_API,
   SUBMIT_REVIEW_API,
 } from "../../../../utils/queryKey";
+import { reviewTaskType } from "../../../../utils/reviewTask";
 
 // API duyệt mù chỉ trả speakerId, không có tên người đọc
 const speakerLabel = (speakerId) => `Người đọc #${speakerId}`;
@@ -141,8 +142,8 @@ export default function ReviewRecording() {
     queryKey: [GET_REVIEWER_PROGRESS_API],
     queryFn: getReviewerProgressApi,
   });
-  // Chỉ nhiệm vụ duyệt ghi âm (bỏ nhiệm vụ duyệt câu đóng góp và duyệt hội thoại - đã có trang riêng)
-  const tasks = (progress?.activeTasks ?? []).filter((t) => t.taskType !== "Contribution" && t.taskType !== "Video");
+  // Chỉ nhiệm vụ duyệt ghi âm (câu đóng góp, câu báo lỗi và hội thoại đã có trang riêng)
+  const tasks = (progress?.activeTasks ?? []).filter((t) => reviewTaskType(t) === "recording");
   const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get("taskId")) ?? tasks[0];
   const taskId = selectedTask?.taskId;
 

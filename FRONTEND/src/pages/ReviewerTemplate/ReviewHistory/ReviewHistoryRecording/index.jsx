@@ -25,6 +25,7 @@ import { isMachineRound } from "../../../../components/AiReview/isMachineRound";
 import ReviewTimeline from "../../../../components/ReviewTimeline/ReviewTimeline";
 import { getReviewerProgressApi, getReviewerRecordingHistoryApi } from "../../../../services/reviewerApi";
 import { GET_REVIEWER_PROGRESS_API, GET_REVIEWER_RECORDING_HISTORY_API } from "../../../../utils/queryKey";
+import { reviewTaskType } from '../../../../utils/reviewTask';
 
 const ITEMS_PER_PAGE = 10;
 
@@ -196,7 +197,7 @@ export default function ReviewHistoryRecording() {
     queryKey: [GET_REVIEWER_PROGRESS_API],
     queryFn: getReviewerProgressApi,
   });
-  const tasks = progress?.activeTasks ?? [];
+  const tasks = (progress?.activeTasks ?? []).filter((t) => reviewTaskType(t) === 'recording');
 
   const pageItems = history?.items ?? [];
   const totalPages = Math.max(1, history?.totalPages ?? 1);

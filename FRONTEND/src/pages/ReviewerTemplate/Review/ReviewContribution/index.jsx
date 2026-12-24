@@ -22,6 +22,7 @@ import {
   GET_SCRIPT_ERROR_REASONS_API,
   REVIEW_SCRIPT_API,
 } from '../../../../utils/queryKey';
+import { reviewTaskType } from '../../../../utils/reviewTask';
 
 const PAGE_SIZE = 10;
 
@@ -60,7 +61,7 @@ function InlineLabel({ variant, className = 'h-4' }) {
 const toPairs = (alignment = []) => alignment.map(({ source, target }) => ({ source, target }));
 
 // Bản sẽ lưu điền sẵn từ một câu của API ({ csContent, viContent, alignment })
-// csPlain / viPlain giữ chữ đang gõ ở ô câu thường (không suy lại từ câu gắn nhãn để gõ dấu cách không bị mất)
+// Ô "Câu" (csPlain / viPlain) và ô "Có thẻ" (cs / vi) sửa độc lập, không ô nào tự đổi theo ô kia
 const draftOf = (sentence) => ({
   cs: sentence?.csContent ?? '',
   vi: sentence?.viContent ?? '',
@@ -79,13 +80,20 @@ const alignmentOf = (pairs) =>
     relation: 'semantic_equivalent',
   }));
 
-// Kiểm tra bản sẽ lưu: đủ thẻ và các ô đã nhập - reviewer toàn quyền sửa nội dung
+// So nội dung ô "Câu" với ô "Có thẻ" (bỏ thẻ, không tính khoảng trắng quanh dấu câu)
+const comparable = (text) => plainOf(text).normalize('NFC').replace(/\s*([^\p{L}\p{N}\p{M}\s])\s*/gu, '$1');
+const sameText = (plain, tagged) => comparable(plain) === comparable(tagged);
+
+// Kiểm tra bản sẽ lưu: đủ thẻ và các ô đã nhập - reviewer toàn quyền sửa nội dung.
+// API chỉ nhận câu có thẻ -> hai ô phải khớp, nếu không phần sửa ở ô "Câu" sẽ mất mà không ai biết
 function fixChecks(draft) {
   const cs = draft.cs.trim();
   const vi = draft.vi.trim();
   return [
     { ok: /^\[(vi|en)\]/.test(cs) && cs.includes('[vi]') && cs.includes('[en]'), label: 'Câu Việt-Anh bắt đầu bằng thẻ và có đủ [vi], [en]' },
     { ok: vi.startsWith('[vi]') && !vi.includes('[en]'), label: 'Câu tiếng Việt bắt đầu bằng [vi] và không có [en]' },
+    { ok: sameText(draft.csPlain, cs), label: 'Câu Việt-Anh: ô “Câu” và ô “Có thẻ” cùng nội dung' },
+    { ok: sameText(draft.viPlain, vi), label: 'Câu tiếng Việt: ô “Câu” và ô “Có thẻ” cùng nội dung' },
     { ok: draft.pairs.length > 0 && draft.pairs.every((p) => p.source.trim() && p.target.trim()), label: 'Mỗi dòng nghĩa từ có đủ từ tiếng Anh và nghĩa tiếng Việt' },
   ];
 }
@@ -93,8 +101,7 @@ function fixChecks(draft) {
 // Câu thường suy ra từ câu gắn nhãn: bỏ thẻ [vi]/[en] và gộp khoảng trắng
 const plainOf = (tagged) => tagged.replace(/\[(vi|en)\]/g, ' ').replace(/\s+/g, ' ').trim();
 
-// Gắn lại thẻ cho câu Việt-Anh thường: cụm từ trùng với từ tiếng Anh trong Nghĩa từ -> [en], còn lại -> [vi].
-// API chốt đề xuất chỉ nhận câu gắn nhãn nên sửa câu thường phải đổi được ngược ra câu gắn nhãn.
+// Gắn thẻ tạm cho câu Việt-Anh thường để tô màu từ tiếng Anh (từ có trong Nghĩa từ -> [en]). Chỉ để hiển thị, không lưu.
 const wordKey = (w) => w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
 function retagCs(plain, pairs) {
   const words = plain.trim().split(/\s+/).filter(Boolean);
@@ -112,7 +119,6 @@ function retagCs(plain, pairs) {
   }
   return segments.map((seg) => `[${seg.lang}]${seg.words.join(' ')}`).join(' ');
 }
-const retagVi = (plain) => (plain.trim() ? `[vi]${plain.trim()}` : '');
 
 // Đánh dấu từ khác bản gốc (so khớp theo từ bằng dãy con chung dài nhất) -> tô nền chỗ vừa thay đổi
 function diffWords(before, after) {
@@ -132,9 +138,9 @@ function diffWords(before, after) {
 }
 
 /** Một câu = 1 khung như ô nhập: dòng "Câu" (câu thường) + dòng "Có thẻ". Bấm vào dòng nào thì dòng đó thành ô gõ,
- *  dòng có thẻ tô nền chỗ khác với câu trong kho. */
+ *  dòng có thẻ tô nền chỗ khác với câu trong kho. coloredPlain: câu thường kèm thẻ để tô màu từ tiếng Anh. */
 // readOnly: chỉ xem (câu đóng góp) - cùng khung nhưng không bút chì, không bấm để sửa
-function SentenceFields({ variant, aria, plain, tagged, originalTagged, onPlainChange, onTaggedChange, readOnly = false }) {
+function SentenceFields({ variant, aria, plain, tagged, coloredPlain = tagged, originalTagged, onPlainChange, onTaggedChange, readOnly = false }) {
   const [editing, setEditing] = useState(null); // 'plain' | 'tagged' | null
   const caretToEnd = (e) => { const n = e.target.value.length; e.target.setSelectionRange(n, n); };
 
@@ -173,7 +179,7 @@ function SentenceFields({ variant, aria, plain, tagged, originalTagged, onPlainC
             className={`flex-1 min-w-0 text-left break-words cursor-text ${textClass}`}
           >
             {!text.trim() ? <span className="text-[#B7B4A9]">Bấm để nhập câu</span>
-              : isPlain ? (variant === 'cs' ? <CodeSwitchText transcript={tagged} accent={AUDIO_PRIMARY} /> : text)
+              : isPlain ? (variant === 'cs' ? <CodeSwitchText transcript={coloredPlain} accent={AUDIO_PRIMARY} /> : text)
                 : originalTagged ? diffWords(originalTagged, tagged).map((t, i) => (
                   <span key={i}>{i > 0 && ' '}<span className={t.changed ? 'bg-[#FCEFC7] rounded-sm' : undefined}>{t.word}</span></span>
                 )) : text}
@@ -193,7 +199,7 @@ function SentenceFields({ variant, aria, plain, tagged, originalTagged, onPlainC
 }
 
 /** Cùng bố cục với khung Đóng góp (Nội dung + Nghĩa từ) nhưng sửa được:
- *  dòng gắn nhãn là ô sửa, câu thường phía trên tự cập nhật theo; nghĩa từ là các chip sửa được. */
+ *  mỗi dòng Câu / Có thẻ là một ô sửa riêng; nghĩa từ là các chip sửa được. */
 function DraftEditor({ original, draft, onChange, showOriginal, maxWords }) {
   const updatePair = (i, key, value) => onChange({ pairs: draft.pairs.map((p, idx) => (idx === i ? { ...p, [key]: value } : p)) });
   return (
@@ -202,7 +208,7 @@ function DraftEditor({ original, draft, onChange, showOriginal, maxWords }) {
         <div className="flex items-center gap-2 mb-2">
           <p className="type-label text-[#16171C]">Nội dung</p>
           <span className="inline-flex items-center gap-1 h-5 px-2 rounded-full type-caption bg-[#EDF7F0] text-[#1F5C3F]">
-            <Pencil className="w-3 h-3" /> Bấm vào câu để sửa
+            <Pencil className="w-3 h-3" /> Bấm vào từng ô để sửa
           </span>
         </div>
         <div className="space-y-3">
@@ -216,9 +222,9 @@ function DraftEditor({ original, draft, onChange, showOriginal, maxWords }) {
                   plain={draft[plainKey]}
                   tagged={draft[variant]}
                   originalTagged={original?.[key]}
-                  // Câu thường sửa -> gắn lại thẻ; dòng có thẻ sửa -> câu thường bỏ thẻ
-                  onPlainChange={(value) => onChange({ [plainKey]: value, [variant]: variant === 'cs' ? retagCs(value, draft.pairs) : retagVi(value) })}
-                  onTaggedChange={(value) => onChange({ [variant]: value, [plainKey]: plainOf(value) })}
+                  coloredPlain={sameText(draft[plainKey], draft[variant]) ? draft[variant] : retagCs(draft[plainKey], draft.pairs)}
+                  onPlainChange={(value) => onChange({ [plainKey]: value })}
+                  onTaggedChange={(value) => onChange({ [variant]: value })}
                 />
                 {/* Đề xuất sửa: còn hiện câu đang có trong kho để đối chiếu */}
                 {showOriginal && original?.[key] && original[key] !== draft[variant].trim() && (
@@ -373,16 +379,23 @@ export default function ReviewContribution() {
 
   // Call API lấy nhiệm vụ duyệt đang giao. Mặc định "Duyệt tự do" (không ?taskId=): không tiến độ, không tính vào nhiệm vụ nào;
   // chọn một nhiệm vụ thì hiện tiến độ và kết quả báo lỗi được tính vào chỉ tiêu nhiệm vụ đó
-  const { data: progress } = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
-  // Chỉ nhiệm vụ đóng góp (bỏ nhiệm vụ duyệt ghi âm / video)
-  const tasks = (progress?.activeTasks ?? []).filter((t) => {
-    const type = String(t.taskType || '').toLowerCase();
-    return type === 'contribution' || (!['report', 'proposal'].includes(type) && t.contributionTaskId != null);
-  });
-  const selectedTask = tasks.find((t) => String(t.taskId) === searchParams.get('taskId')) ?? null;
+  const { data: progress, isLoading: isLoadingProgress } = useQuery({ queryKey: [GET_REVIEWER_PROGRESS_API], queryFn: getReviewerProgressApi });
+  // Nhiệm vụ đóng góp và nhiệm vụ câu báo lỗi (ghi âm / hội thoại có trang riêng)
+  const activeTasks = progress?.activeTasks ?? [];
+  const contributionTasks = activeTasks.filter((t) => reviewTaskType(t) === 'contribution');
+  const reportTasks = activeTasks.filter((t) => reviewTaskType(t) === 'report');
+  const urlTaskId = searchParams.get('taskId');
+  const selectedTask = [...contributionTasks, ...reportTasks].find((t) => String(t.taskId) === urlTaskId) ?? null;
+  const isReportTask = reportTasks.includes(selectedTask);
+  // Có ?taskId= thì đợi biết đó là nhiệm vụ gì rồi mới tải danh sách
+  const scopeReady = !urlTaskId || !isLoadingProgress;
+  // Nhiệm vụ đóng góp chỉ có câu đóng góp, nhiệm vụ câu báo lỗi chỉ có đề xuất, duyệt tự do có cả hai
+  const showProposals = scopeReady && (!selectedTask || isReportTask);
+  const showContributions = scopeReady && !isReportTask;
+  const reviewTaskId = isReportTask ? selectedTask.taskId : undefined;
   // Task duyệt ghép cặp (vd. #320) trả contributionTaskId = task đóng góp gốc (#319);
   // API /api/reviewer/contributions chỉ nhận mã task đóng góp gốc, gửi mã task duyệt sẽ bị 403
-  const taskId = selectedTask?.contributionTaskId ?? selectedTask?.taskId; // undefined = duyệt tự do
+  const taskId = isReportTask ? undefined : selectedTask?.contributionTaskId ?? selectedTask?.taskId; // undefined = duyệt tự do
   const FREE_MODE = 'free';
 
   // 1 danh sách chung: đề xuất (Báo lỗi / Đề xuất sửa) xếp trước, câu đóng góp xếp sau
@@ -400,19 +413,19 @@ export default function ReviewContribution() {
   const topicName = (code) => topics.find((t) => t.code === code)?.name ?? code;
 
   // Call API lấy tổng số của 2 hàng chờ -> ghép 2 API thành 1 danh sách phân trang.
-  // Báo lỗi chỉ nằm ở kho tự do -> chọn nhiệm vụ thì không lấy đề xuất, chỉ lấy câu đóng góp của nhiệm vụ đó
   const proposalCountQuery = useQuery({
-    queryKey: [GET_REVIEWER_PROPOSALS_API, 'count'],
-    queryFn: () => getReviewerProposalsApi({ page: 1, pageSize: 1 }),
-    enabled: !taskId,
+    queryKey: [GET_REVIEWER_PROPOSALS_API, reviewTaskId ?? 'free', 'count'],
+    queryFn: () => getReviewerProposalsApi({ reviewTaskId, page: 1, pageSize: 1 }),
+    enabled: showProposals,
   });
   const contributionCountQuery = useQuery({
     queryKey: [GET_REVIEWER_CONTRIBUTIONS_API, taskId ?? 'free', 'count'],
     queryFn: () => getReviewerContributionsApi({ taskId, page: 1, pageSize: 1 }),
+    enabled: showContributions,
   });
-  const countsReady = Boolean((taskId || proposalCountQuery.data) && contributionCountQuery.data);
-  const proposalTotal = taskId ? 0 : proposalCountQuery.data?.total ?? 0;
-  const contributionTotal = contributionCountQuery.data?.total ?? 0;
+  const countsReady = scopeReady && Boolean((!showProposals || proposalCountQuery.data) && (!showContributions || contributionCountQuery.data));
+  const proposalTotal = showProposals ? proposalCountQuery.data?.total ?? 0 : 0;
+  const contributionTotal = showContributions ? contributionCountQuery.data?.total ?? 0 : 0;
   const totalPages = Math.max(1, Math.ceil((proposalTotal + contributionTotal) / PAGE_SIZE));
 
   // Vị trí trang hiện tại trong danh sách chung
@@ -423,9 +436,9 @@ export default function ReviewContribution() {
 
   // Call API lấy trang đề xuất (cùng cỡ trang nên trang N của danh sách chung = trang N của đề xuất)
   const proposalQuery = useQuery({
-    queryKey: [GET_REVIEWER_PROPOSALS_API, page],
-    queryFn: () => getReviewerProposalsApi({ page, pageSize: PAGE_SIZE }),
-    enabled: !taskId && countsReady && proposalsOnPage > 0,
+    queryKey: [GET_REVIEWER_PROPOSALS_API, reviewTaskId ?? 'free', page],
+    queryFn: () => getReviewerProposalsApi({ reviewTaskId, page, pageSize: PAGE_SIZE }),
+    enabled: countsReady && proposalsOnPage > 0,
     placeholderData: keepPreviousData,
   });
 
@@ -459,7 +472,7 @@ export default function ReviewContribution() {
   const script = current?.type === 'script' ? current.data : null;
 
   const listQueries = [proposalCountQuery, contributionCountQuery, proposalQuery, ...contributionQueries];
-  const isLoadingList = listQueries.some((q) => q.isLoading);
+  const isLoadingList = !scopeReady || listQueries.some((q) => q.isLoading);
   const listError = listQueries.find((q) => q.isError)?.error;
   const refetchList = () => {
     queryClient.invalidateQueries({ queryKey: [GET_REVIEWER_PROPOSALS_API] });
@@ -540,8 +553,8 @@ export default function ReviewContribution() {
     resolveProposal({
       proposalId: selected.proposalId,
       decision: 'Accepted',
-      // Báo lỗi: kết quả tính vào chỉ tiêu của nhiệm vụ duyệt đang chọn
-      reviewTaskId: selectedTask?.taskId,
+      // Câu báo lỗi phải chốt kèm đúng nhiệm vụ chứa nó, kể cả khi mở từ Duyệt tự do
+      reviewTaskId: selected.reviewTaskId ?? undefined,
       appliedCsContent: draft.cs.trim(),
       appliedViContent: draft.vi.trim(),
       appliedAlignment: alignmentOf(draft.pairs),
@@ -558,10 +571,10 @@ export default function ReviewContribution() {
     if (!rejectTarget) return;
     if (rejectTarget.type === 'delete') {
       // Xoá câu: câu chuyển deactivated, rời mọi hàng đợi; lý do không bắt buộc
-      resolveProposal({ proposalId: rejectTarget.item.proposalId, decision: 'Deleted', comment: rejectComment.trim() || null, reviewTaskId: selectedTask?.taskId });
+      resolveProposal({ proposalId: rejectTarget.item.proposalId, decision: 'Deleted', comment: rejectComment.trim() || null, reviewTaskId: rejectTarget.item.reviewTaskId ?? undefined });
     } else if (rejectTarget.type === 'proposal') {
       // Từ chối đề xuất: bắt buộc ghi lý do, câu giữ nguyên
-      resolveProposal({ proposalId: rejectTarget.item.proposalId, decision: 'Rejected', comment: rejectComment.trim(), reviewTaskId: selectedTask?.taskId });
+      resolveProposal({ proposalId: rejectTarget.item.proposalId, decision: 'Rejected', comment: rejectComment.trim(), reviewTaskId: rejectTarget.item.reviewTaskId ?? undefined });
     } else {
       // Từ chối câu đóng góp: bắt buộc mã lỗi từ GET /api/script-error-reasons
       reviewScript({ scriptId: rejectTarget.item.scriptId, action: 'Rejected', errorReasonCode: rejectReasonCode, comment: rejectComment.trim() || null });
@@ -594,16 +607,16 @@ export default function ReviewContribution() {
             className="w-full appearance-none truncate type-label border border-[#E5E2D8] rounded-lg pl-2 pr-7 py-1 bg-white text-[#16171C] outline-none focus:border-[#16A34A] cursor-pointer"
           >
             <option value={FREE_MODE}>Duyệt tự do</option>
-            {tasks.length > 0 && (
-              <optgroup label="Nhiệm vụ đóng góp">
-                {tasks.map((t) => <option key={t.taskId} value={t.taskId}>{t.description || `Nhiệm vụ #${t.taskId}`}</option>)}
+            {[['Nhiệm vụ đóng góp', contributionTasks], ['Nhiệm vụ câu báo lỗi', reportTasks]].map(([label, group]) => group.length > 0 && (
+              <optgroup key={label} label={label}>
+                {group.map((t) => <option key={t.taskId} value={t.taskId}>{t.description || `Nhiệm vụ #${t.taskId}`}</option>)}
               </optgroup>
-            )}
+            ))}
           </select>
           <ChevronDown className="w-3.5 h-3.5 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[#6E7078]" />
           </div>
           <p className="type-meta text-[#9A9CA3] truncate min-w-0 hidden sm:block">
-            {selectedTask ? 'Câu đóng góp của nhiệm vụ · tính vào tiến độ' : 'Câu đóng góp và báo lỗi · không tính vào nhiệm vụ nào'}
+            {selectedTask ? `${isReportTask ? 'Câu báo lỗi' : 'Câu đóng góp'} của nhiệm vụ · tính vào tiến độ` : 'Câu đóng góp và báo lỗi · không tính vào nhiệm vụ nào'}
           </p>
         </div>
         <button onClick={() => navigate('/reviewer/task')} className="ml-auto type-label flex items-center gap-1.5 hover:underline shrink-0 whitespace-nowrap cursor-pointer" style={{ color: ACCENT }}>

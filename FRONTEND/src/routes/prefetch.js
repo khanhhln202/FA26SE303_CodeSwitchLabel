@@ -91,10 +91,10 @@ Object.assign(ROUTE_PREFETCH, {
     import('../pages/ReviewerTemplate/Review/ReviewContribution/index');
     // Tab mặc định là Đề xuất & báo lỗi. Tab Câu đóng góp KHÔNG tải trước vì gọi next là nhận giữ câu
     prefetchData({
-      queryKey: [GET_REVIEWER_PROPOSALS_API, 1],
+      queryKey: [GET_REVIEWER_PROPOSALS_API, 'free', 1],
       queryFn: () => getReviewerProposalsApi({ page: 1, pageSize: 10 }),
     });
-    prefetchData({ queryKey: [GET_REVIEWER_PROPOSALS_API, 'count'], queryFn: () => getReviewerProposalsApi({ page: 1, pageSize: 1 }) });
+    prefetchData({ queryKey: [GET_REVIEWER_PROPOSALS_API, 'free', 'count'], queryFn: () => getReviewerProposalsApi({ page: 1, pageSize: 1 }) });
     prefetchData({ queryKey: [GET_TOPICS_API], queryFn: getTopicsApi, staleTime: Infinity });
   },
   '/reviewer/history-recording': () => {
