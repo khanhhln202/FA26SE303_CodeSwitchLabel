@@ -1619,9 +1619,8 @@ public partial class SourceVideoService(
             var probe = await audio.ProbeAsync(wavPath, ct);
             video.DurationSec = probe.DurationSec;
 
-            var asrPath = Path.Combine(tempDir.FullName, "recognition.mp3");
-            await audio.ConvertToMp3Async(wavPath, asrPath, ct, Options.ProcessTimeoutSeconds);
-            var transcript = await asr.TranscribeFileAsync(asrPath, ct);
+            var transcript = await TranscribeSourceAsync(audio, asr, wavPath, probe.DurationSec,
+                Options.ProcessTimeoutSeconds, ct);
             var segments = BuildSegments(transcript, probe.DurationSec);
 
             if (segments.Count == 0)
@@ -1908,6 +1907,54 @@ public partial class SourceVideoService(
         "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.",
         "e.g.", "i.e.", "ts.", "ths.", "pgs.", "gs.", "ks.", "tp.", "q."
     };
+
+    internal static async Task<AsrTranscript> TranscribeSourceAsync(
+        IAudioProcessor audio, ITimedAsrClient asr, string wavPath, decimal duration,
+        int timeoutSeconds, CancellationToken ct)
+    {
+        const int window = 120;
+        if (duration <= window)
+        {
+            var mp3 = Path.Combine(Path.GetDirectoryName(wavPath)!, "recognition.mp3");
+            await audio.ConvertToMp3Async(wavPath, mp3, ct, timeoutSeconds);
+            return await asr.TranscribeFileAsync(mp3, ct);
+        }
+
+        // Reuse one WAV in this job's temporary directory. Bound ASR memory and avoid MP3 padding.
+        var clip = Path.Combine(Path.GetDirectoryName(wavPath)!, "recognition.wav");
+        var segments = new List<AsrSegment>();
+        var words = new List<AsrWord>();
+        var texts = new List<string>();
+        var completeWords = true;
+        var model = "";
+        duration = Math.Round(duration, 3);
+        for (decimal start = 0; start < duration; start += window)
+        {
+            ct.ThrowIfCancellationRequested();
+            var end = Math.Min(start + window, duration);
+            await audio.CutAsync(wavPath, clip, start, end, ct);
+            var part = await asr.TranscribeFileAsync(clip, ct);
+            model = part.Model;
+            if (!part.Segments.Any(s => !string.IsNullOrWhiteSpace(s.Text)))
+            {
+                if (string.IsNullOrWhiteSpace(part.Text)) continue;
+                throw new UnprocessableException("source_timed_transcript_missing",
+                    $"ASR không trả mốc thời gian cho đoạn {start}–{end} giây.");
+            }
+
+            texts.Add(part.Text.Trim());
+            decimal Offset(decimal time) => Math.Clamp(start + time, start, end);
+            foreach (var s in part.Segments)
+                segments.Add(new AsrSegment(Offset(s.StartSec), Offset(s.EndSec), s.Text));
+
+            // BuildSegments prefers words. A partial word list would silently drop entire clips.
+            if (part.Words is not { Count: > 0 }) completeWords = false;
+            else if (completeWords)
+                foreach (var w in part.Words)
+                    words.Add(new AsrWord(Offset(w.StartSec), Offset(w.EndSec), w.Text));
+        }
+        return new AsrTranscript(string.Join(" ", texts), model, segments, completeWords ? words : null);
+    }
 
     internal static List<SourceSegment> BuildSegments(AsrTranscript transcript, decimal duration)
     {
