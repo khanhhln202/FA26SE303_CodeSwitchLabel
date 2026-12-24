@@ -1,3 +1,5 @@
+using CodeSwitchLabel.Repositories.Enums;
+using Microsoft.EntityFrameworkCore;
 using System.Net;
 using System.Text.Json;
 using CodeSwitchLabel.Tests.Infrastructure;
@@ -81,5 +83,79 @@ public class CoordinationApiTests(DatabaseFixture fixture) : ApiTestBase(fixture
         Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(path + "/advance", command, await GetSpeakerTokenAsync())).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(path + "/advance", command, token)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(path + "/advance", command with { version = 1 }, token)).StatusCode);
+    }
+}
+
+[Collection("Database")]
+[Trait("Category", "Integration")]
+public class StageVisibilityApiTests : IntegrationTestBase
+{
+    private readonly DatabaseFixture fixture;
+
+    public StageVisibilityApiTests(DatabaseFixture fixture) : base(fixture) => this.fixture = fixture;
+
+    [Theory]
+    [InlineData(TaskType.Recording)]
+    [InlineData(TaskType.Contribution)]
+    public async Task OnlyCurrentAssignmentsAppearUntilFinished(TaskType type)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var speakerUser = await CreateUserAsync(NewUniqueEmail("stage-speaker"), RoleName.Speaker);
+        var reviewerUser = await CreateUserAsync(NewUniqueEmail("stage-reviewer"), RoleName.Reviewer);
+        // Committed assignments must never affect the shared test wave.
+        var manager = await CreateUserAsync(NewUniqueEmail("stage-manager"), RoleName.TaskManager);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var wave = await CreateWaveAsync($"Visibility {Guid.NewGuid():N}", 100,
+            today.AddDays(-1), today.AddDays(10), manager.UserId);
+        wave.AssignedTo = manager.UserId;
+        await Db.SaveChangesAsync(ct);
+        var root = await CreateTaskAsync(wave.WaveId, type, 2, manager.UserId);
+        var tasks = new Dictionary<long, string>();
+        var reviews = new Dictionary<long, string>();
+        string[] kinds = type == TaskType.Recording ? ["Recording", "Retake", "Reserve"] : ["Contribution", "Supplement"];
+        foreach (var kind in kinds)
+        {
+            var source = root;
+            if (kind != kinds[0])
+            {
+                source = await CreateTaskAsync(wave.WaveId, type, 2, manager.UserId);
+                source.ParentTaskId = root.TaskId;
+                source.ChildKind = kind;
+            }
+            var review = await CreateTaskAsync(wave.WaveId, TaskType.Review, 2, manager.UserId);
+            if (type == TaskType.Recording) review.RecordingTaskId = source.TaskId;
+            else review.ContributionTaskId = source.TaskId;
+            source.Assignments.Add(new() { UserId = speakerUser.UserId, TargetQty = 2,
+                AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+            review.Assignments.Add(new() { UserId = reviewerUser.UserId, TargetQty = 2,
+                AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+            tasks.Add(source.TaskId, kind == "Supplement" ? "Review" : kind);
+            reviews.Add(review.TaskId, kind is "Retake" or "Reserve" ? kind : "Review");
+        }
+
+        // The HTTP clients read through separate database connections.
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+        using var speaker = fixture.CreateClientWithAuth(await fixture.GetAccessTokenAsync(speakerUser.Email));
+        using var reviewer = fixture.CreateClientWithAuth(await fixture.GetAccessTokenAsync(reviewerUser.Email));
+        string[] stages = type == TaskType.Recording
+            ? ["Recording", "Review", "Retake", "Reserve", "Finished"]
+            : ["Contribution", "Review", "Finished"];
+        foreach (var stage in stages)
+        {
+            root.CoordinationStage = stage;
+            await Db.SaveChangesAsync(ct);
+            using var progress = JsonDocument.Parse(await speaker.GetStringAsync("/api/speaker/progress", ct));
+            using var queue = JsonDocument.Parse(await reviewer.GetStringAsync("/api/reviewer/tasks", ct));
+            Check(progress.RootElement.GetProperty("activeTasks"), tasks, stage);
+            Check(queue.RootElement, reviews, stage);
+        }
+
+        static void Check(JsonElement list, Dictionary<long, string> expected, string stage)
+        {
+            var ids = list.EnumerateArray().Select(t => t.GetProperty("taskId").GetInt64()).ToHashSet();
+            foreach (var (id, visibleStage) in expected)
+                Assert.Equal(visibleStage == stage, ids.Contains(id));
+        }
     }
 }

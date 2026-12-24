@@ -92,21 +92,23 @@ public sealed class TaskServiceProgressTests
         Assert.Equal(8, result.TotalSubmitted);
     }
 
-    [Fact]
-    public async Task Speaker_TienDo_KhongVuotChiTieu()
+    [Theory]
+    [InlineData(10)]
+    [InlineData(11)]
+    public async Task Speaker_HidesCompletedRecordingQuotaAndKeepsTotals(int submitted)
     {
-        // Cặp câu bị từ chối rồi thu lại thì cảm ứng chồng lên nhau — trên hiển thị vẫn không quá 100%.
         _tasks.Setup(t => t.GetActiveRowsForAssigneeAsync(9, TaskType.Recording, It.IsAny<CancellationToken>()))
             .ReturnsAsync([Row(submittedPairs: 10)]);
         _tasks.Setup(t => t.GetSpeakerTotalsAsync(9, It.IsAny<CancellationToken>()))
             .ReturnsAsync((10, 0));
         _tasks.Setup(t => t.GetAssigneeSubmittedAsync(7, TaskType.Recording, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<long, int> { [9] = 11, [10] = 6, [11] = 7 });
+            .ReturnsAsync(new Dictionary<long, int> { [9] = submitted, [10] = 6, [11] = 7 });
 
         var result = await _service.GetSpeakerProgressAsync(9, TestContext.Current.CancellationToken);
 
-        var progress = Assert.Single(result.ActiveTasks).MyProgress;
-        Assert.Equal(100, progress.Percent);
+        Assert.Empty(result.ActiveTasks);
+        Assert.Equal(10, result.TotalSubmitted);
+        Assert.Equal(100, TaskStateMachine.Percent(submitted, 10));
     }
 
     /// <summary>

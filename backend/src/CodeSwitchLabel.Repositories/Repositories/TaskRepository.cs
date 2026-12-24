@@ -550,15 +550,16 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
     }
 
     public Task<List<TaskRow>> GetActiveRowsForAssigneeAsync(
-        long userId, TaskType type, CancellationToken ct = default) =>
-        ProjectRows(db.WorkTasks
-                .AsNoTracking()
-                .Where(t => t.TaskType == type)
-                // trả cả task đã đủ chỉ tiêu — người nhận vẫn làm thêm được.
+        long userId, TaskType type, CancellationToken ct = default)
+    {
+        var visible = ActiveTaskVisibility.Sources(db, forReviewer: false);
+        return ProjectRows(db.WorkTasks.AsNoTracking()
+                .Where(t => t.TaskType == type && visible.Contains(t.TaskId))
                 .Where(t => t.Status != WorkTaskStatus.Cancelled)
                 .Where(t => t.Assignments.Any(a => a.UserId == userId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled))
                 .OrderBy(t => t.Deadline), speakerView: type == TaskType.Recording)
             .ToListAsync(ct);
+    }
 
     public async Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(
         long taskId, TaskType type, CancellationToken ct = default)

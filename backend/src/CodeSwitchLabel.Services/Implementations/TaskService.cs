@@ -2049,6 +2049,9 @@ public class TaskService(
             var myTarget = row.Assignees.FirstOrDefault(a => a.UserId == speakerId)?.TargetQty
                            ?? SplitQuotaAt(row.TargetQty, row.Assignees.Count, myIndex);
 
+            if (row.TaskType == TaskType.Recording && nop.GetValueOrDefault(speakerId) >= myTarget)
+                continue;
+
             active.Add(row.ToSpeakerActiveTask(
                 now, nop.GetValueOrDefault(speakerId), myTarget, nop.Values.Sum()));
         }

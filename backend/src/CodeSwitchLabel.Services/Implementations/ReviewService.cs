@@ -194,7 +194,39 @@ public class ReviewService(
             throw new ForbiddenException(
                 "task_not_reviewable", $"Task #{taskId} không phải task duyệt được giao cho bạn.");
 
-        return await taskService.GetAsync(taskId, ct: ct);
+        var rows = await reviews.GetActiveTaskProgressAsync(reviewerId, clock.GetUtcNow(), ct, includeOtherStages: true);
+        var root = rows.FirstOrDefault(r => r.TaskId == taskId)?.RetakeRootId;
+        if (root == null) return await taskService.GetAsync(taskId, ct: ct);
+
+        var members = rows.Where(r => r.RetakeRootId == root).OrderBy(r => r.TaskId).ToList();
+        var details = new List<TaskDetailDto>();
+        foreach (var member in members)
+            details.Add(await taskService.GetAsync(member.TaskId, ct: ct));
+
+        var first = details[0];
+        var group = CombineRetakes(members);
+        var progress = first.Summary.Progress with
+        {
+            TargetQty = group.TargetQty, Done = group.Done,
+            Percent = TaskStateMachine.Percent(group.Done, group.TargetQty),
+            Submitted = details.Sum(d => d.Summary.Progress.Submitted),
+            UsableItems = details.Sum(d => d.Summary.Progress.UsableItems),
+            TotalItems = details.Sum(d => d.Summary.Progress.TotalItems)
+        };
+        return first with
+        {
+            Summary = first.Summary with
+            {
+                Progress = progress,
+                Status = group.Done < group.TargetQty ? WorkTaskStatus.InProgress : first.Summary.Status,
+                Assignees = details.SelectMany(d => d.Summary.Assignees).GroupBy(a => a.UserId)
+                    .Select(g => g.First() with { TargetQty = g.Key == reviewerId ? group.TargetQty : g.Sum(a => a.TargetQty ?? 0),
+                        Done = g.Sum(a => a.Done), Failed = g.Sum(a => a.Failed) }).ToList()
+            },
+            Assignments = details.SelectMany(d => d.Assignments).ToList(),
+            Items = details.SelectMany(d => d.Items).DistinctBy(i => i.Id).ToList(),
+            ImportedQty = details.Sum(d => d.ImportedQty)
+        };
     }
 
     private async Task EnsureReviewStageAsync(Recording recording, CancellationToken ct)
@@ -633,10 +665,25 @@ public class ReviewService(
         return [.. visible.Select(v => v.ToDto(includeReviewer: role != ViewerRole.Speaker))];
     }
 
+    private static ReviewTaskProgress CombineRetakes(IEnumerable<ReviewTaskProgress> members)
+    {
+        var first = members.MinBy(m => m.TaskId)!;
+        if (first.RetakeRootId == null) return first;
+        return first with
+        {
+            TargetQty = members.Sum(m => m.TargetQty),
+            // Extra reviews on one child cannot complete a different speaker's quota.
+            Done = members.Sum(m => Math.Min(m.Done, m.TargetQty))
+        };
+    }
+
     public async Task<ReviewerProgressDto> GetProgressAsync(long reviewerId, CancellationToken ct = default)
     {
         var now = clock.GetUtcNow();
         var tasks = (await reviews.GetActiveTaskProgressAsync(reviewerId, now, ct))
+            .GroupBy(t => (t.RetakeRootId, SingleId: t.RetakeRootId == null ? t.TaskId : 0))
+            .Select(CombineRetakes)
+            .Where(t => t.Stage != null || t.Done < t.TargetQty)
             .Concat(await reviews.GetActiveContributionTaskProgressAsync(reviewerId, now, ct))
             .Concat(await reviews.GetActiveVideoTaskProgressAsync(reviewerId, now, ct))
             .ToList();

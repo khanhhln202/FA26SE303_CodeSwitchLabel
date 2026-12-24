@@ -398,6 +398,11 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
 
         var progress = await TaskService.GetSpeakerProgressAsync(speaker.UserId, ct);
         Assert.Equal(1, Assert.Single(progress.ActiveTasks).MyProgress.Submitted);
+
+        var last = await CreateRecordingAsync(partial, speaker.UserId, SentenceVariant.PureVietnamese);
+        last.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+        Assert.Empty((await TaskService.GetSpeakerProgressAsync(speaker.UserId, ct)).ActiveTasks);
     }
 
     [Fact]
