@@ -14,9 +14,9 @@ export const getReviewerProgressApi = async () => {
   }
 };
 
-// Nhiệm vụ đang giao cho mình (gồm Review, Contribution, Video): GET /api/reviewer/tasks
+// Nhiệm vụ đang giao cho mình (gồm Review, Contribution, Video, Report): GET /api/reviewer/tasks
 // Mỗi mục: { taskId, description, targetQty, done, percent, deadline, hoursRemaining, isOverdue,
-//   taskType: "Review" | "Contribution" | "Video", stage, recordingTaskId, contributionTaskId }
+//   taskType: "Review" | "Contribution" | "Video" | "Report" (câu báo lỗi), stage, recordingTaskId, contributionTaskId }
 export const getReviewerTasksApi = async () => {
   try {
     const response = await httpClient.get("/api/reviewer/tasks");
@@ -200,14 +200,15 @@ export const getReviewerRecordingHistoryApi = async ({ taskId, status, search, p
   }
 };
 
-// Hàng chờ đề xuất báo lỗi / sửa câu của Speaker: GET /api/reviewer/proposals?Kind=&Domain=&Keyword=&Page=&PageSize= (cũ nhất trước)
+// Hàng chờ đề xuất báo lỗi / sửa câu của Speaker: GET /api/reviewer/proposals?ReviewTaskId=&Kind=&Domain=&Keyword=&Page=&PageSize= (cũ nhất trước)
 // Mỗi mục: { proposalId, kind: "Report" | "Edit", status, scriptId, domain, proposerId, proposerName, errorReasonCode,
 //   errorReasonDescription, comment, createdAt, original: { csContent, csPlain, viContent, viPlain, alignment },
-//   proposed (chỉ có với Edit, Report là null) }
-export const getReviewerProposalsApi = async ({ kind, domain, keyword, page = 1, pageSize = 10 } = {}) => {
+//   proposed (chỉ có với Edit, Report là null), reviewTaskId (nhiệm vụ câu báo lỗi chứa câu này, null = chưa thuộc nhiệm vụ nào) }
+// Truyền reviewTaskId = chỉ câu báo lỗi của nhiệm vụ đó mà mình được phân
+export const getReviewerProposalsApi = async ({ reviewTaskId, kind, domain, keyword, page = 1, pageSize = 10 } = {}) => {
   try {
     const response = await httpClient.get("/api/reviewer/proposals", {
-      params: { Kind: kind || undefined, Domain: domain || undefined, Keyword: keyword || undefined, Page: page, PageSize: pageSize },
+      params: { ReviewTaskId: reviewTaskId || undefined, Kind: kind || undefined, Domain: domain || undefined, Keyword: keyword || undefined, Page: page, PageSize: pageSize },
     });
     return response.data;
   } catch (error) {

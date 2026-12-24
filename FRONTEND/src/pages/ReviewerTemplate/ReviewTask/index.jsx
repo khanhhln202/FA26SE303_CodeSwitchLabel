@@ -8,6 +8,7 @@ import ErrorState from '../../../components/ErrorState/ErrorState';
 import { SPEAKER_ACCENT_ACTIVE_ICON as ACCENT } from '../../../constants/theme'; // xanh lá thương hiệu
 import { getReviewerTasksApi } from '../../../services/reviewerApi';
 import { GET_REVIEWER_TASKS_API } from '../../../utils/queryKey';
+import { reviewTaskPath, reviewTaskType } from '../../../utils/reviewTask';
 
 // "2026-11-07T23:59:59+00:00" -> "07/11/2026" (giờ máy người dùng)
 function formatDate(iso) {
@@ -26,23 +27,19 @@ function remainingText(hours) {
 // Loại nhiệm vụ theo taskType (+ stage với video) của GET /api/reviewer/tasks.
 // Task video: API trả 1 dòng/nhiệm vụ (stage null); có stage thì ghi thêm bước.
 function taskKind(task) {
-  const taskType = String(task.taskType || '').toLowerCase();
-  if (taskType === 'report' || taskType === 'proposal') {
-    return { label: 'Duyệt đề xuất câu', Icon: FileText, unit: 'câu', path: '/reviewer/contribution' };
-  }
-  if (taskType === 'contribution' || task.contributionTaskId != null) {
-    return { label: 'Duyệt đề xuất câu', Icon: FileText, unit: 'câu', path: `/reviewer/contribution?taskId=${task.taskId}` };
-  }
-  if (taskType === 'video') {
+  const type = reviewTaskType(task);
+  const path = reviewTaskPath(task);
+  if (type === 'report' || type === 'contribution') return { label: 'Duyệt đề xuất câu', Icon: FileText, unit: 'câu', path };
+  if (type === 'video') {
     const step = task.stage === 'Labels' ? ' · Bước 2: Duyệt nhãn' : task.stage === 'Transcript' ? ' · Bước 1: Sửa câu' : '';
     return {
       label: `Duyệt hội thoại${step}`,
       Icon: Clapperboard,
       unit: 'video',
-      path: `/reviewer/source-video?taskId=${task.taskId}`,
+      path,
     };
   }
-  return { label: 'Duyệt ghi âm', Icon: Headphones, unit: 'bản', path: `/reviewer/recording?taskId=${task.taskId}` };
+  return { label: 'Duyệt ghi âm', Icon: Headphones, unit: 'bản', path };
 }
 
 export default function ReviewTasks() {

@@ -24,6 +24,7 @@ import {
   SIDEBAR_ACTIVE_TEXT_SPEAKER as ACCENT_TEXT, // xanh lá đậm cho chữ trên nền nhạt
   AUDIO_PRIMARY,
 } from '../../../constants/theme';
+import { reviewTaskPath } from '../../../utils/reviewTask';
 
 // Nền nhạt của màu thương hiệu (hover nút, tab đang chọn)
 const ACCENT_SOFT = 'rgba(22,163,74,0.08)';
@@ -231,14 +232,7 @@ export default function ReviewDashboard() {
               const percent = Math.min(100, task.percent);
               const urgent = task === urgentTask;
               const title = task.description || `Nhiệm vụ #${task.taskId}`;
-              const taskType = String(task.taskType || '').toLowerCase();
-              const taskPath = taskType === 'report' || taskType === 'proposal'
-                ? '/reviewer/contribution'
-                : taskType === 'contribution' || task.contributionTaskId != null
-                  ? `/reviewer/contribution?taskId=${task.taskId}`
-                  : taskType === 'video'
-                  ? `/reviewer/source-video?taskId=${task.taskId}`
-                  : `/reviewer/recording?taskId=${task.taskId}`;
+              const taskPath = reviewTaskPath(task);
               return (
                 <div key={task.taskId} className={`rounded-xl border px-3 py-1 lg:flex lg:items-center lg:gap-3 ${urgent ? 'border-[#F5DFC0] bg-[#FFFAF1]' : 'border-[#F0EEE6]'}`}>
                   <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
