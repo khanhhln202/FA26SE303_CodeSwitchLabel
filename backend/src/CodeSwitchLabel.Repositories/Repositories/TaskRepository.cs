@@ -96,8 +96,10 @@ public interface ITaskRepository
     /// </summary>
     Task<List<TaskAssignment>> GetOpenAssignmentsAsync(long taskId, CancellationToken ct = default);
     Task<List<TaskAssignment>> GetAssignmentHistoryAsync(long taskId, CancellationToken ct = default);
+    Task<List<TaskAssignment>> GetAssignmentHistoryAsync(long[] taskIds, CancellationToken ct = default);
 
     Task<TaskRow?> GetRowAsync(long taskId, CancellationToken ct = default);
+    Task<List<TaskRow>> GetRowsAsync(long[] taskIds, CancellationToken ct = default);
     Task<List<TaskRow>> GetFamilyAsync(long[] ids,CancellationToken ct);
 
     /// <summary>đợt của một task, để định tuyến công việc sang các task cùng đợt.</summary>
@@ -198,6 +200,7 @@ public interface ITaskRepository
         long taskId, DateTimeOffset now, CancellationToken ct = default);
 
     Task<List<TaskRecording>> GetRecordingItemsAsync(long taskId, CancellationToken ct = default);
+    Task<List<TaskRecording>> GetRecordingItemsAsync(long[] taskIds, CancellationToken ct = default);
     Task<List<TaskVideo>> GetTaskVideoItemsAsync(long taskId, CancellationToken ct = default);
     Task<bool> TryCancelVideoItemsAsync(long taskId, CancellationToken ct = default);
     Task<TaskScript?> GetScriptItemAsync(long taskId, string scriptId, CancellationToken ct = default);
@@ -379,8 +382,19 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
             .OrderBy(a => a.AssignedAt)
             .ToListAsync(ct);
 
+    public Task<List<TaskAssignment>> GetAssignmentHistoryAsync(long[] taskIds, CancellationToken ct = default) =>
+        db.TaskAssignments
+            .AsNoTracking()
+            .Include(a => a.User)
+            .Where(a => taskIds.Contains(a.TaskId))
+            .OrderBy(a => a.TaskId).ThenBy(a => a.AssignedAt)
+            .ToListAsync(ct);
+
     public Task<TaskRow?> GetRowAsync(long taskId, CancellationToken ct = default) =>
         ProjectRows(db.WorkTasks.AsNoTracking().Where(t => t.TaskId == taskId)).FirstOrDefaultAsync(ct);
+
+    public Task<List<TaskRow>> GetRowsAsync(long[] taskIds, CancellationToken ct = default) =>
+        ProjectRows(db.WorkTasks.AsNoTracking().Where(t => taskIds.Contains(t.TaskId))).ToListAsync(ct);
 
     public Task<long?> GetWaveIdAsync(long taskId, CancellationToken ct = default) =>
         db.WorkTasks.AsNoTracking()
@@ -796,6 +810,14 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
             .Include(tr => tr.Recording)
             .Where(tr => tr.TaskId == taskId)
             .OrderBy(tr => tr.IncludedAt).ThenBy(tr => tr.RecordingId)
+            .ToListAsync(ct);
+
+    public Task<List<TaskRecording>> GetRecordingItemsAsync(long[] taskIds, CancellationToken ct = default) =>
+        db.TaskRecordings
+            .AsNoTracking()
+            .Include(tr => tr.Recording)
+            .Where(tr => taskIds.Contains(tr.TaskId))
+            .OrderBy(tr => tr.TaskId).ThenBy(tr => tr.IncludedAt).ThenBy(tr => tr.RecordingId)
             .ToListAsync(ct);
 
     public Task<List<TaskVideo>> GetTaskVideoItemsAsync(long taskId, CancellationToken ct = default) =>

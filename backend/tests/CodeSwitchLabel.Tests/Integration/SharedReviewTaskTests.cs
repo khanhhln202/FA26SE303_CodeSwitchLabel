@@ -95,6 +95,67 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         Assert.True(await Db.Reviews.AnyAsync(v => v.TaskId == second.Review.TaskId && v.ReviewerId == id, ct));
     }
 
+    [Fact]
+    public async Task RetakeGroup_StaysMergedPastDeadlineAndOutsideReviewStage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var reviewer = await CreateUserAsync(NewUniqueEmail("retake-past"), RoleName.Reviewer);
+        var root = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 2, manager.UserId);
+        var id = reviewer.UserId;
+
+        var first = await TaoConRetakeAsync(wave.WaveId, manager.UserId, root.TaskId, id, SpeakerUserId, ct);
+        var speaker2 = await CreateUserAsync(NewUniqueEmail("retake-past-sp"), RoleName.Speaker);
+        var second = await TaoConRetakeAsync(wave.WaveId, manager.UserId, root.TaskId, id, speaker2.UserId, ct);
+        var deadline = DateTimeOffset.UtcNow.AddDays(-1);
+        root.FinalReviewUntil = deadline;
+        root.CoordinationStage = "Reserve";
+        first.Review.Deadline = deadline;
+        second.Review.Deadline = deadline;
+        await Db.SaveChangesAsync(ct);
+
+        var detail = await ReviewService.GetTaskAsync(second.Review.TaskId, id, ct);
+        Assert.Equal(first.Review.TaskId, detail.Summary.TaskId);
+        Assert.Equal(2, detail.Summary.Progress.TargetQty);
+        Assert.Equal(0, detail.Summary.Progress.Done);
+        var page = await ReviewService.GetTaskRecordingsAsync(first.Review.TaskId, id,
+            new TaskReviewQuery { PageSize = 10, GroupBy = TaskReviewGrouping.Recording }, ct);
+        Assert.Equal(2, page.Total);
+        Assert.NotNull(await Reviews.GetNextForReviewerAsync(id, first.Review.TaskId, null, false, 3, null, ct));
+    }
+
+    [Fact]
+    public async Task RetakeGroup_CapsAssigneeDoneAtMemberTarget()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var reviewer = await CreateUserAsync(NewUniqueEmail("retake-cap"), RoleName.Reviewer);
+        var root = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 2, manager.UserId);
+        var id = reviewer.UserId;
+        var (child, review, take) = await TaoConRetakeAsync(wave.WaveId, manager.UserId, root.TaskId, id, SpeakerUserId, ct);
+
+        var script2 = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var take2 = await CreateRecordingAsync(script2.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        take2.TaskId = child.TaskId;
+        Db.TaskRecordings.Add(new TaskRecording
+        {
+            TaskId = review.TaskId,
+            RecordingId = take2.RecordingId,
+            Status = TaskRecordingStatus.Queued
+        });
+        root.CoordinationStage = "Retake";
+        await Db.SaveChangesAsync(ct);
+        await DuyetAsync(take.RecordingId, id, review.TaskId, 1, ct, ReviewDecision.Rejected);
+        await DuyetAsync(take2.RecordingId, id, review.TaskId, 1, ct, ReviewDecision.Rejected);
+
+        var row = (await Tasks.GetRowAsync(review.TaskId, ct))!;
+        Assert.Equal(2, Assert.Single(row.Assignees).Done);
+        var detail = await ReviewService.GetTaskAsync(review.TaskId, id, ct);
+        Assert.Equal(1, detail.Summary.Progress.Done);
+        Assert.Equal(1, Assert.Single(detail.Summary.Assignees, a => a.UserId == id).Done);
+    }
+
     [Theory]
     [InlineData(1, -1, false)]
     [InlineData(1, 0, true)]
@@ -297,6 +358,22 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
 
         await Db.SaveChangesAsync(ct);
         return task;
+    }
+
+    private async Task<(WorkTask Child, WorkTask Review, Recording Take)> TaoConRetakeAsync(
+        long waveId, long managerId, long rootId, long reviewerId, long speakerId, CancellationToken ct)
+    {
+        var child = await CreateTaskAsync(waveId, TaskType.Recording, 1, managerId);
+        child.ParentTaskId = rootId;
+        child.ChildKind = "Retake";
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", speakerId);
+        var take = await CreateRecordingAsync(script.ScriptId, speakerId, SentenceVariant.CodeSwitching);
+        take.TaskId = child.TaskId;
+        var review = await TaoLoDuyetAsync(waveId, managerId, take.RecordingId, [reviewerId], 1, ct);
+        review.RecordingTaskId = child.TaskId;
+        await Db.SaveChangesAsync(ct);
+        return (child, review, take);
     }
 
     [Theory]

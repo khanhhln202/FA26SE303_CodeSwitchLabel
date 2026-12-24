@@ -41,6 +41,7 @@ internal static class ReviewMapper
 
 public class ReviewService(
     IReviewRepository reviews,
+    ITaskRepository tasks,
     CodeSwitchLabelDbContext db,
     IRecordingRepository recordings,
     IScriptRepository scripts,
@@ -194,16 +195,37 @@ public class ReviewService(
             throw new ForbiddenException(
                 "task_not_reviewable", $"Task #{taskId} không phải task duyệt được giao cho bạn.");
 
-        var rows = await reviews.GetActiveTaskProgressAsync(reviewerId, clock.GetUtcNow(), ct, includeOtherStages: true);
-        var root = rows.FirstOrDefault(r => r.TaskId == taskId)?.RetakeRootId;
-        if (root == null) return await taskService.GetAsync(taskId, ct: ct);
+        var members = await reviews.GetRetakeGroupAsync(taskId, reviewerId, ct);
+        if (members.Count == 0) return await taskService.GetAsync(taskId, ct: ct);
 
-        var members = rows.Where(r => r.RetakeRootId == root).OrderBy(r => r.TaskId).ToList();
-        var details = new List<TaskDetailDto>();
-        foreach (var member in members)
-            details.Add(await taskService.GetAsync(member.TaskId, ct: ct));
+        var ids = members.Select(m => m.TaskId).ToArray();
+        var rows = (await tasks.GetRowsAsync(ids, ct)).ToDictionary(r => r.TaskId);
+        var histories = (await tasks.GetAssignmentHistoryAsync(ids, ct)).ToLookup(a => a.TaskId);
+        var recordings = (await tasks.GetRecordingItemsAsync(ids, ct)).ToLookup(i => i.TaskId);
+        var now = clock.GetUtcNow();
+
+        // Read member details in batches: TaskService.GetAsync would lock every child row.
+        var details = members.Select(member =>
+        {
+            var row = rows.TryGetValue(member.TaskId, out var found)
+                ? found
+                : throw new NotFoundException("task_not_found", $"Không tìm thấy task #{member.TaskId}.");
+            return new TaskDetailDto(
+                row.ToListItem(now),
+                [.. histories[member.TaskId].Select(a => new TaskAssignmentDto(
+                    a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt))],
+                [.. recordings[member.TaskId].Select(i => new TaskItemDto(
+                    i.RecordingId, i.Status.ToString(),
+                    $"{i.Recording.SentenceVariant} – {i.Recording.Status} – {i.Recording.DurationSec:0.##} giây",
+                    i.IncludedAt))],
+                row.ImportedQty, row.RecordingTaskId, row.ContributionTaskId);
+        }).ToList();
 
         var first = details[0];
+        if (rows[members[0].TaskId].RecordingTaskId is long sourceId &&
+            await tasks.ScheduledRecordingAsync(sourceId, ct) is { } scheduled)
+            first = first with { RecordingStage = TaskService.CurrentStage(scheduled, now) };
+
         var group = CombineRetakes(members);
         var progress = first.Summary.Progress with
         {
@@ -219,12 +241,15 @@ public class ReviewService(
             {
                 Progress = progress,
                 Status = group.Done < group.TargetQty ? WorkTaskStatus.InProgress : first.Summary.Status,
-                Assignees = details.SelectMany(d => d.Summary.Assignees).GroupBy(a => a.UserId)
+                Assignees = details.Zip(members)
+                    .SelectMany(p => p.First.Summary.Assignees.Select(a =>
+                        a with { Done = Math.Min(a.Done, p.Second.TargetQty) }))
+                    .GroupBy(a => a.UserId)
                     .Select(g => g.First() with { TargetQty = g.Key == reviewerId ? group.TargetQty : g.Sum(a => a.TargetQty ?? 0),
                         Done = g.Sum(a => a.Done), Failed = g.Sum(a => a.Failed) }).ToList()
             },
-            Assignments = details.SelectMany(d => d.Assignments).ToList(),
-            Items = details.SelectMany(d => d.Items).DistinctBy(i => i.Id).ToList(),
+            Assignments = [.. details.SelectMany(d => d.Assignments)],
+            Items = [.. details.SelectMany(d => d.Items).DistinctBy(i => i.Id)],
             ImportedQty = details.Sum(d => d.ImportedQty)
         };
     }

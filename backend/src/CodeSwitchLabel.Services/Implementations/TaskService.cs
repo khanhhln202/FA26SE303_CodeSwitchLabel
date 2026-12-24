@@ -862,7 +862,7 @@ public class TaskService(
         return CurrentStage(task, now);
     }
 
-    private static RecordingStage CurrentStage(WorkTask task, DateTimeOffset now)
+    internal static RecordingStage CurrentStage(WorkTask task, DateTimeOffset now)
     {
         var plan = task.RecordingUntil is null ? null : new RecordingSchedule(task.RecordingUntil.Value,
             task.ReviewUntil!.Value, task.RetakeUntil!.Value, task.FinalReviewUntil!.Value, task.ReserveUntil, task.Version);

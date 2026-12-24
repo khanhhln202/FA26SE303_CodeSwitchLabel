@@ -77,6 +77,10 @@ public interface IReviewRepository
     /// <summary>Task video còn được giao cho reviewer qua cả hai bước video.</summary>
     Task<bool> IsVideoReviewTaskOfAsync(long taskId, long reviewerId, CancellationToken ct = default);
 
+    /// <summary>Các task duyệt cùng nhóm thu lại (Retake) với task này, kể cả đã quá hạn hoặc khác giai đoạn.</summary>
+    Task<List<ReviewTaskProgress>> GetRetakeGroupAsync(
+        long taskId, long reviewerId, CancellationToken ct = default);
+
     Task<TaskRecording?> GetQueuedTaskRecordingAsync(
         long taskId, long reviewerId, string recordingId, CancellationToken ct = default);
 
@@ -266,23 +270,52 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             tv.Status != TaskVideoStatus.Reassigned &&
             tv.Status != TaskVideoStatus.Cancelled, ct);
 
-    // Only expand an ID when both assignments belong to this reviewer.
-    private IQueryable<long> ReviewScope(long taskId, long reviewerId)
+    // Retake review tasks share one group by the retake children's parent; deadline and stage do not matter.
+    private IQueryable<long> RetakeTaskIds(long taskId, long reviewerId)
     {
-        var now = (clock ?? TimeProvider.System).GetUtcNow();
         var members = from review in db.WorkTasks
                       join child in db.WorkTasks on review.RecordingTaskId equals (long?)child.TaskId
                       where child.ChildKind == "Retake" && child.ParentTaskId != null &&
                             review.TaskType == TaskType.Review && review.Status != WorkTaskStatus.Cancelled &&
-                            (review.Deadline == null || review.Deadline > now) &&
                             review.Assignments.Any(a => a.UserId == reviewerId &&
                                 a.AssignmentStatus != AssignmentStatus.Reassigned &&
                                 a.AssignmentStatus != AssignmentStatus.Cancelled)
                       select new { review.TaskId, child.ParentTaskId };
         var roots = members.Where(m => m.TaskId == taskId).Select(m => m.ParentTaskId);
-        return db.WorkTasks.Where(t => t.TaskId == taskId).Select(t => t.TaskId)
-            .Union(members.Where(m => roots.Contains(m.ParentTaskId)).Select(m => m.TaskId));
+        return members.Where(m => roots.Contains(m.ParentTaskId)).Select(m => m.TaskId);
     }
+
+    public Task<List<ReviewTaskProgress>> GetRetakeGroupAsync(
+        long taskId, long reviewerId, CancellationToken ct = default)
+    {
+        var completed = ReviewProgress.Completed(db);
+        var ids = RetakeTaskIds(taskId, reviewerId);
+        return db.TaskAssignments
+            .AsNoTracking()
+            .Where(a => a.UserId == reviewerId &&
+                        a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                        a.AssignmentStatus != AssignmentStatus.Cancelled &&
+                        ids.Contains(a.TaskId))
+            .OrderBy(a => a.TaskId)
+            .Select(a => new ReviewTaskProgress(
+                a.TaskId,
+                a.Task.Description,
+                a.TargetQty ?? a.Task.TargetQty,
+                completed.Count(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId),
+                a.Task.Deadline,
+                TaskType.Review,
+                null,
+                a.Task.RecordingTaskId,
+                a.Task.ContributionTaskId,
+                db.WorkTasks.Where(c => c.TaskId == a.Task.RecordingTaskId && c.ChildKind == "Retake")
+                    .Select(c => c.ParentTaskId).FirstOrDefault()))
+            .ToListAsync(ct);
+    }
+
+    // Only expand an ID when both assignments belong to this reviewer.
+    private IQueryable<long> ReviewScope(long taskId, long reviewerId) =>
+        db.WorkTasks.Where(t => t.TaskId == taskId).Select(t => t.TaskId)
+            .Union(RetakeTaskIds(taskId, reviewerId));
 
     // A rejection completes the pair only for the reviewer who rejected it.
     private IQueryable<string> RejectedPairRecordings(long reviewerId, long? taskId)
