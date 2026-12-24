@@ -215,9 +215,7 @@ public class ReviewService(
                 [.. histories[member.TaskId].Select(a => new TaskAssignmentDto(
                     a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt))],
                 [.. recordings[member.TaskId].Select(i => new TaskItemDto(
-                    i.RecordingId, i.Status.ToString(),
-                    $"{i.Recording.SentenceVariant} – {i.Recording.Status} – {i.Recording.DurationSec:0.##} giây",
-                    i.IncludedAt))],
+                    i.RecordingId, i.Status.ToString(), i.RecordingPreview(), i.IncludedAt))],
                 row.ImportedQty, row.RecordingTaskId, row.ContributionTaskId);
         }).ToList();
 

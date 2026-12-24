@@ -118,6 +118,7 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         Assert.Equal(first.Review.TaskId, detail.Summary.TaskId);
         Assert.Equal(2, detail.Summary.Progress.TargetQty);
         Assert.Equal(0, detail.Summary.Progress.Done);
+        Assert.All(detail.Items, i => Assert.Contains(" · ", i.Preview));
         var page = await ReviewService.GetTaskRecordingsAsync(first.Review.TaskId, id,
             new TaskReviewQuery { PageSize = 10, GroupBy = TaskReviewGrouping.Recording }, ct);
         Assert.Equal(2, page.Total);

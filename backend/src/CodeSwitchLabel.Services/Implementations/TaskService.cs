@@ -81,6 +81,9 @@ internal static class TaskMapper
             r.RecordingTaskId, r.ContributionTaskId, r.ParentTaskId, r.ChildKind, r.Stage);
     }
 
+    public static string RecordingPreview(this TaskRecording i) =>
+        $"{i.Recording.SentenceVariant} · {i.Recording.Status} · {i.Recording.DurationSec:0.##} giây";
+
     // Speaker thấy task của chính mình nên không cần thời điểm tạo.
     // Tiến độ đếm cặp câu đã THU ĐỦ, không đợi duyệt: gửi xong hai bản là cộng 1.
     //
@@ -2430,7 +2433,7 @@ public class TaskService(
                         new TaskItemDto(
                             i.RecordingId,
                             i.Status.ToString(),
-                            $"{i.Recording.SentenceVariant} · {i.Recording.Status} · {i.Recording.DurationSec:0.##} giây",
+                            i.RecordingPreview(),
                             i.IncludedAt))];
 
         var summary = row.ToListItem(now);
