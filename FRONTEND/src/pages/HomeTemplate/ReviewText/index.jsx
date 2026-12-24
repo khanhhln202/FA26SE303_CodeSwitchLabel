@@ -365,7 +365,7 @@ export default function ReviewText() {
       title={selectedTask ? selectedTask.description || selectedTask.taskTitle : null}
       deadline={recordingPackage?.deadline ?? selectedTask?.deadline}
       recorded={scripts.filter((s) => s.status === "recorded").length}
-      total={scripts.length}
+      total={selectedTask?.myProgress?.targetQty ?? scripts.filter((s) => s.status !== "reported").length}
       onChange={handleTaskChange}
     />
   );

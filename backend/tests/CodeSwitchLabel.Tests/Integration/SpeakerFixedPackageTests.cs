@@ -113,12 +113,41 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
         Db.TaskScripts.FirstAsync(ts => ts.TaskId == taskId && ts.ScriptId == scriptId, ct);
 
     [Fact]
+    public async Task ReopeningTwoReportsFillsOnlyMissingSlots()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, speaker, scripts) = await TaoGoiAsync(2, "reopen", ct);
+        foreach (var script in scripts)
+            (await LoadItemAsync(task.TaskId, script.ScriptId, ct)).Status = TaskScriptStatus.Reported;
+        await Db.SaveChangesAsync(ct);
+        async Task AddCandidate()
+        {
+            var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]nhé",
+                $"[vi]Em thử {Guid.NewGuid():N} nhé", "ItTechnology", ManagerUserId);
+            script.WaveId = task.WaveId;
+            await Db.SaveChangesAsync(ct);
+        }
+        async Task<SpeakerTaskScriptListDto> Open() =>
+            await ScriptAssignmentService.GetPackageAsync(speaker.UserId, task.TaskId, ct);
+        await AddCandidate();
+        var partial = await Open();
+        Assert.Single(partial.Items, i => i.Status == SpeakerScriptStatus.Pending);
+        Assert.Equal(2, partial.Items.Count(i => i.Status == SpeakerScriptStatus.Reported));
+        await AddCandidate();
+        var full = await Open();
+        Assert.Equal(4, full.Items.Count);
+        Assert.Equal(2, full.Items.Count(i => i.Status == SpeakerScriptStatus.Pending));
+        Assert.Equal(2, full.Items.Count(i => i.Status == SpeakerScriptStatus.Reported));
+        Assert.Equal(full.Items.Select(i => i.TaskScriptId), (await Open()).Items.Select(i => i.TaskScriptId));
+    }
+
+    [Fact]
     public async Task DanhSachGoi_TraTrangThaiTungCauVaLocBuffer()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (task, speaker, scripts) = await TaoGoiAsync(5, "list", ct);
+        var (task, speaker, scripts) = await TaoGoiAsync(6, "list", ct);
 
-        // Câu 1 chưa thu; câu 2 đủ hai biến thể; câu 3 bỏ qua; câu 4 báo lỗi; câu 5 buffer.
+        // Câu 1 chưa thu; câu 2 đủ hai biến thể; câu 3 bỏ qua; câu 4 báo lỗi; câu 5 và 6 dự phòng.
         var items = await Db.TaskScripts
             .Where(ts => ts.TaskId == task.TaskId)
             .ToDictionaryAsync(ts => ts.ScriptId, ct);
@@ -129,12 +158,13 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
         items[scripts[2].ScriptId].Status = TaskScriptStatus.Skipped;
         items[scripts[3].ScriptId].Status = TaskScriptStatus.Reported;
         items[scripts[4].ScriptId].Status = TaskScriptStatus.Buffer;
+        items[scripts[5].ScriptId].Status = TaskScriptStatus.Buffer;
         await Db.SaveChangesAsync(ct);
 
         var list = await ScriptAssignmentService.GetPackageAsync(speaker.UserId, task.TaskId, ct);
 
-        // Buffer không thuộc gói, bốn câu còn lại đều hiện.
-        Assert.Equal(4, list.Items.Count);
+        // Chỉ một câu dự phòng thay cho lượt báo lỗi, câu dư vẫn ẩn.
+        Assert.Equal(5, list.Items.Count);
 
         var pending = Assert.Single(list.Items, i => i.ScriptId == scripts[0].ScriptId);
         Assert.Equal(SpeakerScriptStatus.Pending, pending.Status);
@@ -150,6 +180,14 @@ public sealed class SpeakerFixedPackageTests : IntegrationTestBase
             Assert.Single(list.Items, i => i.ScriptId == scripts[2].ScriptId).Status);
         Assert.Equal(SpeakerScriptStatus.Reported,
             Assert.Single(list.Items, i => i.ScriptId == scripts[3].ScriptId).Status);
+        var replacement = Assert.Single(list.Items, i =>
+            i.ScriptId == scripts[4].ScriptId || i.ScriptId == scripts[5].ScriptId);
+        Assert.Equal(SpeakerScriptStatus.Pending, replacement.Status);
+        var slot = items[scripts[3].ScriptId];
+        Assert.True(await Db.TaskScripts.AnyAsync(i => i.TaskScriptId == slot.TaskScriptId &&
+            i.Status == TaskScriptStatus.Reported, ct));
+        Assert.True(await Db.TaskScripts.AnyAsync(i => i.TaskScriptId == replacement.TaskScriptId &&
+            i.RootTaskScriptId == slot.TaskScriptId, ct));
 
         // Người ngoài task không đọc được gói.
         var outsider = await CreateUserAsync($"sp-out-{Guid.NewGuid():N}@test.local", RoleName.Speaker);
