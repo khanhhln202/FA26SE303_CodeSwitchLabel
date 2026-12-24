@@ -7,6 +7,53 @@ namespace CodeSwitchLabel.Tests.Services;
 [Trait("Category", "Unit")]
 public sealed class SourceVideoSegmentTests
 {
+    [Theory]
+    [InlineData(1200, 10)]
+    [InlineData(1327, 12)]
+    public async Task LongVideo_UsesSequentialWindowsAndAbsoluteTimes(int duration, int count)
+    {
+        var audio = new Mock<IAudioProcessor>(MockBehavior.Strict);
+        var asr = new Mock<ITimedAsrClient>(MockBehavior.Strict);
+        var path = Path.Combine("job", "audio.wav");
+        var clip = Path.Combine("job", "recognition.wav");
+        int calls = 0;
+        audio.Setup(a => a.CutAsync(path, clip, It.IsAny<decimal>(), It.IsAny<decimal>(), TestContext.Current.CancellationToken))
+            .Callback<string, string, decimal, decimal, CancellationToken>((_, _, start, end, _) =>
+            {
+                Assert.Equal(calls * 120m, start);
+                Assert.Equal(Math.Min(start + 120, duration), end);
+            }).Returns(Task.CompletedTask);
+        asr.Setup(a => a.TranscribeFileAsync(clip, TestContext.Current.CancellationToken)).ReturnsAsync(() =>
+        {
+            calls++;
+            return new AsrTranscript("Hello.", "test", [new(0, 121, "Hello.")], [new(1, 2, "Hello.")]);
+        });
+
+        var result = await SourceVideoService.TranscribeSourceAsync(audio.Object, asr.Object,
+            path, duration, 900, TestContext.Current.CancellationToken);
+        Assert.Equal(count, calls);
+        Assert.Equal(duration, result.Segments[^1].EndSec);
+        Assert.Equal(120, result.Segments[0].EndSec);
+        Assert.Equal(121, result.Words![1].StartSec);
+        Assert.Equal(string.Join(" ", Enumerable.Repeat("Hello.", count)), result.Text);
+        Assert.NotEmpty(SourceVideoService.BuildSegments(result, duration));
+    }
+
+    [Fact]
+    public async Task SilentWindow_PreservesOffsetAndMissingWordsUseSegments()
+    {
+        var asr = new Mock<ITimedAsrClient>();
+        asr.SetupSequence(a => a.TranscribeFileAsync(It.IsAny<string>(), TestContext.Current.CancellationToken))
+            .ReturnsAsync(new AsrTranscript("First.", "test", [new(0, 2, "First.")], [new(0, 2, "First.")]))
+            .ReturnsAsync(new AsrTranscript("", "test", []))
+            .ReturnsAsync(new AsrTranscript("Last.", "test", [new(1, 3, "Last.")]));
+        var result = await SourceVideoService.TranscribeSourceAsync(Mock.Of<IAudioProcessor>(),
+            asr.Object, "audio.wav", 245, 900, TestContext.Current.CancellationToken);
+        Assert.Null(result.Words);
+        Assert.Equal("First. Last.", result.Text);
+        Assert.Equal(241, result.Segments[^1].StartSec);
+    }
+
     [Fact]
     public void BuildSegments_RejectsTimestampsOutsideVideoDuration()
     {

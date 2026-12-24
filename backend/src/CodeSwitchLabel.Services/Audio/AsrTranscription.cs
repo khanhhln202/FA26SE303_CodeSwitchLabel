@@ -238,6 +238,8 @@ public class WhisperAsrClient(
                 if (attempt == 1)
                 {
                     logger.LogWarning(ex, "Không gọi được ASR; thử lại một lần.");
+                    if (wordTimestamps)
+                        await Task.Delay(TimeSpan.FromSeconds(10), ct);
                     continue;
                 }
 
