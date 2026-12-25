@@ -2007,11 +2007,29 @@ public partial class SourceVideoService(
         }
 
         var words = transcript.Words ?? [];
-        if (words.Count > 0 && words.Any(word => EndsSentence(word.Text)))
-            return FromWords(words, duration);
+        var segments = words.Count > 0 ? FromWords(words, duration) : [];
+        if (segments.Count == 0) segments = FromAsrSegments(asrSegments);
 
-        return FromAsrSegments(asrSegments);
+        // Attach very short fragments only to nearby speech, never across a long silence.
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var s = segments[i];
+            if (s.EndSec - s.StartSec >= 1) continue;
+            var left = i > 0 && CanJoin(segments[i - 1], s) ? i - 1 : i;
+            if (left == i && (i + 1 == segments.Count || !CanJoin(s, segments[i + 1]))) continue;
+            segments[left].Text += " " + segments[left + 1].Text;
+            segments[left].EndSec = segments[left + 1].EndSec;
+            segments.RemoveAt(left + 1);
+            i = left - 1;
+        }
+        for (var i = 0; i < segments.Count; i++) segments[i].Position = i + 1;
+        return segments;
+
+        static bool CanJoin(SourceSegment a, SourceSegment b) =>
+            b.StartSec - a.EndSec < 0.5m && b.EndSec - a.StartSec <= MaxSegmentSeconds;
     }
+
+    private const decimal MaxSegmentSeconds = 15m;
 
     /// <summary>
     /// Mỗi câu một segment. Mốc thời gian lấy từ mốc từng từ của ASR, nên câu có thể
@@ -2035,6 +2053,16 @@ public partial class SourceVideoService(
 
         foreach (var word in ordered)
         {
+            if (current.Count > 0)
+            {
+                var last = current[^1];
+                var elapsed = last.EndSec - current[0].StartSec;
+                var naturalBreak = word.StartSec - last.EndSec >= 0.4m ||
+                    last.Text.EndsWith(',') || last.Text.EndsWith(';') || last.Text.EndsWith('，');
+                if (word.EndSec - current[0].StartSec > MaxSegmentSeconds ||
+                    (elapsed >= 10m && naturalBreak))
+                    AddSentence();
+            }
             current.Add(word);
             if (EndsSentence(word.Text)) AddSentence();
         }
@@ -2045,7 +2073,8 @@ public partial class SourceVideoService(
         void AddSentence()
         {
             var start = Math.Max(current[0].StartSec, previousEnd);
-            var end = current[^1].EndSec;
+            // An anomalously long single word has no internal timestamp to split on.
+            var end = Math.Min(current[^1].EndSec, start + MaxSegmentSeconds);
 
             if (end <= start)
             {
@@ -2080,9 +2109,11 @@ public partial class SourceVideoService(
 
         foreach (var asrSegment in asrSegments)
         {
+            if (group.Count > 0 && asrSegment.EndSec - group[0].StartSec > MaxSegmentSeconds)
+                AddGroup();
             group.Add(asrSegment);
             var elapsed = group[^1].EndSec - group[0].StartSec;
-            if (EndsSentence(group[^1].Text) || elapsed >= 15m)
+            if (EndsSentence(group[^1].Text) || elapsed >= MaxSegmentSeconds)
                 AddGroup();
         }
 
@@ -2107,6 +2138,18 @@ public partial class SourceVideoService(
 
                 if (end <= cursor) end = Math.Min(cursor + 0.001m, group[^1].EndSec);
                 if (end <= cursor) continue;
+
+                if (end - cursor > MaxSegmentSeconds)
+                {
+                    // Without word timestamps, estimate boundaries within this sentence only.
+                    var tokens = sentences[i].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    var step = (end - cursor) / tokens.Length;
+                    var estimated = tokens.Select((text, index) => new AsrWord(
+                        cursor + index * step, cursor + (index + 1) * step, text)).ToList();
+                    segments.AddRange(FromWords(estimated, end));
+                    cursor = end;
+                    continue;
+                }
 
                 segments.Add(new SourceSegment
                 {

@@ -8,6 +8,38 @@ namespace CodeSwitchLabel.Tests.Services;
 public sealed class SourceVideoSegmentTests
 {
     [Theory]
+    [InlineData(328, true)]
+    [InlineData(295, false)]
+    public void LongSpeech_KeepsAllWordsAndBoundsEverySegment(int seconds, bool timed)
+    {
+        var words = Enumerable.Range(0, seconds)
+            .Select(i => new AsrWord(i, i + 1, $"word{i}")).ToList();
+        var text = string.Join(" ", words.Select(w => w.Text));
+        var segments = SourceVideoService.BuildSegments(new AsrTranscript(text, "test",
+            [new(0, seconds, text)], timed ? words : null), seconds);
+        Assert.Equal(text, string.Join(" ", segments.Select(s => s.Text)));
+        Assert.Equal(seconds, segments[^1].EndSec);
+        decimal cursor = 0;
+        foreach (var segment in segments)
+        {
+            Assert.Equal(cursor, segment.StartSec);
+            Assert.InRange(segment.EndSec - cursor, 1m, 15m);
+            cursor = segment.EndSec;
+        }
+    }
+
+    [Fact]
+    public void TimedSpeech_PrefersCommaAndPauseAndJoinsTinyTail()
+    {
+        var result = SourceVideoService.BuildSegments(new AsrTranscript("", "test",
+            [new(0, 24, "one, two three. Yes.")],
+            [new(0, 10, "one,"), new(10, 20, "two"), new(21, 23, "three."), new(23, 23.2m, "Yes.")]), 24);
+        Assert.Equal(["one,", "two", "three. Yes."], result.Select(s => s.Text));
+        Assert.Equal([0m, 10m, 21m], result.Select(s => s.StartSec));
+        Assert.Equal([1, 2, 3], result.Select(s => s.Position));
+    }
+
+    [Theory]
     [InlineData(1200, 10)]
     [InlineData(1327, 12)]
     public async Task LongVideo_UsesSequentialWindowsAndAbsoluteTimes(int duration, int count)
