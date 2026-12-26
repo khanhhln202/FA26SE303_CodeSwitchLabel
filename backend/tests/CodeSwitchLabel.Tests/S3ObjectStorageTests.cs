@@ -37,6 +37,23 @@ public class S3ObjectStorageTests
     }
 
     [Fact]
+    public async Task MissingAudio_CanBeSignedButFailsMetadataCheck()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new Mock<IAmazonS3>(MockBehavior.Strict);
+        client.Setup(s => s.GetObjectMetadataAsync(It.Is<Amazon.S3.Model.GetObjectMetadataRequest>(
+            r => r.BucketName == "recordings" && r.Key == "missing.wav"), ct))
+            .ThrowsAsync(new AmazonS3Exception("NoSuchKey"));
+        using var storage = new S3ObjectStorage(client.Object, Options.Create(new ObjectStorageOptions
+        {
+            ServiceUrl = Internal, PublicUrl = Public, BucketName = "recordings",
+            AccessKey = "test", SecretKey = "test-secret", ForcePathStyle = true
+        }), TimeProvider.System, NullLogger<S3ObjectStorage>.Instance);
+        Assert.NotEmpty((await storage.GetDownloadUrlAsync("missing.wav", ct)).Url);
+        await Assert.ThrowsAsync<AmazonS3Exception>(() => storage.CheckObjectAsync("missing.wav", ct));
+    }
+
+    [Fact]
     public async Task LinkNgheTam_KyBangDiaChiTrinhDuyetThayDuoc()
     {
         // Arrange — bucket "recordings" + key bắt đầu bằng "recordings/" nên URL có hai đoạn

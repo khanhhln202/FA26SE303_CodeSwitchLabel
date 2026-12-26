@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.IO;
 using System.Net.Mail;
 using QuestPDF.Fluent;
@@ -18,6 +19,7 @@ public class ConsentService(
     IUserRepository users,
     CodeSwitchLabelDbContext db,
     IObjectStorage storage,
+    IServiceScopeFactory scopes,
     TimeProvider clock) : IConsentService
 {
     public async Task<ConsentDto> RecordConsentAsync(
@@ -32,23 +34,7 @@ public class ConsentService(
         var user = await users.GetByIdAsync(userId, ct)
             ?? throw new NotFoundException("user_not_found", $"Không tìm thấy tài khoản #{userId}.");
 
-        // Bỏ trống thì lấy bản ĐANG HIỆU LỰC, không phải chuỗi "v1" cứng: khi phát hành v2
-        // thì mặc định cũng phải đi theo, nếu không client cũ sẽ ký mãi vào bản đã lui.
-        var version = string.IsNullOrWhiteSpace(request.ConsentVersion)
-            ? (await ActiveDocumentAsync(ct)).Version
-            : request.ConsentVersion.Trim();
-
-        // Phiên bản phải có nội dung thật. Trước đây đây là chuỗi tự do nên client gửi
-        // "v999" hay "abc" cũng được ghi nhận, và hệ thống khẳng định một người đã đồng ý
-        // với văn bản không tồn tại. Database cũng chặn (khoá ngoại V39); kiểm ở đây để
-        // trả lỗi đọc được thay vì để lộ lỗi ràng buộc ra ngoài.
-        if (!await db.ConsentDocuments.AnyAsync(d => d.Version == version, ct))
-        {
-            throw new UnprocessableException(
-                "consent_version_unknown",
-                $"Không có bản cam kết phiên bản \"{version}\". Lấy bản đang hiệu lực ở GET /api/consent.");
-        }
-
+        var version = await ConsentEvidence.ResolveVersionAsync(users, request.ConsentVersion, ct);
         var now = clock.GetUtcNow();
         var signatureKey = await ConsentEvidence.SaveSignatureAsync(storage, request.SignatureDataUrl, ct);
         var profileSnapshot = ConsentEvidence.CreateProfileSnapshot(user);
@@ -58,16 +44,9 @@ public class ConsentService(
             await users.UpsertConsentAsync(
                 userId, version, now, null, null, signatureKey, profileSnapshot, ct);
         }
-        catch
+        catch (Exception ex)
         {
-            try
-            {
-                await storage.DeleteAsync(signatureKey, CancellationToken.None);
-            }
-            catch
-            {
-                // Không che lỗi database gốc khi kho file cũng hỏng.
-            }
+            await UploadCleanup.ConsentAsync(scopes, storage, signatureKey, ex);
             throw;
         }
 
@@ -106,6 +85,11 @@ public class ConsentService(
     public async Task<ConsentDocumentDto> PublishDocumentAsync(
         PublishConsentDocumentRequest request, long createdBy, CancellationToken ct = default)
     {
+        var today = VietnamTime.Today(clock.GetUtcNow());
+        if (request.EffectiveFrom > today)
+            throw new UnprocessableException("consent_effective_date_future",
+                "Ngày hiệu lực không được sau ngày hôm nay.");
+
         var version = request.Version.Trim();
 
         if (await db.ConsentDocuments.AnyAsync(d => d.Version == version, ct))
@@ -128,7 +112,7 @@ public class ConsentService(
             Version = version,
             Title = request.Title.Trim(),
             Body = request.Body,
-            EffectiveFrom = request.EffectiveFrom ?? VietnamTime.Today(clock.GetUtcNow()),
+            EffectiveFrom = request.EffectiveFrom ?? today,
             IsActive = true,
             CreatedBy = createdBy,
             CreatedAt = clock.GetUtcNow()
@@ -150,10 +134,8 @@ public class ConsentService(
                 "consent_missing", $"Tài khoản #{userId} chưa đồng ý bản cam kết nào.");
 
         var signature = await db.UserConsentSignatures.AsNoTracking()
-            .Where(s => s.UserId == userId && s.Version == consent.Version)
-            .OrderByDescending(s => s.AcceptedAt)
-            .ThenByDescending(s => s.SignatureId)
-            .FirstOrDefaultAsync(ct);
+            .SingleOrDefaultAsync(s => s.UserId == userId && s.Version == consent.Version &&
+                s.SignatureKey == consent.SignatureKey && s.AcceptedAt == consent.AcceptedAt, ct);
 
         var snapshot = ConsentEvidence.ParseProfileSnapshot(signature?.ProfileSnapshot);
         var contactEmail = await db.SystemConfigs.AsNoTracking()
@@ -190,7 +172,7 @@ public class ConsentService(
                 column.Spacing(8);
                 column.Item().Text(consent.Document.Title).FontSize(18).Bold();
                 column.Item().Text($"Phiên bản: {consent.Version}");
-                column.Item().Text($"Thời điểm đồng ý: {consent.AcceptedAt:yyyy-MM-dd HH:mm:ss 'UTC'}");
+                column.Item().Text($"Thời điểm đồng ý: {signature.AcceptedAt:yyyy-MM-dd HH:mm:ss 'UTC'}");
                 column.Item().Text($"Họ tên: {snapshot.FullName}");
                 column.Item().Text($"Email: {snapshot.Email}");
                 column.Item().Text($"Điện thoại: {snapshot.Phone ?? "Không cung cấp"}");

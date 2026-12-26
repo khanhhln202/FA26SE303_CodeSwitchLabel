@@ -387,10 +387,14 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var jsonEntry = zip.Entries.Single(e => e.FullName.EndsWith(
             $"/{video.SourceVideoId:D3}/video{video.SourceVideoId}.json", StringComparison.Ordinal));
         var prefix = jsonEntry.FullName[..^5];
-        Assert.NotNull(zip.GetEntry($"{prefix}.srt"));
+        using var srt = new StreamReader(zip.GetEntry($"{prefix}.srt")!.Open());
+        Assert.Equal("1\n00:00:00,000 --> 00:00:02,500\nXin chào\n\n2\n00:00:02,500 --> 00:00:06,000\nhello\n",
+            await srt.ReadToEndAsync(ct));
         Assert.NotNull(zip.GetEntry($"{prefix}.tsv"));
         Assert.NotNull(zip.GetEntry($"{prefix}.txt"));
-        Assert.NotNull(zip.GetEntry($"{prefix}.vtt"));
+        using var vtt = new StreamReader(zip.GetEntry($"{prefix}.vtt")!.Open());
+        Assert.Equal("WEBVTT\n\n00:00:00.000 --> 00:00:02.500\nXin chào\n\n00:00:02.500 --> 00:00:06.000\nhello\n",
+            await vtt.ReadToEndAsync(ct));
         Assert.NotNull(zip.GetEntry($"{prefix}.wav"));
 
         using var json = await JsonDocument.ParseAsync(jsonEntry.Open(), cancellationToken: ct);

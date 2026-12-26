@@ -556,7 +556,7 @@ public class SpeakerRoundsService(
             .ToListAsync(ct);
         var startDate = taskDates.Where(t => t.StartDate.HasValue).Select(t => t.StartDate).Min();
         var endDate = taskDates.Where(t => t.Deadline.HasValue)
-            .Select(t => (DateOnly?)DateOnly.FromDateTime(t.Deadline!.Value.ToOffset(TimeSpan.FromHours(7)).DateTime))
+            .Select(t => (DateOnly?)VietnamTime.Today(t.Deadline!.Value))
             .Max();
 
         var speakerCounts = await db.Recordings.AsNoTracking()

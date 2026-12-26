@@ -28,7 +28,17 @@ public sealed class ScriptImportWorker(
                     await using var scope = scopes.CreateAsyncScope();
                     var jobs = scope.ServiceProvider.GetRequiredService<IScriptImportJobService>();
                     await jobs.RecoverInterruptedAsync(stoppingToken);
-                    await jobs.RetryPayloadCleanupAsync(stoppingToken);
+                    try
+                    {
+                        // Failed cleanup can leave tracked changes. Keep them out of the next job.
+                        await using var cleanupScope = scopes.CreateAsyncScope();
+                        var cleanup = cleanupScope.ServiceProvider.GetRequiredService<IScriptImportJobService>();
+                        await cleanup.RetryPayloadCleanupAsync(stoppingToken);
+                    }
+                    catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        logger.LogWarning(ex, "Import cleanup failed. Continuing with queued imports.");
+                    }
                     worked = await jobs.ProcessNextAsync(stoppingToken);
                 }
             }

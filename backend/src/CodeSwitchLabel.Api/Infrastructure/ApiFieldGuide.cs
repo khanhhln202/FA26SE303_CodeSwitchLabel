@@ -48,7 +48,7 @@ public sealed class ApiFieldGuide : IDocumentFilter
         ["examples"] = "Các ví dụ minh họa.",
         ["expectedStage"] = "Giai đoạn dự kiến. Đọc lại trạng thái trước khi chuyển bước.",
         ["file"] = "Chọn tệp cục bộ theo định dạng nêu trong hướng dẫn.",
-        ["fileFormat"] = "Định dạng tệp dữ liệu.",
+        ["fileFormat"] = "Định dạng metadata ưu tiên của bản phát hành. Tệp ZIP luôn chứa cả manifest.json và metadata.csv.",
         ["finalReviewUntil"] = "Hạn kết thúc lượt duyệt cuối.",
         ["freeBatchIds"] = "ID lô từ kho tự do.",
         ["fromUserId"] = "ID người đang giữ phần việc cần chuyển.",

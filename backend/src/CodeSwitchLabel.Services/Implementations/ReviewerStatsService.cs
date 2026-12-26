@@ -17,12 +17,12 @@ public class ReviewerStatsService(
 {
     public async Task<ReviewerTotalsDto> GetTotalsAsync(long reviewerId, CancellationToken ct = default)
     {
-        var approved = await db.Reviews.AsNoTracking()
-            .CountAsync(v => v.ReviewerId == reviewerId && v.Decision == ReviewDecision.Approved, ct);
-        var rejected = await db.Reviews.AsNoTracking()
-            .CountAsync(v => v.ReviewerId == reviewerId && v.Decision == ReviewDecision.Rejected, ct);
-
-        return new ReviewerTotalsDto(approved, rejected);
+        var counts = await db.Reviews.Where(v => v.ReviewerId == reviewerId)
+            .GroupBy(v => v.Decision)
+            .Select(g => new { Decision = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Decision, x => x.Count, ct);
+        return new ReviewerTotalsDto(counts.GetValueOrDefault(ReviewDecision.Approved),
+            counts.GetValueOrDefault(ReviewDecision.Rejected));
     }
 
     public async Task<IReadOnlyList<RejectReasonStatDto>> GetRejectReasonsAsync(
@@ -49,26 +49,22 @@ public class ReviewerStatsService(
     public async Task<IReadOnlyList<TopRejectedSentenceDto>> GetTopRejectedSentencesAsync(
         long reviewerId, int limit, CancellationToken ct = default)
     {
-        // Tải lượt từ chối của mình kèm câu + lý do, gom nhóm trong bộ nhớ để giữ
-        // breakdown theo category và ví dụ comment — số lượt của một reviewer là nhỏ.
-        var rows = await db.Reviews.AsNoTracking()
+        var rejected = RejectedBy(reviewerId);
+        var ids = rejected.GroupBy(v => v.Recording!.ScriptId)
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key)
+            .Select(g => g.Key).Take(Math.Clamp(limit, 1, 20));
+        var rows = await rejected.Where(v => ids.Contains(v.Recording!.ScriptId))
             .Include(v => v.RejectionReasons).ThenInclude(rr => rr.Reason)
             .Include(v => v.Recording).ThenInclude(r => r!.Script).ThenInclude(s => s.Words)
             .Include(v => v.Task)
-            .Where(v => v.ReviewerId == reviewerId && v.Decision == ReviewDecision.Rejected)
-            .ToListAsync(ct);
+            .AsSplitQuery().OrderByDescending(v => v.ReviewedAt).ToListAsync(ct);
 
         return [.. rows
             .GroupBy(v => v.Recording!.ScriptId)
             .Select(g =>
             {
                 var script = g.First().Recording!.Script;
-                var breakdown = g
-                    .SelectMany(v => v.RejectionReasons.Select(rr => rr.Reason.Category))
-                    .GroupBy(c => c)
-                    .Select(x => new CategoryBreakdownDto(CategoryLabel(x.Key), x.Count()))
-                    .OrderByDescending(x => x.Count)
-                    .ToList();
+                var breakdown = Breakdown(g);
 
                 return new TopRejectedSentenceDto(
                     script.ScriptId,
@@ -80,29 +76,26 @@ public class ReviewerStatsService(
                     breakdown,
                     g.Select(v => v.Comment).FirstOrDefault(c => !string.IsNullOrWhiteSpace(c)));
             })
-            .OrderByDescending(x => x.Count)
-            .Take(Math.Clamp(limit, 1, 20))];
+            .OrderByDescending(x => x.Count)];
     }
 
     public async Task<IReadOnlyList<TopRejectedSpeakerDto>> GetTopRejectedSpeakersAsync(
         long reviewerId, int limit, CancellationToken ct = default)
     {
-        var rows = await db.Reviews.AsNoTracking()
+        var rejected = RejectedBy(reviewerId);
+        var ids = rejected.GroupBy(v => v.Recording!.SpeakerId)
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key)
+            .Select(g => g.Key).Take(Math.Clamp(limit, 1, 20));
+        var rows = await rejected.Where(v => ids.Contains(v.Recording!.SpeakerId))
             .Include(v => v.RejectionReasons).ThenInclude(rr => rr.Reason)
             .Include(v => v.Recording).ThenInclude(r => r!.Speaker)
-            .Where(v => v.ReviewerId == reviewerId && v.Decision == ReviewDecision.Rejected)
-            .ToListAsync(ct);
+            .OrderByDescending(v => v.ReviewedAt).ToListAsync(ct);
 
         return [.. rows
             .GroupBy(v => v.Recording!.SpeakerId)
             .Select(g =>
             {
-                var breakdown = g
-                    .SelectMany(v => v.RejectionReasons.Select(rr => rr.Reason.Category))
-                    .GroupBy(c => c)
-                    .Select(x => new CategoryBreakdownDto(CategoryLabel(x.Key), x.Count()))
-                    .OrderByDescending(x => x.Count)
-                    .ToList();
+                var breakdown = Breakdown(g);
 
                 return new TopRejectedSpeakerDto(
                     g.Key,
@@ -112,18 +105,21 @@ public class ReviewerStatsService(
                     breakdown,
                     g.Select(v => v.Comment).FirstOrDefault(c => !string.IsNullOrWhiteSpace(c)));
             })
-            .OrderByDescending(x => x.Count)
-            .Take(Math.Clamp(limit, 1, 20))];
+            .OrderByDescending(x => x.Count)];
     }
+
+    private IQueryable<Review> RejectedBy(long reviewerId) => db.Reviews.AsNoTracking()
+        .Where(v => v.ReviewerId == reviewerId && v.Decision == ReviewDecision.Rejected);
+
+    private static List<CategoryBreakdownDto> Breakdown(IEnumerable<Review> reviews) =>
+        reviews.SelectMany(v => v.RejectionReasons.Select(rr => rr.Reason.Category))
+            .GroupBy(c => c).Select(g => new CategoryBreakdownDto(CategoryLabel(g.Key), g.Count()))
+            .OrderByDescending(x => x.Count).ToList();
 
     public async Task<PagedResult<ReviewerHistoryItemDto>> GetHistoryAsync(
         long reviewerId, ReviewerHistoryQuery query, CancellationToken ct = default)
     {
-        var q = db.Reviews.AsNoTracking()
-            .Include(v => v.Recording).ThenInclude(r => r!.Script)
-            .Include(v => v.Recording).ThenInclude(r => r!.Speaker)
-            .Include(v => v.Task)
-            .Where(v => v.ReviewerId == reviewerId);
+        var q = db.Reviews.AsNoTracking().Where(v => v.ReviewerId == reviewerId);
 
         if (query.TaskId.HasValue) q = q.Where(v => v.TaskId == query.TaskId.Value);
 
@@ -142,23 +138,16 @@ public class ReviewerStatsService(
                 || v.Recording!.Speaker.FullName.Contains(needle));
         }
 
-        // Một dòng là MỘT CẶP bản ghi, nên phân trang theo cặp chứ không theo lượt duyệt:
-        // gom scriptId trước khi cắt trang. (Distinct + OrderBy thì Postgres không nhận,
-        // nên gom bằng GroupBy/Max — đúng cách lịch sử ghi âm của Speaker đang làm.)
-        //
-        // `myDecision` gộp ngay trong truy vấn gom nhóm: có lượt từ chối ở bất kỳ bản nào
-        // thì cả cặp là từ chối. Max của cờ 0/1 chính là phép "hoặc" đó, và dịch được xuống SQL.
-        var total = await q.Select(v => v.Recording!.ScriptId).Distinct().CountAsync(ct);
-
         var pairs = q
-            .GroupBy(v => v.Recording!.ScriptId)
+            .GroupBy(v => new { v.Recording!.ScriptId, v.Recording.SpeakerId })
             .Select(g => new
             {
-                ScriptId = g.Key,
+                g.Key.ScriptId, g.Key.SpeakerId,
                 LastReviewedAt = g.Max(v => v.ReviewedAt),
                 HasReject = g.Max(v => v.Decision == ReviewDecision.Rejected ? 1 : 0)
             });
 
+        var total = await pairs.CountAsync(ct);
         var sort = query.ToSort<ReviewSortField>();
 
         // chỉ ba cột của cặp là sắp xếp được TRƯỚC khi cắt trang. Trạng thái của
@@ -178,32 +167,41 @@ public class ReviewerStatsService(
         };
 
         var page = await ordered
-            .ThenBy(x => x.ScriptId)
+            .ThenBy(x => x.ScriptId).ThenBy(x => x.SpeakerId)
             .Skip((query.Page - 1) * query.PageSize)
             .Take(query.PageSize)
             .ToListAsync(ct);
 
-        var pageScripts = page.Select(x => x.ScriptId).ToList();
+        if (page.Count == 0) return new([], query.Page, query.PageSize, total);
+
+        // Use only the exact pairs on this page, including when several speakers share a script.
+        var scriptIds = page.Select(p => p.ScriptId).ToArray();
+        var speakerIds = page.Select(p => p.SpeakerId).ToArray();
+        var latestIds = db.Database.SqlQuery<string>($"""
+            SELECT DISTINCT ON (r.script_id, r.speaker_id, r.sentence_variant) r.recording_id AS "Value"
+            FROM recording r
+            JOIN unnest({scriptIds}::text[], {speakerIds}::bigint[]) AS p(script_id, speaker_id)
+              ON p.script_id = r.script_id AND p.speaker_id = r.speaker_id
+            ORDER BY r.script_id, r.speaker_id, r.sentence_variant,
+                     (r.status IN ('pending_review', 'approved')) DESC, r.recorded_at DESC, r.recording_id DESC
+            """);
 
         // Cùng tham số mà ReviewService và trigger trg_review_majority đọc.
         var soVongCan = await config.GetIntAsync(
             ConfigKeys.ReviewRoundsRequired, ReviewRules.DefaultRoundsRequired, ct);
 
-        // Kéo MỌI lần thu của các cặp trong trang — cả hai biến thể lẫn các bản cũ để chọn bản
-        // mới nhất — kèm lượt duyệt và lý do từ chối của từng lượt.
         var rows = await db.Recordings.AsNoTracking()
             .Include(r => r.Script)
             .Include(r => r.Speaker)
             .Include(r => r.Task)
             .Include(r => r.Reviews).ThenInclude(v => v.RejectionReasons).ThenInclude(rr => rr.Reason)
-            .Where(r => pageScripts.Contains(r.ScriptId))
-            .OrderByDescending(r => r.RecordedAt)
+            .Where(r => latestIds.Contains(r.RecordingId))
             .ToListAsync(ct);
 
         // Mỗi biến thể lấy lần thu mới nhất; link nghe cấp sau khi đã lấy đủ dòng, và mỗi
         // bản một lần gọi kho lưu trữ — bản trỏ sang kho khác thì để null chứ không làm
         // hỏng cả dòng lịch sử.
-        var rowsByScript = rows.ToLookup(r => r.ScriptId);
+        var rowsByScript = rows.ToLookup(r => (r.ScriptId, r.SpeakerId));
         var items = new List<ReviewerHistoryItemDto>(page.Count);
 
         // Dựng dòng theo đúng thứ tự đã cắt trang, KHÔNG theo thứ tự của `rows` — `rows` xếp
@@ -211,7 +209,7 @@ public class ReviewerStatsService(
         // hẳn thứ tự client yêu cầu.
         foreach (var pair in page)
         {
-            var takes = rowsByScript[pair.ScriptId];
+            var takes = rowsByScript[(pair.ScriptId, pair.SpeakerId)];
             var cs = takes.FirstOrDefault(r => r.SentenceVariant == SentenceVariant.CodeSwitching);
             var vi = takes.FirstOrDefault(r => r.SentenceVariant == SentenceVariant.PureVietnamese);
 

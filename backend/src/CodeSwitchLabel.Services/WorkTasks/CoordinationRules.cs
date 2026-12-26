@@ -21,7 +21,7 @@ public static class CoordinationRules
 
     static DateTimeOffset StartOfDay(DateOnly start) => start == DateOnly.MinValue
         ? throw Invalid("Ngày bắt đầu nằm ngoài phạm vi giờ Việt Nam.")
-        : new DateTimeOffset(start.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        : VietnamTime.StartOfDay(start);
 
     public static void SetRecording(WorkTask t, RecordingSchedule s, DateTimeOffset now)
     {

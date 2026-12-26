@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeSwitchLabel.Repositories.Entities;
+using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Repositories.Storage;
 
 namespace CodeSwitchLabel.Services.Common;
@@ -22,6 +23,29 @@ public static class ConsentEvidence
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
     private static readonly byte[] JpegSignature = [255, 216, 255];
+
+    internal static async Task<string> ResolveVersionAsync(IUserRepository users, string? requested, CancellationToken ct)
+    {
+        var version = string.IsNullOrWhiteSpace(requested)
+            ? await users.GetActiveConsentVersionAsync(ct)
+              ?? throw new UnprocessableException(
+                  "consent_document_missing",
+                  "Chưa có bản cam kết nào đang hiệu lực. Admin phát hành một bản ở "
+                  + "POST /api/admin/consent-documents trước khi mời người dùng đồng ý.")
+            : requested.Trim();
+
+        // Database cũng chặn (khoá ngoại V39), nhưng lúc đó người dùng nhận một lỗi ràng buộc
+        // thay vì câu nói rõ phải làm gì.
+        if (!await users.ConsentVersionExistsAsync(version, ct))
+        {
+            throw new UnprocessableException(
+                "consent_version_unknown",
+                $"Không có bản cam kết phiên bản \"{version}\". "
+                + "Lấy bản đang hiệu lực ở GET /api/consent.");
+        }
+
+        return version;
+    }
 
     public static string CreateProfileSnapshot(AppUser user)
     {

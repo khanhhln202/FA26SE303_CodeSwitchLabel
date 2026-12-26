@@ -53,7 +53,7 @@ public sealed class ScriptImportDedupeTests
             Mock.Of<IScriptQueueService>(),
             Mock.Of<IReasonRepository>(),
             Mock.Of<IUserDomainRepository>(),
-            DomainPassThrough(),
+            TestDomains(),
             config.Object,
             Mock.Of<ITaskProgressTracker>(),
             Mock.Of<ITaskRepository>(),
@@ -131,10 +131,11 @@ public sealed class ScriptImportDedupeTests
         repo.Setup(r => r.BeginTransactionAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(transaction.Object);
         repo.Setup(r => r.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
-        repo.Setup(r => r.GenerateIdAsync(
-                It.IsAny<int>(), It.IsAny<string>(), It.IsAny<ScriptRelation>(),
+        var nextId = 1;
+        repo.Setup(r => r.GenerateIdsAsync(It.IsAny<int[]>(), It.IsAny<string[]>(), It.IsAny<int[]>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync("s_111000001");
+            .ReturnsAsync((int[] counts, string[] _, int[] _, CancellationToken _) =>
+                counts.Select(_ => $"s_111{nextId++:D6}").ToList());
         repo.Setup(r => r.FindExistingContentsAsync(
                 It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new HashSet<string>(StringComparer.Ordinal));
@@ -150,7 +151,7 @@ public sealed class ScriptImportDedupeTests
             Mock.Of<IScriptQueueService>(),
             Mock.Of<IReasonRepository>(),
             Mock.Of<IUserDomainRepository>(),
-            DomainPassThrough(),
+            TestDomains(),
             config.Object,
             Mock.Of<ITaskProgressTracker>(),
             Mock.Of<ITaskRepository>(),
@@ -171,12 +172,11 @@ public sealed class ScriptImportDedupeTests
         Assert.Equal("s_111000001", Assert.Single(result.ScriptIds));
     }
 
-    /// <summary>Chủ đề nào gửi lên cũng giữ nguyên — test này không kiểm danh mục chủ đề.</summary>
-    private static IDomainService DomainPassThrough()
+    private static IDomainService TestDomains()
     {
         var domains = new Mock<IDomainService>();
-        domains.Setup(d => d.ResolveActiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyCollection<string>?>()))
-            .ReturnsAsync((string value, CancellationToken _, IReadOnlyCollection<string>? _) => value);
+        domains.Setup(d => d.ListAsync(true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new CodeSwitchLabel.Services.Dtos.TopicDto("ItTechnology", "IT/Technology", true)]);
         return domains.Object;
     }
 }

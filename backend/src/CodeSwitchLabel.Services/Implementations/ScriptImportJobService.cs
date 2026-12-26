@@ -28,6 +28,7 @@ public sealed class ScriptImportJobService(
         if (safeName.Length > 255) safeName = safeName[^255..];
         var key = $"script-import-jobs/{Guid.NewGuid():N}/{safeName}";
         var tempPath = Path.GetTempFileName();
+        var saving = false;
         try
         {
             await using (var output = File.Create(tempPath))
@@ -55,13 +56,14 @@ public sealed class ScriptImportJobService(
                 UpdatedAt = now
             };
             db.ScriptImportJobs.Add(job);
+            saving = true;
             await db.SaveChangesAsync(ct);
             return Map(job, null);
         }
-        catch
+        catch (Exception ex)
         {
-            try { await storage.DeleteAsync(key, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception ex) { logger.LogWarning(ex, "Could not clean up failed script import upload {Key}.", key); }
+            await UploadCleanup.AfterFailureAsync(scopes, storage, key, saving ? ex : null,
+                fresh => fresh.ScriptImportJobs.AnyAsync(x => x.FileKey == key));
             throw;
         }
         finally

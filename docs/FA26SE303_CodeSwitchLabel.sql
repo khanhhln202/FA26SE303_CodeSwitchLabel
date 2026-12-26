@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V78
+-- BASELINE: V81
 -- ============================================================
 
 BEGIN;
@@ -825,6 +825,11 @@ CREATE TABLE dataset (
 );
 
 CREATE INDEX idx_dataset_filter ON dataset USING GIN (filter_criteria);
+
+CREATE TABLE IF NOT EXISTS dataset_release_snapshot (
+    dataset_id BIGINT PRIMARY KEY REFERENCES dataset(dataset_id) ON DELETE CASCADE,
+    recordings JSONB NOT NULL
+);
 
 CREATE TABLE dataset_recording (
     dataset_id   BIGINT NOT NULL REFERENCES dataset(dataset_id) ON DELETE CASCADE,
@@ -2136,11 +2141,12 @@ CREATE VIEW v_dataset_missing_pair AS
 SELECT
     dr.dataset_id,
     r.script_id,
+    r.speaker_id,
     COUNT(*) FILTER (WHERE r.sentence_variant = 'code_switching')   AS has_cs,
     COUNT(*) FILTER (WHERE r.sentence_variant = 'pure_vietnamese') AS has_vi
 FROM dataset_recording dr
 JOIN recording r ON r.recording_id = dr.recording_id
-GROUP BY dr.dataset_id, r.script_id
+GROUP BY dr.dataset_id, r.script_id, r.speaker_id
 HAVING COUNT(*) FILTER (WHERE r.sentence_variant = 'code_switching') = 0
     OR COUNT(*) FILTER (WHERE r.sentence_variant = 'pure_vietnamese') = 0;
 

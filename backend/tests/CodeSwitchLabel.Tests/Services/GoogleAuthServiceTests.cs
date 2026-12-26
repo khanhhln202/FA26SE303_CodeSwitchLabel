@@ -20,7 +20,7 @@ public sealed class GoogleAuthServiceTests
             Mock.Of<IPasswordHasher>(),
             Mock.Of<IAccessTokenIssuer>(),
             Mock.Of<IObjectStorage>(),
-            TimeProvider.System,
+            Mock.Of<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(), TimeProvider.System,
             Options.Create(new GoogleAuthOptions { ClientId = "test-client-id" }));
 
         var exception = await Assert.ThrowsAsync<BadRequestException>(() =>

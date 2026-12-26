@@ -8,6 +8,7 @@ using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
 using CodeSwitchLabel.Services.WorkTasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -32,6 +33,7 @@ public class RecordingService(
     ITaskProgressTracker taskTracker,
     IOptions<AudioOptions> audioOptions,
     TimeProvider clock,
+    IServiceScopeFactory scopes,
     ILogger<RecordingService> logger) : IRecordingService
 {
     private readonly AudioOptions _audio = audioOptions.Value;
@@ -106,6 +108,7 @@ public class RecordingService(
                 RecordedAt = now
             };
 
+            var commitStarted = false;
             try
             {
                 // Lưu bản ghi và cập nhật tiến độ task trong cùng một transaction.
@@ -161,12 +164,19 @@ public class RecordingService(
                 // bản thu ngoài task/ngoài đợt vẫn nằm ở hàng chờ chung như trước).
                 await taskTracker.OnRecordingSubmittedAsync(recording, ct);
 
-                if (transaction is not null) await transaction.CommitAsync(ct);
+                if (transaction is not null)
+                {
+                    commitStarted = true;
+                    await transaction.CommitAsync(ct);
+                }
             }
             catch
             {
-                // Ghi database thất bại thì cố dọn file vừa đẩy lên, rồi ném lỗi tiếp.
-                await TryDeleteOrphanAsync(key);
+                // A dropped commit acknowledgement is ambiguous. Never delete on uncertainty.
+                if (!commitStarted)
+                    await TryDeleteOrphanAsync(key);
+                else
+                    await CheckCommitAsync(recording, key);
                 throw;
             }
 
@@ -440,6 +450,29 @@ public class RecordingService(
         }
         catch (UnauthorizedAccessException)
         {
+        }
+    }
+
+    private async Task CheckCommitAsync(Recording recording, string key)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var repository = scope.ServiceProvider.GetRequiredService<IRecordingRepository>();
+            var saved = await repository.GetAsync(recording.RecordingId, CancellationToken.None);
+            if (saved?.CloudLink == recording.CloudLink) return;
+            // A competing upload owns this ID. Our unique object cannot be referenced.
+            if (saved is not null)
+            {
+                await TryDeleteOrphanAsync(key);
+                return;
+            }
+            // Absence alone cannot rule out a commit still in flight.
+            logger.LogWarning("Commit outcome unknown. Retaining audio {Key} for reconciliation", key);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Cannot verify recording commit. Retaining audio {Key}", key);
         }
     }
 

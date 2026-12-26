@@ -135,7 +135,7 @@ public sealed partial class CoordinationService
             TargetQty = (int)qty,
             Deadline = request.Deadline.ToUniversalTime(),
             EnforceDeadline = true,
-            StartDate = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime),
+            StartDate = VietnamTime.Today(now),
             Status = WorkTaskStatus.InProgress
         };
         int index = 0;

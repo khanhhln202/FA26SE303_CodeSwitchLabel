@@ -191,6 +191,19 @@ public sealed class ConsentDocumentTests(DatabaseFixture fixture) : ApiTestBase(
         Assert.Equal("application/pdf", pdf.Content.Headers.ContentType?.MediaType);
         var bytes = await pdf.Content.ReadAsByteArrayAsync(ct);
         Assert.StartsWith("%PDF", Encoding.ASCII.GetString(bytes, 0, 4));
+
+        using var active = JsonDocument.Parse(await (await GetAsync("/api/consent")).Content.ReadAsStringAsync(ct));
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(active.RootElement.GetProperty("version").GetString()!), "Version");
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        form.Add(file, "document", "replacement.pdf");
+        Assert.Equal(HttpStatusCode.NoContent, (await PostMultipartAsync("/api/auth/consent", form, signedToken)).StatusCode);
+        var stale = await GetAsync($"/api/admin/users/{signedId}/consent.pdf", admin);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, stale.StatusCode);
+        Assert.Contains("consent_evidence_incomplete", await stale.Content.ReadAsStringAsync(ct));
+        var original = await GetAsync($"/api/admin/users/{signedId}/consent/document", admin);
+        Assert.Equal(bytes, await original.Content.ReadAsByteArrayAsync(ct));
     }
 
     [Fact]

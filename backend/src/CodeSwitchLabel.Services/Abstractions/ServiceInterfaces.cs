@@ -188,6 +188,7 @@ public interface IFreeBatchService
 /// <summary>Chiến dịch thu thập — task có thể độc lập (wave_id NULL) rồi gắn sau.</summary>
 public interface IWaveService
 {
+    Task EnsureOwnedAsync(long[] waveIds, long callerId, CancellationToken ct);
     Task<AvailableScriptsDto> GetAvailableScriptsAsync(string domain, CancellationToken ct = default);
     Task<AvailableScriptCountDto> GetAvailableScriptCountAsync(string domain, CancellationToken ct = default);
     Task<PagedResult<WaveListItemDto>> SearchAsync(

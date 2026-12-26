@@ -65,8 +65,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
 
     /// <summary>Phát hành dataset. Mỗi cặp câu phải đủ cả hai bản cs và vi.</summary>
     /// <remarks>
-    /// Sau khi phát hành, dataset không được sửa nữa. Trả 409 nếu còn cặp thiếu biến thể
-    /// hoặc dataset không ở trạng thái nháp.
+    /// `fileFormat` lưu định dạng metadata ưu tiên (Json hoặc Csv). Gói ZIP luôn có cả `manifest.json` và `metadata.csv`.
+    /// Sau khi phát hành, dataset không được sửa nữa. Trả 422 nếu còn cặp thiếu biến thể,
+    /// trả 409 nếu dataset đã lưu trữ.
     ///
     /// Nếu dataset đã ở trạng thái Released, dịch vụ trả lại thông tin hiện tại. Khi phát hành lần đầu, đối
     /// chiếu các cặp còn thiếu trước khi thử lại yêu cầu bị từ chối.
@@ -150,8 +151,7 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
                 return Forbid();
             }
 
-            foreach (var scopedWaveId in waveIds)
-                await waves.GetAsync(scopedWaveId, User.GetUserId(), isAdmin: false, ct);
+            await waves.EnsureOwnedAsync(waveIds, User.GetUserId(), ct);
 
             request = request with { WaveIds = waveIds.ToList(), WaveId = null };
         }
@@ -165,6 +165,7 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// `?includeAudio=true` (mặc định): đóng gói cả file ghi âm vào thư mục `audio/`.
     /// `?includeAudio=false`: chỉ lấy metadata kèm link nghe tạm 15 phút.
     ///
+    /// Dataset cũ quá lớn có thể tải theo phần bằng ?part=1, ?part=2... (500 cặp mỗi phần).
     /// Khi chỉ cần đối chiếu metadata, bỏ phần audio để giảm kích thước tệp. Nếu cần phát lại, kiểm tra đường
     /// dẫn từng bản với thư mục âm thanh trong gói.
     /// </remarks>
@@ -178,9 +179,9 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Download(
-        long id, [FromQuery] bool includeAudio = true, CancellationToken ct = default)
+        long id, [FromQuery] bool includeAudio = true, CancellationToken ct = default, [FromQuery] int? part = null)
     {
-        var file = await datasets.DownloadAsync(id, includeAudio, ct);
+        var file = await datasets.DownloadAsync(id, includeAudio, ct, part);
         return File(file.Content, file.ContentType, file.FileName);
     }
 }

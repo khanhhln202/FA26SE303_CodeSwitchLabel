@@ -118,16 +118,14 @@ public class ReviewService(
         }
 
         // Một lần lấy đủ hai bản của mọi cặp câu trên trang, thay vì gọi N lần cho từng dòng.
-        // Cùng một biến thể có thể có NHIỀU lần thu (bản cũ trượt QC / bị bỏ audio rồi thu lại
-        // `_t2`): chọn lần thu MỚI NHẤT mỗi biến thể — cùng luật với lịch sử ghi âm của Speaker.
-        // Không chọn một dòng thì hai bản cùng biến thể làm ToDictionary ném trùng khoá, cả
-        // danh sách trả 500.
+        // Ưu tiên bản đang hiệu lực, sau đó mới lấy lần thu gần nhất.
         var pairs = (await reviews.GetSummariesByScriptsAsync(
                 [.. rows.Select(r => r.ScriptId).Distinct()], reviewerId, ct))
             .GroupBy(r => (r.SpeakerId, r.ScriptId))
             .ToDictionary(
                 g => g.Key,
-                g => g.OrderByDescending(r => r.RecordedAt)
+                g => g.OrderByDescending(r => r.Status is RecordingStatus.PendingReview or RecordingStatus.Approved)
+                    .ThenByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
                     .GroupBy(r => r.SentenceVariant)
                     .ToDictionary(v => v.Key, v => v.First()));
 
@@ -336,11 +334,7 @@ public class ReviewService(
 
         ValidateChecklist(request, decision);
 
-        var codes = request.RejectionReasonCodes
-            .Where(c => !string.IsNullOrWhiteSpace(c))
-            .Select(c => c.Trim())
-            .Distinct()
-            .ToArray();
+        var codes = NormalizeReasonCodes(request.RejectionReasonCodes);
 
         // Kiểm phần không cần database trước, trước cả khi mở transaction.
         if (decision == ReviewDecision.Rejected && codes.Length == 0)
@@ -508,7 +502,8 @@ public class ReviewService(
     public async Task<RejectAudioResult> RejectAudioAsync(
         string recordingId, long reviewerId, RejectAudioRequest request, CancellationToken ct = default)
     {
-        if (!request.RejectionReasonCodes.Any(code => !string.IsNullOrWhiteSpace(code)))
+        var codes = NormalizeReasonCodes(request.RejectionReasonCodes);
+        if (codes.Length == 0)
         {
             throw new UnprocessableException(
                 "rejection_reason_required", "Bỏ audio thì phải chọn ít nhất một lý do.");
@@ -523,9 +518,7 @@ public class ReviewService(
         EnsureReviewable(recording, reviewerId);
         await EnsureReviewStageAsync(recording, ct);
 
-        var reasons = await LoadActiveReasonsAsync(
-            [.. request.RejectionReasonCodes.Where(c => !string.IsNullOrWhiteSpace(c))
-                .Select(c => c.Trim()).Distinct()], ct);
+        var reasons = await LoadActiveReasonsAsync(codes, ct);
 
         var taskRecording = await ResolveTaskAsync(request.TaskId, reviewerId, recordingId, ct);
 
@@ -557,7 +550,8 @@ public class ReviewService(
     public async Task<DiscardPairResult> DiscardPairAsync(
         string recordingId, long reviewerId, DiscardPairRequest request, CancellationToken ct = default)
     {
-        if (!request.RejectionReasonCodes.Any(code => !string.IsNullOrWhiteSpace(code)))
+        var codes = NormalizeReasonCodes(request.RejectionReasonCodes);
+        if (codes.Length == 0)
         {
             throw new UnprocessableException(
                 "rejection_reason_required", "Xoá cặp câu thì phải chọn ít nhất một lý do.");
@@ -580,9 +574,7 @@ public class ReviewService(
         EnsureReviewable(recording, reviewerId);
         await EnsureReviewStageAsync(recording, ct);
 
-        var reasons = await LoadActiveReasonsAsync(
-            [.. request.RejectionReasonCodes.Where(c => !string.IsNullOrWhiteSpace(c))
-                .Select(c => c.Trim()).Distinct()], ct);
+        var reasons = await LoadActiveReasonsAsync(codes, ct);
 
         // Xoá mềm: câu chuyển sang 'deactivated' nên trigger fn_script_queue_sync rút nó
         // khỏi MỌI chặng — không ai nhận lại được nữa, không quay vòng trong kho.
@@ -795,11 +787,11 @@ public class ReviewService(
 
         foreach (var variant in new[] { SentenceVariant.CodeSwitching, SentenceVariant.PureVietnamese })
         {
-            // Cùng biến thể có thể có nhiều lần thu (bản cũ trượt QC rồi thu lại): lấy bản MỚI NHẤT.
-            // Lấy đại dòng đầu thì ô cặp câu chỉ vào bản đã chết thay vì bản đang chờ duyệt.
-            var row = siblings
-                .Where(r => r.SentenceVariant == variant)
-                .OrderByDescending(r => r.RecordedAt)
+            // A failed retake does not supersede the active recording.
+            var row = siblings.Where(r => r.SentenceVariant == variant)
+                .OrderByDescending(r => r.RecordingId == recording.RecordingId)
+                .ThenByDescending(r => r.Status is RecordingStatus.PendingReview or RecordingStatus.Approved)
+                .ThenByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
                 .FirstOrDefault();
 
             if (row is null)
@@ -828,7 +820,10 @@ public class ReviewService(
                 {
                     // Bản kia hỏng link không được làm hỏng cả câu đang duyệt — bỏ ô nghe thôi.
                     try { (audioUrl, audioExpiresAt) = await storage.GetDownloadUrlAsync(siblingKey, ct); }
-                    catch { }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogWarning(ex, "Cannot sign sibling audio {RecordingId}", row.RecordingId);
+                    }
                 }
             }
 
@@ -883,7 +878,8 @@ public class ReviewService(
     private static bool HasQcFailedSibling(Recording recording, IEnumerable<Recording> pairRecordings) =>
         pairRecordings
             .Where(r => r.SentenceVariant != recording.SentenceVariant)
-            .OrderByDescending(r => r.RecordedAt)
+            .OrderByDescending(r => r.Status is RecordingStatus.PendingReview or RecordingStatus.Approved)
+            .ThenByDescending(r => r.RecordedAt)
             .ThenByDescending(r => r.RecordingId)
             .FirstOrDefault()?.Status == RecordingStatus.QcFailed;
 
@@ -954,6 +950,9 @@ public class ReviewService(
             throw new ConflictException("task_deadline_passed", "Nhiệm vụ duyệt đã quá hạn.");
         return null;
     }
+
+    private static string[] NormalizeReasonCodes(IEnumerable<string> codes) =>
+        [.. codes.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct()];
 
     private async Task<List<RejectionReason>> LoadActiveReasonsAsync(string[] codes, CancellationToken ct)
     {

@@ -14,7 +14,7 @@ public interface IDatasetService
     Task<DatasetDto> ArchiveAsync(long datasetId, CancellationToken ct = default);
     Task DeleteAsync(long datasetId, CancellationToken ct = default);
     Task<DatasetFileDto> DownloadAsync(
-        long datasetId, bool includeAudio = true, CancellationToken ct = default);
+        long datasetId, bool includeAudio = true, CancellationToken ct = default, int? part = null);
 
     /// <summary>Xuất thẳng ZIP dữ liệu đã duyệt theo Speaker hoặc theo chiến dịch.</summary>
     Task<DatasetFileDto> ExportSpeakersAsync(

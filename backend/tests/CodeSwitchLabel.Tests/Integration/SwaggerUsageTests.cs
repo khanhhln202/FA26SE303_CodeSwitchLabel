@@ -79,6 +79,10 @@ public sealed class SwaggerUsageTests(DatabaseFixture fixture)
         Assert.Contains("qcPassed", upload.GetProperty("responses").GetProperty("201").GetProperty("description").GetString());
         Assert.Contains("tệp", upload.GetProperty("requestBody").GetProperty("content").GetProperty("multipart/form-data")
             .GetProperty("schema").GetProperty("properties").GetProperty("Audio").GetProperty("description").GetString());
+        var release = paths.GetProperty("/api/datasets/{id}/release").GetProperty("post").GetProperty("description").GetString();
+        Assert.Contains("ưu tiên", release);
+        Assert.Contains("manifest.json", release);
+        Assert.Contains("metadata.csv", release);
         var dataset = paths.GetProperty("/api/datasets/{id}").GetProperty("get");
         Assert.Contains("GET /api/datasets", dataset.GetProperty("parameters")[0].GetProperty("description").GetString());
         Assert.DoesNotContain("Reviewer", dataset.GetProperty("description").GetString());

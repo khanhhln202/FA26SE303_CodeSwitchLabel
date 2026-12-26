@@ -215,13 +215,8 @@ public class ScriptService(
 
         if (progress is not null) await progress(0, items.Count, ct);
 
-        if (!string.IsNullOrWhiteSpace(domain))
-        {
-            var domainCode = await domains.ResolveActiveAsync(domain, ct);
-            items = [.. items.Select(item => item with { Domain = domainCode })];
-        }
-
-        return await ImportCoreAsync(items, [], fileName, batchName, importedById, false, waveId, ct, progress, importJobId, bufferQty);
+        var domainCode = string.IsNullOrWhiteSpace(domain) ? null : await domains.ResolveActiveAsync(domain, ct);
+        return await ImportCoreAsync(domainCode, items, [], fileName, batchName, importedById, false, waveId, ct, progress, importJobId, bufferQty);
     }
 
     public Task<ImportResultDto> ImportAsync(
@@ -267,7 +262,6 @@ public class ScriptService(
                 items.Add(new ImportScriptItem
                 {
                     Id = id,
-                    Domain = domainCode,
                     CsTranscript = labeled.CsTagged,
                     ViEquivalent = CodeSwitchText.ViTag + pairs[i].Vi,
                     Alignment = labeled.Alignment,
@@ -284,7 +278,7 @@ public class ScriptService(
                 await progress(i + 1, pairs.Count, ct);
         }
 
-        return await ImportCoreAsync(items, skipped, fileName, batchName, importedById, allowEmptyTargets, waveId, ct,
+        return await ImportCoreAsync(domainCode, items, skipped, fileName, batchName, importedById, allowEmptyTargets, waveId, ct,
             importJobId: importJobId, bufferQty: bufferQty);
     }
 
@@ -293,10 +287,12 @@ public class ScriptService(
         ImportRawAsync(textFile, fileName, importedById, domain, null, ct);
 
     private async Task<ImportResultDto> ImportCoreAsync(
-        List<ImportScriptItem> items, List<ImportSkippedDto> skipped,
+        string? batchDomain, List<ImportScriptItem> items, List<ImportSkippedDto> skipped,
         string fileName, string? batchName, long importedById, bool allowEmptyTargets, long? waveId, CancellationToken ct,
         Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null)
     {
+        // Only JSON without a batch override can have different domains per row.
+        var topics = batchDomain is null ? await domains.ListAsync(true, ct) : [];
         var total = items.Count + skipped.Count;
         var maxEnglishWords = await config.GetIntAsync(ConfigKeys.ScriptMaxEnglishWords, 5, ct);
         var safeName = SanitizeFileName(fileName);
@@ -337,10 +333,10 @@ public class ScriptService(
         var existing = await repository.FindExistingContentsAsync(keys, ct);
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
+        var validated = new List<(Script Script, List<ScriptWord> Words, string? FileId)>();
         var pendingScripts = new List<Script>();
         var pendingWords = new List<ScriptWord>();
         var imported = new List<string>();
-        var fileIdByScriptId = new Dictionary<string, string?>(StringComparer.Ordinal);
 
         for (var itemIndex = 0; itemIndex < items.Count; itemIndex++)
         {
@@ -361,20 +357,17 @@ public class ScriptService(
                 var (wordCount, enWordCount) = ScriptPairRules.ValidatePair(cs, ve, maxEnglishWords);
                 var key = CodeSwitchText.ComparisonKey(cs);
 
-                if (!seen.Add(key) || existing.Contains(key))
+                if (seen.Contains(key) || existing.Contains(key))
                 {
                     throw ConflictException.DuplicateContent();
                 }
 
-                var domain = await domains.ResolveActiveAsync(item.Domain ?? string.Empty, ct);
-                var words = ScriptPairRules.BuildWords(item.Alignment ?? [], enWordCount, allowEmptyTargets && !validateOnImport);
-                var relation = ScriptPairRules.RelationOf(words);
-                var scriptId = await repository.GenerateIdAsync(enWordCount, domain, relation, ct);
+                var domain = batchDomain ?? DomainService.ResolveActive(item.Domain ?? string.Empty, topics);
+                var words = ScriptPairRules.BuildWords(item.Alignment ?? [], cs, allowEmptyTargets && !validateOnImport);
                 var now = clock.GetUtcNow();
 
                 var script = new Script
                 {
-                    ScriptId = scriptId,
                     CsContent = cs,
                     ViContent = ve,
                     Status = ScriptStatus.PendingValidation,
@@ -389,12 +382,8 @@ public class ScriptService(
                     SemanticWarning = item.SemanticWarning
                 };
 
-                foreach (var word in words) word.ScriptId = scriptId;
-
-                pendingScripts.Add(script);
-                pendingWords.AddRange(words);
-                imported.Add(scriptId);
-                fileIdByScriptId[scriptId] = item.Id;
+                validated.Add((script, words, item.Id));
+                seen.Add(key);
             }
             catch (AppException ex)
             {
@@ -404,6 +393,28 @@ public class ScriptService(
 
             if (progress is not null && ((itemIndex + 1) % Math.Max(1, items.Count / 100) == 0 || itemIndex + 1 == items.Count))
                 await progress(itemIndex + 1, items.Count, ct);
+        }
+
+        // Labeling can take minutes. Lock only the selected topics, after labeling and before IDs.
+        var codes = validated.Select(row => row.Script.Domain).Distinct().ToArray();
+        if (codes.Length > 0 && await repository.HasInactiveImportDomainAsync(codes, ct))
+            throw new UnprocessableException("domain_inactive", "Chủ đề đã bị xóa trong khi nhập. Vui lòng chọn lại chủ đề.");
+
+        foreach (var chunk in validated.Chunk(1000))
+        {
+            var ids = await repository.GenerateIdsAsync(
+                chunk.Select(x => x.Script.EnWordCount).ToArray(),
+                chunk.Select(x => x.Script.Domain).ToArray(),
+                chunk.Select(x => (int)ScriptPairRules.RelationOf(x.Words)).ToArray(), ct);
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                var (script, words, _) = chunk[i];
+                script.ScriptId = ids[i];
+                foreach (var word in words) word.ScriptId = ids[i];
+                pendingScripts.Add(script);
+                pendingWords.AddRange(words);
+                imported.Add(ids[i]);
+            }
         }
 
         if (pendingScripts.Count > 0)
@@ -422,29 +433,28 @@ public class ScriptService(
                 repository.ClearTracked();
                 imported.Clear();
 
-                foreach (var script in pendingScripts)
+                foreach (var (script, words, fileId) in validated)
                 {
                     if (validateOnImport && transaction is not null) await transaction.CreateSavepointAsync(savepoint, ct);
                     try
                     {
-                        await SaveScriptsAsync([script], pendingWords.Where(w => w.ScriptId == script.ScriptId));
+                        await SaveScriptsAsync([script], words);
                         imported.Add(script.ScriptId);
                     }
-                    catch (DbUpdateException dbEx)
+                    catch (Exception ex) when (ex is DbUpdateException or AppException)
                     {
                         if (validateOnImport && transaction is not null) await transaction.RollbackToSavepointAsync(savepoint, ct);
                         repository.ClearTracked();
-                        fileIdByScriptId.TryGetValue(script.ScriptId, out var fileId);
-                        skipped.Add(new ImportSkippedDto(fileId, IsUniqueViolation(dbEx) ? "duplicate_content" : "db_error",
-                            IsUniqueViolation(dbEx) ? "Câu này đã tồn tại trong kho." : "Không lưu được câu này."));
+                        skipped.Add(ex switch
+                        {
+                            AppException app => new ImportSkippedDto(fileId, app.Code, app.Message),
+                            DbUpdateException dbEx when IsUniqueViolation(dbEx) =>
+                                new ImportSkippedDto(fileId, "duplicate_content", "Câu này đã tồn tại trong kho."),
+                            _ => new ImportSkippedDto(fileId, "db_error", "Không lưu được câu này.")
+                        });
                     }
-                    catch (AppException ex)
-                    {
-                        if (validateOnImport && transaction is not null) await transaction.RollbackToSavepointAsync(savepoint, ct);
-                        repository.ClearTracked();
-                        fileIdByScriptId.TryGetValue(script.ScriptId, out var fileId);
-                        skipped.Add(new ImportSkippedDto(fileId, ex.Code, ex.Message));
-                    }
+                    // ROLLBACK TO keeps the savepoint alive, including after a failed row.
+                    if (validateOnImport && transaction is not null) await transaction.ReleaseSavepointAsync(savepoint, ct);
                 }
             }
             if (validateOnImport && transaction is not null) await transaction.ReleaseSavepointAsync(savepoint, ct);
@@ -1227,7 +1237,7 @@ public class ScriptService(
 
         // Mỗi từ tiếng Anh phải có ĐÚNG một dòng script_word, nếu không trigger defer
         // trg_script_word_consistency sẽ chặn lúc COMMIT — nên alignment phải phủ đủ số từ.
-        var words = ScriptPairRules.BuildWords(alignment, enWordCount, allowEmptyTargets);
+        var words = ScriptPairRules.BuildWords(alignment, cs, allowEmptyTargets);
 
         // Chữ số thứ ba của mã lấy từ chính các dòng script_word, không tin giá trị client gửi:
         // mã và bảng script_word phải luôn khớp nhau.
@@ -1350,12 +1360,13 @@ public class ScriptService(
                 throw new UnprocessableException("empty_file", "File rỗng, không có gì để nhập.");
             }
 
-            var isArray = IsJsonArray(bytes);
+            var offset = bytes.AsSpan().StartsWith(System.Text.Encoding.UTF8.Preamble) ? 3 : 0;
+            var isArray = IsJsonArray(bytes.AsSpan(offset));
             var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = false };
 
             if (!isArray)
             {
-                var single = JsonSerializer.Deserialize<ImportScriptItem>(bytes, options)
+                var single = JsonSerializer.Deserialize<ImportScriptItem>(bytes.AsSpan(offset), options)
                     ?? throw new UnprocessableException("invalid_json", "File không chứa câu nào.");
                 if (cap < 1)
                     throw new UnprocessableException(
@@ -1365,7 +1376,7 @@ public class ScriptService(
 
             // Streaming: đếm dần và chặn ngay khi vượt cap, không tải cả 100k vào DOM.
             var items = new List<ImportScriptItem>();
-            await using var stream = new MemoryStream(bytes, writable: false);
+            await using var stream = new MemoryStream(bytes, offset, bytes.Length - offset, writable: false);
             await foreach (var item in JsonSerializer.DeserializeAsyncEnumerable<ImportScriptItem>(stream, options, ct))
             {
                 if (item is null) continue;
@@ -1390,17 +1401,10 @@ public class ScriptService(
         }
     }
 
-    private static bool IsJsonArray(byte[] bytes)
+    private static bool IsJsonArray(ReadOnlySpan<byte> bytes)
     {
-        var i = 0;
-
-        // Bỏ BOM UTF-8 nếu có.
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            i = 3;
-
-        for (; i < bytes.Length; i++)
+        foreach (var b in bytes)
         {
-            var b = bytes[i];
             if (b == (byte)' ' || b == (byte)'\t' || b == (byte)'\r' || b == (byte)'\n' || b == (byte)'\f')
                 continue;
             return b == (byte)'[';

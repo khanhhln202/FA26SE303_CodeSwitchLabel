@@ -298,15 +298,35 @@ public sealed class WhisperAsrClientTests
         Assert.DoesNotContain("name=language", handler.LastBody);
     }
 
+    [Fact]
+    public async Task OpenRouterWithoutKeyFailsBeforeSendingAudio()
+    {
+        var handler = new StubHandler();
+        var client = Create(handler, endpoint: "https://openrouter.ai/api/v1", apiKey: "");
+        var error = await Assert.ThrowsAsync<UnprocessableException>(
+            () => client.TranscribeAsync(Audio, "a.wav", TestContext.Current.CancellationToken));
+        Assert.Equal("asr_not_configured", error.Code);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public async Task FullEndpointIsUsedOnce()
+    {
+        var handler = new StubHandler(() => Ok("""{"text":"ok"}"""));
+        const string url = "https://openrouter.ai/api/v1/audio/transcriptions";
+        await Create(handler, endpoint: url + "/").TranscribeAsync(Audio, "a.wav", TestContext.Current.CancellationToken);
+        Assert.Equal(url, handler.LastUrl);
+    }
+
     private static WhisperAsrClient Create(
         StubHandler handler, string endpoint = "https://api.test/v1",
-        string model = "whisper-1", string language = "") =>
+        string model = "whisper-1", string language = "", string apiKey = "sk-test") =>
         new(new HttpClient(handler),
             Options.Create(new AsrOptions
             {
                 Endpoint = endpoint,
                 Model = model,
-                ApiKey = "sk-test",
+                ApiKey = apiKey,
                 Language = language,
                 TimeoutSeconds = 5
             }),
@@ -319,12 +339,14 @@ public sealed class WhisperAsrClientTests
     {
         private int _calls;
 
+        public string? LastUrl { get; private set; }
         public int Calls => _calls;
         public string LastBody { get; private set; } = string.Empty;
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            LastUrl = request.RequestUri?.AbsoluteUri;
             LastBody = request.Content is null
                 ? string.Empty
                 : await request.Content.ReadAsStringAsync(cancellationToken);

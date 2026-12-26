@@ -131,19 +131,14 @@ public class DomainService(CodeSwitchLabelDbContext db) : IDomainService
 
     public async Task DeleteAsync(string code, CancellationToken ct = default)
     {
-        var all = await GetAllAsync(ct);
-
-        var domain = all.FirstOrDefault(d =>
-                string.Equals(d.Code, code, StringComparison.OrdinalIgnoreCase))
+        await using var transaction = await db.BeginTransactionIfNeededAsync(ct);
+        // The catalog has at most nine rows. Concurrent deletions must count the same locked set.
+        var all = await db.Domains.FromSqlRaw("SELECT * FROM domain ORDER BY code FOR NO KEY UPDATE")
+            .AsNoTracking().ToListAsync(ct);
+        var domain = all.FirstOrDefault(d => string.Equals(d.Code, code, StringComparison.OrdinalIgnoreCase))
             ?? throw new NotFoundException("domain_not_found", @$"Không tìm thấy chủ đề ""{code}"".");
 
-        if (!domain.IsActive)
-        {
-            // Đã xóa mềm rồi — idempotent, không báo lỗi.
-            return;
-        }
-
-        // Phải còn ít nhất một chủ đề đang hoạt động.
+        if (!domain.IsActive) return;
         if (all.Count(d => d.IsActive) <= 1)
         {
             throw new ConflictException(
@@ -151,8 +146,10 @@ public class DomainService(CodeSwitchLabelDbContext db) : IDomainService
                 "Không xóa chủ đề cuối cùng — hệ thống phải còn ít nhất một chủ đề.");
         }
 
-        domain.IsActive = false;
+        var tracked = db.Domains.Local.FirstOrDefault(d => d.Code == domain.Code) ?? db.Domains.Attach(domain).Entity;
+        tracked.IsActive = false;
         await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     /// <summary>
@@ -164,8 +161,13 @@ public class DomainService(CodeSwitchLabelDbContext db) : IDomainService
     public async Task<string> ResolveActiveAsync(string codeOrName, CancellationToken ct = default,
         IReadOnlyCollection<string>? allowInactiveCodes = null)
     {
+        return ResolveActive(codeOrName, await ListAsync(true, ct), allowInactiveCodes);
+    }
+
+    internal static string ResolveActive(string codeOrName, IReadOnlyList<TopicDto> all,
+        IReadOnlyCollection<string>? allowInactiveCodes = null)
+    {
         var value = (codeOrName ?? string.Empty).Trim();
-        var all = await GetAllAsync(ct);
         var key = DomainCodeGenerator.MatchKey(value);
 
         // Mã chính xác luôn thắng để đường sửa dữ liệu cũ giữ được mã đã xóa. Nếu không,

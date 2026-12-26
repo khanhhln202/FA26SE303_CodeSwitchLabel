@@ -95,8 +95,8 @@ public class ConsentController(IConsentService consent) : ControllerBase
 
     /// <summary>Admin xuất PDF bằng chứng đồng ý mới nhất của tài khoản.</summary>
     /// <remarks>
-    /// Hệ thống dựng PDF theo phiên bản người dùng đã đồng ý, dùng bản ghi chữ ký mới nhất của chính phiên
-    /// bản đó nếu có. Nếu chưa có đồng thuận, trả 422 `consent_missing`. Muốn lấy nguyên tệp đã nộp, dùng
+    /// Chỉ dùng chữ ký điện tử của lần đồng ý mới nhất. Nếu lần đó chỉ nộp PDF, trả 422
+    /// `consent_evidence_incomplete`. Nếu chưa có đồng thuận, trả 422 `consent_missing`. Muốn lấy nguyên tệp đã nộp, dùng
     /// `GET /api/admin/users/{userId}/consent/document`.
     /// </remarks>
     [HttpGet("api/admin/users/{userId:long}/consent.pdf")]

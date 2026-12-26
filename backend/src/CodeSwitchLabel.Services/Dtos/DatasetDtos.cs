@@ -28,6 +28,7 @@ public record CreateDatasetRequest
 
 public record ReleaseDatasetRequest
 {
+    /// <summary>Định dạng metadata ưu tiên của bản phát hành. Tệp ZIP luôn chứa cả manifest.json và metadata.csv.</summary>
     public DatasetFileFormat FileFormat { get; init; } = DatasetFileFormat.Json;
 }
 

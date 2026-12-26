@@ -158,6 +158,16 @@ public class TaskRepositoryTests : IntegrationTestBase
         ];
     }
 
+    private async Task<IReadOnlyList<TaskRow>> SortedTasksAsync(SortSpec<TaskSortField> sort = default)
+    {
+        // Other tests commit tasks to the shared database. Our three rows can fall beyond page one.
+        var ct = TestContext.Current.CancellationToken;
+        var count = await Db.WorkTasks.CountAsync(ct);
+        var (items, _) = await Tasks.SearchAsync(
+            null, null, null, null, null, DateTimeOffset.UtcNow, 1, count, sort, null, false, ct);
+        return items;
+    }
+
     private static List<long> RelativeOrder(IEnumerable<TaskRow> page, IReadOnlyCollection<WorkTask> mine)
     {
         var ids = mine.Select(t => t.TaskId).ToHashSet();
@@ -170,9 +180,7 @@ public class TaskRepositoryTests : IntegrationTestBase
         // Regression mặc định của /api/tasks là task có hạn trước, task không hạn ở cuối.
         var mine = await CreateThreeSortedTasksAsync();
 
-        var (items, _) = await Tasks.SearchAsync(
-            null, null, null, null, null, DateTimeOffset.UtcNow, 1, 50, default,
-            null, false, TestContext.Current.CancellationToken);
+        var items = await SortedTasksAsync();
 
         Assert.Equal(
             [mine[0].TaskId, mine[1].TaskId, mine[2].TaskId],
@@ -184,10 +192,7 @@ public class TaskRepositoryTests : IntegrationTestBase
     {
         var mine = await CreateThreeSortedTasksAsync();
 
-        var (items, _) = await Tasks.SearchAsync(
-            null, null, null, null, null, DateTimeOffset.UtcNow, 1, 50,
-            SortSpec<TaskSortField>.From("targetQty", "asc"),
-            null, false, TestContext.Current.CancellationToken);
+        var items = await SortedTasksAsync(SortSpec<TaskSortField>.From("targetQty", "asc"));
 
         // Chỉ tiêu 10, 20, 30 — không phụ thuộc hạn.
         Assert.Equal(
@@ -200,10 +205,7 @@ public class TaskRepositoryTests : IntegrationTestBase
     {
         var mine = await CreateThreeSortedTasksAsync();
 
-        var (items, _) = await Tasks.SearchAsync(
-            null, null, null, null, null, DateTimeOffset.UtcNow, 1, 50,
-            SortSpec<TaskSortField>.From("deadline", "desc"),
-            null, false, TestContext.Current.CancellationToken);
+        var items = await SortedTasksAsync(SortSpec<TaskSortField>.From("deadline", "desc"));
 
         // Postgres mặc định NULLS FIRST khi DESC — task không hạn phải ở cuối, không phải đầu.
         Assert.Equal(
