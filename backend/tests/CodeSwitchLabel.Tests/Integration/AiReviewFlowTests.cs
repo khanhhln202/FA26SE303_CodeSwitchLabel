@@ -379,6 +379,63 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
         Assert.Equal(ReviewDecision.Rejected, dong.Reviews[1].Decision);
     }
 
+    /// <summary>
+    /// Hồi quy cho lỗi ngày 21/12 (commit aaaccfa): bản ghi nằm trong task duyệt của người
+    /// khác thì phiếu của MÁY bị chặn bằng task_not_reviewable — dù theo luật nghiệp vụ máy
+    /// không bao giờ được giao task, nên nó không thể nào thoả điều kiện đó.
+    ///
+    /// Các bài test phía trên không bắt được lỗi này vì bản ghi của chúng không nằm trong
+    /// task nào, nên cửa chặn không bao giờ chạm tới.
+    /// </summary>
+    [Fact]
+    public async Task BanGhiNamTrongTaskDuyetCuaNguoiKhac_MayVanPhaTheDuoc()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await EnableAsync(ct);
+
+        var recording = await PendingRecordingAsync();
+        var other = await SecondReviewerAsync();
+
+        // Dựng đúng tình huống trên máy chủ thật: bản ghi đang nằm trong một task duyệt
+        // gắn với task ghi âm, và task đó giao cho NGƯỜI chứ không phải máy.
+        var recordingTask = await CreateTaskAsync(WaveId, TaskType.Recording, 10, ManagerUserId);
+        var reviewTaskId = await CreateAssignedReviewTaskAsync(ReviewerUserId);
+
+        var reviewTask = await Db.WorkTasks.FirstAsync(t => t.TaskId == reviewTaskId, ct);
+        reviewTask.RecordingTaskId = recordingTask.TaskId;
+
+        Db.TaskRecordings.Add(new TaskRecording
+        {
+            TaskId = reviewTaskId,
+            RecordingId = recording.RecordingId,
+            Status = TaskRecordingStatus.Queued,
+            IncludedAt = DateTimeOffset.UtcNow
+        });
+
+        await Db.SaveChangesAsync(ct);
+
+        await AddHumanVoteAsync(recording, ReviewerUserId, 1, ReviewDecision.Approved, ct);
+        await AddHumanVoteAsync(recording, other, 2, ReviewDecision.Rejected, ct);
+
+        var result = await ServiceWith(_transcriptDung).AnalyzeAsync(recording.RecordingId, ct);
+
+        Assert.Equal(AiReviewVerdicts.Approved, result.Verdict);
+
+        var votes = await Db.Reviews
+            .Where(v => v.RecordingId == recording.RecordingId)
+            .OrderBy(v => v.ReviewRound)
+            .ToListAsync(ct);
+
+        Assert.Equal(3, votes.Count);
+
+        var ai = await Db.AppUsers.FirstAsync(u => u.Email == AiReviewer.Email, ct);
+        Assert.Equal(ai.UserId, votes[2].ReviewerId);
+
+        // Phiếu của máy phải ở chế độ spot-check: KHÔNG gắn vào task của người. Gắn vào là
+        // cộng khống cho họ một lượt Done mà họ không làm.
+        Assert.Null(votes[2].TaskId);
+    }
+
     private sealed class StubAsr(string text) : IAsrClient
     {
         public int Calls { get; private set; }
