@@ -88,7 +88,7 @@ public class WhisperAsrClient(
     {
         EnsureUsable(audio.Length == 0);
 
-        var url = $"{Options.Endpoint.TrimEnd('/')}/audio/transcriptions";
+        var url = TranscriptionUrl();
         var body = await RequestAsync(url, () => new ByteArrayContent(audio), fileName, "audio/wav", "json", ct);
         var text = ReadText(body);
 
@@ -106,7 +106,7 @@ public class WhisperAsrClient(
     {
         EnsureUsable(emptyAudio: false);
 
-        var url = $"{Options.Endpoint.TrimEnd('/')}/audio/transcriptions";
+        var url = TranscriptionUrl();
         var contentType = Path.GetExtension(filePath).Equals(".mp3", StringComparison.OrdinalIgnoreCase)
             ? "audio/mpeg"
             : "audio/wav";
@@ -122,6 +122,13 @@ public class WhisperAsrClient(
         return ReadTranscript(body);
     }
 
+    private string TranscriptionUrl()
+    {
+        var endpoint = Options.Endpoint.Trim().TrimEnd('/');
+        const string suffix = "/audio/transcriptions";
+        return endpoint.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ? endpoint : endpoint + suffix;
+    }
+
     private void EnsureUsable(bool emptyAudio)
     {
         if (!IsConfigured)
@@ -129,6 +136,14 @@ public class WhisperAsrClient(
             throw new UnprocessableException(
                 "asr_not_configured",
                 "Chưa cấu hình Asr:Endpoint và Asr:Model nên không chuyển được âm thanh thành chữ.");
+        }
+
+        if (Uri.TryCreate(Options.Endpoint, UriKind.Absolute, out var endpoint)
+            && endpoint.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrWhiteSpace(Options.ApiKey))
+        {
+            throw new UnprocessableException(
+                "asr_not_configured", "Thiếu khóa OpenRouter. Kiểm tra ASR_API_KEY trong deploy/.env và Asr__ApiKey trong container API.");
         }
 
         if (emptyAudio)

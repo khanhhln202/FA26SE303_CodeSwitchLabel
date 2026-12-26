@@ -163,7 +163,9 @@ public class AiReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock
                         sibling.ScriptId == r.ScriptId &&
                         sibling.SpeakerId == r.SpeakerId &&
                         sibling.SentenceVariant != r.SentenceVariant)
-                    .OrderByDescending(sibling => sibling.RecordedAt)
+                    .OrderByDescending(sibling => sibling.Status == RecordingStatus.PendingReview ||
+                        sibling.Status == RecordingStatus.Approved)
+                    .ThenByDescending(sibling => sibling.RecordedAt)
                     .ThenByDescending(sibling => sibling.RecordingId)
                     .Select(sibling => sibling.Status)
                     .FirstOrDefault() != RecordingStatus.QcFailed)

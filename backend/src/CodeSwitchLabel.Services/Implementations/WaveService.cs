@@ -73,6 +73,14 @@ public class WaveService(
         return new PagedResult<WaveListItemDto>(mapped, request.Page, request.PageSize, total);
     }
 
+    public async Task EnsureOwnedAsync(long[] waveIds, long callerId, CancellationToken ct)
+    {
+        var selected = await db.Waves.AsNoTracking().Where(w => waveIds.Contains(w.WaveId))
+            .ToDictionaryAsync(w => w.WaveId, ct);
+        foreach (var id in waveIds)
+            EnsureWaveOwner(selected.GetValueOrDefault(id) ?? throw NotFound(id), callerId, false);
+    }
+
     public async Task<WaveDto> GetAsync(
         long waveId, long? callerId = null, bool isAdmin = false, CancellationToken ct = default)
     {

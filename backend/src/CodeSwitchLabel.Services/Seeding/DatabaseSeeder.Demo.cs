@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -278,7 +279,7 @@ public static partial class DatabaseSeeder
     private const string ReviewTaskName = "Duyệt bản ghi đợt mẫu";
 
     /// <summary>Múi giờ dùng để lưu deadline ở cuối ngày Việt Nam.</summary>
-    internal static readonly TimeSpan WaveTimeZone = TimeSpan.FromHours(7);
+    internal static readonly TimeSpan WaveTimeZone = VietnamTime.Offset;
 
     /// <summary>
     /// 23:59:59 giờ Việt Nam của ngày kết thúc task, đổi sang UTC.

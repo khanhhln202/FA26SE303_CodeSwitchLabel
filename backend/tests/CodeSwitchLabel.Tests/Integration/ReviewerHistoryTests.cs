@@ -28,6 +28,50 @@ public sealed class ReviewerHistoryTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task ReviewPair_FailedRetakesDoNotHideActiveAudio()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var script = await CreateValidatedScriptAsync("[vi]Mai [en]deploy", "[vi]Mai triển khai", "ItTechnology", AdminUserId, enWordCount: 1);
+        var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        await Db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO recording(recording_id, script_id, speaker_id, sentence_variant, status, cloud_link, duration_sec, recorded_at)
+            SELECT recording_id || '_t2', script_id, speaker_id, sentence_variant, 'qc_failed', cloud_link || '.failed', 1, recorded_at + interval '1 minute'
+            FROM recording WHERE script_id={script.ScriptId}
+            """, ct);
+        var review = await Services.GetRequiredService<IReviewService>().GetForReviewAsync(cs.RecordingId, ReviewerUserId, ct);
+        Assert.Contains(review.Pair, r => r.RecordingId == cs.RecordingId);
+        Assert.Contains(review.Pair, r => r.RecordingId == vi.RecordingId);
+    }
+
+    [Fact]
+    public async Task SharedScript_HistoryAndStatsStayWithReviewedSpeakers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var second = await CreateUserAsync(NewUniqueEmail("second"), RoleName.Speaker);
+        var script = await CreateScriptAsync("[vi]Mai [en]deploy", "[vi]Mai triển khai", "ItTechnology", AdminUserId);
+        var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var vi = await CreateRecordingAsync(script.ScriptId, second.UserId, SentenceVariant.PureVietnamese);
+        Db.Reviews.Add(new TestDataBuilders.ReviewBuilder().WithRecordingId(cs.RecordingId)
+            .WithReviewerId(ReviewerUserId).WithRound(1).Build());
+        await Db.SaveChangesAsync(ct);
+        var first = Assert.Single((await _stats.GetHistoryAsync(ReviewerUserId, new(), ct)).Items);
+        Assert.Equal(cs.RecordingId, first.CsRecordingId);
+        Assert.Null(first.ViRecordingId);
+        Assert.Null(first.ViAudioUrl);
+
+        Db.Reviews.Add(new TestDataBuilders.ReviewBuilder().WithRecordingId(vi.RecordingId)
+            .WithReviewerId(ReviewerUserId).WithRound(1).WithDecision(ReviewDecision.Rejected).Build());
+        await Db.SaveChangesAsync(ct);
+        var page = await _stats.GetHistoryAsync(ReviewerUserId, new(), ct);
+        Assert.Equal(2, page.Total);
+        Assert.Contains(page.Items, x => x.SpeakerId == second.UserId && x.CsRecordingId == null);
+        Assert.Equal(new ReviewerTotalsDto(1, 1), await _stats.GetTotalsAsync(ReviewerUserId, ct));
+        Assert.Equal(second.UserId, Assert.Single(await _stats.GetTopRejectedSpeakersAsync(ReviewerUserId, 1, ct)).SpeakerId);
+        Assert.Equal(script.ScriptId, Assert.Single(await _stats.GetTopRejectedSentencesAsync(ReviewerUserId, 1, ct)).ScriptId);
+    }
+
+    [Fact]
     public async Task DuyetHaiBanCuaMotCap_LichSuRaMotDongKemHaiBan()
     {
         var ct = TestContext.Current.CancellationToken;

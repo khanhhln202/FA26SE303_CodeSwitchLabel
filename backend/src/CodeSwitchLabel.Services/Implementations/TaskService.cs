@@ -124,8 +124,6 @@ public class TaskService(
     IAsrClient? asr = null, CoordinationService? coordination = null) : ITaskService
 {
     // Múi giờ Việt Nam (UTC+7 / Asia/Ho_Chi_Minh) thống nhất với database
-    private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
-    private static DateOnly ToVietnamDate(DateTimeOffset dt) => DateOnly.FromDateTime(dt.ToOffset(VietnamOffset).DateTime);
 
     public async Task<TaskDetailDto> CreateAsync(
         CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default, bool includeItems = true)
@@ -203,7 +201,7 @@ public class TaskService(
                 "Nhiệm vụ duyệt video phải gồm từ 1 đến 3 video.");
         }
         var deadline = ToUtcFuture(request.Deadline!.Value, now);
-        if (request.StartDate.HasValue && request.StartDate.Value > ToVietnamDate(deadline))
+        if (request.StartDate.HasValue && request.StartDate.Value > VietnamTime.Today(deadline))
             throw new UnprocessableException("task_dates_invalid", "Ngày bắt đầu task phải trước hoặc bằng hạn hoàn thành.");
 
         if (request.ManagerId.HasValue)
@@ -754,7 +752,7 @@ public class TaskService(
                 throw new UnprocessableException("task_dates_required", "Phải đặt ngày bắt đầu và hạn hoàn thành cho task.");
 
             var deadline = ToUtcFuture(request.Deadline.Value, now);
-            if (request.StartDate.Value > ToVietnamDate(deadline))
+            if (request.StartDate.Value > VietnamTime.Today(deadline))
                 throw new UnprocessableException("task_dates_invalid", "Ngày bắt đầu task phải trước hoặc bằng hạn hoàn thành.");
 
             task = new WorkTask
@@ -849,7 +847,7 @@ public class TaskService(
                 if ((i > 0 && ends[i] <= ends[i - 1]) ||
                     (ends[i] != previous[i] && (ends[i] <= now || previous[i] <= now || ends[i] < previous[i])) ||
                     (i == 0 && task.StartDate is { } start &&
-                     ends[i] <= new DateTimeOffset(start.ToDateTime(TimeOnly.MinValue), VietnamOffset)))
+                     ends[i] <= VietnamTime.StartOfDay(start)))
                     throw new UnprocessableException("invalid_stage_deadline",
                         "Các hạn phải tăng dần. Chỉ được gia hạn giai đoạn chưa kết thúc.");
             }
@@ -869,7 +867,7 @@ public class TaskService(
     {
         var plan = task.RecordingUntil is null ? null : new RecordingSchedule(task.RecordingUntil.Value,
             task.ReviewUntil!.Value, task.RetakeUntil!.Value, task.FinalReviewUntil!.Value, task.ReserveUntil, task.Version);
-        var stage = plan is null ? "Unscheduled" : task.StartDate > ToVietnamDate(now) ? "Scheduled"
+        var stage = plan is null ? "Unscheduled" : task.StartDate > VietnamTime.Today(now) ? "Scheduled"
             : task.CoordinationStage ?? (now < plan.RecordingUntil ? "Recording" : now < plan.ReviewUntil ? "Review"
             : now < plan.RetakeUntil ? "Retake" : now < plan.FinalReviewUntil ? "FinalReview" : "Closed");
         return new(task.TaskId, task.Status == WorkTaskStatus.Cancelled ? "Cancelled" : stage, plan);
@@ -898,7 +896,7 @@ public class TaskService(
             ? ToUtcFuture(request.Deadline.Value, clock.GetUtcNow())
             : task.Deadline;
         if (updatedStartDate.HasValue && updatedDeadline.HasValue
-            && updatedStartDate.Value > ToVietnamDate(updatedDeadline.Value))
+            && updatedStartDate.Value > VietnamTime.Today(updatedDeadline.Value))
         {
             throw new UnprocessableException("task_dates_invalid", "Ngày bắt đầu task phải trước hoặc bằng hạn hoàn thành.");
         }

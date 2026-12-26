@@ -80,6 +80,10 @@ public interface IScriptRepository
     Task<bool> IsRecordedByOtherAsync(string scriptId, long speakerId, CancellationToken ct = default);
 
     /// <summary>Gọi hàm fn_generate_script_id của database để lấy mã đúng chuẩn s_ + 9 hoặc 12 chữ số.</summary>
+    Task<bool> HasInactiveImportDomainAsync(string[] codes, CancellationToken ct);
+
+    Task<List<string>> GenerateIdsAsync(int[] counts, string[] domains, int[] relations, CancellationToken ct);
+
     Task<string> GenerateIdAsync(
         int enWordCount, string domain, ScriptRelation relation, CancellationToken ct = default);
 
@@ -395,6 +399,22 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
                  r.SpeakerId != speakerId &&
                  r.Status != RecordingStatus.QcFailed &&
                  r.Status != RecordingStatus.Rejected, ct);
+
+    public async Task<bool> HasInactiveImportDomainAsync(string[] codes, CancellationToken ct)
+    {
+        var active = await db.Database.SqlQuery<string>($"""
+            SELECT code AS "Value" FROM domain WHERE is_active AND code = ANY({codes})
+            ORDER BY code FOR SHARE
+            """).ToListAsync(ct);
+        return active.Count != codes.Length;
+    }
+
+    public Task<List<string>> GenerateIdsAsync(int[] counts, string[] domains, int[] relations, CancellationToken ct) =>
+        db.Database.SqlQuery<string>($"""
+            SELECT fn_generate_script_id(n, domain_code, relation) AS "Value"
+            FROM unnest({counts}, {domains}, {relations}) WITH ORDINALITY AS inputs(n, domain_code, relation, pos)
+            ORDER BY pos
+            """).ToListAsync(ct);
 
     public async Task<string> GenerateIdAsync(
         int enWordCount, string domain, ScriptRelation relation, CancellationToken ct = default)

@@ -9,6 +9,15 @@ namespace CodeSwitchLabel.Services.Common;
 /// </summary>
 public static partial class SourceCorpusRules
 {
+    public const int MaxReviewSegments = 5000;
+
+    internal static void CheckSegmentLimit(int count)
+    {
+        if (count > MaxReviewSegments)
+            throw new UnprocessableException("source_segments_too_many",
+                $"Một video chỉ nhận tối đa {MaxReviewSegments} câu.");
+    }
+
     public static IReadOnlyList<SourceSegmentGapDto> FindUncoveredGaps(
         IReadOnlyList<SourceSegmentDto> segments)
     {
@@ -87,11 +96,7 @@ public static partial class SourceCorpusRules
                 "source_segments_empty", "Phải có ít nhất một câu trước khi lưu.");
         }
 
-        if (segments.Count > 5000)
-        {
-            throw new UnprocessableException(
-                "source_segments_too_many", "Một video chỉ nhận tối đa 5000 câu.");
-        }
+        CheckSegmentLimit(segments.Count);
 
         decimal? previousEnd = null;
 

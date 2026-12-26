@@ -497,7 +497,19 @@ Phụ thuộc đi một chiều: **Api → Services → Repositories**.
 - **Không truyền file âm thanh qua API.** Người nghe nhận link tạm, tải thẳng từ kho lưu trữ.
 - **Không xoá tài khoản.** Chỉ khoá.
 
-## Chỗ chưa làm
+## Dataset và xuất dữ liệu
+
+Chạy [V80](../migrations/V80__dataset_release_snapshot.sql) và [V81](../migrations/V81__dataset_pairs_by_speaker.sql) theo thứ tự trước khi nâng cấp API. V81 kiểm tra từng cặp theo cả mã câu và người đọc.
+Khi phát hành, API lưu bản chụp nội dung câu, thông tin đợt và đường dẫn audio.
+Với dataset đã phát hành hoặc lưu trữ trước V80, bản chụp dùng dữ liệu tại thời điểm nâng cấp.
+URL tạm vẫn được cấp mới khi tải không kèm audio.
+
+Khi phát hành, `fileFormat` lưu định dạng metadata ưu tiên (`Json` mặc định hoặc `Csv`). Gói ZIP luôn chứa cả `manifest.json` và `metadata.csv`. Tham số `includeAudio` quyết định có kèm tệp âm thanh hay chỉ có liên kết tạm.
+
+Mỗi dataset và mỗi lần xuất ZIP giới hạn 1.000 bản ghi (500 cặp).
+Dataset cũ vượt giới hạn tải qua `GET /api/datasets/{id}/download?part=1`, tăng dần số phần đến khi nhận 404. Mỗi phần chứa tối đa 500 cặp từ bản chụp lúc phát hành. Có thể tạo bản nháp rỗng khi không chọn
+phạm vi, nhưng không thể phát hành bản nháp rỗng. Nếu đã chọn phạm vi mà không có bản
+ghi đạt, API trả 422.
 
 `dataset` và `dataset_recording` đã có đủ endpoint trong `DatasetsController` (tạo, tìm, chi tiết,
 phát hành, lưu trữ, tải ZIP). Ngoài ra `POST /api/datasets/export` xuất ZIP trực tiếp, không cần tạo dataset:

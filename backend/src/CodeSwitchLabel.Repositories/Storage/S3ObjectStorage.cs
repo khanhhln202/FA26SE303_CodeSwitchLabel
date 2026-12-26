@@ -138,6 +138,9 @@ public sealed class S3ObjectStorage : IObjectStorage, IDisposable
         return (url, expiresAt);
     }
 
+    public Task CheckObjectAsync(string key, CancellationToken ct) =>
+        _s3.GetObjectMetadataAsync(new GetObjectMetadataRequest { BucketName = _options.BucketName, Key = key }, ct);
+
     public async Task<Stream> OpenReadAsync(string key, CancellationToken ct = default)
     {
         // Chỉ trả luồng nội dung; người gọi dispose luồng là SDK đóng luôn response bên dưới.

@@ -55,6 +55,11 @@ public interface IObjectStorage
     /// <summary>Tạo bucket nếu chưa có. Gọi một lần lúc khởi động.</summary>
     Task EnsureBucketAsync(CancellationToken ct = default);
 
+    async Task CheckObjectAsync(string key, CancellationToken ct)
+    {
+        await using var stream = await OpenReadAsync(key, ct);
+    }
+
     Task CheckBucketAccessAsync(CancellationToken ct = default);
 
     Task UploadAsync(string key, string filePath, string contentType, CancellationToken ct = default);

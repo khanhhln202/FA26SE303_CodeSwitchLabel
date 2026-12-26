@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Globalization;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
@@ -20,6 +21,7 @@ public class AuthService(
     IPasswordHasher hasher,
     IAccessTokenIssuer tokens,
     IObjectStorage storage,
+    IServiceScopeFactory scopes,
     TimeProvider clock,
     IOptions<GoogleAuthOptions> googleOptions) : IAuthService
 {
@@ -113,7 +115,7 @@ public class AuthService(
         // "string", tức giá trị mặc định của ô nhập trong Swagger. Hệ thống khẳng định người
         // đó đã đồng ý một văn bản không tồn tại.
         var consentVersion = request.ConsentAccepted
-            ? await ResolveConsentVersionAsync(request.ConsentVersion, ct)
+            ? await ConsentEvidence.ResolveVersionAsync(users, request.ConsentVersion, ct)
             : null;
         var profile = request.SpeakerProfile;
         var user = new AppUser
@@ -171,15 +173,11 @@ public class AuthService(
         {
             await users.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException ex) when
-            (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        catch (Exception ex)
         {
-            await DeleteSignatureIfNeededAsync(signatureKey);
-            throw new ConflictException("email_taken", "Email đã được đăng ký.");
-        }
-        catch
-        {
-            await DeleteSignatureIfNeededAsync(signatureKey);
+            await UploadCleanup.ConsentAsync(scopes, storage, signatureKey, ex);
+            if (ex is DbUpdateException { InnerException: PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } })
+                throw new ConflictException("email_taken", "Email đã được đăng ký.");
             throw;
         }
 
@@ -194,11 +192,12 @@ public class AuthService(
         var user = await users.GetByIdAsync(userId, ct)
                    ?? throw new NotFoundException("user_not_found", $"Không tìm thấy tài khoản #{userId}.");
 
-        var phienBan = await ResolveConsentVersionAsync(version, ct);
+        var phienBan = await ConsentEvidence.ResolveVersionAsync(users, version, ct);
         var snapshot = ConsentEvidence.CreateProfileSnapshot(user);
         string? signatureKey = null;
         string? key = null;
         string? storedName = null;
+        var saving = false;
 
         try
         {
@@ -236,90 +235,19 @@ public class AuthService(
                 }
             }
 
+            saving = true;
             await users.UpsertConsentAsync(
                 userId, phienBan, clock.GetUtcNow(), key, storedName, signatureKey, snapshot, ct);
         }
-        catch
+        catch (Exception ex)
         {
-            if (key is not null)
-            {
-                try
-                {
-                    await storage.DeleteAsync(key, CancellationToken.None);
-                }
-                catch
-                {
-                    // Không che lỗi database gốc khi dọn file thất bại.
-                }
-            }
-            if (signatureKey is not null)
-            {
-                try
-                {
-                    await storage.DeleteAsync(signatureKey, CancellationToken.None);
-                }
-                catch
-                {
-                    // Không che lỗi database gốc khi dọn file thất bại.
-                }
-            }
+            await UploadCleanup.ConsentAsync(scopes, storage, signatureKey, saving ? ex : null, key);
             throw;
         }
     }
 
     private static string? Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
-    private async Task DeleteSignatureIfNeededAsync(string? signatureKey)
-    {
-        if (string.IsNullOrWhiteSpace(signatureKey)) return;
-
-        try
-        {
-            await storage.DeleteAsync(signatureKey, CancellationToken.None);
-        }
-        catch (Exception)
-        {
-            // Không che lỗi gốc: object storage có thể chết trong lúc dọn file mồ côi.
-        }
-    }
-
-    /// <summary>
-    /// Mã phiên bản cam kết sẽ được ghi lại, sau khi chắc chắn nó có NỘI DUNG THẬT.
-    ///
-    /// <para>
-    /// Dùng chung cho lúc đăng ký và lúc nộp bản đã ký, để hai đường không thể lệch luật:
-    /// ghi nhận được một phiên bản ở đường này mà đường kia từ chối thì bảng
-    /// <c>consent_document</c> mất tác dụng.
-    /// </para>
-    ///
-    /// <para>
-    /// Bỏ trống thì lấy bản ĐANG HIỆU LỰC chứ không ghi cứng "v1": phát hành v2 xong thì mặc
-    /// định phải đi theo, nếu không client cũ ký mãi vào bản đã lui.
-    /// </para>
-    /// </summary>
-    private async Task<string> ResolveConsentVersionAsync(string? requested, CancellationToken ct)
-    {
-        var version = string.IsNullOrWhiteSpace(requested)
-            ? await users.GetActiveConsentVersionAsync(ct)
-              ?? throw new UnprocessableException(
-                  "consent_document_missing",
-                  "Chưa có bản cam kết nào đang hiệu lực. Admin phát hành một bản ở "
-                  + "POST /api/admin/consent-documents trước khi mời người dùng đồng ý.")
-            : requested.Trim();
-
-        // Database cũng chặn (khoá ngoại V39), nhưng lúc đó người dùng nhận một lỗi ràng buộc
-        // thay vì câu nói rõ phải làm gì.
-        if (!await users.ConsentVersionExistsAsync(version, ct))
-        {
-            throw new UnprocessableException(
-                "consent_version_unknown",
-                $"Không có bản cam kết phiên bản \"{version}\". "
-                + "Lấy bản đang hiệu lực ở GET /api/consent.");
-        }
-
-        return version;
-    }
 
     public async Task<CurrentUserDto> GetCurrentUserAsync(long userId, CancellationToken ct = default)
     {

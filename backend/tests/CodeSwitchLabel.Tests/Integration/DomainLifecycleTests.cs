@@ -1,3 +1,5 @@
+using System.Text;
+using Microsoft.EntityFrameworkCore;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
@@ -17,6 +19,65 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class DomainLifecycleTests(DatabaseFixture fixture) : IntegrationTestBase(fixture)
 {
     private IDomainService Domains => Services.GetRequiredService<IDomainService>();
+
+    [Fact]
+    public async Task ConcurrentDeletesLeaveOneActiveDomain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var codes = (await Domains.ListAsync(false, ct)).Select(t => t.Code).ToArray();
+        Assert.True(codes.Length >= 2);
+        foreach (var code in codes.Skip(2)) await Domains.DeleteAsync(code, ct);
+        await CommitTestTransactionAsync();
+        try
+        {
+            await using var first = await Db.Database.BeginTransactionAsync(ct);
+            await Domains.DeleteAsync(codes[0], ct);
+            await using var scope = Services.CreateAsyncScope();
+            var second = scope.ServiceProvider.GetRequiredService<IDomainService>().DeleteAsync(codes[1], ct);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            while (!second.IsCompleted && !await Db.Database.SqlQueryRaw<bool>(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS \"Value\"")
+                .SingleAsync(timeout.Token))
+                await Task.Delay(20, timeout.Token);
+            await first.CommitAsync(ct);
+            var error = await Assert.ThrowsAsync<ConflictException>(() => second);
+            Assert.Equal("domain_last_active", error.Code);
+            Assert.Equal(codes[1], Assert.Single(await Domains.ListAsync(false, ct)).Code);
+        }
+        finally
+        {
+            await Db.Domains.Where(d => codes.Contains(d.Code)).ExecuteUpdateAsync(
+                update => update.SetProperty(d => d.IsActive, true), ct);
+        }
+    }
+
+    [Fact]
+    public async Task ImportRejectsDomainDisabledAfterValidationBeforeAllocatingIds()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await CommitTestTransactionAsync();
+        var marker = Guid.NewGuid().ToString("N");
+        var json = $$"""
+            {"id":"1","cs_transcript":"[vi]Em nên [en]scan [vi]tài liệu {{marker}}.","vi_equivalent":"[vi]Em nên quét tài liệu {{marker}}.","alignment":[{"source":"scan","target":"quét"}]}
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        await using var scope = Services.CreateAsyncScope();
+        var admin = scope.ServiceProvider.GetRequiredService<IDomainService>();
+        try
+        {
+            var error = await Assert.ThrowsAsync<UnprocessableException>(() => ScriptService.ImportAsync(
+                stream, "changed.json", AdminUserId, ct: ct, domain: "ItTechnology",
+                progress: (done, _, token) => done == 1 ? admin.DeleteAsync("ItTechnology", token) : Task.CompletedTask));
+            Assert.Equal("domain_inactive", error.Code);
+            Assert.False(await Db.Scripts.AnyAsync(s => s.CsContent.Contains(marker), ct));
+        }
+        finally
+        {
+            await Db.Domains.Where(d => d.Code == "ItTechnology").ExecuteUpdateAsync(
+                update => update.SetProperty(d => d.IsActive, true), ct);
+        }
+    }
 
     [Fact]
     public async Task XoaChuDeCuoiCung_TraConflict()

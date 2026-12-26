@@ -8,6 +8,54 @@ namespace CodeSwitchLabel.Tests.Services;
 public sealed class SourceVideoSegmentTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MissingOrUnusableWordTimesPreserveAllCueText(bool missing)
+    {
+        var words = new List<AsrWord> { new(0, 2, "Hello.") };
+        if (!missing) words.Add(new(6, 7, "Chào."));
+        var result = TranscriptSegmenter.BuildSegments(new AsrTranscript("Hello. Chào.", "test",
+            [new(0, 2, "Hello."), new(3, 5, "Chào.")], words), 5);
+        Assert.Equal(["Hello.", "Chào."], result.Select(s => s.Text));
+        Assert.Equal(3m, result[1].StartSec);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LongSilenceSplitsUnpunctuatedSpeech(bool timed)
+    {
+        var result = TranscriptSegmenter.BuildSegments(new AsrTranscript("Hello Chào", "test",
+            [new(0, 0.4m, "Hello"), new(12, 12.4m, "Chào")],
+            timed ? [new(0, 0.4m, "Hello"), new(12, 12.4m, "Chào")] : null), 13);
+        Assert.Equal(["Hello", "Chào"], result.Select(s => s.Text));
+        Assert.Equal(0.4m, result[0].EndSec);
+        Assert.Equal(12m, result[1].StartSec);
+    }
+
+    [Fact]
+    public void FinalSegmentCountMustFitReviewLimit()
+    {
+        var cues = Enumerable.Range(0, 5001).Select(i => new AsrSegment(i, i + 1, "Hello.")).ToList();
+        var ex = Assert.Throws<UnprocessableException>(() =>
+            TranscriptSegmenter.BuildSegments(new AsrTranscript("", "test", cues), 5001));
+        Assert.Equal("source_segments_too_many", ex.Code);
+        cues.RemoveAt(5000);
+        Assert.Equal(5000, TranscriptSegmenter.BuildSegments(new AsrTranscript("", "test", cues), 5000).Count);
+    }
+
+    [Fact]
+    public void ShortFragmentsStaySeparateAcrossSilenceAndKeepTheirPositions()
+    {
+        var segments = TranscriptSegmenter.BuildSegments(new AsrTranscript("", "test",
+            [new(0, 0.4m, "Hello!"), new(1, 1.4m, "Chào!")]), 1.4m);
+        Assert.Equal([1, 2], segments.Select(s => s.Position));
+        Assert.Equal(["Hello!", "Chào!"], segments.Select(s => s.Text));
+        Assert.Equal(0.4m, segments[0].EndSec);
+        Assert.Equal(1m, segments[1].StartSec);
+    }
+
+    [Theory]
     [InlineData(328, true)]
     [InlineData(295, false)]
     public void LongSpeech_KeepsAllWordsAndBoundsEverySegment(int seconds, bool timed)
@@ -15,7 +63,7 @@ public sealed class SourceVideoSegmentTests
         var words = Enumerable.Range(0, seconds)
             .Select(i => new AsrWord(i, i + 1, $"word{i}")).ToList();
         var text = string.Join(" ", words.Select(w => w.Text));
-        var segments = SourceVideoService.BuildSegments(new AsrTranscript(text, "test",
+        var segments = TranscriptSegmenter.BuildSegments(new AsrTranscript(text, "test",
             [new(0, seconds, text)], timed ? words : null), seconds);
         Assert.Equal(text, string.Join(" ", segments.Select(s => s.Text)));
         Assert.Equal(seconds, segments[^1].EndSec);
@@ -31,7 +79,7 @@ public sealed class SourceVideoSegmentTests
     [Fact]
     public void TimedSpeech_PrefersCommaAndPauseAndJoinsTinyTail()
     {
-        var result = SourceVideoService.BuildSegments(new AsrTranscript("", "test",
+        var result = TranscriptSegmenter.BuildSegments(new AsrTranscript("", "test",
             [new(0, 24, "one, two three. Yes.")],
             [new(0, 10, "one,"), new(10, 20, "two"), new(21, 23, "three."), new(23, 23.2m, "Yes.")]), 24);
         Assert.Equal(["one,", "two", "three. Yes."], result.Select(s => s.Text));
@@ -68,7 +116,7 @@ public sealed class SourceVideoSegmentTests
         Assert.Equal(120, result.Segments[0].EndSec);
         Assert.Equal(121, result.Words![1].StartSec);
         Assert.Equal(string.Join(" ", Enumerable.Repeat("Hello.", count)), result.Text);
-        Assert.NotEmpty(SourceVideoService.BuildSegments(result, duration));
+        Assert.NotEmpty(TranscriptSegmenter.BuildSegments(result, duration));
     }
 
     [Fact]
@@ -90,7 +138,7 @@ public sealed class SourceVideoSegmentTests
     public void BuildSegments_RejectsTimestampsOutsideVideoDuration()
     {
         var exception = Assert.Throws<UnprocessableException>(() =>
-            SourceVideoService.BuildSegments(
+            TranscriptSegmenter.BuildSegments(
                 new AsrTranscript("hello", "whisper", [new AsrSegment(3, 4, "hello")]),
                 duration: 2));
 
@@ -101,7 +149,7 @@ public sealed class SourceVideoSegmentTests
     public void BuildSegments_RejectsOverlappingAsrSegments()
     {
         var exception = Assert.Throws<UnprocessableException>(() =>
-            SourceVideoService.BuildSegments(
+            TranscriptSegmenter.BuildSegments(
                 new AsrTranscript(
                     "hello world",
                     "whisper",
@@ -115,7 +163,7 @@ public sealed class SourceVideoSegmentTests
     public void BuildSegments_RejectsTranscriptWithoutTimedSegments()
     {
         var exception = Assert.Throws<UnprocessableException>(() =>
-            SourceVideoService.BuildSegments(
+            TranscriptSegmenter.BuildSegments(
                 new AsrTranscript("hello world", "whisper", []),
                 duration: 4));
 
@@ -125,7 +173,7 @@ public sealed class SourceVideoSegmentTests
     [Fact]
     public void BuildSegments_WithoutWords_JoinsSentenceAcrossCues()
     {
-        var segments = SourceVideoService.BuildSegments(
+        var segments = TranscriptSegmenter.BuildSegments(
             new AsrTranscript("I think we should go now.", "whisper",
             [
                 new AsrSegment(2, 4, "go now."),
@@ -142,7 +190,7 @@ public sealed class SourceVideoSegmentTests
     [Fact]
     public void BuildSegments_WithoutWords_CapsCueGroupAtFifteenSeconds()
     {
-        var segments = SourceVideoService.BuildSegments(
+        var segments = TranscriptSegmenter.BuildSegments(
             new AsrTranscript("first second", "whisper",
             [
                 new AsrSegment(0, 15, "first"),
@@ -156,7 +204,7 @@ public sealed class SourceVideoSegmentTests
     [Fact]
     public void BuildSegments_SplitsOneCueAtWordTimestamps()
     {
-        var segments = SourceVideoService.BuildSegments(
+        var segments = TranscriptSegmenter.BuildSegments(
             new AsrTranscript("first. second still going.", "whisper",
             [new AsrSegment(0, 5, "first. second still going.")],
             [
@@ -173,9 +221,28 @@ public sealed class SourceVideoSegmentTests
     }
 
     [Fact]
+    public void BuildSegments_PunctuationOnlyDifferenceStillUsesWordTimestamps()
+    {
+        var segments = TranscriptSegmenter.BuildSegments(
+            new AsrTranscript("first second still going", "whisper",
+            [new AsrSegment(0, 10, "first second still going")],
+            [
+                new AsrWord(0, 1, "first."),
+                new AsrWord(2, 3, "second"),
+                new AsrWord(3, 4, "still"),
+                new AsrWord(4, 6, "going.")
+            ]),
+            duration: 11);
+
+        Assert.Equal(["first.", "second still going."], segments.Select(s => s.Text));
+        Assert.Equal([0m, 2m], segments.Select(s => s.StartSec));
+        Assert.Equal([1m, 6m], segments.Select(s => s.EndSec));
+    }
+
+    [Fact]
     public void BuildSegments_SentenceCanSpanAsrSegments()
     {
-        var segments = SourceVideoService.BuildSegments(
+        var segments = TranscriptSegmenter.BuildSegments(
             new AsrTranscript("first. second still going.", "whisper",
             [
                 new AsrSegment(0, 2, "first."),
@@ -198,7 +265,7 @@ public sealed class SourceVideoSegmentTests
     [Fact]
     public void BuildSegments_KeepsAbbreviationInSameSentence()
     {
-        var segments = SourceVideoService.BuildSegments(
+        var segments = TranscriptSegmenter.BuildSegments(
             new AsrTranscript("Mr. Smith left.", "whisper",
             [new AsrSegment(0, 3, "Mr. Smith left.")],
             [
@@ -214,7 +281,7 @@ public sealed class SourceVideoSegmentTests
     [Fact]
     public void BuildSegments_ClosingQuoteStaysWithSentence()
     {
-        var segments = SourceVideoService.BuildSegments(
+        var segments = TranscriptSegmenter.BuildSegments(
             new AsrTranscript("“Hello.”", "whisper",
             [new AsrSegment(0, 1, "“Hello.”")],
             [new AsrWord(0, 1, "“Hello.”")]),
@@ -226,7 +293,7 @@ public sealed class SourceVideoSegmentTests
     [Fact]
     public void BuildSegments_WithoutWords_SplitsCueTextBySentence()
     {
-        var segments = SourceVideoService.BuildSegments(
+        var segments = TranscriptSegmenter.BuildSegments(
             new AsrTranscript("first. second.", "whisper",
             [new AsrSegment(0, 17, "first. second.")]),
             duration: 20);
@@ -240,7 +307,7 @@ public sealed class SourceVideoSegmentTests
     [Fact]
     public void BuildSegments_WithoutWords_MergesAbbreviationAcrossSentences()
     {
-        var segments = SourceVideoService.BuildSegments(
+        var segments = TranscriptSegmenter.BuildSegments(
             new AsrTranscript("Mr. Smith left. Bye.", "whisper",
             [new AsrSegment(0, 5, "Mr. Smith left. Bye.")]),
             duration: 6);

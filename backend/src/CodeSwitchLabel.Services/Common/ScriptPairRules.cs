@@ -1,3 +1,4 @@
+using System.Text;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -140,8 +141,11 @@ internal static class ScriptPairRules
     /// Thiếu hay thừa dòng đều bị từ chối vì trigger defer của database buộc số dòng khớp en_word_count.
     /// </summary>
     public static List<ScriptWord> BuildWords(
-        List<AlignmentItem> alignment, int enWordCount, bool allowEmptyTargets = false)
+        List<AlignmentItem> alignment, string cs, bool allowEmptyTargets = false)
     {
+        var english = CodeSwitchText.Parse(cs).Where(span => span.IsEnglish)
+            .SelectMany(span => CodeSwitchText.Tokenize(span.Text)).ToArray();
+        var enWordCount = english.Length;
         if (alignment.Count != enWordCount)
         {
             throw new UnprocessableException(
@@ -154,7 +158,8 @@ internal static class ScriptPairRules
 
         for (var i = 0; i < alignment.Count; i++)
         {
-            var item = alignment[i];
+            var item = alignment[i] ?? throw new UnprocessableException(
+                "alignment_word_missing", $"Mục alignment thứ {i + 1} bị trống.");
             var en = (item.Source ?? string.Empty).Trim();
 
             if (en.Length == 0)
@@ -173,6 +178,14 @@ internal static class ScriptPairRules
                 throw new UnprocessableException(
                     "alignment_word_missing", $"Mục alignment thứ {i + 1} thiếu nghĩa tiếng Việt.");
             }
+
+            if (en.EnumerateRunes().Count() > 100 || vi.EnumerateRunes().Count() > 100)
+                throw new UnprocessableException("alignment_word_too_long",
+                    $"Từ trong mục alignment thứ {i + 1} không được vượt quá 100 ký tự.");
+
+            if (CodeSwitchText.Tokenize(en) is not [var token] || token != english[i])
+                throw new UnprocessableException("alignment_source_mismatch",
+                    $"Từ tiếng Anh trong mục alignment thứ {i + 1} không khớp với câu.");
 
             words.Add(new ScriptWord
             {
@@ -242,7 +255,7 @@ internal static class ScriptPairRules
 
         if (alignment is { Count: > 0 } edited)
         {
-            words = BuildWords(edited, enWordCount);
+            words = BuildWords(edited, cs);
 
             if (RelationOf(words) != RelationDigitOf(script.ScriptId))
             {

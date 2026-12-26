@@ -71,6 +71,123 @@ public sealed class DatasetServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task Export_CountsCompletePairsAfterDeduplication()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (script, _, _) = await CreateApprovedPairAsync();
+        await Db.Database.ExecuteSqlInterpolatedAsync($"""
+            WITH speakers AS (
+                INSERT INTO app_user(role_id, full_name, email, password_hash)
+                SELECT role_id, 'Export test', {script} || n || '@export.test', password_hash
+                FROM app_user CROSS JOIN generate_series(1,501) n WHERE user_id={SpeakerUserId}
+                RETURNING user_id
+            )
+            INSERT INTO recording(recording_id, script_id, speaker_id, sentence_variant, status, cloud_link, duration_sec)
+            SELECT fn_generate_recording_id({script}, variant, 1, user_id), {script}, user_id, variant,
+                   'approved', 's3://recordings/' || fn_generate_recording_id({script}, variant, 1, user_id) || '.wav', 1
+            FROM speakers CROSS JOIN unnest(enum_range(NULL::sentence_variant)) variant
+            """, ct);
+        var ids = await Db.Recordings.Where(r => r.ScriptId == script && r.Status == RecordingStatus.Approved)
+            .OrderBy(r => r.SpeakerId).ThenBy(r => r.RecordingId).Select(r => r.RecordingId).ToListAsync(ct);
+        Assert.Equal(1002, ids.Count);
+        var request = await NewRequest(recordingIds: [.. ids.Take(1000), ids[0]]);
+        var draft = await _datasets.CreateAsync(request, AdminUserId, ct);
+        Assert.Equal(1000, draft.Added);
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            _datasets.CreateAsync(request with { RecordingIds = ids }, AdminUserId, ct));
+        Assert.Equal("export_too_large", error.Code);
+        var file = await _datasets.ExportSpeakersAsync(new() { RecordingIds = [.. ids.Take(1001), ids[0]] }, ct);
+        using var zip = new ZipArchive(file.Content, ZipArchiveMode.Read);
+        Assert.Equal(500, zip.Entries.Count(e => e.FullName.EndsWith(".json", StringComparison.Ordinal)));
+        error = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            _datasets.ExportSpeakersAsync(new() { RecordingIds = ids }, ct));
+        Assert.Equal("export_too_large", error.Code);
+    }
+
+    [Fact]
+    public async Task Export_RejectsEmptyIntersectionOfVietnamDaysAndUtcTimes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var day = new DateOnly(2026, 12, 1);
+        var midnight = new DateTimeOffset(2026, 11, 30, 17, 0, 0, TimeSpan.Zero);
+        foreach (var request in new[]
+        {
+            new ExportSpeakerDataRequest { DateFrom = day, To = midnight },
+            new ExportSpeakerDataRequest { DateTo = day, From = midnight.AddDays(1).AddHours(1) }
+        })
+        {
+            var error = await Assert.ThrowsAsync<UnprocessableException>(() => _datasets.ExportSpeakersAsync(request, ct));
+            Assert.Equal("invalid_date_range", error.Code);
+        }
+    }
+
+    [Fact]
+    public async Task Export_RejectsUnrepresentableVietnamDateBounds()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        foreach (var request in new[] { new ExportSpeakerDataRequest { DateFrom = DateOnly.MinValue },
+                     new ExportSpeakerDataRequest { DateTo = DateOnly.MaxValue } })
+        {
+            var error = await Assert.ThrowsAsync<UnprocessableException>(() => _datasets.ExportSpeakersAsync(request, ct));
+            Assert.Equal("invalid_date_range", error.Code);
+        }
+    }
+
+    [Fact]
+    public async Task Migration_FreezesLegacyPairsAndSupportsLargeReleaseParts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (script, cs, vi) = await CreateApprovedPairAsync();
+        await MarkApprovedAsync(cs);
+        await MarkApprovedAsync(vi);
+        var dataset = (await _datasets.CreateAsync(await NewRequest(recordingIds: [cs, vi]), AdminUserId, ct)).Dataset;
+        var id = dataset.DatasetId;
+        await Db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE dataset SET status='released', released_by={AdminUserId}, released_at=now(),
+              file_key={dataset.DatasetName}, file_format='json' WHERE dataset_id={id}
+            """, ct);
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !Directory.Exists(Path.Combine(root.FullName, "migrations"))) root = root.Parent;
+        var sql = await File.ReadAllTextAsync(Path.Combine(root!.FullName, "migrations", "V80__dataset_release_snapshot.sql"), ct);
+        await Db.Database.ExecuteSqlRawAsync(sql, ct);
+        var json = await Db.Database.SqlQuery<string>($"""
+            SELECT recordings::text AS "Value" FROM dataset_release_snapshot WHERE dataset_id={id}
+            """).SingleAsync(ct);
+        var rows = System.Text.Json.JsonSerializer.Deserialize<DatasetExportRow[]>(json)!;
+        var text = await Db.Scripts.SingleAsync(s => s.ScriptId == script, ct);
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row =>
+        {
+            Assert.Equal(SpeakerUserId, row.SpeakerId);
+            Assert.Equal(text.CsContent, row.CsContent);
+            Assert.Equal(text.ViContent, row.ViContent);
+            Assert.Equal($"s3://recordings/{row.RecordingId}.wav", row.CloudLink);
+            Assert.Equal(row.RecordingId == cs ? SentenceVariant.CodeSwitching : SentenceVariant.PureVietnamese, row.SentenceVariant);
+        });
+
+        // Interleave variants so a simple slice of 1,000 rows would split pairs.
+        await Db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE dataset_release_snapshot SET recordings=(
+                SELECT jsonb_agg(item || jsonb_build_object('SpeakerId', n, 'RecordingId', (item->>'RecordingId') || n)
+                                 ORDER BY item->>'RecordingId', n)
+                FROM jsonb_array_elements(recordings) item CROSS JOIN generate_series(1,501) n)
+            WHERE dataset_id={id};
+            UPDATE dataset SET recording_count=1002 WHERE dataset_id={id}
+            """, ct);
+        foreach (var part in new[] { 1, 2 })
+        {
+            var file = await _datasets.DownloadAsync(id, false, ct, part);
+            using var zip = new ZipArchive(file.Content, ZipArchiveMode.Read);
+            using var manifest = await System.Text.Json.JsonDocument.ParseAsync(
+                zip.GetEntry("manifest.json")!.Open(), cancellationToken: ct);
+            var entries = manifest.RootElement.GetProperty("recordings").EnumerateArray().ToArray();
+            Assert.Equal(part == 1 ? 1000 : 2, entries.Length);
+            Assert.All(entries.GroupBy(e => e.GetProperty("speakerId").GetInt64()), g => Assert.Equal(2, g.Count()));
+        }
+        await Assert.ThrowsAsync<NotFoundException>(() => _datasets.DownloadAsync(id, false, ct, 3));
+    }
+
+    [Fact]
     public async Task TaoDataset_ChiNhanBanDaDuyetDat()
     {
         var (_, cs, vi) = await CreateApprovedPairAsync();
@@ -106,6 +223,63 @@ public sealed class DatasetServiceTests : IntegrationTestBase
             () => _datasets.CreateAsync(trung, AdminUserId, TestContext.Current.CancellationToken));
 
         Assert.Equal("dataset_exists", loi.Code);
+    }
+
+    [Fact]
+    public async Task ConcurrentCreates_SaveOnceAndReturnConflict()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var request = await NewRequest();
+        async Task<string> Create()
+        {
+            await using var scope = Services.CreateAsyncScope();
+            var service = scope.ServiceProvider.GetRequiredService<IDatasetService>();
+            try
+            {
+                await service.CreateAsync(request, AdminUserId, ct);
+                return "created";
+            }
+            catch (ConflictException ex) { return ex.Code; }
+        }
+
+        var saved = Db.Datasets.Where(d => d.DatasetName == request.DatasetName);
+        try
+        {
+            var results = await Task.WhenAll(Create(), Create());
+            Assert.Contains("created", results);
+            Assert.Contains("dataset_exists", results);
+            Assert.Equal(1, await saved.CountAsync(ct));
+        }
+        finally
+        {
+            // The competing requests committed outside the test transaction.
+            await using var cleanup = Services.CreateAsyncScope();
+            await cleanup.ServiceProvider.GetRequiredService<CodeSwitchLabel.Repositories.Persistence.CodeSwitchLabelDbContext>()
+                .Datasets.Where(d => d.DatasetName == request.DatasetName).ExecuteDeleteAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task Release_EmptyDatasetRemainsDraft()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var draft = (await _datasets.CreateAsync(await NewRequest(), AdminUserId, ct)).Dataset;
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            _datasets.ReleaseAsync(draft.DatasetId, new(), AdminUserId, ct));
+        Assert.Equal("dataset_empty", error.Code);
+        Assert.Equal(DatasetStatus.Draft, await Db.Datasets.AsNoTracking()
+            .Where(d => d.DatasetId == draft.DatasetId).Select(d => d.Status).SingleAsync(ct));
+    }
+
+    [Fact]
+    public async Task Create_EmptyWaveRejectsSelection()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var empty = await CreateWaveAsync($"Empty {Guid.NewGuid():N}", 10, today, today.AddDays(1), AdminUserId);
+        var request = await NewRequest(waveIds: [empty.WaveId]);
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            _datasets.CreateAsync(request, AdminUserId, TestContext.Current.CancellationToken));
+        Assert.Equal("dataset_no_approved_recordings", error.Code);
     }
 
     // ---------------------------------------------------------------- sắp xếp
@@ -179,8 +353,10 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         Assert.Contains(macDinh.Items, d => ids.Contains(d.DatasetId));
     }
 
-    [Fact]
-    public async Task PhatHanh_CauDuHaiBan_DuocPhatHanhVaTaiDuoc()
+    [Theory]
+    [InlineData(DatasetFileFormat.Json)]
+    [InlineData(DatasetFileFormat.Csv)]
+    public async Task Release_PersistsPreferredFormatAndDownloadsBothMetadataFiles(DatasetFileFormat format)
     {
         var (_, cs, vi) = await CreateApprovedPairAsync();
         await MarkApprovedAsync(cs);
@@ -189,9 +365,17 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         var request = await NewRequest(recordingIds: [cs, vi]);
         var dataset = (await _datasets.CreateAsync(request, AdminUserId, TestContext.Current.CancellationToken)).Dataset;
 
+        var ct = TestContext.Current.CancellationToken;
         var released = await _datasets.ReleaseAsync(
-            dataset.DatasetId, new ReleaseDatasetRequest(), AdminUserId, TestContext.Current.CancellationToken);
+            dataset.DatasetId, new ReleaseDatasetRequest { FileFormat = format }, AdminUserId, ct);
 
+        Assert.Equal(format, released.FileFormat);
+        Db.ChangeTracker.Clear();
+        Assert.Equal(format, (await _datasets.GetAsync(dataset.DatasetId, ct)).Summary.FileFormat);
+        var other = format == DatasetFileFormat.Json ? DatasetFileFormat.Csv : DatasetFileFormat.Json;
+        var repeated = await _datasets.ReleaseAsync(
+            dataset.DatasetId, new ReleaseDatasetRequest { FileFormat = other }, AdminUserId, ct);
+        Assert.Equal(format, repeated.FileFormat);
         Assert.Equal(DatasetStatus.Released, released.Status);
         Assert.Equal(AdminUserId, released.ReleasedBy);
         Assert.Equal(2, released.RecordingCount);
@@ -289,12 +473,62 @@ public sealed class DatasetServiceTests : IntegrationTestBase
 
         var storage = new Mock<IObjectStorage>();
         storage.Setup(x => x.GetObjectKey(It.IsAny<string>())).Returns(missingKey ? null : "missing.wav");
-        storage.Setup(x => x.GetDownloadUrlAsync("missing.wav", ct)).ThrowsAsync(new IOException("Signing failed"));
+        storage.Setup(x => x.GetDownloadUrlAsync("missing.wav", ct))
+            .ReturnsAsync(("https://storage.test/missing.wav", DateTimeOffset.UtcNow.AddMinutes(15)));
+        storage.Setup(x => x.CheckObjectAsync("missing.wav", ct)).ThrowsAsync(new IOException("Missing WAV"));
         storage.Setup(x => x.OpenReadAsync("missing.wav", ct)).ThrowsAsync(new IOException("Missing WAV"));
         var datasets = new DatasetService(Db, storage.Object, TimeProvider.System, NullLogger<DatasetService>.Instance);
 
         var error = await Assert.ThrowsAsync<ServiceUnavailableException>(() => datasets.DownloadAsync(dataset.DatasetId, includeAudio, ct));
         Assert.Equal("export_audio_unavailable", error.Code);
+    }
+
+    [Fact]
+    public async Task MetadataDownload_BoundsConcurrentChecksAndKeepsSignedUrlsInOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ids = new List<string>();
+        for (var i = 0; i < 5; i++)
+        {
+            var (_, cs, vi) = await CreateApprovedPairAsync($"parallel-{i}");
+            await MarkApprovedAsync(cs);
+            await MarkApprovedAsync(vi);
+            ids.AddRange([cs, vi]);
+        }
+        var dataset = (await _datasets.CreateAsync(await NewRequest(recordingIds: ids), AdminUserId, ct)).Dataset;
+        await _datasets.ReleaseAsync(dataset.DatasetId, new ReleaseDatasetRequest(), AdminUserId, ct);
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(x => x.GetObjectKey(It.IsAny<string>())).Returns((string link) => link.Split('/')[^1]);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstBatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new List<string>();
+        storage.Setup(x => x.CheckObjectAsync(It.IsAny<string>(), ct)).Returns((string key, CancellationToken _) =>
+        {
+            started.Add(key);
+            if (started.Count == 8) firstBatch.TrySetResult();
+            return release.Task;
+        });
+        storage.Setup(x => x.GetDownloadUrlAsync(It.IsAny<string>(), ct))
+            .ReturnsAsync((string key, CancellationToken _) => ($"https://example.test/{key}", DateTimeOffset.UtcNow.AddMinutes(5)));
+        var service = new DatasetService(Db, storage.Object, TimeProvider.System, NullLogger<DatasetService>.Instance);
+        var download = service.DownloadAsync(dataset.DatasetId, false, ct);
+        try
+        {
+            await firstBatch.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(8, started.Count);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        var file = await download;
+        using var zip = new ZipArchive(file.Content, ZipArchiveMode.Read);
+        using var manifest = System.Text.Json.JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open());
+        var rows = manifest.RootElement.GetProperty("recordings").EnumerateArray().ToList();
+        Assert.Equal(10, rows.Count);
+        Assert.Equal(started, rows.Select(row => row.GetProperty("recordingId").GetString() + ".wav"));
+        Assert.Equal(started.Select(key => $"https://example.test/{key}"),
+            rows.Select(row => row.GetProperty("audioUrl").GetString()));
     }
 
     [Fact]
@@ -360,6 +594,9 @@ public sealed class DatasetServiceTests : IntegrationTestBase
         var request = await NewRequest(recordingIds: [cs, vi.RecordingId]);
         var dataset = (await _datasets.CreateAsync(request, AdminUserId, ct)).Dataset;
         var missing = (await _datasets.GetAsync(dataset.DatasetId, ct)).MissingPairs;
+        Assert.Equal(2, await Db.Database.SqlQuery<int>($"""
+            SELECT count(*)::int AS "Value" FROM v_dataset_missing_pair WHERE dataset_id = {dataset.DatasetId}
+            """).SingleAsync(ct));
         Assert.Contains(missing, p => p.SpeakerId == SpeakerUserId && p.HasCs && !p.HasVi);
         Assert.Contains(missing, p => p.SpeakerId == speaker.UserId && !p.HasCs && p.HasVi);
         var error = await Assert.ThrowsAsync<UnprocessableException>(() =>
@@ -499,6 +736,25 @@ public sealed class DatasetServiceTests : IntegrationTestBase
             Version = "v1",
             WithoutBatch = true
         }, AdminUserId, ct);
+
+        var criteria = await Db.Datasets.AsNoTracking().Where(d => d.DatasetId == result.Dataset.DatasetId)
+            .Select(d => d.FilterCriteria).SingleAsync(ct);
+        using var filters = System.Text.Json.JsonDocument.Parse(criteria!);
+        Assert.True(filters.RootElement.GetProperty("withoutBatch").GetBoolean());
+
+        var wave = await Db.Waves.AsNoTracking().SingleAsync(w => w.WaveId == WaveId, ct);
+        var selected = await NewRequest(recordingIds: [csInWave, viInWave]);
+        var published = await _datasets.CreateAsync(selected, AdminUserId, ct);
+        Assert.Equal(2, published.Dataset.RecordingCount);
+        await _datasets.ReleaseAsync(published.Dataset.DatasetId, new(), AdminUserId, ct);
+        await Db.Waves.Where(w => w.WaveId == WaveId)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.WaveName, "Changed after release"), ct);
+        var file = await _datasets.DownloadAsync(published.Dataset.DatasetId, true, ct);
+        using var zip = new ZipArchive(file.Content);
+        using var manifest = await System.Text.Json.JsonDocument.ParseAsync(
+            zip.GetEntry("manifest.json")!.Open(), cancellationToken: ct);
+        Assert.All(manifest.RootElement.GetProperty("recordings").EnumerateArray(),
+            row => Assert.Equal(wave.WaveName, row.GetProperty("batchName").GetString()));
 
         var savedIds = await Db.DatasetRecordings.AsNoTracking()
             .Where(dr => dr.DatasetId == result.Dataset.DatasetId)

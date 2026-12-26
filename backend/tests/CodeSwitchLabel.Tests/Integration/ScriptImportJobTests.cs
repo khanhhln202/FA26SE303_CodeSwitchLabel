@@ -1,3 +1,6 @@
+using CodeSwitchLabel.Api.BackgroundJobs;
+using CodeSwitchLabel.Repositories.Persistence;
+using CodeSwitchLabel.Services.Abstractions;
 using System.Text;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Storage;
@@ -14,6 +17,35 @@ namespace CodeSwitchLabel.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class ScriptImportJobTests(DatabaseFixture fixture) : IntegrationTestBase(fixture)
 {
+    [Fact]
+    public async Task Worker_ProcessesQueuedJobEvenWhenCleanupFails()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var jobs = new Mock<IScriptImportJobService>();
+        jobs.Setup(x => x.RetryPayloadCleanupAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DbUpdateException("Failed cleanup"));
+        jobs.Setup(x => x.ProcessNextAsync(It.IsAny<CancellationToken>()))
+            .Callback(() => processed.TrySetResult()).ReturnsAsync(false);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(Services.GetRequiredService<DbContextOptions<CodeSwitchLabelDbContext>>())
+            .AddScoped<CodeSwitchLabelDbContext>()
+            .AddSingleton(jobs.Object)
+            .BuildServiceProvider();
+        using var worker = new ScriptImportWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Mock.Of<ILogger<ScriptImportWorker>>());
+        await worker.StartAsync(ct);
+        try
+        {
+            await processed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            jobs.Verify(x => x.RetryPayloadCleanupAsync(It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+        }
+        finally
+        {
+            await worker.StopAsync(ct);
+        }
+    }
+
     [Fact]
     public async Task ImportJob_IsDurableAndVisibleOnlyToItsAdmin()
     {

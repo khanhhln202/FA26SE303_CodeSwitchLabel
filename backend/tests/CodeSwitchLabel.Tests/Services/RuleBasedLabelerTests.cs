@@ -238,7 +238,7 @@ public sealed class RuleBasedLabelerTests
         var alignment = new List<AlignmentItem> { new() { Source = "scan", Target = string.Empty } };
 
         var ex = Assert.Throws<UnprocessableException>(() =>
-            ScriptPairRules.BuildWords(alignment, 1));
+            ScriptPairRules.BuildWords(alignment, "[en]scan"));
 
         Assert.Equal("alignment_word_missing", ex.Code);
     }
@@ -248,7 +248,7 @@ public sealed class RuleBasedLabelerTests
     {
         var alignment = new List<AlignmentItem> { new() { Source = "scan", Target = string.Empty } };
 
-        var words = ScriptPairRules.BuildWords(alignment, 1, allowEmptyTargets: true);
+        var words = ScriptPairRules.BuildWords(alignment, "[en]scan", allowEmptyTargets: true);
 
         var word = Assert.Single(words);
         Assert.Equal("scan", word.EnWord);
