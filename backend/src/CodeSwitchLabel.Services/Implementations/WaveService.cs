@@ -226,11 +226,14 @@ public class WaveService(
         var domain = await domains.ResolveActiveAsync(request.Domain!, ct);
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        foreach (var id in waveIds)
+        // Lock in the same order for every merge and keep the rows for validation.
+        var sourceWaves = await db.Waves.FromSqlInterpolated($"""
+            SELECT * FROM wave WHERE wave_id = ANY({waveIds}) ORDER BY wave_id FOR UPDATE
+            """).ToListAsync(ct);
+        if (sourceWaves.Count != waveIds.Length)
         {
-            if (await db.Waves.FromSqlInterpolated($"SELECT * FROM wave WHERE wave_id = {id} FOR UPDATE")
-                    .SingleOrDefaultAsync(ct) is null)
-                throw new NotFoundException("wave_not_found", $"Không tìm thấy Wave #{id}.");
+            var missing = waveIds.Except(sourceWaves.Select(w => w.WaveId)).First();
+            throw new NotFoundException("wave_not_found", $"Không tìm thấy Wave #{missing}.");
         }
         foreach (var id in batchIds)
         {
@@ -245,7 +248,6 @@ public class WaveService(
                 throw new NotFoundException("free_batch_not_found", $"Không tìm thấy Free Batch #{id}.");
         }
 
-        var sourceWaves = await db.Waves.Where(w => waveIds.Contains(w.WaveId)).ToListAsync(ct);
         if (!isAdmin && sourceWaves.Any(w => w.AssignedTo != createdById))
             throw new ForbiddenException("wave_merge_forbidden", "Bạn chỉ được gộp các đợt do mình phụ trách.");
         var mergedSource = sourceWaves.FirstOrDefault(w => w.MergedIntoWaveId.HasValue);
@@ -284,7 +286,7 @@ public class WaveService(
                 "Chọn Task Manager nhận đợt mới khi các đợt nguồn có người quản lý khác nhau.");
         await RequireTaskManagerAsync(assignedTo, ct);
 
-        var batchDomains = await db.Scripts.AsNoTracking()
+        var batchDomains = batchIds.Length == 0 ? [] : await db.Scripts.AsNoTracking()
             .Where(s => s.ImportBatchId.HasValue && batchIds.Contains(s.ImportBatchId.Value))
             .Select(s => s.Domain)
             .Distinct()
@@ -292,14 +294,19 @@ public class WaveService(
         if (batchDomains.Any(sourceDomain => !sourceDomain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
             throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
 
-        var freeBatchScripts = await db.FreeBatchScripts.AsNoTracking()
+        var freeBatchScripts = freeBatchIds.Length == 0 ? [] : await db.FreeBatchScripts.AsNoTracking()
             .Where(x => freeBatchIds.Contains(x.FreeBatchId))
             .Select(x => new { x.FreeBatchId, x.ScriptId, x.Script.Domain })
             .ToListAsync(ct);
         if (freeBatchScripts.Any(s => !s.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
             throw new UnprocessableException("wave_merge_domain_mismatch", "Các nguồn phải cùng chủ đề với Wave mới.");
 
-        var candidateIds = await db.Database.SqlQuery<string>($"""
+        var candidateIds = batchIds.Length == 0 && freeBatchIds.Length == 0
+            ? await db.Database.SqlQuery<string>($"""
+                SELECT script_id AS "Value" FROM script WHERE wave_id = ANY({waveIds})
+                ORDER BY script_id FOR UPDATE
+                """).ToListAsync(ct)
+            : await db.Database.SqlQuery<string>($"""
             SELECT s.script_id AS "Value" FROM script s
             WHERE s.import_batch_id = ANY({batchIds})
                OR s.wave_id = ANY({waveIds})
@@ -307,26 +314,22 @@ public class WaveService(
                    SELECT 1 FROM free_batch_script fbs
                    WHERE fbs.script_id = s.script_id AND fbs.free_batch_id = ANY({freeBatchIds})
                )
-            FOR UPDATE
+            ORDER BY s.script_id FOR UPDATE
             """).ToListAsync(ct);
         var candidates = await db.Scripts
-            .Where(s => candidateIds.Contains(s.ScriptId))
-            .Include(s => s.Recordings)
-            .Include(s => s.Proposals)
-            .Include(s => s.TaskScripts).ThenInclude(ts => ts.Task)
+            .Where(s => candidateIds.Contains(s.ScriptId) && s.Status == ScriptStatus.Validated &&
+                !s.Recordings.Any() && !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
+                !s.TaskScripts.Any(ts =>
+                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer ||
+                     ts.Status == TaskScriptStatus.Reported || ts.Status == TaskScriptStatus.Skipped) &&
+                    ts.Task.Status != WorkTaskStatus.Cancelled))
             .Include(s => s.FreeBatchMemberships)
             .ToListAsync(ct);
         var selectedFreeBatchScripts = freeBatchScripts.Select(s => s.ScriptId).ToHashSet(StringComparer.Ordinal);
         var available = candidates.Where(s =>
             s.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase) &&
-            s.Status == ScriptStatus.Validated &&
-            s.Recordings.Count == 0 &&
-            !s.Proposals.Any(p => p.Status == ProposalStatus.Pending) &&
             s.FreeBatchMemberships.All(m => freeBatchIds.Contains(m.FreeBatchId)) &&
-            (s.FreeBatchMemberships.Count == 0 || selectedFreeBatchScripts.Contains(s.ScriptId)) &&
-            !s.TaskScripts.Any(ts =>
-                ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Reported or TaskScriptStatus.Skipped &&
-                ts.Task.Status != WorkTaskStatus.Cancelled))
+            (s.FreeBatchMemberships.Count == 0 || selectedFreeBatchScripts.Contains(s.ScriptId)))
             .ToList();
 
         var wave = new Wave
@@ -349,11 +352,7 @@ public class WaveService(
         foreach (var task in sourceTasks)
             task.WaveId = wave.WaveId;
 
-        var movedScriptIds = available.Select(s => s.ScriptId).ToArray();
-        var consumedFreeBatchMemberships = await db.FreeBatchScripts
-            .Where(m => movedScriptIds.Contains(m.ScriptId))
-            .ToListAsync(ct);
-        db.FreeBatchScripts.RemoveRange(consumedFreeBatchMemberships);
+        db.FreeBatchScripts.RemoveRange(available.SelectMany(s => s.FreeBatchMemberships).ToArray());
         foreach (var script in available)
         {
             script.WaveId = wave.WaveId;

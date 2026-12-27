@@ -9,7 +9,7 @@ using Npgsql;
 
 namespace CodeSwitchLabel.Tests.Integration;
 
-public sealed class InteractiveLoadTests(ITestOutputHelper output)
+public sealed partial class InteractiveLoadTests(ITestOutputHelper output)
 {
     [Fact(Explicit = true)]
     public Task InteractiveBursts() => RunAsync(false);
@@ -26,10 +26,24 @@ public sealed class InteractiveLoadTests(ITestOutputHelper output)
     [Fact(Explicit = true)]
     public Task PasswordBurst() => RunAsync(false, workflows: true, passwordOnly: true);
 
-    private async Task RunAsync(bool reviewOnly, bool workflows = false, bool coordination = false, bool passwordOnly = false)
+    [Fact(Explicit = true)]
+    public Task RemainingBursts() => RunAsync(true, workflows: true, remaining: true);
+
+    [Fact(Explicit = true)]
+    public Task AssignmentBursts() => RunAsync(false, assignmentsOnly: true);
+
+    [Fact(Explicit = true)]
+    public Task MergeBursts() => RunAsync(false, workflows: true, mergesOnly: true);
+
+    private async Task RunAsync(bool reviewOnly, bool workflows = false, bool coordination = false, bool passwordOnly = false,
+        bool remaining = false, bool assignmentsOnly = false, bool mergesOnly = false)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var fixture = new DatabaseFixture { DisableExternalWorkers = true };
+        await using var fixture = new DatabaseFixture
+        {
+            DisableExternalWorkers = true,
+            ConfigureLoadServices = remaining ? ConfigureProviders : null
+        };
         await fixture.InitializeAsync();
         await RecordingLoadTests.SeedAsync(fixture, ct, reviewOnly || workflows);
         await using var db = new NpgsqlConnection(fixture.ConnectionString);
@@ -209,7 +223,9 @@ public sealed class InteractiveLoadTests(ITestOutputHelper output)
             await workflowsSeed.ExecuteNonQueryAsync(ct);
         }
         var failures = new List<string>();
-        var scenarios = passwordOnly ? "bench me/password PUT" :
+        if (remaining) await PrepareRemainingAsync(db, ct);
+        var scenarios = mergesOnly ? "admin waves/merge POST\nadmin admin/recording-batches/merge POST" :
+            assignmentsOnly ? AssignmentCases : remaining ? Remaining : passwordOnly ? "bench me/password PUT" :
             coordination ? Coordination : workflows ? Workflows : reviewOnly ? Review : Matrix + "\n" + Writes;
         foreach (var line in scenarios.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
@@ -386,6 +402,7 @@ public sealed class InteractiveLoadTests(ITestOutputHelper output)
                         "users/{other}/reset-password" or "tasks/{spare}/cancel" or "scripts/{inactive}/deactivate" or
                         "scripts/{inactive}/reactivate" => null,
                         _ when method == HttpMethod.Delete => null,
+                        _ when remaining => RemainingContent(parts[1], n, first + i),
                         _ => throw new InvalidOperationException(line)
                     };
                 }
@@ -397,16 +414,17 @@ public sealed class InteractiveLoadTests(ITestOutputHelper output)
                 {
                     using var response = await fixture.Client.SendAsync(request, ct);
                     var elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                    if (response.IsSuccessStatusCode && path.EndsWith("/validate", StringComparison.Ordinal))
+                    if (response.IsSuccessStatusCode && (path == "scripts/import" || path.EndsWith("/validate", StringComparison.Ordinal)))
                     {
                         var validation = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(ct);
-                        if (validation.GetProperty("acceptedCount").GetInt32() != 1) return (-1, elapsed);
+                        if (validation.GetProperty(path == "scripts/import" ? "imported" : "acceptedCount").GetInt32() != 1)
+                            return (-1, elapsed);
                     }
                     return ((int)response.StatusCode, elapsed);
                 }
                 catch (Exception) when (!ct.IsCancellationRequested) { return (0, Stopwatch.GetElapsedTime(start).TotalMilliseconds); }
             }
-            if (method == HttpMethod.Get)
+            if (method == HttpMethod.Get && !remaining)
             {
                 var warm = await Send(0);
                 if (warm.status is < 200 or >= 300)
@@ -429,6 +447,21 @@ public sealed class InteractiveLoadTests(ITestOutputHelper output)
 
     private const string Signature =
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=";
+
+    private const string AssignmentCases = """
+        bench speaker/progress
+        bench speaker/tasks/{n}/scripts
+        reviewer reviewer/tasks/{review}
+        reviewer reviewer/tasks/{review}/recordings
+        admin tasks/{n}
+        admin tasks/{n}/coordination
+        admin tasks/{n}/recording-schedule
+        admin tasks/{contribution}/contribution-schedule
+        setup
+        admin tasks/{newTask}/assign POST
+        admin tasks/{newTask}/assignments PUT
+        admin tasks/{newTask}/assign/{user} DELETE
+        """;
 
     private const string Coordination = """
         admin tasks/{n}/reserve POST

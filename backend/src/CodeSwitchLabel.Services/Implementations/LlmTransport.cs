@@ -38,7 +38,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
         int? LastHttpStatus, DateTimeOffset? ObservedAt, DateTimeOffset? RetryAt, RateLimit? Requests,
         RateLimit? Tokens, string? KeyBudgetStatus, decimal? KeyBudgetRemainingUsd, DateTimeOffset? KeyBudgetObservedAt,
         ProbeResult? LastTest, string? LastError, DateTimeOffset? LastErrorAt,
-        bool IsBlocked, string? BlockReason);
+        bool IsBlocked, string? BlockReason, DailyUsage? Daily);
 
     private sealed record Observation(int Status, DateTimeOffset At,
         string? ReportedModel, RateLimit? Requests, RateLimit? Tokens);
@@ -67,6 +67,8 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(target.TimeoutSeconds));
+                DateOnly? sentDay = null;
+                long? tokens = null;
                 try
                 {
                     using var request = new HttpRequestMessage(HttpMethod.Post, identity.Endpoint + "/chat/completions")
@@ -74,14 +76,16 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                         Content = JsonContent.Create(body)
                     };
                     Authorize(request, target.ApiKey);
+                    sentDay = UsageDay();
                     using var response = await http.SendAsync(request, timeout.Token);
                     var at = clock.GetUtcNow();
                     var status = (int)response.StatusCode;
                     reportProbeStatus?.Invoke(status);
                     var responseBody = await response.Content.ReadAsStringAsync(timeout.Token);
+                    var reportedModel = ReadResponse(responseBody, out tokens);
                     var retryAt = status == 429 ? GetRetryAt(response.Headers.RetryAfter, at) : null;
                     var observation = new Observation(status, at,
-                        response.IsSuccessStatusCode ? ReadReportedModel(responseBody) : null,
+                        response.IsSuccessStatusCode ? reportedModel : null,
                         ReadRateLimit(response.Headers, "requests", at),
                         ReadRateLimit(response.Headers, "tokens", at));
                     Observe(identity, observation, old => at < old.At ? old : observation with
@@ -118,6 +122,11 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                         old => old with { Status = status, At = at });
                     if (attempt == attempts && reportProbeStatus is null)
                         await health.BlockAsync(target, status, null, cancellationToken);
+                }
+                finally
+                {
+                    if (sentDay is { } day)
+                        await RecordUsageAsync(identity.Key, day, tokens);
                 }
             }
         }
@@ -210,7 +219,7 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
             observed?.Status, observed?.At, blocked?.Until,
             MarkStale(observed?.Requests, now), MarkStale(observed?.Tokens, now), budgetStatus, remaining, checkedAt,
             test, blocked?.Reason ?? lastError.Error, blocked?.At ?? (hasError ? lastError.At : null),
-            blocked is not null, blocked?.Reason);
+            blocked is not null, blocked?.Reason, await ReadUsageAsync(identity.Key, cancellationToken));
     }
 
     private async Task<(string?, decimal?, DateTimeOffset?)> GetKeyBudgetAsync(string apiKey, CancellationToken ct)
@@ -288,11 +297,22 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
         }
     }
 
-    private static string? ReadReportedModel(string body)
+    private static string? ReadResponse(string body, out long? tokens)
     {
+        tokens = null;
         try
         {
             using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+            {
+                static long? Count(JsonElement usage, string field) =>
+                    usage.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number &&
+                    value.TryGetInt32(out var n) && n >= 0 ? n : null;
+
+                tokens = Count(usage, "total_tokens") ??
+                    (Count(usage, "prompt_tokens") + Count(usage, "completion_tokens"));
+            }
             return document.RootElement.ValueKind == JsonValueKind.Object &&
                 document.RootElement.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String
                 ? model.GetString() : null;

@@ -12,6 +12,35 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class InteractiveReadTests(DatabaseFixture fixture)
 {
     [Fact]
+    public async Task ConcurrentLoginLookupsRespectNormalizedEmailAndLoadRoles()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var emails = new[] { " SPEAKER1@codeswitchlabel.local ", "admin@codeswitchlabel.local", "missing@example.invalid" };
+        var users = await Task.WhenAll(Enumerable.Range(0, 24).Select(async i =>
+        {
+            await using var scope = fixture.ApiServices.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<IUserRepository>().GetByEmailAsync(emails[i % 3], ct);
+        }));
+        for (var i = 0; i < users.Length; i += 3)
+        {
+            Assert.Equal(RoleName.Speaker, users[i]!.Role.RoleName);
+            Assert.Equal(RoleName.Admin, users[i + 1]!.Role.RoleName);
+            Assert.Null(users[i + 2]);
+        }
+        Assert.Equal(16, users.OfType<object>().Distinct(ReferenceEqualityComparer.Instance).Count());
+    }
+
+    [Fact]
+    public async Task SourceQualityValidatesNestedExamplesBeforeCallingProviders()
+    {
+        using var admin = fixture.CreateClientWithAuth(await fixture.GetAdminTokenAsync());
+        using var response = await admin.PostAsync("/api/admin/source-video-quality/evaluate",
+            System.Net.Http.Json.JsonContent.Create(new { examples = new[] { new { text = "Xin chào" } } }),
+            TestContext.Current.CancellationToken);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
     public async Task LookupHandlesPendingLegacyRowsEditsAndDeletes()
     {
         var ct = TestContext.Current.CancellationToken;

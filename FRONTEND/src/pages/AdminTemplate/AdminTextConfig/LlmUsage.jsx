@@ -7,14 +7,33 @@ const usd = new Intl.NumberFormat("vi-VN", {
   style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 8,
 });
 const dateTime = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" });
-const unknown = "Chưa có dữ liệu";
+
 
 function date(value) {
   return dateTime.format(new Date(value));
 }
 
-function RateLimit({ limit }) {
-  if (limit?.remaining == null) return unknown;
+function DailyUsage({ daily }) {
+  if (!daily) return "Không thể tải thống kê";
+  const known = daily.requests > daily.missingTokens;
+  return (
+    <>
+      <span className="block font-mono text-xs opacity-75">#{daily.keyId}</span>
+      <span className="block whitespace-nowrap">{count.format(daily.requests)} yêu cầu</span>
+      {known || !daily.requests ? `${count.format(daily.tokens)} token` : "Chưa rõ số token"}
+      {daily.missingTokens > 0 && (
+        <span className="block text-xs text-amber-700 dark:text-amber-400">
+          Thiếu số token của {count.format(daily.missingTokens)} yêu cầu
+        </span>
+      )}
+    </>
+  );
+}
+
+function RateLimit({ limit, row }) {
+  if (limit?.remaining == null) {
+    return row.observedAt || row.isBlocked ? "Không có thông tin hạn mức" : "—";
+  }
 
   return (
     <>
@@ -65,10 +84,14 @@ export default function LlmUsage() {
       {data?.length === 0 && <p className="px-6 py-5">Chưa có mô hình AI được cấu hình.</p>}
       {data?.length > 0 && (
         <div className="overflow-x-auto px-6 py-2">
+          <p className="py-2 text-xs opacity-75">
+            Thống kê từ 00:00 giờ Việt Nam, gồm cả lần thử lại và kiểm tra mô hình trong hệ thống.
+            Các dòng cùng mã khóa dùng chung số liệu. Token chỉ tính theo phản hồi của nhà cung cấp.
+          </p>
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-[#E5E2D8] dark:border-gray-800">
-                {["Mô hình", "Vai trò", "Yêu cầu còn lại", "Token còn lại", "Hạn mức còn lại của khóa (USD)", "Lần gọi gần nhất"].map((label) => (
+                {["Mô hình", "Vai trò", "Đã dùng hôm nay theo khóa", "Yêu cầu còn lại", "Token còn lại", "Hạn mức còn lại của khóa (USD)", "Lần gọi gần nhất"].map((label) => (
                   <th key={label} scope="col" className="min-w-28 px-3 py-3">{label}</th>
                 ))}
               </tr>
@@ -87,11 +110,22 @@ export default function LlmUsage() {
                     {row.stage === "initial" ? "Gán nhãn" : "Đối chiếu"}
                     <span className="block opacity-75">Ưu tiên {row.priority}</span>
                   </td>
-                  <td className="px-3 py-3"><RateLimit limit={row.requests} /></td>
-                  <td className="px-3 py-3"><RateLimit limit={row.tokens} /></td>
+                  <td className="px-3 py-3"><DailyUsage daily={row.daily} /></td>
+                  <td className="px-3 py-3"><RateLimit row={row} limit={row.requests} /></td>
+                  <td className="px-3 py-3"><RateLimit row={row} limit={row.tokens} /></td>
                   <td className="px-3 py-3"><KeyBudget row={row} /></td>
                   <td className="px-3 py-3">
-                    {row.observedAt ? <>{date(row.observedAt)} <span className="block">HTTP {row.lastHttpStatus}</span></> : unknown}
+                    {row.isBlocked && row.blockReason === "HTTP 429" && (
+                      <strong className="block text-amber-700 dark:text-amber-400">Đang bị giới hạn</strong>
+                    )}
+                    {row.observedAt ? (
+                      <>
+                        {date(row.observedAt)}
+                        <span className="block">
+                          {row.lastHttpStatus > 0 ? `HTTP ${row.lastHttpStatus}` : row.lastError}
+                        </span>
+                      </>
+                    ) : row.blockReason || (row.daily?.requests ? "Chưa ghi nhận lần gọi mô hình" : "Chưa sử dụng")}
                     {row.retryAt && <span className="block opacity-75">Thử lại sau {date(row.retryAt)}</span>}
                   </td>
                 </tr>

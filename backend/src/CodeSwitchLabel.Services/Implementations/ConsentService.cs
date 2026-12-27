@@ -92,6 +92,10 @@ public class ConsentService(
 
         var version = request.Version.Trim();
 
+        // Serialize publishers across API replicas before reading the active version.
+        // Ordinary consent readers still see the last committed document.
+        await using var tx = await db.BeginTransactionIfNeededAsync(ct);
+        await db.Database.ExecuteSqlRawAsync("LOCK TABLE consent_document IN SHARE ROW EXCLUSIVE MODE", ct);
         if (await db.ConsentDocuments.AnyAsync(d => d.Version == version, ct))
         {
             throw new ConflictException(
@@ -106,6 +110,7 @@ public class ConsentService(
         {
             cu.IsActive = false;
         }
+        await db.SaveChangesAsync(ct);
 
         var moi = new ConsentDocument
         {
@@ -120,6 +125,7 @@ public class ConsentService(
 
         db.ConsentDocuments.Add(moi);
         await db.SaveChangesAsync(ct);
+        if (tx != null) await tx.CommitAsync(ct);
 
         return ToDto(moi);
     }

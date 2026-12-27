@@ -187,9 +187,9 @@ public record SourceVideoQualitySummaryDto(
     IReadOnlyList<SourceVideoQualityCriterionSummaryDto> Criteria);
 
 public record SourceVideoLabelEvaluationExample(
-    [property: Required, StringLength(2000)] string Text,
-    [property: Required, StringLength(8000)] string GoldTaggedText,
-    [property: Required, StringLength(8000)] string SecondReviewerTaggedText,
+    [Required, StringLength(2000)] string Text,
+    [Required, StringLength(8000)] string GoldTaggedText,
+    [Required, StringLength(8000)] string SecondReviewerTaggedText,
     bool IsAmbiguous = false);
 
 public record SourceVideoLabelEvaluationRequest

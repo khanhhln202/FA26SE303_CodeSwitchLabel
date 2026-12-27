@@ -11,6 +11,33 @@ namespace CodeSwitchLabel.Tests.Services;
 public class LlmTransportTests
 {
     [Fact]
+    public async Task DailyUsageGroupsByKeyAndRollsOverAtVietnamMidnight()
+    {
+        var clock = new TestClock { Now = new(2026, 12, 14, 16, 59, 59, TimeSpan.Zero) };
+        var ct = TestContext.Current.CancellationToken;
+        var calls = 0;
+        using var http = new HttpClient(new Handler((_, _) => Task.FromResult(++calls switch
+        {
+            1 => Response(HttpStatusCode.ServiceUnavailable),
+            2 => Response(HttpStatusCode.OK, """{"usage":{"total_tokens":12}}"""),
+            _ => Response(HttpStatusCode.OK, """{"usage":{"prompt_tokens":4,"completion_tokens":3}}""")
+        })));
+        var transport = new LlmTransport(http, clock, NullLogger<LlmTransport>.Instance);
+        var targets = Targets();
+        targets[2] = new("crossCheck", 1, "other", targets[0].Endpoint, "other", targets[0].ApiKey, 10);
+        await transport.CompleteAsync(targets, model => new { model }, ct, true);
+        await transport.CompleteAsync([targets[2]], model => new { model }, ct, false);
+        var rows = await transport.GetUsageAsync(targets, ct);
+        Assert.Equal(rows[0].Daily, rows[2].Daily);
+        Assert.Equal(3, rows[0].Daily!.Requests);
+        Assert.Equal(19, rows[0].Daily!.Tokens);
+        Assert.Equal(1, rows[0].Daily!.MissingTokens);
+        Assert.Equal(0, rows[1].Daily!.Requests);
+        clock.Now = clock.Now.AddSeconds(1);
+        Assert.Equal(0, (await transport.GetUsageAsync(targets, ct))[0].Daily!.Requests);
+    }
+
+    [Fact]
     public async Task TriesBackupsInOrderAndSkipsRateLimitedKeyUntilRetryAfter()
     {
         var clock = new TestClock();

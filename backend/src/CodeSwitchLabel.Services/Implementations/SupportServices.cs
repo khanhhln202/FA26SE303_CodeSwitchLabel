@@ -16,6 +16,9 @@ using Npgsql;
 
 namespace CodeSwitchLabel.Services.Implementations;
 
+public delegate Task<GoogleJsonWebSignature.Payload> ValidateGoogleCredential(
+    string credential, GoogleJsonWebSignature.ValidationSettings settings);
+
 public class AuthService(
     IUserRepository users,
     IPasswordHasher hasher,
@@ -23,7 +26,8 @@ public class AuthService(
     IObjectStorage storage,
     IServiceScopeFactory scopes,
     TimeProvider clock,
-    IOptions<GoogleAuthOptions> googleOptions) : IAuthService
+    IOptions<GoogleAuthOptions> googleOptions,
+    ValidateGoogleCredential? validateGoogle = null) : IAuthService
 {
     private static string? _dummyHash;
     // shortcut: the first unknown-email login hashes once; prewarm if cold-start timing matters.
@@ -61,7 +65,7 @@ public class AuthService(
         GoogleJsonWebSignature.Payload payload;
         try
         {
-            payload = await GoogleJsonWebSignature.ValidateAsync(
+            payload = await (validateGoogle ?? GoogleJsonWebSignature.ValidateAsync)(
                 request.Credential,
                 new GoogleJsonWebSignature.ValidationSettings { Audience = [clientId] });
         }

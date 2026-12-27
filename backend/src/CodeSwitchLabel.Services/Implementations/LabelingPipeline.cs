@@ -65,6 +65,7 @@ public sealed class LabelingPipeline(
         return earliest ?? now.AddMinutes(5);
     }
 
+    internal Task LoadAsync(CancellationToken ct) => configs.LoadAsync(ct);
     internal bool CanCrossCheck => CrossCheck.Count > 0;
 
     internal static string Normalize(string text)

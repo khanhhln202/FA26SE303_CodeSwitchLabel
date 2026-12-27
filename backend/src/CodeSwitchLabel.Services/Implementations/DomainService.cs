@@ -14,12 +14,18 @@ namespace CodeSwitchLabel.Services.Implementations;
 /// trong script_id), nên truy vấn trực tiếp mỗi request là rẻ — không cần cache
 /// tránh lỗi đồng bộ hóa khi nhiều request chạy đồng thời.
 /// </summary>
-public class DomainService(CodeSwitchLabelDbContext db) : IDomainService
+public class DomainService(CodeSwitchLabelDbContext db,
+    SharedQuery<bool, IReadOnlyList<TopicDto>>? listings = null) : IDomainService
 {
     /// <summary>Chữ số chưa dùng cho cột id_digit (CHAR(1), CHECK '1'..'9').</summary>
     private static readonly string[] FreeDigits = ["4", "5", "6", "7", "8", "9"];
 
-    public async Task<IReadOnlyList<TopicDto>> ListAsync(bool includeInactive, CancellationToken ct = default)
+    public Task<IReadOnlyList<TopicDto>> ListAsync(bool includeInactive, CancellationToken ct = default) =>
+        listings != null && db.Database.CurrentTransaction == null && System.Transactions.Transaction.Current == null
+            ? listings.RunAsync(includeInactive, () => LoadTopicsAsync(includeInactive, ct), ct)
+            : LoadTopicsAsync(includeInactive, ct);
+
+    private async Task<IReadOnlyList<TopicDto>> LoadTopicsAsync(bool includeInactive, CancellationToken ct)
     {
         return await db.Domains.AsNoTracking()
             .Where(d => includeInactive || d.IsActive)

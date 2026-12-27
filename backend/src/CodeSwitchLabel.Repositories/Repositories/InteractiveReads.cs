@@ -36,6 +36,20 @@ public sealed class InteractiveReads(IServiceScopeFactory scopes, NpgsqlDataSour
 
     public Task<AppUser?> ProfileAsync(long id, CancellationToken ct) => profiles.Read(id, ct);
 
+    private readonly ReadBatch<string, AppUser?> logins = new(async (emails, ct) =>
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+        var rows = await db.AppUsers.AsNoTracking().Include(u => u.Role).Include(u => u.SpeakerProfile)
+            .Where(u => emails.Contains(u.Email.ToLower()))
+            .Select(u => new { Key = u.Email.ToLower(), User = u })
+            .ToListAsync(ct);
+        var lookup = rows.ToLookup(x => x.Key, x => x.User);
+        return emails.Select(email => lookup[email].FirstOrDefault()).ToArray();
+    }, uniqueKeys: true);
+
+    public Task<AppUser?> LoginAsync(string email, CancellationToken ct) => logins.Read(email, ct);
+
     private readonly ReadBatch<string, Recording?> takes = new(async (ids, ct) =>
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -81,6 +95,25 @@ public sealed class InteractiveReads(IServiceScopeFactory scopes, NpgsqlDataSour
     });
 
     public Task<TaskRow?> TaskAsync(long id, CancellationToken ct) => taskDetails.Read(id, ct);
+
+    private readonly ReadBatch<(long Id, TaskType Type), Dictionary<long, int>> submissions =
+        new(async (requests, ct) =>
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+            var result = new Dictionary<(long, TaskType), Dictionary<long, int>>();
+            foreach (var group in requests.GroupBy(r => r.Type))
+            {
+                var ids = group.Select(r => r.Id).Distinct().ToArray();
+                var rows = await TaskRepository.SubmittedByTaskAsync(db, ids, group.Key, ct);
+                foreach (var (id, counts) in rows) result[(id, group.Key)] = counts;
+            }
+            return requests.Select(r => result.TryGetValue(r, out var counts)
+                ? new Dictionary<long, int>(counts) : new Dictionary<long, int>()).ToArray();
+        });
+
+    internal Task<Dictionary<long, int>> SubmittedAsync(long id, TaskType type, CancellationToken ct) =>
+        submissions.Read((id, type), ct);
 
     private readonly ReadBatch<string, string?> configValues = new(async (keys, ct) =>
     {
