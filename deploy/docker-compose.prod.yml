@@ -92,6 +92,8 @@ services:
       # int8 la bat buoc: model tren dia la float16 ~1,5 GB, giu nguyen float16 thi
       # khong con nhet vua bo nho may chu.
       WHISPER__COMPUTE_TYPE: int8
+      WHISPER__CPU_THREADS: 2
+      OMP_NUM_THREADS: 2
       WHISPER__INFERENCE_DEVICE: cpu
       ENABLE_UI: "false"
       # Khong tat Xet thi HuggingFace gom du lieu trong RAM luc tai, container bi giet

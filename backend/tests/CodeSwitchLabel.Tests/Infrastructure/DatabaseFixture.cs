@@ -66,6 +66,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
     internal IServiceScope CreateScope() => _serviceProvider!.CreateScope();
 
     internal bool DisableExternalWorkers { get; init; }
+    internal Action<IServiceCollection>? ConfigureLoadServices { get; init; }
     public bool ObjectStorageAvailable { get; set; } = true;
 
     /// <summary>Fake ffprobe duration; tests can override to exercise QC pass/fail branches.</summary>
@@ -193,6 +194,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
 
                 builder.ConfigureTestServices(services =>
                 {
+                    ConfigureLoadServices?.Invoke(services);
                     if (DisableExternalWorkers)
                     {
                         foreach (var worker in services.Where(x => x.ServiceType == typeof(IHostedService) &&
@@ -273,6 +275,10 @@ public sealed class DatabaseFixture : IAsyncLifetime
                             It.IsAny<string>(), It.IsAny<decimal>(), It.IsAny<decimal>(), It.IsAny<decimal>(),
                             It.IsAny<CancellationToken>()))
                         .ReturnsAsync(() => SignalMetrics);
+                    mockAudio.Setup(a => a.CutAsync(It.IsAny<string>(), It.IsAny<string>(),
+                            It.IsAny<decimal>(), It.IsAny<decimal>(), It.IsAny<CancellationToken>()))
+                        .Returns((string input, string output, decimal _, decimal _, CancellationToken ct) =>
+                            File.WriteAllBytesAsync(output, File.ReadAllBytes(input), ct));
                     services.AddSingleton(mockAudio.Object);
 
                     services.AddSingleton(TimeProvider.System);

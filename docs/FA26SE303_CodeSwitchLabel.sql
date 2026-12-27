@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V84
+-- BASELINE: V86
 -- ============================================================
 
 BEGIN;
@@ -2496,3 +2496,22 @@ ANALYZE script_lookup;
 CREATE INDEX script_domain_available ON script(domain,created_at,script_id)
     WHERE status='validated' AND wave_id IS NULL AND contribution_task_id IS NULL;
 COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V84';
+
+-- Match the expression used for case-insensitive login without changing legacy uniqueness rules.
+CREATE INDEX app_user_email_lookup ON app_user (lower(email));
+ANALYZE app_user;
+-- The active-only uniqueness index cannot cover history or NOT IN status predicates.
+CREATE INDEX task_assignment_lookup ON task_assignment (task_id, assignment_status)
+    INCLUDE (user_id, target_qty);
+ANALYZE task_assignment;
+COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V85';
+
+CREATE TABLE llm_key_daily_usage (
+    key_hash text NOT NULL,
+    usage_day date NOT NULL,
+    requests bigint NOT NULL,
+    tokens bigint NOT NULL,
+    missing_tokens bigint NOT NULL,
+    PRIMARY KEY (key_hash, usage_day)
+);
+COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V86';

@@ -1006,6 +1006,7 @@ public partial class SourceVideoService(
             var ids = candidates.Select(s => s.SourceSegmentId).ToArray();
             await db.Set<LabelRetry>().Where(j => ids.Contains(j.SourceSegmentId)).LoadAsync(ct);
         }
+        if (retry) await labeling.LoadAsync(ct);
         var retryCrossCheck = retry && labeling.CanCrossCheck;
         var pending = candidates.Where(segment => segment.LabelsReviewedBy is null &&
             (background || !(segment.PendingRetry?.LeaseUntil > clock.GetUtcNow())) &&

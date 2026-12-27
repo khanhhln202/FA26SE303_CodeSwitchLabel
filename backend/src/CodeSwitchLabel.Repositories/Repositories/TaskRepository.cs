@@ -608,32 +608,48 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, Int
             .ToListAsync(ct);
     }
 
-    public async Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(
-        long taskId, TaskType type, CancellationToken ct = default)
+    internal static async Task<Dictionary<long, Dictionary<long, int>>> SubmittedByTaskAsync(
+        CodeSwitchLabelDbContext db, long[] ids, TaskType type, CancellationToken ct)
     {
         if (type == TaskType.Recording)
         {
-            var rows = await SpeakerPackageItems(taskId)
+            var rows = await db.TaskScripts.Where(ts => ids.Contains(ts.TaskId) && ts.AssigneeUserId != null &&
+                    ts.Status != TaskScriptStatus.Buffer && ts.Status != TaskScriptStatus.Rejected)
                 .Where(ts => ts.Status != TaskScriptStatus.Reported && ts.Script.Recordings
                     .Where(r => r.SpeakerId == ts.AssigneeUserId &&
                                 (r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved))
                     .Select(r => r.SentenceVariant).Distinct().Count() == 2)
-                .GroupBy(ts => ts.AssigneeUserId!.Value)
-                .Select(g => new { UserId = g.Key, Submitted = g.Count() })
+                .GroupBy(ts => new { ts.TaskId, UserId = ts.AssigneeUserId!.Value })
+                .Select(g => new { g.Key.TaskId, g.Key.UserId, Submitted = g.Count() })
                 .ToListAsync(ct);
 
-            return rows.ToDictionary(x => x.UserId, x => x.Submitted);
+            return rows.GroupBy(x => x.TaskId).ToDictionary(g => g.Key,
+                g => g.ToDictionary(x => x.UserId, x => x.Submitted));
         }
 
         if (type == TaskType.Contribution)
         {
             var scripts = await db.Scripts.AsNoTracking()
-                .Where(s => s.ContributionTaskId == taskId)
-                .GroupBy(s => s.CreatedBy)
-                .Select(g => new { UserId = g.Key, Submitted = g.Count() })
+                .Where(s => s.ContributionTaskId != null && ids.Contains(s.ContributionTaskId.Value))
+                .GroupBy(s => new { TaskId = s.ContributionTaskId!.Value, s.CreatedBy })
+                .Select(g => new { g.Key.TaskId, UserId = g.Key.CreatedBy, Submitted = g.Count() })
                 .ToListAsync(ct);
 
-            return scripts.ToDictionary(x => x.UserId, x => x.Submitted);
+            return scripts.GroupBy(x => x.TaskId).ToDictionary(g => g.Key,
+                g => g.ToDictionary(x => x.UserId, x => x.Submitted));
+        }
+        throw new ArgumentOutOfRangeException(nameof(type));
+    }
+
+    public async Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(
+        long taskId, TaskType type, CancellationToken ct = default)
+    {
+        if (type is TaskType.Recording or TaskType.Contribution)
+        {
+            if (reads != null && InteractiveReads.OutsideTransaction(db))
+                return await reads.SubmittedAsync(taskId, type, ct);
+            var rows = await SubmittedByTaskAsync(db, [taskId], type, ct);
+            return rows.GetValueOrDefault(taskId) ?? [];
         }
 
         // Task duyệt: "nộp" là lượt duyệt đã ghi hoặc báo lỗi đã chốt.

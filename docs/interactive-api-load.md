@@ -1,5 +1,7 @@
 # Interactive API burst results
 
+See the [500-user retest](interactive-api-retest.md) for updated results and the 26 additional operations. This page preserves the original baseline.
+
 **Release criteria unmet.** A method and route passes when all 500 requests succeed and the 475th fastest response is under 300 ms. The [request matrix](interactive-api-load.csv) includes p95, p99, failures and HTTP status counts. Filter to `primary=yes` for one row per method and route template. The main fixture takes precedence over supplemental reads. Workflow supersedes three stale-token cases in Main. Password reruns the password change alone after limiting concurrent verify and hash work. Error rows take precedence over latency classification. Status 0 denotes a client exception and −1 denotes a successful HTTP validation response with the wrong accepted count.
 
 Across 201 bursts, the 193 primary results cover 96,500 requests with zero recorded errors. Only 67 operations met the latency gate.

@@ -58,6 +58,7 @@ public class LabelingService(
     private async Task<LabeledPair> LabelWithInitialModelAsync(string csRaw, string viRaw, CancellationToken ct,
         string? draft = null, string? crossCheck = null)
     {
+        await pipeline.LoadAsync(ct);
         if (!IsConfigured)
         {
             throw new UnprocessableException(
@@ -238,6 +239,7 @@ public class LabelingService(
 
         var rules = RuleBasedLabeler.Label(csRaw, viRaw, learnedWords);
         var result = rules;
+        await pipeline.LoadAsync(ct);
         var crossCheck = pipeline.CanCrossCheck;
 
         var needsLlm = rules.HasUncertainLanguage
@@ -318,6 +320,7 @@ public class LabelingService(
     public async Task<IReadOnlyList<VideoTaggedSegment>> TagVideoSegmentsAsync(
         IReadOnlyList<string> segments, CancellationToken ct = default)
     {
+        await pipeline.LoadAsync(ct);
         if (!IsConfigured)
             throw new UnprocessableException("llm_not_configured", "Chưa cấu hình Llm:Endpoint và Llm:Model để gắn nhãn transcript video.");
 

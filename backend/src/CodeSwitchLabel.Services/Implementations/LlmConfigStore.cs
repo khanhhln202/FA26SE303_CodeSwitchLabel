@@ -181,7 +181,7 @@ public sealed class LlmConfigStore
                 string.IsNullOrWhiteSpace(x.Model) || x.Model.Length > 256))
             throw new UnprocessableException("llm_config", "Kiểm tra tên, provider, model và timeout (1–600 giây).");
         var endpoint = LlmHttpClient.Normalize(x.Endpoint.Trim());
-        var old = Current.Items.FirstOrDefault(o => o.Id == x.Id);
+        var old = x.ApiKey is null ? Current.Items.FirstOrDefault(o => o.Id == x.Id) : null;
         var key = x.ApiKey?.Trim() ?? (old is null ? null : Key(old));
         if (x.ApiKey is null && !string.IsNullOrEmpty(key) &&
             LlmHttpClient.Normalize(old!.Endpoint) != endpoint)
@@ -194,14 +194,15 @@ public sealed class LlmConfigStore
 
     public LlmTarget Probe(LlmEntry x, bool listing = false) => Target(Resolve(x, listing), 1);
 
-    public Task SetKeyAsync(Guid id, long version, string apiKey, long actor, CancellationToken ct)
+    public async Task SetKeyAsync(Guid id, long version, string apiKey, long actor, CancellationToken ct)
     {
+        await LoadAsync(ct);
         var items = Current.Items.ToArray();
         var index = Array.FindIndex(items, x => x.Id == id);
         if (index < 0)
             throw new NotFoundException("llm_config", "Không tìm thấy cấu hình LLM.");
         items[index] = items[index] with { ApiKey = apiKey };
-        return SaveAsync(new LlmSave(version, items), actor, ct);
+        await SaveAsync(new LlmSave(version, items), actor, ct);
     }
 
     public async Task SaveAsync(LlmSave input, long actor, CancellationToken ct)
@@ -209,8 +210,10 @@ public sealed class LlmConfigStore
         if (input.Items.Length > 100 || input.Items.Any(x => x is null) ||
             input.Items.DistinctBy(x => x.Id).Count() != input.Items.Length)
             throw new UnprocessableException("llm_config", "Tối đa 100 cấu hình và ID không được trùng.");
+        await LoadAsync(ct);
+        if (input.Version != Current.Version)
+            throw new ConflictException("llm_version", "Cấu hình đã thay đổi. Hãy tải lại trang.");
         var items = input.Items.Select(x => Resolve(x)).ToArray();
-        var version = Current.Version;
         if (db is null) throw new InvalidOperationException("Database required to save configurations.");
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -220,7 +223,7 @@ public sealed class LlmConfigStore
             """, conn, tx);
         update.Parameters.AddWithValue(actor);
         update.Parameters.AddWithValue(input.Version);
-        if (input.Version != version || await update.ExecuteNonQueryAsync(ct) != 1)
+        if (await update.ExecuteNonQueryAsync(ct) != 1)
             throw new ConflictException("llm_version", "Cấu hình đã thay đổi. Hãy tải lại trang.");
         await using var remove = new NpgsqlCommand("DELETE FROM llm_configs WHERE NOT(id=ANY($1))", conn, tx);
         remove.Parameters.AddWithValue(items.Select(x => x.Id).ToArray());

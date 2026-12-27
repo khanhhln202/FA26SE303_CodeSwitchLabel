@@ -91,6 +91,7 @@ public class UserRepository(CodeSwitchLabelDbContext db, InteractiveReads? reads
     public Task<AppUser?> GetByEmailAsync(string email, CancellationToken ct = default)
     {
         var normalized = email.Trim().ToLowerInvariant();
+        if (reads != null && InteractiveReads.OutsideTransaction(db)) return reads.LoginAsync(normalized, ct);
         return Load().FirstOrDefaultAsync(u => u.Email.ToLower() == normalized, ct);
     }
 
