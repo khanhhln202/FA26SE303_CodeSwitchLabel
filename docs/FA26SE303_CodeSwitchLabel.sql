@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V81
+-- BASELINE: V84
 -- ============================================================
 
 BEGIN;
@@ -2359,3 +2359,140 @@ SELECT p.proposal_id, s.task_script_id, coalesce(t.parent_task_id,t.task_id),
 FROM script_proposal p JOIN task_script s ON s.task_script_id=p.report_task_script_id
 JOIN task t ON t.task_id=s.task_id
 WHERE p.kind='report' AND p.error_reason_id IS NOT NULL;
+
+-- Older consolidated installs omitted the segment reviewer fields from V49.
+ALTER TABLE source_segment
+    ADD COLUMN IF NOT EXISTS transcript_reviewed_by bigint REFERENCES app_user(user_id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS labels_reviewed_by bigint REFERENCES app_user(user_id) ON DELETE SET NULL;
+
+-- Rename in place: preserve identity sequence, foreign keys, payloads and job history.
+ALTER TABLE script_import_job RENAME TO background_job;
+COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V82';
+ALTER TABLE background_job
+    ADD COLUMN kind text NOT NULL DEFAULT 'import' CHECK (kind IN ('import','dataset','corpus','report')),
+    ADD COLUMN request jsonb,
+    ADD COLUMN attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    ADD COLUMN available_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN claim_id uuid,
+    ADD CONSTRAINT job_payload CHECK (kind = 'import' OR request IS NOT NULL),
+    ADD CONSTRAINT job_claim CHECK (kind = 'import' OR (status = 'Processing') = (claim_id IS NOT NULL));
+
+-- Automatically updatable. Import recovery and payload cleanup must never see exports.
+CREATE VIEW script_import_job AS
+SELECT initial_wave_version, job_id, submitted_by, file_name, file_key, batch_name,
+       domain, wave_id, buffer_qty, status, total, processed, result_json, error, created_at, updated_at,
+       attempts, available_at, claim_id
+FROM background_job WHERE kind = 'import' WITH CASCADED CHECK OPTION;
+
+CREATE INDEX background_job_ready ON background_job(kind, available_at, job_id)
+    WHERE status = 'Queued';
+CREATE INDEX background_job_running ON background_job(kind) WHERE status = 'Processing';
+CREATE INDEX background_job_history ON background_job(submitted_by, kind, job_id DESC);
+CREATE INDEX task_video_review_queue ON task_video(reviewer_user_id, labels_reviewer_user_id, task_id, source_video_id)
+    WHERE status IN ('queued','in_review');
+CREATE INDEX task_script_progress ON task_script(task_id, assignee_user_id, script_id) INCLUDE (status);
+CREATE INDEX recording_speaker_history ON recording(speaker_id, recorded_at DESC, recording_id);
+CREATE INDEX recording_approved_pairs ON recording(speaker_id, script_id, sentence_variant)
+    INCLUDE (recording_id) WHERE status = 'approved';
+CREATE INDEX recording_latest_variant ON recording(speaker_id, script_id, sentence_variant, recorded_at DESC, recording_id DESC)
+    INCLUDE (status, duration_sec);
+
+-- Derived only. The original recordings, decisions and release snapshots remain authoritative.
+CREATE VIEW recording_pair_source AS
+SELECT speaker_id, script_id, max(recorded_at) AS last_at, sum(duration_sec) AS duration,
+       max(recording_id) FILTER (WHERE sentence_variant = 'code_switching') AS cs_id,
+       max(recording_id) FILTER (WHERE sentence_variant = 'pure_vietnamese') AS vi_id,
+       max(status::text) FILTER (WHERE sentence_variant = 'code_switching') AS cs_status,
+       max(status::text) FILTER (WHERE sentence_variant = 'pure_vietnamese') AS vi_status
+FROM (
+    SELECT DISTINCT ON (speaker_id, script_id, sentence_variant)
+           speaker_id, script_id, sentence_variant, recorded_at, recording_id, status, duration_sec
+    FROM recording
+    ORDER BY speaker_id, script_id, sentence_variant, recorded_at DESC, recording_id DESC
+) latest GROUP BY speaker_id, script_id;
+
+CREATE TABLE recording_pair_index AS SELECT * FROM recording_pair_source;
+ALTER TABLE recording_pair_index
+    ADD PRIMARY KEY (speaker_id, script_id),
+    ALTER COLUMN last_at SET NOT NULL,
+    ALTER COLUMN duration SET NOT NULL,
+    ADD CHECK (cs_id IS NOT NULL OR vi_id IS NOT NULL);
+CREATE INDEX recording_pair_recent ON recording_pair_index(last_at DESC, script_id, speaker_id);
+CREATE INDEX recording_pair_script ON recording_pair_index(script_id, speaker_id);
+ANALYZE recording_pair_index;
+
+CREATE FUNCTION refresh_recording_pair(who bigint, item varchar) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    -- Serialize changes to different variants of the same pair, including the first insert.
+    PERFORM pg_advisory_xact_lock(431511, hashtext(who::text || '/' || item));
+    INSERT INTO recording_pair_index
+    SELECT * FROM recording_pair_source WHERE speaker_id = who AND script_id = item
+    ON CONFLICT (speaker_id,script_id) DO UPDATE SET
+        last_at = excluded.last_at, duration = excluded.duration,
+        cs_id = excluded.cs_id, vi_id = excluded.vi_id,
+        cs_status = excluded.cs_status, vi_status = excluded.vi_status;
+    IF NOT FOUND THEN
+        DELETE FROM recording_pair_index WHERE speaker_id = who AND script_id = item;
+    END IF;
+END $$;
+
+CREATE FUNCTION sync_recording_pair() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        TRUNCATE recording_pair_index;
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND
+        (OLD.speaker_id,OLD.script_id) IS DISTINCT FROM (NEW.speaker_id,NEW.script_id)) THEN
+        PERFORM refresh_recording_pair(OLD.speaker_id,OLD.script_id);
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        PERFORM refresh_recording_pair(NEW.speaker_id,NEW.script_id);
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER recording_pair_changes AFTER INSERT OR DELETE OR UPDATE OF
+    recording_id, speaker_id, script_id, sentence_variant, status, duration_sec, recorded_at
+ON recording FOR EACH ROW EXECUTE FUNCTION sync_recording_pair();
+CREATE TRIGGER recording_pair_reset AFTER TRUNCATE ON recording
+FOR EACH STATEMENT EXECUTE FUNCTION sync_recording_pair();
+
+-- Resolve legacy pending takes using the current review threshold at read time.
+CREATE FUNCTION effective_take_status(take_id varchar, stored text, rounds integer)
+RETURNS text LANGUAGE sql STABLE STRICT PARALLEL SAFE COST 5 AS $$
+    SELECT CASE WHEN stored <> 'pending_review' THEN stored ELSE (
+        SELECT CASE WHEN count(*) FILTER (WHERE decision='approved') > rounds / 2 THEN 'approved'
+                    WHEN count(*) FILTER (WHERE decision='rejected') > rounds / 2 OR count(*) >= rounds THEN 'rejected'
+                    ELSE 'pending_review' END FROM review WHERE recording_id = take_id
+    ) END
+$$;
+COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V83';
+
+-- Keep the .NET ordinal comparison semantics, including untagged legacy scripts.
+-- NULL marks a key that must be computed before accepting a negative result.
+CREATE TABLE script_lookup (
+    script_id varchar(16) PRIMARY KEY REFERENCES script(script_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    comparison_key text COLLATE "C"
+);
+INSERT INTO script_lookup(script_id) SELECT script_id FROM script;
+CREATE INDEX script_lookup_value ON script_lookup USING hash(comparison_key);
+CREATE INDEX script_lookup_pending ON script_lookup(script_id) WHERE comparison_key IS NULL;
+
+CREATE FUNCTION invalidate_script_lookup() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' OR NEW.cs_content IS DISTINCT FROM OLD.cs_content THEN
+        INSERT INTO script_lookup(script_id) VALUES (NEW.script_id)
+        ON CONFLICT (script_id) DO UPDATE SET comparison_key = NULL;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER script_lookup_changed AFTER INSERT OR UPDATE OF cs_content ON script
+    FOR EACH ROW EXECUTE FUNCTION invalidate_script_lookup();
+ANALYZE script_lookup;
+
+-- The pool allocator locks the first eligible scripts in this order.
+CREATE INDEX script_domain_available ON script(domain,created_at,script_id)
+    WHERE status='validated' AND wave_id IS NULL AND contribution_task_id IS NULL;
+COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V84';

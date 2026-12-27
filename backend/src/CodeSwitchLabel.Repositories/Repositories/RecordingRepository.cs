@@ -75,7 +75,7 @@ public interface IRecordingRepository
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
 
-public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingRepository
+public class RecordingRepository(CodeSwitchLabelDbContext db, InteractiveReads? reads = null) : IRecordingRepository
 {
     public async Task<bool> LockAndCheckDatasetMembershipAsync(string scriptId, CancellationToken ct)
     {
@@ -135,6 +135,7 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
             (dr.Dataset.Status == DatasetStatus.Released || dr.Dataset.Status == DatasetStatus.Archived), ct);
 
     public Task<Recording?> GetAsync(string recordingId, CancellationToken ct = default) =>
+        reads != null && InteractiveReads.OutsideTransaction(db) ? reads.RecordingAsync(recordingId, ct) :
         db.Recordings.AsNoTracking().FirstOrDefaultAsync(r => r.RecordingId == recordingId, ct);
 
     public async Task<(IReadOnlyList<Recording> Items, int Total)> SearchAsync(
@@ -142,6 +143,13 @@ public class RecordingRepository(CodeSwitchLabelDbContext db) : IRecordingReposi
         DateTimeOffset? from, DateTimeOffset? to, string? domain,
         int page, int pageSize, SortSpec<RecordingSortField> sort, CancellationToken ct = default)
     {
+        if (reads != null && speakerId is long owner && db.Database.CurrentTransaction == null
+            && System.Transactions.Transaction.Current == null && page > 0 && pageSize is > 0 and <= 100
+            && string.IsNullOrWhiteSpace(scriptId) && string.IsNullOrWhiteSpace(domain)
+            && status == null && from == null && to == null
+            && (sort.Field == null || (sort.Field == RecordingSortField.RecordedAt && sort.Descending)))
+            return await reads.HistoryAsync(owner, page, pageSize, ct);
+
         var query = db.Recordings.AsNoTracking();
 
         if (speakerId.HasValue) query = query.Where(r => r.SpeakerId == speakerId.Value);

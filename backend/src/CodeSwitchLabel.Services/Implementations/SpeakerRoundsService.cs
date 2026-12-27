@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Repositories.Repositories;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Persistence;
@@ -14,14 +15,15 @@ public class SpeakerRoundsService(
     CodeSwitchLabelDbContext db,
     IObjectStorage storage,
     ISystemConfigService config,
-    TimeProvider clock) : ISpeakerRoundsService
+    TimeProvider clock, InteractiveReads? reads = null,
+    SharedQuery<(long, int), LeaderboardDto>? boards = null) : ISpeakerRoundsService
 {
     public async Task<SpeakerRoundDto?> GetCurrentAsync(long speakerId, CancellationToken ct = default)
     {
         // Đợt đang làm = chiến dịch của task thu âm còn nhận việc, hạn gần nhất trước.
         // task đã đủ chỉ tiêu vẫn còn nhận việc nên vẫn nằm trong danh sách,
         // nhưng xếp SAU các task còn dở để hero không nhảy sang đợt đã xong khi còn việc khác.
-        var task = await db.TaskAssignments.AsNoTracking()
+        var waveId = await db.TaskAssignments.AsNoTracking()
             .Where(a => a.UserId == speakerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)
             .Where(a => a.Task.TaskType == TaskType.Recording)
             .Where(a => a.Task.Status != WorkTaskStatus.Cancelled)
@@ -31,10 +33,10 @@ public class SpeakerRoundsService(
             .Where(a => a.Task.WaveId != null)
             .OrderBy(a => a.Task.Status == WorkTaskStatus.Completed)
             .ThenBy(a => a.Task.Deadline)
-            .Select(a => a.Task)
+            .Select(a => a.Task.WaveId)
             .FirstOrDefaultAsync(ct);
 
-        long? waveId = task?.WaveId;
+
 
         // Không đăng ký chiến dịch nào cũng ghi âm được — việc thu dẫn ra từ task được giao.
         // Nên "đợt đang làm" cũng lấy theo task: không có task thì không có đợt, thay vì dựng
@@ -47,11 +49,6 @@ public class SpeakerRoundsService(
     public async Task<IReadOnlyList<UpcomingRoundDto>> GetUpcomingAsync(
         long speakerId, CancellationToken ct = default)
     {
-        var mine = await db.WaveRegistrations.AsNoTracking()
-            .Where(r => r.SpeakerId == speakerId)
-            .Select(r => r.WaveId)
-            .ToListAsync(ct);
-
         // đợt chưa có nhiệm vụ nào (Open) thì người đọc còn đăng ký được;
         // đợt đã có nhiệm vụ rồi thì việc đến từ task, không phải từ đăng ký.
         // Trước đây lọc cả `Draft` — trạng thái đó không tồn tại nữa, và đợt mới tạo đã là Open.
@@ -59,6 +56,7 @@ public class SpeakerRoundsService(
             .Where(c => c.Status == WaveStatus.Open)
             .OrderByDescending(c => c.WaveId)
             .Take(3)
+            .Select(c => new { c.WaveId, c.WaveName, c.TargetQty, Registered = db.WaveRegistrations.Any(r => r.SpeakerId == speakerId && r.WaveId == c.WaveId) })
             .ToListAsync(ct);
 
         return [.. waves.Select(c => new UpcomingRoundDto(
@@ -69,11 +67,20 @@ public class SpeakerRoundsService(
             "Chưa có task",
             null,
             null,
-            mine.Contains(c.WaveId)))];
+            c.Registered))];
     }
 
     public async Task<LeaderboardDto> GetLeaderboardAsync(
         long waveId, long speakerId, int top, CancellationToken ct = default)
+    {
+        top = Math.Clamp(top, 1, 50);
+        var board = boards == null || !InteractiveReads.OutsideTransaction(db)
+            ? await LoadBoardAsync(waveId, top, ct)
+            : await boards.RunAsync((waveId, top), () => LoadBoardAsync(waveId, top, ct), ct);
+        return board with { Items = board.Items.Select(x => x with { IsMe = x.UserId == speakerId }).ToArray() };
+    }
+
+    private async Task<LeaderboardDto> LoadBoardAsync(long waveId, int top, CancellationToken ct)
     {
         var chiTieu = await db.Waves.AsNoTracking()
             .Where(c => c.WaveId == waveId)
@@ -124,7 +131,7 @@ public class SpeakerRoundsService(
                 var target = chiTieuRieng.GetValueOrDefault(x.SpeakerId);
 
                 return new LeaderboardEntryDto(
-                    i + 1, x.SpeakerId, x.FullName, x.Submitted, x.SpeakerId == speakerId,
+                    i + 1, x.SpeakerId, x.FullName, x.Submitted, false,
                     target,
                     target > 0 ? Math.Min(x.Submitted, target) : x.Submitted);
             })]);
@@ -282,11 +289,6 @@ public class SpeakerRoundsService(
         if (query.Status.HasValue)
         {
             var wanted = query.Status.Value;
-            q = q.Where(r => db.Recordings
-                .Where(x => x.SpeakerId == speakerId && x.ScriptId == r.ScriptId)
-                .Select(x => x.ScriptId)
-                .Any());
-
             // Lọc theo trạng thái CẶP dựa trên lần thu mới nhất của từng biến thể để không làm rơi bản anh em.
             var matchingScriptIds = db.Recordings.AsNoTracking()
                 .Where(r => r.SpeakerId == speakerId)
@@ -319,37 +321,49 @@ public class SpeakerRoundsService(
         // Một dòng là MỘT CẶP bản ghi, nên phân trang theo cặp chứ không theo bản ghi:
         // gom scriptId theo mốc bản ghi mới nhất rồi mới kéo bản ghi của đúng các cặp đó.
         // (Distinct + OrderBy RecordedAt thì Postgres không nhận, nên gom bằng GroupBy/Max.)
-        var total = await q.Select(r => r.ScriptId).Distinct().CountAsync(ct);
-
-        var pairs = q
-            .GroupBy(r => r.ScriptId)
-            .Select(g => new { ScriptId = g.Key, Last = g.Max(r => r.RecordedAt) });
-
         var sort = query.ToSort<SpeakerPairSortField>();
-
-        // chỉ hai cột của cặp là sắp xếp được trước khi cắt trang. Trạng thái và
-        // thời lượng của cặp là thứ TÍNH RA ở dưới, nên không có trong SpeakerPairSortField.
-        var orderedPairs = sort.Field switch
+        int total;
+        List<string> pageScripts;
+        if (reads != null && InteractiveReads.OutsideTransaction(db) && sort.Field == null &&
+            query.TaskId == null && query.Status == null && string.IsNullOrWhiteSpace(query.Search) &&
+            query.Page > 0 && query.PageSize is > 0 and <= 100)
         {
-            SpeakerPairSortField.ScriptId => sort.Descending
-                ? pairs.OrderByDescending(x => x.ScriptId)
-                : pairs.OrderBy(x => x.ScriptId),
-            SpeakerPairSortField.LastRecordedAt => sort.Descending
-                ? pairs.OrderByDescending(x => x.Last)
-                : pairs.OrderBy(x => x.Last),
-            _ => pairs.OrderByDescending(x => x.Last)
-        };
+            (pageScripts, total) = await reads.PairPageAsync(speakerId, query.Page, query.PageSize, ct);
+        }
+        else
+        {
+            total = await q.Select(r => r.ScriptId).Distinct().CountAsync(ct);
 
-        var pageScripts = await orderedPairs
-            .ThenBy(x => x.ScriptId)
-            .Skip((query.Page - 1) * query.PageSize)
-            .Take(query.PageSize)
-            .Select(x => x.ScriptId)
-            .ToListAsync(ct);
+            var pairs = q
+                .GroupBy(r => r.ScriptId)
+                .Select(g => new { ScriptId = g.Key, Last = g.Max(r => r.RecordedAt) });
+
+
+// chỉ hai cột của cặp là sắp xếp được trước khi cắt trang. Trạng thái và
+            // thời lượng của cặp là thứ TÍNH RA ở dưới, nên không có trong SpeakerPairSortField.
+            var orderedPairs = sort.Field switch
+            {
+                SpeakerPairSortField.ScriptId => sort.Descending
+                    ? pairs.OrderByDescending(x => x.ScriptId)
+                    : pairs.OrderBy(x => x.ScriptId),
+                SpeakerPairSortField.LastRecordedAt => sort.Descending
+                    ? pairs.OrderByDescending(x => x.Last)
+                    : pairs.OrderBy(x => x.Last),
+                _ => pairs.OrderByDescending(x => x.Last)
+            };
+
+            pageScripts = await orderedPairs
+                .ThenBy(x => x.ScriptId)
+                .Skip((query.Page - 1) * query.PageSize)
+                .Take(query.PageSize)
+                .Select(x => x.ScriptId)
+                .ToListAsync(ct);
+        }
+        if (pageScripts.Count == 0) return new([], query.Page, query.PageSize, total);
 
         var rows = await q
             .Where(r => pageScripts.Contains(r.ScriptId))
-            .OrderByDescending(r => r.RecordedAt)
+            .OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
             .ToListAsync(ct);
 
         // Mỗi biến thể lấy lần thu mới nhất; link nghe cấp sau khi đã lấy đủ dòng, và mỗi
@@ -449,6 +463,7 @@ public class SpeakerRoundsService(
 
         var total = await q.CountAsync(ct);
 
+        if (total == 0) return new([], query.Page, query.PageSize, 0);
         var sort = query.ToSort<ScriptSortField>();
 
         // cùng bộ cột với GET /api/scripts vì hai danh sách này đọc cùng bảng.
@@ -508,17 +523,25 @@ public class SpeakerRoundsService(
 
     public async Task<SpeakerStatsDto> GetStatsAsync(long speakerId, CancellationToken ct = default)
     {
-        var recordings = await db.Recordings.AsNoTracking()
-            .Where(r => r.SpeakerId == speakerId)
-            .GroupBy(r => r.Status)
-            .Select(g => new { g.Key, Count = g.Count() })
-            .ToListAsync(ct);
+        int approved, rejected, pending, qcFailed;
+        if (reads != null && InteractiveReads.OutsideTransaction(db))
+        {
+            (_, approved, rejected, pending, qcFailed) = await reads.TotalsAsync(speakerId, ct);
+        }
+        else
+        {
+            var recordings = await db.Recordings.AsNoTracking()
+                .Where(r => r.SpeakerId == speakerId)
+                .GroupBy(r => r.Status)
+                .Select(g => new { g.Key, Count = g.Count() })
+                .ToListAsync(ct);
 
-        var byRecordingStatus = recordings.ToDictionary(x => x.Key, x => x.Count);
-        var approved = byRecordingStatus.GetValueOrDefault(RecordingStatus.Approved);
-        var rejected = byRecordingStatus.GetValueOrDefault(RecordingStatus.Rejected);
-        var pending = byRecordingStatus.GetValueOrDefault(RecordingStatus.PendingReview);
-        var qcFailed = byRecordingStatus.GetValueOrDefault(RecordingStatus.QcFailed);
+            var byRecordingStatus = recordings.ToDictionary(x => x.Key, x => x.Count);
+            approved = byRecordingStatus.GetValueOrDefault(RecordingStatus.Approved);
+            rejected = byRecordingStatus.GetValueOrDefault(RecordingStatus.Rejected);
+            pending = byRecordingStatus.GetValueOrDefault(RecordingStatus.PendingReview);
+            qcFailed = byRecordingStatus.GetValueOrDefault(RecordingStatus.QcFailed);
+        }
 
         // Câu do chính người đọc nộp: cùng cách gom theo trạng thái như bản ghi.
         var scripts = await db.Scripts.AsNoTracking()

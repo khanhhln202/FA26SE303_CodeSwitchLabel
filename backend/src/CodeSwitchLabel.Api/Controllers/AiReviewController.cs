@@ -103,6 +103,7 @@ public class AiReviewController(IAiReviewService aiReview) : ControllerBase
     /// Dùng danh sách này để ước lượng khối lượng xử lý trước khi chạy. Hàng đợi có thể thay đổi khi Reviewer
     /// gửi thêm phiếu.
     /// </remarks>
+    [SharedRead]
     [HttpGet("api/ai-review/pending")]
     [Authorize(Roles = "TaskManager,Admin")]
     [ProducesResponseType(typeof(IReadOnlyList<AiReviewPendingDto>), StatusCodes.Status200OK)]

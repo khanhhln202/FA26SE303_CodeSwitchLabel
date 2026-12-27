@@ -164,7 +164,7 @@ public interface IReviewRepository
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
 
-public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock = null) : IReviewRepository
+public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock = null, InteractiveReads? reads = null) : IReviewRepository
 {
     private IQueryable<long?> BlockedRecordingTasks() =>
         BlockedRecordingTasks(db, (clock ?? TimeProvider.System).GetUtcNow());
@@ -635,13 +635,85 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
     }
 
     public Task<List<ReviewTaskProgress>> GetActiveTaskProgressAsync(
-        long reviewerId, DateTimeOffset now, CancellationToken ct = default, bool includeOtherStages = false)
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default, bool includeOtherStages = false) =>
+        ProgressAsync(reviewerId, now, TaskType.Review, includeOtherStages, ct);
+
+    public Task<List<ReviewTaskProgress>> GetActiveContributionTaskProgressAsync(
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default) =>
+        ProgressAsync(reviewerId, now, TaskType.Contribution, false, ct);
+
+    public Task<List<ReviewTaskProgress>> GetActiveVideoTaskProgressAsync(
+        long reviewerId, DateTimeOffset now, CancellationToken ct = default) =>
+        ProgressAsync(reviewerId, now, TaskType.Video, false, ct);
+
+    public Task<int> CountReviewsByAsync(long reviewerId, CancellationToken ct = default) =>
+        reads != null && InteractiveReads.OutsideTransaction(db)
+            ? reads.ReviewCountAsync(reviewerId, ct)
+            : db.Reviews.AsNoTracking().CountAsync(v => v.ReviewerId == reviewerId, ct);
+
+    private async Task<List<ReviewTaskProgress>> ProgressAsync(long id, DateTimeOffset now,
+        TaskType type, bool allStages, CancellationToken ct)
     {
-        var completed = ReviewProgress.Completed(db);
+        if (reads != null && !allStages && InteractiveReads.OutsideTransaction(db))
+            return await reads.ReviewerTasksAsync(id, now, type, ct);
+        var rows = await LoadProgressAsync(db, [id], now, type, allStages, ct);
+        return rows.Select(r => r.Progress).ToList();
+    }
+
+    internal sealed record OwnedProgress(long ReviewerId, ReviewTaskProgress Progress);
+
+    internal static async Task<List<OwnedProgress>> LoadProgressAsync(CodeSwitchLabelDbContext db, long[] ids,
+        DateTimeOffset now, TaskType type, bool includeOtherStages, CancellationToken ct)
+    {
         var visible = ActiveTaskVisibility.Sources(db, forReviewer: true);
-        return db.TaskAssignments
+        if (type == TaskType.Video)
+            return await db.TaskVideos
+                .AsNoTracking()
+                .Where(tv => tv.TranscriptReviewerUserId.HasValue && ids.Contains(tv.TranscriptReviewerUserId.Value) &&
+                             tv.LabelsReviewerUserId == tv.TranscriptReviewerUserId &&
+                             tv.Status != TaskVideoStatus.Reassigned &&
+                             tv.Status != TaskVideoStatus.Cancelled &&
+                             tv.Task.Status != WorkTaskStatus.Cancelled &&
+                             (tv.Task.Deadline == null || tv.Task.Deadline > now))
+                .GroupBy(tv => new { ReviewerId = tv.TranscriptReviewerUserId!.Value, tv.TaskId, tv.Task.Description, tv.Task.Deadline })
+                .Select(g => new OwnedProgress(g.Key.ReviewerId, new ReviewTaskProgress(
+                    g.Key.TaskId,
+                    g.Key.Description,
+                    g.Count(),
+                    g.Count(tv => tv.Status == TaskVideoStatus.Reviewed),
+                    g.Key.Deadline,
+                    TaskType.Video))).ToListAsync(ct);
+
+        if (type == TaskType.Contribution)
+            return await db.TaskAssignments
+                .AsNoTracking()
+                .Where(a => ids.Contains(a.UserId) &&
+                            a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                            a.AssignmentStatus != AssignmentStatus.Cancelled)
+                .Where(a => a.Task.TaskType == TaskType.Review &&
+                            a.Task.ContributionTaskId != null && visible.Contains(a.Task.ContributionTaskId.Value) &&
+                            a.Task.Status != WorkTaskStatus.Cancelled &&
+                            (a.Task.Deadline == null || a.Task.Deadline > now))
+                .OrderBy(a => a.Task.Deadline)
+                .Select(a => new OwnedProgress(a.UserId, new ReviewTaskProgress(
+                    a.Task.TaskId,
+                    a.Task.Description,
+                    a.TargetQty ?? a.Task.TargetQty,
+                    db.ScriptReviews
+                        .Where(r => r.UserId == a.UserId && r.Script.ContributionTaskId == a.Task.ContributionTaskId)
+                        .Select(r => r.ScriptId)
+                        .Distinct()
+                        .Count(),
+                    a.Task.Deadline,
+                    TaskType.Contribution,
+                    null,
+                    null,
+                    a.Task.ContributionTaskId))).ToListAsync(ct);
+
+        var completed = ReviewProgress.Completed(db);
+        return await db.TaskAssignments
             .AsNoTracking()
-            .Where(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)
+            .Where(a => ids.Contains(a.UserId) && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)
             .Where(a => a.Task.TaskType == TaskType.Review)
             .Where(a => a.Task.ContributionTaskId == null)
             .Where(a => includeOtherStages || a.Task.ReportRootTaskId != null ||
@@ -650,77 +722,21 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             .Where(a => a.Task.Status != WorkTaskStatus.Cancelled)
             .Where(a => a.Task.Deadline == null || a.Task.Deadline > now)
             .OrderBy(a => a.Task.Deadline)
-            .Select(a => new ReviewTaskProgress(
+            .Select(a => new OwnedProgress(a.UserId, new ReviewTaskProgress(
                 a.TaskId,
                 a.Task.Description,
                 a.TargetQty ?? a.Task.TargetQty,
                 a.Task.ReportRootTaskId != null
-                    ? db.ScriptProposals.Count(p => p.ReviewTaskId == a.TaskId && p.DecidedBy == reviewerId)
-                    : completed.Count(v => v.TaskId == a.TaskId && v.ReviewerId == reviewerId),
+                    ? db.ScriptProposals.Count(p => p.ReviewTaskId == a.TaskId && p.DecidedBy == a.UserId)
+                    : completed.Count(v => v.TaskId == a.TaskId && v.ReviewerId == a.UserId),
                 a.Task.Deadline,
                 TaskType.Review,
                 a.Task.ReportRootTaskId != null ? "Report" : null,
                 a.Task.RecordingTaskId,
                 a.Task.ContributionTaskId,
                 db.WorkTasks.Where(c => c.TaskId == a.Task.RecordingTaskId && c.ChildKind == "Retake")
-                    .Select(c => c.ParentTaskId).FirstOrDefault()))
-            .ToListAsync(ct);
-
+                    .Select(c => c.ParentTaskId).FirstOrDefault()))).ToListAsync(ct);
     }
-
-    public Task<List<ReviewTaskProgress>> GetActiveContributionTaskProgressAsync(
-        long reviewerId, DateTimeOffset now, CancellationToken ct = default)
-    {
-        var visible = ActiveTaskVisibility.Sources(db, forReviewer: true);
-        return db.TaskAssignments
-            .AsNoTracking()
-            .Where(a => a.UserId == reviewerId &&
-                        a.AssignmentStatus != AssignmentStatus.Reassigned &&
-                        a.AssignmentStatus != AssignmentStatus.Cancelled)
-            .Where(a => a.Task.TaskType == TaskType.Review &&
-                        a.Task.ContributionTaskId != null && visible.Contains(a.Task.ContributionTaskId.Value) &&
-                        a.Task.Status != WorkTaskStatus.Cancelled &&
-                        (a.Task.Deadline == null || a.Task.Deadline > now))
-            .OrderBy(a => a.Task.Deadline)
-            .Select(a => new ReviewTaskProgress(
-                a.Task.TaskId,
-                a.Task.Description,
-                a.TargetQty ?? a.Task.TargetQty,
-                db.ScriptReviews
-                    .Where(r => r.UserId == reviewerId && r.Script.ContributionTaskId == a.Task.ContributionTaskId)
-                    .Select(r => r.ScriptId)
-                    .Distinct()
-                    .Count(),
-                a.Task.Deadline,
-                TaskType.Contribution,
-                null,
-                null,
-                a.Task.ContributionTaskId))
-            .ToListAsync(ct);
-    }
-
-    public async Task<List<ReviewTaskProgress>> GetActiveVideoTaskProgressAsync(
-        long reviewerId, DateTimeOffset now, CancellationToken ct = default)
-        => await db.TaskVideos
-            .AsNoTracking()
-            .Where(tv => tv.TranscriptReviewerUserId == reviewerId &&
-                         tv.LabelsReviewerUserId == reviewerId &&
-                         tv.Status != TaskVideoStatus.Reassigned &&
-                         tv.Status != TaskVideoStatus.Cancelled &&
-                         tv.Task.Status != WorkTaskStatus.Cancelled &&
-                         (tv.Task.Deadline == null || tv.Task.Deadline > now))
-            .GroupBy(tv => new { tv.TaskId, tv.Task.Description, tv.Task.Deadline })
-            .Select(g => new ReviewTaskProgress(
-                g.Key.TaskId,
-                g.Key.Description,
-                g.Count(),
-                g.Count(tv => tv.Status == TaskVideoStatus.Reviewed),
-                g.Key.Deadline,
-                TaskType.Video))
-            .ToListAsync(ct);
-
-    public Task<int> CountReviewsByAsync(long reviewerId, CancellationToken ct = default) =>
-        db.Reviews.AsNoTracking().CountAsync(v => v.ReviewerId == reviewerId, ct);
 
     public void Add(Review review) => db.Reviews.Add(review);
 

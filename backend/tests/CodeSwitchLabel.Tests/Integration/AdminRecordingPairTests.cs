@@ -24,6 +24,26 @@ public sealed class AdminRecordingPairTests : IntegrationTestBase
         _pairs = Services.GetRequiredService<IAdminRecordingService>();
     }
 
+    [Fact]
+    public async Task PairIndexTracksChangedAndDeletedTakes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var script = await CreatePairScriptAsync();
+        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        async Task<int> CountPairs() => await Db.Database.SqlQuery<int>($"""
+            SELECT count(*)::int AS "Value" FROM recording_pair_index
+            WHERE script_id = {script.ScriptId} AND speaker_id = {SpeakerUserId}
+            """).SingleAsync(ct);
+        Assert.Equal(1, await CountPairs());
+        take.Status = RecordingStatus.Rejected;
+        await Db.SaveChangesAsync(ct);
+        var result = await _pairs.GetPairsAsync(new PairSearch { Keywords = script.ScriptId, PairStatus = "Rejected" }, ct);
+        Assert.Contains(result.Items, x => x.ScriptId == script.ScriptId);
+        Db.Recordings.Remove(take);
+        await Db.SaveChangesAsync(ct);
+        Assert.Equal(0, await CountPairs());
+    }
+
     private async Task<AppUser> ApprovedReviewerAsync()
         => await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Người duyệt thứ hai");
 
@@ -75,6 +95,14 @@ public sealed class AdminRecordingPairTests : IntegrationTestBase
 
         var pair = await PairAsync(script.ScriptId, speaker.UserId, ct);
 
+        var filtered = await _pairs.GetPairsAsync(new PairSearch
+        {
+            PairStatus = "Pending", Topic = "Công nghệ thông tin", Speaker = speaker.FullName,
+            Keywords = script.ScriptId + " deploy", ReviewedFrom = DateTimeOffset.UnixEpoch, HideQcFailed = true
+        }, ct);
+        Assert.Contains(filtered.Items, x => x.SpeakerId == speaker.UserId && x.ScriptId == script.ScriptId);
+        Assert.Contains(speaker.FullName, (await _pairs.FiltersAsync(ct)).Speakers);
+        Assert.True((await _pairs.SummaryAsync(ct)).Pending > 0);
         Assert.Equal(RecordingStatus.PendingReview, pair.Status);
         Assert.Equal(RecordingStatus.Approved, pair.CsStatus);
         Assert.Equal(RecordingStatus.PendingReview, pair.ViStatus);

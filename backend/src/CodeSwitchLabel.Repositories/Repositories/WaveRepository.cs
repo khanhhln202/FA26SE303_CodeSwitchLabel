@@ -264,12 +264,12 @@ public class WaveRepository(CodeSwitchLabelDbContext db) : IWaveRepository
 
         var speakers = await db.AppUsers.AsNoTracking()
             .Where(u => speakerIds.Contains(u.UserId))
+            .OrderBy(u => u.FullName).ThenBy(u => u.UserId)
             .Select(u => new WaveDashboardSpeaker(
                 u.UserId, u.FullName,
                 u.SpeakerProfile == null ? null : u.SpeakerProfile.Gender,
                 u.SpeakerProfile == null ? null : u.SpeakerProfile.Region,
                 u.SpeakerProfile == null ? null : u.SpeakerProfile.BirthYear))
-            .OrderBy(u => u.FullName)
             .ToListAsync(ct);
 
         var sentencePairs = await db.TaskScripts.AsNoTracking()

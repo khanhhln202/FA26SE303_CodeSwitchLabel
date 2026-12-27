@@ -19,6 +19,7 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// Tải phiên bản đang dùng trước khi nghe. Phân biệt các ngưỡng máy có thể kiểm tra với các tiêu chí cần
     /// người duyệt trực tiếp đánh giá.
     /// </remarks>
+    [SharedRead]
     [HttpGet("api/reviewer/review-checklist")]
     [Authorize(Roles = "Reviewer")]
     [ProducesResponseType(typeof(ReviewChecklistDto), StatusCodes.Status200OK)]

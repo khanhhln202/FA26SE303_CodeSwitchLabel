@@ -213,22 +213,70 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
 
         if (wanted.Count == 0) return [];
 
-        // ponytail: database chỉ có unique index md5(cs_content) khớp CHÍNH XÁC, nên chuẩn
-        // hoá phải làm trong bộ nhớ. Khi kho lớn tới mức quét cả bảng thành vấn đề, thêm cột
-        // sinh normalized_content + index rồi đẩy phép so xuống SQL; API này giữ nguyên.
-        var rows = await db.Scripts.AsNoTracking()
-            .Select(s => s.CsContent)
-            .ToListAsync(ct);
-
+        // Read hits and invalidated rows from one MVCC snapshot. No caller can miss
+        // a legacy or externally edited script while its key is being rebuilt.
+        var keys = wanted.ToArray();
+        var rows = await db.Database.SqlQuery<LookupRow>($"""
+            SELECT NULL::varchar AS "Id", comparison_key AS "Text", NULL::text AS "Version"
+            FROM script_lookup WHERE comparison_key = ANY({keys})
+            UNION ALL
+            SELECT k.script_id, s.cs_content, k.xmin::text
+            FROM script_lookup k JOIN script s USING (script_id)
+            WHERE k.comparison_key IS NULL
+            """).ToListAsync(ct);
         var found = new HashSet<string>(StringComparer.Ordinal);
-
+        var missing = new List<(string Id, string Key, string Version)>();
         foreach (var row in rows)
         {
-            var key = CodeSwitchText.ComparisonKey(row);
+            var key = row.Id == null ? row.Text : CodeSwitchText.ComparisonKey(row.Text);
             if (wanted.Contains(key)) found.Add(key);
+            if (row.Id != null) missing.Add((row.Id, key, row.Version!));
         }
 
+        if (missing.Count != 0 && InteractiveReads.OutsideTransaction(db))
+            await StoreKeysAsync(missing, ct);
         return found;
+    }
+
+    // V84 leaves existing scripts pending. Process bounded pages before accepting traffic.
+    // The lookup query also handles concurrent inserts and rows skipped due to a writer.
+    public async Task BackfillLookupAsync(CancellationToken ct)
+    {
+        var cursor = string.Empty;
+        while (true)
+        {
+            var rows = await db.Database.SqlQuery<LookupRow>($"""
+                SELECT k.script_id AS "Id", s.cs_content AS "Text", k.xmin::text AS "Version"
+                FROM script_lookup k JOIN script s USING (script_id)
+                WHERE k.comparison_key IS NULL AND k.script_id > {cursor}
+                ORDER BY k.script_id LIMIT 4096
+                """).ToListAsync(ct);
+            if (rows.Count == 0) break;
+            await StoreKeysAsync(rows.Select(row =>
+                (row.Id!, CodeSwitchText.ComparisonKey(row.Text), row.Version!)), ct);
+            cursor = rows[^1].Id!;
+        }
+    }
+
+    private async Task StoreKeysAsync(IEnumerable<(string Id, string Key, string Version)> missing,
+        CancellationToken ct)
+    {
+        // Avoid waiting behind writers and never overwrite a later invalidation.
+        foreach (var batch in missing.Chunk(4096))
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                WITH pending AS (
+                    SELECT k.script_id, v.key FROM script_lookup k
+                    JOIN unnest({batch.Select(x => x.Id).ToArray()}::text[],
+                                {batch.Select(x => x.Key).ToArray()}::text[],
+                                {batch.Select(x => x.Version).ToArray()}::text[])
+                         AS v(id,key,version) ON v.id=k.script_id AND v.version=k.xmin::text
+                    WHERE k.comparison_key IS NULL FOR UPDATE OF k SKIP LOCKED
+                )
+                UPDATE script_lookup k SET comparison_key=p.key
+                FROM pending p WHERE k.script_id=p.script_id
+                """, ct);
+        }
     }
 
     public Task<RoleName?> GetImporterRoleAsync(long userId, CancellationToken ct = default) =>
@@ -415,6 +463,8 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
             FROM unnest({counts}, {domains}, {relations}) WITH ORDINALITY AS inputs(n, domain_code, relation, pos)
             ORDER BY pos
             """).ToListAsync(ct);
+
+    private sealed record LookupRow(string? Id, string Text, string? Version);
 
     public async Task<string> GenerateIdAsync(
         int enWordCount, string domain, ScriptRelation relation, CancellationToken ct = default)

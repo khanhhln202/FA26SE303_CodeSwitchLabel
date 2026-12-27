@@ -28,6 +28,7 @@ public class ConfigController(
     /// Dùng khi cần nhiều tham số trong cùng lần tải. Đọc theo khóa và kiểu giá trị thay vì dựa vào thứ tự
     /// các phần tử trả về.
     /// </remarks>
+    [SharedRead]
     [HttpGet]
     [ProducesResponseType(typeof(IEnumerable<SystemConfigDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<SystemConfigDto>>> GetAll(CancellationToken ct)
@@ -40,6 +41,7 @@ public class ConfigController(
     /// Chọn cách đọc này khi chỉ cần làm mới một tham số. Nếu gặp 404, đối chiếu danh sách khóa thực tế trước
     /// khi gửi yêu cầu cập nhật.
     /// </remarks>
+    [SharedRead]
     [HttpGet("{key}")]
     [ProducesResponseType(typeof(SystemConfigDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

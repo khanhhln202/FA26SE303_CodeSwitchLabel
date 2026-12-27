@@ -103,6 +103,7 @@ internal static class ApiRequestExamples
         },
         "CreateDatasetRequest" => new { datasetName = "Giáo dục", version = "1.0", recordingIds = new[] { Recording } },
         "ReleaseDatasetRequest" => new { fileFormat = "Json" },
+        "ExportJobRequest" => new { kind = "report" },
         "ExportSpeakerDataRequest" => new { speakerIds = new[] { 101 } },
         "LlmEntry" => Model,
         "LlmSave" => new { version = 1, items = new[] { Model } },

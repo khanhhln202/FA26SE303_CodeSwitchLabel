@@ -21,6 +21,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     /// Dùng danh sách để chọn lô nguồn. Trước khi gộp hoặc giao, mở chi tiết lô để kiểm tra các câu còn khả
     /// dụng.
     /// </remarks>
+    [SharedRead]
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<FreeBatchDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchDto>>> List(
@@ -36,6 +37,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     /// Chọn chủ đề của nhiệm vụ dự kiến rồi đối chiếu nội dung từng cặp. Chỉ tính câu còn khả dụng vào số
     /// lượng có thể giao.
     /// </remarks>
+    [SharedRead]
     [HttpGet("contribution-pool")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> ContributionPool(
@@ -49,6 +51,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     /// So sánh số câu sẵn sàng với chỉ tiêu dự kiến. Khi cần xem vì sao một câu bị loại khỏi nguồn giao, mở
     /// danh sách chi tiết theo domain.
     /// </remarks>
+    [SharedRead]
     [HttpGet("domain-pools")]
     [ProducesResponseType(typeof(IReadOnlyList<DomainPoolDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<DomainPoolDto>>> DomainPools(CancellationToken ct)
@@ -61,6 +64,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     /// Dùng thông tin nguồn để phân biệt câu cùng chủ đề đến từ các lô khác nhau. Chỉ đưa mã câu có thể giao
     /// vào danh sách lựa chọn.
     /// </remarks>
+    [SharedRead]
     [HttpGet("domain-pools/{domain}/scripts")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<FreeBatchScriptDto>>> DomainPoolScripts(
@@ -100,6 +104,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     /// Đối chiếu thông tin nguồn và lượng câu còn dùng được trước khi chọn lô. Tra danh sách scripts nếu cần
     /// kiểm tra từng cặp.
     /// </remarks>
+    [SharedRead]
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(FreeBatchDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -113,6 +118,7 @@ public class FreeBatchesController(IFreeBatchService freeBatches) : ControllerBa
     /// Kiểm tra cả hai bản câu và nguồn của từng `scriptId`. Dùng ID của lô trên URL để mở đúng trang khi
     /// nhiều lô trùng tên.
     /// </remarks>
+    [SharedRead]
     [HttpGet("{id:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<FreeBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

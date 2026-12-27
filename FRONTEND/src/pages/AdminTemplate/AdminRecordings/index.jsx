@@ -1,3 +1,4 @@
+import ExportJobs from "../../../components/ExportJobs";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { Search, Download, CheckCircle2, XCircle, Filter, Clock, X, Loader2, Calendar, ChevronDown } from "lucide-react";
@@ -61,22 +62,6 @@ function formatDmyTyping(raw) {
   if (digits.length <= 2) return digits;
   if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
   return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
-}
-
-// Chuẩn hóa tên chủ đề sang tiếng Việt thống nhất
-function normalizeTopicLabel(rawTopic) {
-  if (!rawTopic) return "Công nghệ thông tin";
-  const lower = String(rawTopic).trim().toLowerCase();
-  if (lower.includes("it") || lower.includes("tech") || lower.includes("công nghệ")) {
-    return "Công nghệ thông tin";
-  }
-  if (lower.includes("daily") || lower.includes("life") || lower.includes("hội thoại")) {
-    return "Hội thoại hàng ngày";
-  }
-  if (lower.includes("edu") || lower.includes("giáo dục")) {
-    return "Giáo dục";
-  }
-  return String(rawTopic).trim();
 }
 
 // Lấy thời gian gần nhất reviewer duyệt cặp câu text và bản ghi âm
@@ -194,70 +179,48 @@ export default function AdminRecordings() {
 
   // STATE PHỤC VỤ CHỨC NĂNG CHỌN TẢI DATASET (CHECKBOX MODE)
   const [isSelectMode, setIsSelectMode] = useState(false);
-  const [selectedPairIds, setSelectedPairIds] = useState([]);
+  const [selection, setSelection] = useState({});
+  const selectedPairIds = Object.keys(selection);
   const [isExporting, setIsExporting] = useState(false);
-
-  // Tải cặp bản ghi từ BE: trạng thái cặp đã được BE chốt, FE không tự gộp nữa.
-  const fetchRecordings = async () => {
-    try {
-      let allPairs = [];
-      let page = 1;
-      let totalPages = 1;
-      do {
-        const res = await adminService.getAdminRecordingPairs({ page, pageSize: 100 });
-        allPairs = [...allPairs, ...(res.items || [])];
-        totalPages = res.totalPages || 1;
-        page++;
-      } while (page <= totalPages);
-
-      setRecordings(
-        allPairs
-          .map((pair) => ({
-            ...pair,
-            status: parseBeRecordingStatus(pair.status),
-            rawIds: pair.rawIds || [],
-            reviews: pair.reviews || [],
-            latestReviewedAt: getLatestReviewedAt(pair),
-          }))
-          .filter((pair) => pair.status !== "QcFailed")
-      );
-
-    } catch (err) {
-      console.error("Lỗi lấy danh sách bản thu âm:", err);
-      toast.error("Không thể tải danh sách bản thu âm!");
-    }
-  };
+  const [totalPages, setTotalPages] = useState(1);
+  const [filters, setFilters] = useState({ speakers: [], topics: [] });
+  const { speakers: speakerOptions, topics: topicOptions } = filters;
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Start the API refresh on mount or when its inputs change.
-    fetchRecordings();
+    let active = true;
+    adminService.recordingFilters().then(data => {
+      if (active) setFilters(data);
+    }).catch(() => { if (active) toast.error("Không tải được bộ lọc."); });
+    return () => { active = false; };
   }, []);
 
-  // Tự động lấy danh sách tên Speaker duy nhất từ dữ liệu (có speaker mới tự động cập nhật)
-  const speakerOptions = useMemo(() => {
-    const uniqueSpeakers = new Set();
-    recordings.forEach((r) => {
-      if (r.speaker && String(r.speaker).trim()) {
-        uniqueSpeakers.add(String(r.speaker).trim());
-      }
+  useEffect(() => {
+    let active = true;
+    const params = {
+      page: currentPage, pageSize, hideQcFailed: true,
+      pairStatus: statusFilter === "all" ? undefined : statusFilter,
+      speaker: speakerFilter === "all" ? undefined : speakerFilter,
+      topic: topicFilter === "all" ? undefined : topicFilter,
+      keywords: searchTerm.trim() || undefined,
+      reviewedFrom: parseDmyDate(dateFrom, false)?.toISOString(),
+      reviewedTo: parseDmyDate(dateTo, true)?.toISOString(),
+    };
+    adminService.getAdminRecordingPairs(params).then(res => {
+      if (!active) return;
+      const pages = Math.max(1, res.totalPages || 1);
+      setTotalPages(pages);
+      if (currentPage > pages) setCurrentPage(pages);
+      setRecordings(res.items.map(pair => ({
+        ...pair, status: parseBeRecordingStatus(pair.status), rawIds: pair.rawIds || [],
+        reviews: pair.reviews || [], latestReviewedAt: getLatestReviewedAt(pair),
+      })));
+    }).catch(() => {
+      if (!active) return;
+      setRecordings([]);
+      toast.error("Không thể tải danh sách bản thu âm!");
     });
-    return Array.from(uniqueSpeakers).sort((a, b) => a.localeCompare(b, "vi"));
-  }, [recordings]);
-
-  // Tự động lấy danh sách Chủ đề duy nhất từ dữ liệu
-  const topicOptions = useMemo(() => {
-    const uniqueTopics = new Set([
-      "Công nghệ thông tin",
-      "Giáo dục",
-      "Hội thoại hàng ngày"
-    ]);
-    recordings.forEach((r) => {
-      if (r.topic && String(r.topic).trim()) {
-        uniqueTopics.add(normalizeTopicLabel(r.topic));
-      }
-    });
-    return Array.from(uniqueTopics);
-  }, [recordings]);
+    return () => { active = false; };
+  }, [currentPage, pageSize, searchTerm, speakerFilter, topicFilter, dateFrom, dateTo, statusFilter]);
 
   // Lượt duyệt đã có sẵn trong cặp do BE trả về, không gọi thêm API.
   const handleOpenReviewersModal = (recording) => {
@@ -280,77 +243,32 @@ export default function AdminRecordings() {
     }
   };
 
-  const filteredRecordings = useMemo(() => {
-    const keywords = searchTerm.trim().toLowerCase().split(/\s+/).filter(Boolean);
-
-    const parsedFrom = parseDmyDate(dateFrom, false);
-    const fromTime = parsedFrom ? parsedFrom.getTime() : null;
-
-    const parsedTo = parseDmyDate(dateTo, true);
-    const toTime = parsedTo ? parsedTo.getTime() : null;
-
-    return recordings.filter((r) => {
-      if (r.status === "QcFailed") return false;
-      const matchStatus = statusFilter === "all" || r.status === statusFilter;
-      if (!matchStatus) return false;
-
-      const matchSpeaker = speakerFilter === "all" || (r.speaker && String(r.speaker).trim() === speakerFilter);
-      if (!matchSpeaker) return false;
-
-      const matchTopic = topicFilter === "all" || normalizeTopicLabel(r.topic) === topicFilter;
-      if (!matchTopic) return false;
-
-      if (fromTime !== null || toTime !== null) {
-        if (!r.latestReviewedAt) return false;
-        const reviewedTime = new Date(r.latestReviewedAt).getTime();
-        if (Number.isNaN(reviewedTime)) return false;
-
-        if (fromTime !== null && reviewedTime < fromTime) return false;
-        if (toTime !== null && reviewedTime > toTime) return false;
-      }
-
-      if (keywords.length === 0) return true;
-
-      const reviewersText = (r.reviews || []).map((rev) => rev?.reviewerName || rev?.reason || "").join(" ");
-      const combinedSearchableText = [
-        r.id,
-        r.scriptId,
-        r.csText,
-        r.viText,
-        r.speaker,
-        r.speakerEmail,
-        r.topic,
-        reviewersText
-      ].filter(Boolean).join(" ").toLowerCase();
-
-      return keywords.every((kw) => combinedSearchableText.includes(kw));
-    });
-  }, [recordings, searchTerm, statusFilter, speakerFilter, topicFilter, dateFrom, dateTo]);
-
-  const totalPages = Math.ceil(filteredRecordings.length / pageSize) || 1;
-  const paginatedRecordings = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredRecordings.slice(start, start + pageSize);
-  }, [filteredRecordings, currentPage, pageSize]);
+  const paginatedRecordings = recordings;
 
   const emptyRowsCount = useMemo(() => {
     return Math.max(0, pageSize - paginatedRecordings.length);
   }, [paginatedRecordings.length, pageSize]);
 
   // XỬ LÝ CHỌN TICK CHECKBOX VÀ TẢI DATASET THEO API BE
-  const handleTogglePairCheckbox = (pairId) => {
-    if (selectedPairIds.includes(pairId)) {
-      setSelectedPairIds(selectedPairIds.filter((id) => id !== pairId));
-    } else {
-      setSelectedPairIds([...selectedPairIds, pairId]);
+  const handleTogglePairCheckbox = (pair) => {
+    if (!selection[pair.id] && selectedPairIds.length >= 500) {
+      toast.error("Mỗi lần xuất tối đa 500 cặp.");
+      return;
     }
+    setSelection(previous => {
+      const next = { ...previous };
+      if (next[pair.id]) delete next[pair.id];
+      else next[pair.id] = pair.rawIds;
+      return next;
+    });
   };
 
   const handleCancelSelectMode = () => {
     setIsSelectMode(false);
-    setSelectedPairIds([]);
+    setSelection({});
   };
 
+  const [revision, setRevision] = useState(0);
   const handleExecuteDownloadDataset = async () => {
     if (selectedPairIds.length === 0) {
       toast.error("Vui lòng tick chọn ít nhất 1 cặp câu đã duyệt để tải về!");
@@ -359,21 +277,11 @@ export default function AdminRecordings() {
 
     setIsExporting(true);
     try {
-      const selectedPairs = recordings.filter((r) => selectedPairIds.includes(r.id));
-      const recordingIds = selectedPairs.flatMap((r) => r.rawIds ?? []);
+      const recordingIds = Object.values(selection).flat();
 
-      const blob = await adminService.exportDatasetBySpeakers({ recordingIds });
-
-      const url = window.URL.createObjectURL(new Blob([blob]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `Dataset_Codeswitching_${new Date().toISOString().slice(0, 10)}.zip`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode.removeChild(link);
-      window.URL.revokeObjectURL(url);
-
-      toast.success("Đã bắt đầu tải xuống bộ dữ liệu .ZIP thành công!");
+      await adminService.queueExport("dataset", recordingIds);
+      setRevision(n => n + 1);
+      toast.success("Đã xếp hàng. Tải tệp trong lịch sử khi hoàn tất.");
       handleCancelSelectMode();
     } catch (err) {
       console.error("Lỗi xuất dataset:", err);
@@ -395,6 +303,7 @@ export default function AdminRecordings() {
 
   return (
     <div className="w-full h-full flex flex-col justify-between text-left font-sans p-1 overflow-hidden transition-colors relative">
+      <div className="shrink-0 flex flex-wrap gap-3"><ExportJobs kind="dataset" revision={revision} /><ExportJobs kind="report" /></div>
       {/* Filter Bar + Nút Tải Dataset */}
       <div className="shrink-0 space-y-2">
         <div className="bg-white dark:bg-[#1C1D22] rounded-2xl border border-[#E5E2D8] dark:border-gray-800 p-2.5 shadow-[0_1px_3px_rgba(16,17,20,0.04)] flex flex-col xl:flex-row gap-2.5 justify-between items-center transition-colors">
@@ -806,7 +715,7 @@ export default function AdminRecordings() {
                               type="checkbox"
                               disabled={!isApproved}
                               checked={isChecked}
-                              onChange={() => handleTogglePairCheckbox(r.id)}
+                              onChange={() => handleTogglePairCheckbox(r)}
                               style={isApproved ? { accentColor: ADMIN_ACCENT } : {}}
                               className={`w-4 h-4 rounded transition-all duration-150 shrink-0 ${
                                 isApproved 

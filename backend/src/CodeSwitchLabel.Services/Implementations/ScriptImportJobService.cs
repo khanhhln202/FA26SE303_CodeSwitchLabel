@@ -51,6 +51,7 @@ public sealed class ScriptImportJobService(
                         """).SingleAsync(ct)
                     : null,
                 BufferQty = bufferQty,
+                AvailableAt = now,
                 Status = "Queued",
                 CreatedAt = now,
                 UpdatedAt = now
@@ -95,8 +96,9 @@ public sealed class ScriptImportJobService(
     {
         await db.ScriptImportJobs.Where(x => x.Status == "Processing")
             .ExecuteUpdateAsync(update => update
-                .SetProperty(x => x.Status, "Queued")
-                .SetProperty(x => x.Error, (string?)null)
+                .SetProperty(x => x.Status, x => x.Attempts >= 3 ? "Failed" : "Queued")
+                .SetProperty(x => x.ClaimId, (Guid?)null)
+                .SetProperty(x => x.Error, x => x.Attempts >= 3 ? "Tác vụ bị gián đoạn nhiều lần." : null)
                 .SetProperty(x => x.UpdatedAt, clock.GetUtcNow()), ct);
     }
 
@@ -115,7 +117,7 @@ public sealed class ScriptImportJobService(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var job = await db.ScriptImportJobs
-            .FromSqlRaw("SELECT * FROM script_import_job WHERE status = 'Queued' ORDER BY created_at, job_id LIMIT 1 FOR UPDATE SKIP LOCKED")
+            .FromSqlRaw("SELECT * FROM script_import_job WHERE status = 'Queued' AND available_at <= now() ORDER BY created_at, job_id LIMIT 1 FOR UPDATE SKIP LOCKED")
             .FirstOrDefaultAsync(ct);
         if (job is null)
         {
@@ -123,6 +125,9 @@ public sealed class ScriptImportJobService(
             return false;
         }
 
+        var claim = Guid.NewGuid();
+        job.ClaimId = claim;
+        job.Attempts++;
         job.Status = "Processing";
         job.UpdatedAt = clock.GetUtcNow();
         await db.SaveChangesAsync(ct);
@@ -136,10 +141,10 @@ public sealed class ScriptImportJobService(
             var ext = Path.GetExtension(job.FileName).ToLowerInvariant();
             if (ext == ".txt")
                 await scripts.ImportRawAsync(source, job.FileName, job.SubmittedBy, job.Domain!, job.WaveId, ct,
-                    job.BatchName, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId, job.BufferQty);
+                    job.BatchName, (done, total, token) => SetProgressAsync(job.JobId, claim, done, total, token), job.JobId, job.BufferQty, claim);
             else
                 await scripts.ImportAsync(source, job.FileName, job.SubmittedBy, job.WaveId, ct,
-                    job.BatchName, job.Domain, (done, total, token) => UpdateProgressAsync(job.JobId, done, total, token), job.JobId, job.BufferQty);
+                    job.BatchName, job.Domain, (done, total, token) => SetProgressAsync(job.JobId, claim, done, total, token), job.JobId, job.BufferQty, claim);
 
             await db.Entry(job).ReloadAsync(ct);
             if (job.Status is not ("Completed" or "Failed"))
@@ -152,6 +157,7 @@ public sealed class ScriptImportJobService(
         catch (Exception ex)
         {
             await db.Entry(job).ReloadAsync(ct);
+            if (job.Status != "Completed" && job.ClaimId != claim) return true;
             if (job.Status == "Completed")
             {
                 logger.LogError(ex, "Import job {JobId} committed, but a follow-up step failed.", job.JobId);
@@ -159,6 +165,15 @@ public sealed class ScriptImportJobService(
             else
             {
                 logger.LogError(ex, "Import job {JobId} failed.", job.JobId);
+                job.ClaimId = null;
+                if (job.Attempts < 3 && ex is IOException or TimeoutException or Npgsql.NpgsqlException { IsTransient: true })
+                {
+                    job.Status = "Queued";
+                    job.AvailableAt = clock.GetUtcNow().AddSeconds(15 * job.Attempts);
+                    job.UpdatedAt = clock.GetUtcNow();
+                    await db.SaveChangesAsync(ct);
+                    return true;
+                }
                 job.Status = "Failed";
                 job.Error = ex is AppException app ? app.Message : "Import thất bại do lỗi xử lý. Vui lòng thử lại.";
                 job.UpdatedAt = clock.GetUtcNow();
@@ -170,12 +185,15 @@ public sealed class ScriptImportJobService(
         return true;
     }
 
-    public async Task UpdateProgressAsync(long jobId, int processed, int total, CancellationToken ct = default)
+    public Task UpdateProgressAsync(long jobId, int processed, int total, CancellationToken ct = default) =>
+        SetProgressAsync(jobId, null, processed, total, ct);
+
+    private async Task SetProgressAsync(long jobId, Guid? claim, int processed, int total, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var progressDb = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
         await progressDb.ScriptImportJobs
-            .Where(x => x.JobId == jobId && x.Status == "Processing")
+            .Where(x => x.JobId == jobId && x.Status == "Processing" && x.ClaimId == claim)
             .ExecuteUpdateAsync(update => update
                 .SetProperty(x => x.Total, total)
                 .SetProperty(x => x.Processed, processed)

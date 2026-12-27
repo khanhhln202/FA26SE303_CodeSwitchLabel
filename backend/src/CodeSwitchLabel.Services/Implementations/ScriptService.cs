@@ -203,7 +203,7 @@ public class ScriptService(
     public async Task<ImportResultDto> ImportAsync(
         Stream jsonFile, string fileName, long importedById, long? waveId = null, CancellationToken ct = default,
         string? batchName = null, string? domain = null,
-        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null)
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null, Guid? claimId = null)
     {
         var cap = await config.GetIntAsync(ConfigKeys.ImportMaxScriptsPerBatch, 100_000, ct);
         var items = await ReadItemsAsync(jsonFile, cap, ct);
@@ -216,7 +216,7 @@ public class ScriptService(
         if (progress is not null) await progress(0, items.Count, ct);
 
         var domainCode = string.IsNullOrWhiteSpace(domain) ? null : await domains.ResolveActiveAsync(domain, ct);
-        return await ImportCoreAsync(domainCode, items, [], fileName, batchName, importedById, false, waveId, ct, progress, importJobId, bufferQty);
+        return await ImportCoreAsync(domainCode, items, [], fileName, batchName, importedById, false, waveId, ct, progress, importJobId, bufferQty, claimId);
     }
 
     public Task<ImportResultDto> ImportAsync(
@@ -226,7 +226,7 @@ public class ScriptService(
     public async Task<ImportResultDto> ImportRawAsync(
         Stream textFile, string fileName, long importedById, string domain, long? waveId = null,
         CancellationToken ct = default, string? batchName = null,
-        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null)
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null, Guid? claimId = null)
     {
         if (string.IsNullOrWhiteSpace(domain))
         {
@@ -279,7 +279,7 @@ public class ScriptService(
         }
 
         return await ImportCoreAsync(domainCode, items, skipped, fileName, batchName, importedById, allowEmptyTargets, waveId, ct,
-            importJobId: importJobId, bufferQty: bufferQty);
+            importJobId: importJobId, bufferQty: bufferQty, claimId: claimId);
     }
 
     public Task<ImportResultDto> ImportRawAsync(
@@ -289,7 +289,7 @@ public class ScriptService(
     private async Task<ImportResultDto> ImportCoreAsync(
         string? batchDomain, List<ImportScriptItem> items, List<ImportSkippedDto> skipped,
         string fileName, string? batchName, long importedById, bool allowEmptyTargets, long? waveId, CancellationToken ct,
-        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null)
+        Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null, Guid? claimId = null)
     {
         // Only JSON without a batch override can have different domains per row.
         var topics = batchDomain is null ? await domains.ListAsync(true, ct) : [];
@@ -491,7 +491,7 @@ public class ScriptService(
             repository.RemoveBatch(new ImportBatch { BatchId = batch.BatchId });
             await repository.SaveChangesAsync(ct);
             var result = new ImportResultDto(null, safeBatchName, safeName, 0, imported, skipped);
-            if (importJobId.HasValue) await CompleteImportJobAsync(importJobId.Value, result, total, ct);
+            if (importJobId.HasValue) await CompleteImportJobAsync(importJobId.Value, claimId, result, total, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
 
             return result;
@@ -507,20 +507,21 @@ public class ScriptService(
         if (waveId.HasValue)
             await waves.UpdateImportCountsAsync(waveId.Value, bufferQty, imported.Count, ct);
         if (importJobId.HasValue)
-            await CompleteImportJobAsync(importJobId.Value, importResult, total, ct);
+            await CompleteImportJobAsync(importJobId.Value, claimId, importResult, total, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
         return importResult;
     }
 
-    private async Task CompleteImportJobAsync(long jobId, ImportResultDto result, int total, CancellationToken ct)
+    private async Task CompleteImportJobAsync(long jobId, Guid? claimId, ImportResultDto result, int total, CancellationToken ct)
     {
         var error = result.Imported == 0
             ? "Không nhập được câu nào. " + (result.Skipped.FirstOrDefault()?.Reason ?? "Tệp không có câu hợp lệ.")
             : null;
         var updated = await _db.ScriptImportJobs
-            .Where(x => x.JobId == jobId && x.Status == "Processing")
+            .Where(x => x.JobId == jobId && x.Status == "Processing" && x.ClaimId == claimId)
             .ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.ClaimId, (Guid?)null)
                 .SetProperty(x => x.Status, error == null ? "Completed" : "Failed")
                 .SetProperty(x => x.Total, total)
                 .SetProperty(x => x.Processed, total)

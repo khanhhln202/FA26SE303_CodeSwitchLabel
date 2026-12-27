@@ -22,6 +22,7 @@ public class ReasonsController(IReasonService reasonService) : ControllerBase
     /// Khi từ chối âm thanh, lưu mã lý do vào `rejectionReasonCodes`. Nếu bản thu sai dù câu nguồn đúng, chọn
     /// lỗi bản thu để xử lý đúng đối tượng.
     /// </remarks>
+    [SharedRead]
     [HttpGet("api/rejection-reasons")]
     [ProducesResponseType(typeof(IEnumerable<ReasonDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<ReasonDto>>> RejectionReasons(
@@ -36,6 +37,7 @@ public class ReasonsController(IReasonService reasonService) : ControllerBase
     /// Khi chính văn bản nguồn có lỗi, lấy mã ở đây cho `errorReasonCode`. Không dùng mã này thay cho lý do
     /// từ chối chất lượng âm thanh.
     /// </remarks>
+    [SharedRead]
     [HttpGet("api/script-error-reasons")]
     [ProducesResponseType(typeof(IEnumerable<ReasonDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<ReasonDto>>> ScriptErrorReasons(
@@ -86,6 +88,7 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
     /// Dùng số tổng hợp làm mốc đối chiếu với báo cáo chi tiết. Khi số liệu khác nhau, kiểm tra phạm vi và
     /// thời điểm truy vấn của từng báo cáo.
     /// </remarks>
+    [SharedRead]
     [HttpGet("dashboard")]
     [ProducesResponseType(typeof(DashboardDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<DashboardDto>> Dashboard(CancellationToken ct)
@@ -98,6 +101,7 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
     /// Đối chiếu số bản đã nộp với số bản đạt của cùng Speaker. Một cặp CS và VI có hai bản thu nên số bản
     /// ghi không tương đương số cặp hoàn chỉnh.
     /// </remarks>
+    [SharedRead]
     [HttpGet("statistics/speakers")]
     [ProducesResponseType(typeof(IEnumerable<SpeakerQualityDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<SpeakerQualityDto>>> Speakers(CancellationToken ct)
@@ -110,6 +114,7 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
     /// Đọc số lượt đánh giá cùng tỷ lệ chấp nhận. Một bản ghi có thể được nhiều người duyệt, vì vậy cộng lượt
     /// của các Reviewer sẽ không cho số bản ghi duy nhất.
     /// </remarks>
+    [SharedRead]
     [HttpGet("statistics/reviewers")]
     [ProducesResponseType(typeof(IEnumerable<ReviewerQualityDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<ReviewerQualityDto>>> Reviewers(CancellationToken ct)
@@ -122,6 +127,7 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
     /// Đối chiếu mã với `GET /api/rejection-reasons`. Một quyết định có thể kèm nhiều mã, nên tránh suy ra số
     /// bản bị loại bằng cách cộng mọi nhóm lý do.
     /// </remarks>
+    [SharedRead]
     [HttpGet("statistics/rejection-reasons")]
     [ProducesResponseType(typeof(IEnumerable<RejectionStatDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<RejectionStatDto>>> RejectionStats(CancellationToken ct)
@@ -134,6 +140,7 @@ public class StatisticsController(IStatisticsService statistics) : ControllerBas
     /// Dùng `waveId` để mở dashboard của đợt cần điều tra. Khi kiểm tra phần việc còn thiếu, đối chiếu thêm
     /// chỉ tiêu và phân công ở từng task.
     /// </remarks>
+    [SharedRead]
     [HttpGet("statistics/waves")]
     [ProducesResponseType(typeof(IEnumerable<WaveProgressDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<WaveProgressDto>>> Waves(CancellationToken ct)

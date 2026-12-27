@@ -258,7 +258,8 @@ public class AuthService(
     }
 }
 
-public class SystemConfigService(ISystemConfigRepository repository) : ISystemConfigService
+public class SystemConfigService(ISystemConfigRepository repository, InteractiveReads? reads = null,
+    CodeSwitchLabel.Repositories.Persistence.CodeSwitchLabelDbContext? context = null) : ISystemConfigService
 {
     public async Task<int> GetIntAsync(string key, int fallback, CancellationToken ct = default) =>
         int.TryParse(await GetRawAsync(key, ct), NumberStyles.Integer,
@@ -283,7 +284,9 @@ public class SystemConfigService(ISystemConfigRepository repository) : ISystemCo
             CultureInfo.InvariantCulture, out var value) ? value : fallback;
 
     private async Task<string?> GetRawAsync(string key, CancellationToken ct) =>
-        (await repository.GetAsync(key, ct))?.ConfigValue;
+        reads != null && context != null && InteractiveReads.OutsideTransaction(context)
+            ? await reads.ConfigAsync(key, ct)
+            : (await repository.GetAsync(key, ct))?.ConfigValue;
 
     public async Task<IReadOnlyList<SystemConfigDto>> GetAllAsync(CancellationToken ct = default)
     {

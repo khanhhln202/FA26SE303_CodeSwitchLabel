@@ -121,7 +121,8 @@ public class TaskService(
     ISystemConfigService config,
     TimeProvider clock,
     IAiReviewRepository? aiReviews = null,
-    IAsrClient? asr = null, CoordinationService? coordination = null) : ITaskService
+    IAsrClient? asr = null, CoordinationService? coordination = null,
+    SharedQuery<int, TaskManagerOverviewDto>? overviews = null) : ITaskService
 {
     // Múi giờ Việt Nam (UTC+7 / Asia/Ho_Chi_Minh) thống nhất với database
 
@@ -2087,34 +2088,25 @@ public class TaskService(
     public async Task<TaskManagerOverviewDto> GetManagerOverviewAsync(
         long managerId, bool isAdmin, CancellationToken ct = default)
     {
-        var now = clock.GetUtcNow();
+        var overview = overviews == null || System.Transactions.Transaction.Current != null
+            ? await LoadAsync()
+            : await overviews.RunAsync(0, LoadAsync, ct);
+        return isAdmin ? overview : overview with
+        {
+            MyWaves = overview.MyWaves.Where(w => w.AssignedTo == managerId).ToArray()
+        };
 
-        var progress = await waves.GetProgressAsync(null, ct);
-
-        var mine = progress
-            .Where(p => isAdmin || p.AssignedTo == managerId)
-            .Select(p => new WaveProgressDto(
+        async Task<TaskManagerOverviewDto> LoadAsync()
+        {
+            var progress = await waves.GetProgressAsync(null, ct);
+            var all = progress.Select(p => new WaveProgressDto(
                 p.WaveId, p.WaveName, p.Domain, p.WaveTargetQty,
                 p.WaveStatus, p.AssignedTo, p.AllocatedTaskQty, p.RemainingTaskQty,
-                p.TaskCount, p.CompletedTaskCount))
-            .ToList();
-
-        var byAssignee = await GetAssigneeSummaryAsync(ct);
-
-        // Đếm task còn chạy theo loại + quá hạn: chỉ cần Total nên pageSize = 1.
-        // Chỉ đếm nên thứ tự không quan trọng — SortSpec rỗng là thứ tự mặc định.
-        // chỉ còn một trạng thái "đang chạy" là InProgress, nên không cộng
-        // `Open` với `InProgress` nữa.
-        var (_, activeRec) = await tasks.SearchAsync(
-            TaskType.Recording, WorkTaskStatus.InProgress, null, null, null, now, 1, 1, default, null, false, ct);
-        var (_, activeRev) = await tasks.SearchAsync(
-            TaskType.Review, WorkTaskStatus.InProgress, null, null, null, now, 1, 1, default, null, false, ct);
-        var (_, activeVideo) = await tasks.SearchAsync(
-            TaskType.Video, WorkTaskStatus.InProgress, null, null, null, now, 1, 1, default, null, false, ct);
-        var (_, overdue) = await tasks.SearchAsync(
-            null, null, null, null, true, now, 1, 1, default, null, false, ct);
-
-        return new TaskManagerOverviewDto(mine, byAssignee, activeRec, activeRev + activeVideo, overdue);
+                p.TaskCount, p.CompletedTaskCount)).ToList();
+            var byAssignee = await GetAssigneeSummaryAsync(ct);
+            var counts = await tasks.OverviewCountsAsync(clock.GetUtcNow(), ct);
+            return new(all, byAssignee, counts.Recording, counts.Reviews, counts.Overdue);
+        }
     }
 
     // ----------------------------------------------------------------- nội bộ

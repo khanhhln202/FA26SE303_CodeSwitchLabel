@@ -42,6 +42,7 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// Lọc theo trạng thái tương ứng với việc cần làm. Chọn Draft khi chuẩn bị phát hành, sau đó mở từng
     /// `datasetId` để kiểm tra nội dung.
     /// </remarks>
+    [SharedRead]
     [HttpGet]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<DatasetDto>), StatusCodes.Status200OK)]
@@ -56,6 +57,7 @@ public class DatasetsController(IDatasetService datasets, IWaveService waves) : 
     /// Đối chiếu từng bản thu theo `scriptId` và biến thể. Tổng số bản ghi chẵn chưa đủ chứng minh mọi cặp
     /// đều có cả CS và VI.
     /// </remarks>
+    [SharedRead]
     [HttpGet("{id:long}")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(DatasetDetailDto), StatusCodes.Status200OK)]

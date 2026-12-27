@@ -235,7 +235,9 @@ Nộp bản ghi CS và VI, tra cứu và lấy link nghe
 
 Phương thức và đường dẫn | Quyền | Truy vấn và thân yêu cầu | Mục đích
 --- | --- | --- | ---
-`GET /api/admin/recordings` | Admin | Page, PageSize, Sort, Dir | Admin xem bản ghi theo CẶP.
+`GET /api/admin/recordings` | Admin | Page, PageSize, Speaker, Topic, PairStatus, Keywords, ReviewedFrom, ReviewedTo, HideQcFailed | Lọc và phân trang theo cặp.
+`GET /api/admin/recordings/summary` | Admin | — | Thời lượng và số cặp theo trạng thái.
+`GET /api/admin/recordings/filters` | Admin | — | Người nói và chủ đề.
 `GET /api/recordings` | JWT | Status, ScriptId, SpeakerId, From, To, Domain, Page, PageSize, Sort, Dir | Danh sách bản ghi, có lọc và phân trang.
 `POST /api/recordings` | Speaker | multipart/form-data | Nộp một bản ghi âm cho một biến thể của cặp câu.
 `GET /api/recordings/{id}` | JWT | — | Thông tin một bản ghi.
@@ -339,6 +341,9 @@ Phương thức và đường dẫn | Quyền | Truy vấn và thân yêu cầu 
 `POST /api/datasets/{id}/archive` | Admin | — | Lưu trữ dataset đã phát hành.
 `GET /api/datasets/{id}/download` | Admin | includeAudio | Tải dataset đã phát hành (ZIP gồm manifest.json, metadata.csv và audio/ nếu includeAudio=true).
 `POST /api/datasets/{id}/release` | Admin | JSON | Phát hành dataset. Mỗi cặp câu phải đủ cả hai bản cs và vi.
+`POST /api/admin/jobs` | Admin | JSON | Tạo tác vụ dataset, corpus hoặc report. Trả 202 và mã tác vụ.
+`GET /api/admin/jobs?kind=report` | Admin | Query | Xem tiến độ 20 tác vụ gần nhất theo loại của chính mình.
+`GET /api/admin/jobs/{id}/download` | Admin | Path | Tải ZIP hoặc CSV khi tác vụ hoàn tất.
 `POST /api/datasets/export` | Admin hoặc TaskManager | JSON | Tải thẳng ZIP dữ liệu đã duyệt theo bản ghi, Speaker hoặc theo đợt, không cần tạo dataset.
 
 ## Dashboard & Statistics

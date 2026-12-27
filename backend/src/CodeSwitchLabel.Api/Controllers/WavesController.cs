@@ -88,6 +88,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Chọn đợt theo trạng thái và người phụ trách. Dùng mã trên dòng kết quả để mở kho câu tương ứng trước
     /// khi quyết định bổ sung hoặc gộp.
     /// </remarks>
+    [SharedRead]
     [HttpGet("/api/admin/recording-batches")]
     [Tags(ApiTags.RecordingBatches)]
     [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
@@ -102,6 +103,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Đối chiếu nguồn câu và người quản lý của đợt. Mở danh sách scripts khi cần truy vết vì sao một câu
     /// chưa thể giao.
     /// </remarks>
+    [SharedRead]
     [HttpGet("/api/admin/recording-batches/{id:long}")]
     [Tags(ApiTags.RecordingBatches)]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
@@ -174,6 +176,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Tìm theo mã câu để đối chiếu lịch sử xử lý với trạng thái kho. Kiểm tra khả năng giao hiện tại trước
     /// khi thêm câu vào nhiệm vụ.
     /// </remarks>
+    [SharedRead]
     [HttpGet("/api/admin/recording-batches/{id:long}/scripts")]
     [Tags(ApiTags.RecordingBatches)]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
@@ -249,6 +252,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Chọn mã đợt từ kết quả để kiểm tra chi tiết phân công. Đọc tiến độ theo chỉ tiêu đã giao cho các nhiệm
     /// vụ thay vì suy từ tên hoặc thời gian tạo đợt.
     /// </remarks>
+    [SharedRead]
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<WaveListItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<WaveListItemDto>>> Search(
@@ -263,6 +267,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Số trả về phản ánh kho tại thời điểm đọc. Nếu có nhiều người cùng phân bổ, kiểm tra lại khi thao tác
     /// tạo đợt báo thiếu câu.
     /// </remarks>
+    [SharedRead]
     [HttpGet("available-scripts")]
     [ProducesResponseType(typeof(AvailableScriptCountDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -302,6 +307,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Kiểm tra thông tin quản lý và số nhiệm vụ trước khi sửa đợt. Mở dashboard nếu cần phân tích thời lượng
     /// hoặc chất lượng thu.
     /// </remarks>
+    [SharedRead]
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(WaveDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -315,6 +321,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     /// Duyệt từng trang trong cùng `waveId`, đối chiếu `scriptId` với trạng thái kho để phân biệt câu đã có
     /// trong đợt và câu còn có thể giao.
     /// </remarks>
+    [SharedRead]
     [HttpGet("{id:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> WaveScripts(

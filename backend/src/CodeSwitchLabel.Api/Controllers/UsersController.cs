@@ -28,6 +28,7 @@ public class UsersController(IUserService userService) : ControllerBase
     /// Dùng `userId` làm định danh khi mở chi tiết hoặc thay đổi quyền. Sau khi đổi bộ lọc, quay về trang đầu
     /// để tránh bỏ qua tài khoản phù hợp.
     /// </remarks>
+    [SharedRead]
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<UserListItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<UserListItemDto>>> Search(
@@ -42,6 +43,7 @@ public class UsersController(IUserService userService) : ControllerBase
     /// Chọn `waveId` khi chỉ cần đánh giá đóng góp trong một đợt. Đối chiếu số cặp đạt với tiêu chí lấy mẫu
     /// trước khi đưa người đọc vào danh sách xuất.
     /// </remarks>
+    [SharedRead]
     [HttpGet("speakers")]
     [ProducesResponseType(typeof(PagedResult<SpeakerListItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<SpeakerListItemDto>>> SearchSpeakers(

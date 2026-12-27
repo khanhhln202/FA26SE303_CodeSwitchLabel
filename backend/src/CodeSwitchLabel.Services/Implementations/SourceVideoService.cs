@@ -402,7 +402,7 @@ public partial class SourceVideoService(
                                 AND t.status = 'in_progress'
                                 AND (t.deadline IS NULL OR t.deadline > {now}
                                      OR source_video.claimed_by = {reviewerId}))
-                        ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
+                        ORDER BY (claimed_by = {reviewerId}) DESC NULLS LAST, created_at, source_video_id
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1
                         """).ToListAsync(ct);
@@ -427,7 +427,7 @@ public partial class SourceVideoService(
                                 AND (t.deadline IS NULL OR t.deadline > {now}
                                      OR (source_video.status = 'transcript_in_review'
                                          AND source_video.claimed_by = {reviewerId})))
-                        ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
+                        ORDER BY (claimed_by = {reviewerId}) DESC NULLS LAST, created_at, source_video_id
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1
                         """).ToListAsync(ct)
@@ -450,7 +450,7 @@ public partial class SourceVideoService(
                                 AND (t.deadline IS NULL OR t.deadline > {now}
                                      OR (source_video.status = 'label_in_review'
                                          AND source_video.claimed_by = {reviewerId})))
-                        ORDER BY (claimed_by = {reviewerId}) DESC, created_at, source_video_id
+                        ORDER BY (claimed_by = {reviewerId}) DESC NULLS LAST, created_at, source_video_id
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1
                         """).ToListAsync(ct);

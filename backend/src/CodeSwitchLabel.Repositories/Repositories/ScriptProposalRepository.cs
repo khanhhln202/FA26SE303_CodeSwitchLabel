@@ -115,6 +115,7 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
         }
 
         var total = await query.CountAsync(ct);
+        if (total == 0) return ([], 0);
 
         // mọi nhánh đều nối tiếp proposalId để trang sau không lặp hoặc hụt dòng
         // khi cột sắp xếp bằng nhau. Nhánh cuối là thứ tự mặc định — cũ nhất trước, vì đây
@@ -161,6 +162,7 @@ public class ScriptProposalRepository(CodeSwitchLabelDbContext db) : IScriptProp
         if (status.HasValue) query = query.Where(p => p.Status == status.Value);
 
         var total = await query.CountAsync(ct);
+        if (total == 0) return ([], 0);
 
         Expression<Func<ScriptProposal, DateTimeOffset>> submittedAt = p =>
             p.Reports.Where(r => r.SpeakerId == proposerId).Max(r => (DateTimeOffset?)r.CreatedAt) ?? p.CreatedAt;

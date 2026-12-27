@@ -1,5 +1,7 @@
 # Hướng dẫn tích hợp Frontend — CodeSwitchLabel API
 
+**V82** — [Tác vụ xuất dữ liệu](database-v82.md). Màn hình bản ghi gửi mã đã chọn đến `POST /api/admin/jobs`, theo dõi tiến độ theo loại và tải xuống khi hoàn tất.
+
 [Tra cứu toàn bộ API](api-index.md) theo phương thức, đường dẫn và quyền. Để kiểm tra nhanh một máy chủ mới, gọi GET /ready, đăng nhập bằng POST /api/auth/login rồi dùng accessToken gọi GET /api/auth/me. Trong Swagger, dán riêng giá trị token vào Authorize. Khi tự gửi HTTP, đặt tiêu đề `Authorization: Bearer <accessToken>`. Kiểm tra vai trò trả về trước khi thử thao tác ghi.
 
 > **Điều phối nhiệm vụ (V77)** — xem [lịch, tiến độ và phân công lại](task-coordination-api.md). Lịch ghi âm bốn mốc vẫn hoạt động như trước. Thêm `reserveUntil` để bật điều phối. Khi sửa lịch, đọc lại phiên bản hiện tại bằng GET trước khi gửi PUT.

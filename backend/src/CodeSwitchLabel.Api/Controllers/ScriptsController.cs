@@ -31,6 +31,7 @@ public class ScriptsController(
     /// Tìm bằng một đoạn ngắn của bản CS hoặc VI rồi đối chiếu domain và `scriptId`. Khi cần kiểm tra nhãn
     /// chi tiết, mở đúng cặp từ kết quả tìm kiếm.
     /// </remarks>
+    [SharedRead]
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<ScriptListItemDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ScriptListItemDto>>> Search(
@@ -45,6 +46,7 @@ public class ScriptsController(
     /// Đọc hai bản cùng alignment để xác định từ tiếng Anh và phần tương ứng trong câu thuần Việt. Giữ
     /// `scriptId` khi chuyển sang chỉnh sửa hoặc duyệt.
     /// </remarks>
+    [SharedRead]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(ScriptDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -346,6 +348,7 @@ public class ScriptsController(
     /// Lọc và chọn `batchId` theo lần nhập cần đối soát. Phân biệt mã lô dữ liệu với mã job dùng để theo dõi
     /// tác vụ nền.
     /// </remarks>
+    [SharedRead]
     [HttpGet("import/batches")]
     [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchDto>), StatusCodes.Status200OK)]
@@ -361,6 +364,7 @@ public class ScriptsController(
     /// Đối chiếu trạng thái từng câu trước khi duyệt cả lô. Với lô lớn, chuyển sang danh sách scripts phân
     /// trang để đọc nội dung.
     /// </remarks>
+    [SharedRead]
     [HttpGet("import/batches/{batchId:long}")]
     [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(ImportBatchDetailDto), StatusCodes.Status200OK)]
@@ -375,6 +379,7 @@ public class ScriptsController(
     /// Giữ nguyên `batchId` và điều kiện lọc khi chuyển trang. Dùng `scriptId` của dòng cần xử lý để mở chi
     /// tiết cặp câu.
     /// </remarks>
+    [SharedRead]
     [HttpGet("import/batches/{batchId:long}/scripts")]
     [Authorize(Roles = "Admin,TaskManager")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
