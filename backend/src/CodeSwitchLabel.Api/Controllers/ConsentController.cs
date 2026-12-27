@@ -25,6 +25,7 @@ public class ConsentController(IConsentService consent) : ControllerBase
     /// Hiển thị toàn văn cho người ký và giữ lại version đi cùng nội dung đó. Nếu điều khoản thay đổi trước
     /// khi ký, cho người dùng đọc lại phiên bản mới.
     /// </remarks>
+    [SharedRead]
     [HttpGet("api/consent")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(ConsentDocumentDto), StatusCodes.Status200OK)]
@@ -43,6 +44,7 @@ public class ConsentController(IConsentService consent) : ControllerBase
     /// Tra cứu bằng phiên bản của lần ký cần kiểm chứng. Bản đang có hiệu lực hôm nay có thể khác bản mà tài
     /// khoản đã chấp thuận.
     /// </remarks>
+    [SharedRead]
     [HttpGet("api/consent/{version}")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(ConsentDocumentDto), StatusCodes.Status200OK)]
@@ -63,6 +65,7 @@ public class ConsentController(IConsentService consent) : ControllerBase
     /// Chọn version từ lịch sử để xem lại nội dung cụ thể qua `GET /api/consent/{version}`. Phân biệt thời
     /// điểm hiệu lực của văn bản với thời điểm từng người ký.
     /// </remarks>
+    [SharedRead]
     [HttpGet("api/admin/consent-documents")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(IReadOnlyList<ConsentDocumentDto>), StatusCodes.Status200OK)]

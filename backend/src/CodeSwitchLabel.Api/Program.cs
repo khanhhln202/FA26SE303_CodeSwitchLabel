@@ -152,6 +152,7 @@ builder.Services.AddHostedService<SourceVideoWorker>();
 builder.Services.AddHostedService<LabelRetryWorker>();
 builder.Services.AddHostedService<CoordinationWorker>();
 builder.Services.AddHostedService<ScriptImportWorker>();
+builder.Services.AddHostedService<ExportWorker>();
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
@@ -240,6 +241,13 @@ builder.Services.AddRateLimiter(options =>
         limiter.PermitLimit = 1;
         limiter.QueueLimit = 0;
     });
+    // Queue submission only persists metadata. Keep the global file-transfer limit on downloads.
+    options.AddPolicy("job-submit", context =>
+        RateLimitPartition.GetFixedWindowLimiter(context.User.GetUserId(), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 30,
+            Window = TimeSpan.FromMinutes(1)
+        }));
     options.AddPolicy("auth", httpContext =>
         RateLimitPartition.GetFixedWindowLimiter(
             httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -263,6 +271,8 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
     await DatabaseSeeder.EnsureSchemaAsync(db);
+    await new CodeSwitchLabel.Repositories.Repositories.ScriptRepository(db)
+        .BackfillLookupAsync(app.Lifetime.ApplicationStopping);
 }
 
 app.UseExceptionHandler();

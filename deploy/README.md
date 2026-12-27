@@ -438,3 +438,10 @@ Xem log API và migration, sau đó sửa tiến bằng migration tương thích
 
 Trong `deploy/.env`: đặt `SWAGGER_ENABLED=false`, bỏ trống `SEED_PASSWORD`, đổi lại toàn bộ mật khẩu,
 rồi tạo một tài khoản admin thật bằng API quản lý người dùng.
+
+
+## V82, V83 và V84
+
+V84 tạo bảng tra cứu nội dung câu. Chạy `deploy/verify-v84.sql` trước khi khởi động API. Đợi lần khởi động đầu hoàn tất việc chuẩn hóa khóa tìm kiếm rồi mới mở lưu lượng.
+
+Đọc [quy trình nâng cấp và khôi phục](../docs/database-v82.md) trước khi triển khai. V82 đối chiếu dữ liệu trước khi khởi động lại worker. V83 kiểm tra từng cặp bản ghi với dữ liệu gốc. Nếu lịch sử migration hoặc checksum không khớp, dừng triển khai và xác minh phiên bản đã cài.

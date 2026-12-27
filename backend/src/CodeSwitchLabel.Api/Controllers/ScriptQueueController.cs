@@ -115,6 +115,7 @@ public class ScriptQueueController(IScriptQueueService queue, ITaskRepository ta
     /// Đọc số đang chờ riêng với số đã có người nhận. Khi chia thêm việc văn bản, chỉ dùng phần còn có thể
     /// giao làm cơ sở tính số lượng.
     /// </remarks>
+    [SharedRead]
     [HttpGet("api/task-manager/text-queue/stats")]
     [Tags(ApiTags.Tasks)]
     [Authorize(Roles = "TaskManager,Admin")]

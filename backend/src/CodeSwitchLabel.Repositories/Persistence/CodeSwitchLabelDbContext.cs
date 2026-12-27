@@ -23,6 +23,19 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
     /// </summary>
     public long? AuditUserId { get; set; }
 
+    // EF resets tracked entities when a pooled context returns, but not application fields.
+    public override void Dispose()
+    {
+        AuditUserId = null;
+        base.Dispose();
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        AuditUserId = null;
+        return base.DisposeAsync();
+    }
+
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<AppUser> AppUsers => Set<AppUser>();
     public DbSet<SpeakerProfile> SpeakerProfiles => Set<SpeakerProfile>();
@@ -269,6 +282,8 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
         modelBuilder.Entity<ScriptImportJob>(e =>
         {
             e.ToTable("script_import_job");
+            e.Property(x => x.AvailableAt).HasDefaultValueSql("now()");
+            e.Property(x => x.ClaimId).IsConcurrencyToken();
             e.HasKey(x => x.JobId);
             e.Property(x => x.FileName).HasMaxLength(255);
             e.Property(x => x.FileKey).HasMaxLength(1024);

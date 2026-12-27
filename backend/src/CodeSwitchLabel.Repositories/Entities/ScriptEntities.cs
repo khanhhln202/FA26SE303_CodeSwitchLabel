@@ -24,6 +24,9 @@ public class ImportBatch
 
 public class ScriptImportJob
 {
+    public int Attempts { get; set; }
+    public DateTimeOffset AvailableAt { get; set; }
+    public Guid? ClaimId { get; set; }
     public long JobId { get; set; }
     public long SubmittedBy { get; set; }
     public string FileName { get; set; } = string.Empty;

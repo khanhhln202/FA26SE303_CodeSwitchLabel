@@ -194,6 +194,7 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 1, 100);
         var total = await scripts.CountAsync(ct);
+        if (total == 0) return new([], page, pageSize, 0);
         var items = await scripts.OrderBy(s => s.CreatedAt).ThenBy(s => s.ScriptId)
             .Skip((page - 1) * pageSize).Take(pageSize)
             .Select(s => new FreeBatchScriptDto(
@@ -212,35 +213,42 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
             .Select(d => new { d.Code, d.Name })
             .ToListAsync(ct);
 
-        var rows = await FreeDomainPoolQuery(domain: null)
-            .Select(s => new
-            {
-                s.Domain,
-                HasFreeBatch = s.FreeBatchMemberships.Any(),
-                HasRecorded = s.Recordings.Any(r =>
-                    r.Status == RecordingStatus.Approved || r.Status == RecordingStatus.PendingReview),
-                HasReported = s.TaskScripts.Any(ts =>
-                    ts.Status == TaskScriptStatus.Reported && ts.Task.Status != WorkTaskStatus.Cancelled)
-                    || s.Proposals.Any(p => p.Status == ProposalStatus.Pending),
-                HasActiveTask = s.TaskScripts.Any(ts =>
-                    ts.Task.Status != WorkTaskStatus.Cancelled &&
-                    ts.Task.TaskType == TaskType.Recording &&
-                    (ts.Status == TaskScriptStatus.Pending || ts.Status == TaskScriptStatus.Buffer || ts.Status == TaskScriptStatus.Skipped))
-            })
-            .ToListAsync(ct);
+        // Aggregate once per domain. The priority order matches CountPoolStates.
+        var byDomain = await db.Database.SqlQuery<PoolCounts>($"""
+            WITH pool AS MATERIALIZED (
+                SELECT s.domain, fb.script_id IS NOT NULL AS migrated,
+                    CASE WHEN EXISTS (SELECT FROM recording r WHERE r.script_id=s.script_id
+                                         AND r.status IN ('approved','pending_review')) THEN 'recorded'
+                         WHEN EXISTS (SELECT FROM task_script ts JOIN task t USING(task_id)
+                                       WHERE ts.script_id=s.script_id AND ts.status='reported' AND t.status<>'cancelled')
+                           OR EXISTS (SELECT FROM script_proposal p WHERE p.script_id=s.script_id AND p.status='pending') THEN 'locked'
+                         WHEN EXISTS (SELECT FROM task_script ts JOIN task t USING(task_id)
+                                       WHERE ts.script_id=s.script_id AND ts.status IN ('pending','buffer','skipped')
+                                         AND t.status<>'cancelled' AND t.task_type='recording') THEN 'assigned'
+                         ELSE 'available' END AS state
+                FROM script s LEFT JOIN free_batch_script fb USING(script_id)
+                WHERE s.status='validated' AND s.contribution_task_id IS NULL AND s.wave_id IS NULL
+                  AND (fb.script_id IS NOT NULL OR s.import_batch_id IS NULL)
+            )
+            SELECT domain AS "Domain", count(*)::int AS "Total",
+                count(*) FILTER (WHERE state='recorded')::int AS "Recorded",
+                count(*) FILTER (WHERE state='locked')::int AS "Locked",
+                count(*) FILTER (WHERE state='assigned')::int AS "Assigned",
+                count(*) FILTER (WHERE state='available')::int AS "Available",
+                count(*) FILTER (WHERE migrated)::int AS "Migrated"
+            FROM pool GROUP BY domain
+            """).ToDictionaryAsync(x => x.Domain, ct);
 
         var pending = await PendingFreeDomainScripts()
             .GroupBy(s => s.Domain).Select(g => new { Domain = g.Key, Count = g.Count() })
             .ToDictionaryAsync(g => g.Domain, g => g.Count, ct);
-        var byDomain = rows.ToLookup(r => r.Domain);
         return domains.Select(d =>
         {
-            var group = byDomain[d.Code].ToList();
-            var (available, inTask, recorded, locked) = CountPoolStates(
-                group, _ => true, x => x.HasRecorded, x => x.HasReported, x => x.HasActiveTask);
-            var migrated = group.Count(x => x.HasFreeBatch);
-            return new DomainPoolDto(d.Code, d.Name, group.Count + pending.GetValueOrDefault(d.Code), available, inTask, recorded, locked,
-                migrated, pending.GetValueOrDefault(d.Code));
+            var group = byDomain.GetValueOrDefault(d.Code);
+            var waiting = pending.GetValueOrDefault(d.Code);
+            return new DomainPoolDto(d.Code, d.Name, (group?.Total ?? 0) + waiting,
+                group?.Available ?? 0, group?.Assigned ?? 0, group?.Recorded ?? 0, group?.Locked ?? 0,
+                group?.Migrated ?? 0, waiting);
         }).ToList();
     }
 
@@ -367,6 +375,9 @@ public class FreeBatchService(CodeSwitchLabelDbContext db, TimeProvider clock) :
         }
         return (available, inTask, recorded, locked);
     }
+
+    private sealed record PoolCounts(string Domain, int Total, int Recorded, int Locked,
+        int Assigned, int Available, int Migrated);
 
     private IQueryable<Script> PendingFreeDomainScripts() => db.Scripts.AsNoTracking().Where(s =>
         s.Status == ScriptStatus.PendingValidation && s.ContributionTaskId == null &&

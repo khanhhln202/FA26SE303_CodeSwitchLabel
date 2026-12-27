@@ -50,6 +50,7 @@ public class AdminSourceCorpusController(
     /// Lưu `sourceVideoId` của dòng cần xử lý. Kiểm tra trạng thái mới nhất trước khi giao người duyệt hoặc
     /// yêu cầu chạy lại để tránh thao tác trên dữ liệu cũ.
     /// </remarks>
+    [SharedRead]
     [HttpGet("source-videos")]
     [ProducesResponseType(typeof(PagedResult<SourceVideoListItem>), StatusCodes.Status200OK)]
     public async Task<PagedResult<SourceVideoListItem>> List(

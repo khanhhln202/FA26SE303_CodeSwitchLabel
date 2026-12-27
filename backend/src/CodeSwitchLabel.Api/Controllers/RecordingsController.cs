@@ -157,12 +157,25 @@ public class RecordingsController(
     /// Kiểm tra ID và trạng thái từng biến thể trước khi chọn dữ liệu xuất. Dùng trạng thái tổng hợp của cặp
     /// để lọc, tránh kết luận từ riêng bản CS.
     /// </remarks>
+    [SharedRead]
     [HttpGet("/api/admin/recordings")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(PagedResult<AdminRecordingPairDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<AdminRecordingPairDto>>> AdminPairs(
-        [FromQuery] PageRequest query, CancellationToken ct)
+        [FromQuery] PairSearch query, CancellationToken ct)
         => Ok(await adminRecordings.GetPairsAsync(query, ct));
+
+    /// <summary>Thống kê cặp bản ghi cho trang quản trị.</summary>
+    /// <remarks>Đếm trạng thái và thời lượng của lần thu mới nhất mỗi biến thể, bỏ các cặp không qua kiểm tra âm thanh.</remarks>
+    [SharedRead]
+    [HttpGet("/api/admin/recordings/summary"), Authorize(Roles = "Admin")]
+    public Task<RecordingSummary> Summary(CancellationToken ct) => adminRecordings.SummaryAsync(ct);
+
+    /// <summary>Danh sách bộ lọc bản ghi.</summary>
+    /// <remarks>Lấy tên người nói và chủ đề một lần để lọc trên toàn bộ kho mà không tải từng trang bản ghi.</remarks>
+    [SharedRead]
+    [HttpGet("/api/admin/recordings/filters"), Authorize(Roles = "Admin")]
+    public Task<RecordingFilters> Filters(CancellationToken ct) => adminRecordings.FiltersAsync(ct);
 
     /// <summary>Speaker chỉ được đụng tới bản ghi của mình; các vai khác thì không giới hạn.</summary>
     private long? OwnerFilter() => User.IsInRole("Speaker") ? User.GetUserId() : null;

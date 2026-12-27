@@ -33,7 +33,7 @@ public static class ServiceRegistration
         // giữ trách nhiệm dispose, và dựng data source cũng chậm lại tới lúc thật sự cần.
         services.AddSingleton(_ => BuildDataSource(connectionString));
 
-        services.AddDbContext<CodeSwitchLabelDbContext>((sp, options) =>
+        services.AddDbContextPool<CodeSwitchLabelDbContext>((sp, options) =>
             options.UseNpgsql(sp.GetRequiredService<NpgsqlDataSource>(), npgsql =>
             {
                 // Phải khai báo ở CẢ HAI chỗ. Data source lo phần đọc ghi ở mức ADO.NET,
@@ -126,6 +126,7 @@ public static class ServiceRegistration
         services.AddScoped<IAiReviewRepository, AiReviewRepository>();
         services.AddScoped<IAiReviewService, AiReviewService>();
 
+        services.AddSingleton<InteractiveReads>();
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IScriptRepository, ScriptRepository>();
         services.AddScoped<IScriptQueueRepository, ScriptQueueRepository>();
@@ -153,6 +154,7 @@ public static class ServiceRegistration
         // Tracker dùng chung DbContext scoped với service gọi nó, nhờ vậy thay đổi tiến độ task
         // nằm chung transaction với việc nộp bản ghi hay duyệt.
         services.AddScoped<ITaskProgressTracker, TaskProgressTracker>();
+        services.AddSingleton(typeof(SharedQuery<,>));
         services.AddScoped<ITaskService, TaskService>();
         services.AddScoped<CodeSwitchLabel.Services.WorkTasks.CoordinationService>();
         services.AddScoped<IWaveService, WaveService>();
@@ -215,7 +217,15 @@ public static class ServiceRegistration
 
     private static NpgsqlDataSource BuildDataSource(string connectionString)
     {
-        var builder = new NpgsqlDataSourceBuilder(connectionString);
+        // Leave headroom for migrations, monitoring and other processes on a 100-slot server.
+        // Explicit per-replica pool settings take precedence.
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        if (!settings.ShouldSerialize("Maximum Pool Size"))
+            settings.MaxPoolSize = Math.Max(32, settings.MinPoolSize);
+        // Reuse query plans on busy connections. Allow poolers to explicitly disable this.
+        if (!settings.ShouldSerialize("Max Auto Prepare"))
+            settings.MaxAutoPrepare = 64;
+        var builder = new NpgsqlDataSourceBuilder(settings.ConnectionString);
 
         foreach (var (clr, pgName) in PostgresEnums) builder.MapEnum(clr, pgName);
 

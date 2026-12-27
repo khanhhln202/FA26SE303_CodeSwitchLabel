@@ -1,3 +1,4 @@
+import ExportJobs from "../../../components/ExportJobs";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Download, Loader2 } from "lucide-react";
@@ -15,6 +16,7 @@ import { downloadResponse, formatDuration } from "./sourceVideoHelpers";
 // Hộp thoại "Tải dữ liệu": tải toàn bộ corpus (1 file) hoặc chọn từng video đã duyệt (mỗi video 1 file ZIP).
 // Chỉ video đã duyệt mới tải được nên danh sách chọn chỉ gồm các video đó.
 export default function DownloadDialog({ open, onOpenChange, approvedVideos }) {
+  const [revision, setRevision] = useState(0);
   const [mode, setMode] = useState("all");
   const [selected, setSelected] = useState(() => new Set());
   const [progress, setProgress] = useState(null);
@@ -55,11 +57,10 @@ export default function DownloadDialog({ open, onOpenChange, approvedVideos }) {
     if (mode === "all") {
       setProgress({ done: 1, total: 1 });
       try {
-        const res = await adminService.exportSourceCorpus();
-        downloadResponse(res, `source-corpus-${Date.now()}.zip`);
-        toast.success("Đã tải corpus về máy.");
+        await adminService.queueExport("corpus");
+        setRevision(n => n + 1);
+        toast.success("Đã xếp hàng. Mở lại hộp thoại để tải khi hoàn tất.");
         setProgress(null);
-        close(false);
       } catch {
         toast.error("Không tải được corpus. Có thể chưa có video nào được duyệt.");
         setProgress(null);
@@ -111,6 +112,7 @@ export default function DownloadDialog({ open, onOpenChange, approvedVideos }) {
         <DialogHeader className="px-5 pt-5 pb-3 pr-12">
           <DialogTitle className="text-[#16171C] dark:text-gray-100">Tải dữ liệu video</DialogTitle>
           <DialogDescription>Chỉ video đã duyệt mới tải được.</DialogDescription>
+          {open && <ExportJobs kind="corpus" revision={revision} />}
         </DialogHeader>
 
         <div className="min-h-0 overflow-y-auto px-5 pb-4 space-y-2">

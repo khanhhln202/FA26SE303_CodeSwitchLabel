@@ -177,6 +177,7 @@ public interface ITaskRepository
     /// ở chỗ nộp rồi vẫn có thể chưa được duyệt đạt.
     /// </summary>
     Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(long taskId, TaskType type, CancellationToken ct = default);
+    Task<(int Recording, int Reviews, int Overdue)> OverviewCountsAsync(DateTimeOffset now, CancellationToken ct);
     Task<List<AssigneeSummaryRow>> GetAssigneeSummaryAsync(DateTimeOffset now, CancellationToken ct = default);
 
     /// <summary>Task còn mở nhưng đã quá hạn và bật khóa hạn cứng.</summary>
@@ -321,7 +322,7 @@ public interface ITaskRepository
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
 
-public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : ITaskRepository
+public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, InteractiveReads? reads = null) : ITaskRepository
 {
     public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
         db.BeginTransactionIfNeededAsync(ct);
@@ -391,6 +392,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
             .ToListAsync(ct);
 
     public Task<TaskRow?> GetRowAsync(long taskId, CancellationToken ct = default) =>
+        reads != null && InteractiveReads.OutsideTransaction(db) ? reads.TaskAsync(taskId, ct) :
         ProjectRows(db.WorkTasks.AsNoTracking().Where(t => t.TaskId == taskId)).FirstOrDefaultAsync(ct);
 
     public Task<List<TaskRow>> GetRowsAsync(long[] taskIds, CancellationToken ct = default) =>
@@ -526,6 +528,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
         }
 
         var total = await query.CountAsync(ct);
+        if (total == 0) return ([], 0);
 
         // nhánh cuối là thứ tự cũ — task có hạn trước, không có hạn ở cuối.
         // Sắp theo deadline cũng giữ nguyên quy tắc đó ở CẢ hai chiều: Postgres mặc định
@@ -567,11 +570,41 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
         long userId, TaskType type, CancellationToken ct = default)
     {
         var visible = ActiveTaskVisibility.Sources(db, forReviewer: false);
-        return ProjectRows(db.WorkTasks.AsNoTracking()
-                .Where(t => t.TaskType == type && visible.Contains(t.TaskId))
-                .Where(t => t.Status != WorkTaskStatus.Cancelled)
-                .Where(t => t.Assignments.Any(a => a.UserId == userId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled))
-                .OrderBy(t => t.Deadline), speakerView: type == TaskType.Recording)
+        var source = db.WorkTasks.AsNoTracking()
+            .Where(t => t.TaskType == type && visible.Contains(t.TaskId))
+            .Where(t => t.Status != WorkTaskStatus.Cancelled)
+            .Where(t => t.Assignments.Any(a => a.UserId == userId &&
+                a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled))
+            .OrderBy(t => t.Deadline);
+        if (type is not (TaskType.Recording or TaskType.Contribution))
+            return ProjectRows(source).ToListAsync(ct);
+
+        // Speaker progress replaces Started/Done with personal and team submissions.
+        // Avoid evaluating unrelated video, reviewer and settlement subqueries.
+        return source.Select(t => new TaskRow(
+            t.TaskId, t.WaveId, t.Wave!.WaveName, t.TaskType, t.Domain, t.Description, t.Status,
+            t.TargetQty, t.Deadline, t.CreatedAt,
+            t.Assignments.Where(a => a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                a.AssignmentStatus != AssignmentStatus.Cancelled && a.User.Role.RoleName != RoleName.Reviewer)
+                .OrderBy(a => a.User.FullName).ThenBy(a => a.UserId)
+                .Select(a => new TaskAssigneeRow(a.UserId, a.User.FullName, a.TargetQty,
+                    type == TaskType.Recording
+                        ? db.TaskScripts.Count(ts => ts.TaskId == t.TaskId && ts.Status == TaskScriptStatus.Completed &&
+                            (ts.AssigneeUserId == a.UserId || (ts.AssigneeUserId == null &&
+                                ts.Script.Recordings.Any(r => r.SpeakerId == a.UserId && r.Status == RecordingStatus.Approved))))
+                        : db.Scripts.Count(s => s.ContributionTaskId == t.TaskId && s.CreatedBy == a.UserId), 0))
+                .ToList(),
+            0, 0, 0,
+            type == TaskType.Recording
+                ? t.TaskScripts.Count(ts => ts.Status != TaskScriptStatus.Rejected &&
+                    ts.Status != TaskScriptStatus.Reported && ts.Status != TaskScriptStatus.Buffer)
+                : db.Scripts.Count(s => s.ContributionTaskId == t.TaskId && s.Status != ScriptStatus.Rejected),
+            type == TaskType.Recording
+                ? t.TaskScripts.Where(ts => ts.Status != TaskScriptStatus.Buffer)
+                    .Select(ts => ts.RootTaskScriptId ?? ts.TaskScriptId).Distinct().Count()
+                : db.Scripts.Count(s => s.ContributionTaskId == t.TaskId),
+            t.ImportedQty, t.StartDate, t.AssignedManagerId, null, t.ImportBatchId, null, null,
+            t.RecordingTaskId, t.ContributionTaskId, t.ParentTaskId, t.ChildKind, t.CoordinationStage))
             .ToListAsync(ct);
     }
 
@@ -630,34 +663,21 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
             // Mỗi dòng task_script là việc của đúng Speaker được gán. Dòng cũ chưa có
             // assignee_user_id thì suy ra từ bản ghi đã đạt — dữ liệu trước khi tách Speaker
             // chỉ có một người đọc nên vẫn đúng.
-            var rows = await db.TaskScripts.AsNoTracking()
-                .Where(ts => ts.TaskId == taskId &&
-                             ts.Status == TaskScriptStatus.Completed)
-                .Select(ts => new
-                {
-                    ts.AssigneeUserId,
-                    ApprovedSpeakers = ts.Script.Recordings
-                        .Where(r => r.Status == RecordingStatus.Approved)
-                        .Select(r => r.SpeakerId)
-                        .Distinct()
-                        .ToList()
-                })
-                .ToListAsync(ct);
-
-            foreach (var row in rows)
-            {
-                if (row.AssigneeUserId.HasValue)
-                {
-                    result[row.AssigneeUserId.Value] =
-                        result.GetValueOrDefault(row.AssigneeUserId.Value) + 1;
-                    continue;
-                }
-
-                foreach (var speaker in row.ApprovedSpeakers)
-                {
-                    result[speaker] = result.GetValueOrDefault(speaker) + 1;
-                }
-            }
+            var completed = db.TaskScripts.Where(ts =>
+                ts.TaskId == taskId && ts.Status == TaskScriptStatus.Completed);
+            var assigned = completed.Where(ts => ts.AssigneeUserId != null)
+                .Select(ts => ts.AssigneeUserId!.Value);
+            // Legacy rows count each speaker once even if both variants were approved.
+            var legacy = completed.Where(ts => ts.AssigneeUserId == null)
+                .SelectMany(ts => ts.Script.Recordings
+                    .Where(r => r.Status == RecordingStatus.Approved)
+                    .Select(r => new { ts.TaskScriptId, r.SpeakerId }))
+                .Distinct()
+                .Select(x => x.SpeakerId);
+            return await assigned.Concat(legacy)
+                .GroupBy(id => id)
+                .Select(g => new { UserId = g.Key, Done = g.Count() })
+                .ToDictionaryAsync(x => x.UserId, x => x.Done, ct);
         }
         else if (type == TaskType.Contribution)
         {
@@ -692,22 +712,62 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
         return result;
     }
 
+    public async Task<(int Recording, int Reviews, int Overdue)> OverviewCountsAsync(
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var counts = await db.WorkTasks.Where(t => t.Status == WorkTaskStatus.InProgress)
+            .GroupBy(t => t.Status)
+            .Select(g => new
+            {
+                Recording = g.Count(t => t.TaskType == TaskType.Recording),
+                Reviews = g.Count(t => t.TaskType == TaskType.Review || t.TaskType == TaskType.Video),
+                Overdue = g.Count(t => t.Deadline < now)
+            }).SingleOrDefaultAsync(ct);
+        return counts == null ? default : (counts.Recording, counts.Reviews, counts.Overdue);
+    }
+
     public async Task<List<AssigneeSummaryRow>> GetAssigneeSummaryAsync(
         DateTimeOffset now, CancellationToken ct = default)
     {
-        // Gom trong bộ nhớ: số task đang chạy nhỏ, còn tổng của truy vấn con lồng trong GROUP BY
-        // thì EF dịch không ổn định.
-        var rows = await ProjectRows(db.WorkTasks
-                .AsNoTracking()
-                .Where(t => t.Status == WorkTaskStatus.InProgress)
-                .Where(t => t.Assignments.Any(a => a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled)))
-            .ToListAsync(ct);
+        // Task completion waits for final outcomes across rounds. A rejected pair is settled.
+        var settled = db.TaskRecordings
+            .GroupBy(tr => new { tr.TaskId, tr.Recording.SpeakerId, tr.Recording.ScriptId })
+            .Where(g => g.Any(tr => tr.Recording.Status == RecordingStatus.Rejected) ||
+                g.Where(tr => tr.Status == TaskRecordingStatus.Reviewed)
+                    .Select(tr => tr.Recording.SentenceVariant).Distinct().Count() == 2)
+            .Select(g => g.Key);
+        var rows = await db.WorkTasks.AsNoTracking()
+            .Where(t => t.Status == WorkTaskStatus.InProgress)
+            .Select(t => new
+            {
+                t.TaskId, t.TaskType, t.RecordingTaskId, t.Deadline, t.TargetQty,
+                Assignees = t.Assignments
+                    .Where(a => a.AssignmentStatus != AssignmentStatus.Reassigned &&
+                        a.AssignmentStatus != AssignmentStatus.Cancelled &&
+                        (t.TaskType == TaskType.Review || t.TaskType == TaskType.Video ||
+                         a.User.Role.RoleName != RoleName.Reviewer))
+                    .OrderBy(a => a.User.FullName).ThenBy(a => a.UserId)
+                    .Select(a => new { a.UserId, a.TargetQty }).ToList(),
+                Done = t.CoordinatedDone ?? (t.TaskType == TaskType.Recording
+                ? t.TaskScripts.Count(ts =>
+                    ts.Status == TaskScriptStatus.Completed)
+                : t.TaskType == TaskType.Contribution
+                    ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
+                    : t.TaskType == TaskType.Video
+                        ? t.TaskVideos.Count(tv => tv.Status == TaskVideoStatus.Reviewed)
+                        : t.RecordingTaskId != null ? settled.Count(pair => pair.TaskId == t.TaskId)
+                        : t.TaskRecordings.Count(tr => tr.Status == TaskRecordingStatus.Reviewed) +
+                          db.ScriptProposals.Count(p =>
+                              p.Kind == ProposalKind.Report && p.ReviewTaskId == t.TaskId && p.DecidedBy != null))
+            }).ToListAsync(ct);
 
         // một task thuộc về NHIỀU người, nên mỗi người trong số đó đều phải
         // được tính. Trước đây code lấy AssigneeId của một task rồi gán cho đúng một
         // người — task 3 người thì 2 người biến mất khỏi bảng tải việc, và số liệu
         // "chia đều việc cho từng người" sai hoàn toàn.
-        var userIds = rows.SelectMany(r => r.Assignees).Select(a => a.UserId).Distinct().ToArray();
+        var assigned = rows.SelectMany(r => r.Assignees.Select(a => (a.UserId, Row: r)))
+            .ToLookup(x => x.UserId, x => x.Row);
+        var userIds = assigned.Select(g => g.Key).ToArray();
 
         var users = await db.AppUsers
             .AsNoTracking()
@@ -718,7 +778,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
         return users
             .Select(u =>
             {
-                var mine = rows.Where(r => r.Assignees.Any(a => a.UserId == u.UserId)).ToList();
+                var mine = assigned[u.UserId].Distinct().ToList();
 
                 return new AssigneeSummaryRow(
                     u.UserId, u.FullName, u.RoleName,
@@ -1011,40 +1071,38 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
         // Speakers with no recordings have NULL rate and sort after rated speakers.
         var users = await db.AppUsers.AsNoTracking()
             .Where(u => u.Status == UserStatus.Active && u.Role.RoleName == role)
-            .Select(u => new
+            .LeftJoin(db.SpeakerPerformance, u => u.UserId, perf => perf.UserId, (u, perf) => new { u, perf })
+            .Select(x => new
             {
-                u.UserId,
-                u.FullName,
-                u.Email,
-                u.Phone,
-                Role = u.Role.RoleName,
+                x.u.UserId,
+                x.u.FullName,
+                x.u.Email,
+                x.u.Phone,
+                Role = x.u.Role.RoleName,
                 ActiveTasks = db.TaskAssignments.Count(a =>
-                    a.UserId == u.UserId &&
+                    a.UserId == x.u.UserId &&
                     a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled &&
                     (a.Task.Status == WorkTaskStatus.InProgress)),
                 TotalTarget = db.TaskAssignments
                     .Where(a =>
-                        a.UserId == u.UserId &&
+                        a.UserId == x.u.UserId &&
                         a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled &&
                         (a.Task.Status == WorkTaskStatus.InProgress))
                     // Quota riêng đã có từ V12; task cũ chưa backfill thì tạm tính cả task.
                     .Sum(a => (int?)(a.TargetQty ?? a.Task.TargetQty)) ?? 0,
                 OverdueTasks = db.TaskAssignments.Count(a =>
-                    a.UserId == u.UserId &&
+                    a.UserId == x.u.UserId &&
                     a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled &&
                     (a.Task.Status == WorkTaskStatus.InProgress) &&
                     a.Task.Deadline != null && a.Task.Deadline < now),
-                ReviewedCount=db.SpeakerPerformance.Where(s=>s.UserId==u.UserId).Select(s=>s.Approved+s.Rejected).FirstOrDefault(),
-                ApprovedCount=db.SpeakerPerformance.Where(s=>s.UserId==u.UserId).Select(s=>s.Approved).FirstOrDefault(),
-                ApprovalRatePct = db.SpeakerPerformance
-                    .Where(s => s.UserId == u.UserId)
-                    .Select(s => (decimal?)s.ApprovalRatePct)
-                    .FirstOrDefault(),
+                ReviewedCount = (long?)(x.perf!.Approved + x.perf.Rejected) ?? 0,
+                ApprovedCount = (long?)x.perf!.Approved ?? 0,
+                ApprovalRatePct = x.perf!.ApprovalRatePct,
                 ActiveVideoCount = db.TaskVideos.Count(tv =>
                     tv.Status != TaskVideoStatus.Reviewed &&
                     tv.Status != TaskVideoStatus.Reassigned &&
                     tv.Status != TaskVideoStatus.Cancelled &&
-                    (tv.TranscriptReviewerUserId == u.UserId || tv.LabelsReviewerUserId == u.UserId))
+                    (tv.TranscriptReviewerUserId == x.u.UserId || tv.LabelsReviewerUserId == x.u.UserId))
             })
             .ToListAsync(ct);
 
@@ -1351,13 +1409,18 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
     public async Task<(int Submitted, int Approved)> GetSpeakerTotalsAsync(
         long speakerId, CancellationToken ct = default)
     {
-        var submitted = await db.Recordings.AsNoTracking()
-            .CountAsync(r => r.SpeakerId == speakerId && r.Status != RecordingStatus.QcFailed, ct);
+        if (reads != null && InteractiveReads.OutsideTransaction(db))
+        {
+            var counts = await reads.TotalsAsync(speakerId, ct);
+            return (counts.Submitted, counts.Approved);
+        }
 
-        var approved = await db.Recordings.AsNoTracking()
-            .CountAsync(r => r.SpeakerId == speakerId && r.Status == RecordingStatus.Approved, ct);
-
-        return (submitted, approved);
+        var totals = await db.Recordings.AsNoTracking()
+            .Where(r => r.SpeakerId == speakerId && r.Status != RecordingStatus.QcFailed)
+            .GroupBy(r => r.SpeakerId)
+            .Select(g => new { Submitted = g.Count(), Approved = g.Count(r => r.Status == RecordingStatus.Approved) })
+            .SingleOrDefaultAsync(ct);
+        return totals is null ? (0, 0) : (totals.Submitted, totals.Approved);
     }
 
     public Task<int> SaveChangesAsync(CancellationToken ct = default) => db.SaveChangesAsync(ct);
@@ -1388,6 +1451,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock) : I
     /// Task duyệt ghép với task ghi âm đếm theo cặp câu.
     /// </summary>
     public Task<List<TaskRow>> GetFamilyAsync(long[] ids,CancellationToken ct) =>
+        reads != null && InteractiveReads.OutsideTransaction(db) && ids.Length <= 32 ? reads.FamilyAsync(ids, ct) :
         ProjectRows(db.WorkTasks.AsNoTracking().Where(t=>ids.Contains(t.TaskId) ||
             ids.Contains(t.RecordingTaskId??-1) || ids.Contains(t.ContributionTaskId??-1))).ToListAsync(ct);
 

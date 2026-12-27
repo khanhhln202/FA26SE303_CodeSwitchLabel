@@ -25,7 +25,7 @@ public sealed partial class CoordinationService
         int reserve = 0;
         if (root.TaskType == TaskType.Contribution)
         {
-            var scripts = await db.Scripts.AsNoTracking().Where(s => ids.Contains(s.ContributionTaskId ?? -1))
+            var scripts = await db.Scripts.AsNoTracking().Where(s => s.ContributionTaskId.HasValue && ids.Contains(s.ContributionTaskId.Value))
                 .OrderBy(s => s.ScriptId).Select(s => new { s.ScriptId, s.CreatedBy, s.ContributionTaskId, s.Status }).ToListAsync(ct);
             foreach (var s in scripts)
             {
@@ -44,7 +44,7 @@ public sealed partial class CoordinationService
                 .Select(s => new { s.TaskId, s.TaskScriptId, s.RootTaskScriptId, s.ScriptId, s.AssigneeUserId, s.Status })
                 .ToListAsync(ct);
             reserve = rows.Count(s => s.Status == TaskScriptStatus.Buffer);
-            var audio = (await db.Recordings.AsNoTracking().Where(r => ids.Contains(r.TaskId ?? -1))
+            var audio = (await db.Recordings.AsNoTracking().Where(r => r.TaskId.HasValue && ids.Contains(r.TaskId.Value))
                 .GroupBy(r => new { r.ScriptId, r.SpeakerId, r.SentenceVariant })
                 .Select(g => g.OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.RecordingId)
                     .Select(r => new { r.RecordingId, r.TaskId, r.ScriptId, r.SpeakerId, r.Status }).First())

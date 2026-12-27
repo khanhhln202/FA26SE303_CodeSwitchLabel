@@ -81,17 +81,34 @@ public sealed class LlmConfigStore
         }
     }
 
+    // Load before entering the synchronous target selection code. A busy pool
+    // must not block the request threads that return its connections.
+    internal async Task LoadAsync(CancellationToken ct)
+    {
+        if (current != null || db == null) return;
+        await using var cmd = ConfigCommand();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        current = ReadRows(reader);
+    }
+
     private Snapshot Read()
     {
         if (db is null) return EnvironmentSnapshot();
-        // One statement gives both stages and the version a consistent snapshot.
-        using var cmd = db.CreateCommand("""
+        using var cmd = ConfigCommand();
+        using var reader = cmd.ExecuteReader();
+        return ReadRows(reader);
+    }
+
+    private NpgsqlCommand ConfigCommand() =>
+        db!.CreateCommand("""
             SELECT s.version,c.id,c.name,c.provider,c.endpoint,c.model,c.stage,c.timeout_seconds,
                    c.is_enabled,c.api_key_encrypted
             FROM llm_config_state s LEFT JOIN llm_configs c ON true
             ORDER BY c.stage DESC,c.priority
             """);
-        using var reader = cmd.ExecuteReader();
+
+    private Snapshot ReadRows(NpgsqlDataReader reader)
+    {
         if (!reader.Read()) throw new InvalidOperationException("Missing LLM configuration state.");
         var version = reader.GetInt64(0);
         if (version == 0) return EnvironmentSnapshot();

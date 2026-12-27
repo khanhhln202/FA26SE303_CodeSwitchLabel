@@ -1,6 +1,12 @@
 import { httpClient } from "../utils/setting";
 
 export const adminService = {
+  queueExport: async (kind, recordingIds = []) =>
+    (await httpClient.post("/api/admin/jobs", { kind, recordingIds })).data,
+  exportJobs: async (kind) =>
+    (await httpClient.get("/api/admin/jobs", { params: { kind } })).data,
+  downloadJob: async (id) =>
+    (await httpClient.get("/api/admin/jobs/" + id + "/download", { responseType: "blob" })).data,
   getLlmUsage: async (signal) => {
     const res = await httpClient.get("/api/llm/usage", { signal });
     return res.data;
@@ -156,6 +162,8 @@ export const adminService = {
     return res.data;
   },
   // Cặp bản ghi cho Admin: trạng thái cặp do BE chốt (GET /api/admin/recordings)
+  recordingSummary: async () => (await httpClient.get("/api/admin/recordings/summary")).data,
+  recordingFilters: async () => (await httpClient.get("/api/admin/recordings/filters")).data,
   getAdminRecordingPairs: async (params) => {
     const res = await httpClient.get("/api/admin/recordings", { params });
     return res.data;

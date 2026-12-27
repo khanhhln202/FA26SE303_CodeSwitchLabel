@@ -228,7 +228,25 @@ public class UserService(
         return new ResetPasswordResult(userId, password);
     }
 
+    // Bound concurrent verify + hash work before taking a database connection.
+    // Leave CPU available for database continuations during password bursts.
+    private static readonly SemaphoreSlim PasswordChanges = new(Math.Max(1, Environment.ProcessorCount / 2));
+
     public async Task<LoginResponse> ChangeOwnPasswordAsync(
+        long userId, ChangePasswordRequest request, CancellationToken ct = default)
+    {
+        await PasswordChanges.WaitAsync(ct);
+        try
+        {
+            return await ChangePasswordCoreAsync(userId, request, ct);
+        }
+        finally
+        {
+            PasswordChanges.Release();
+        }
+    }
+
+    private async Task<LoginResponse> ChangePasswordCoreAsync(
         long userId, ChangePasswordRequest request, CancellationToken ct = default)
     {
         var user = await users.GetForUpdateAsync(userId, ct) ?? throw NotFound(userId);

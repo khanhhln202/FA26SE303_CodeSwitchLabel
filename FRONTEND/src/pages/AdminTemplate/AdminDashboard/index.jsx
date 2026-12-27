@@ -17,21 +17,9 @@ import {
 import { adminService } from "../../../services/adminService";
 import { getRejectionReasonsApi } from "../../../services/reviewerApi";
 
-// Helper parse trạng thái backend
-const parseBeRecordingStatus = (statusFromBe) => {
-  if (statusFromBe !== undefined && statusFromBe !== null && statusFromBe !== "") {
-    const str = String(statusFromBe).trim().toLowerCase();
-    if (["approved", "accepted", "1"].includes(str)) return "Approved";
-    if (["rejected", "discarded", "2"].includes(str)) return "Rejected";
-    if (str === "qcfailed") return "QcFailed";
-    if (["pending", "pendingreview", "0", "3"].includes(str)) return "Pending";
-  }
-  return "Pending";
-};
-
 export default function AdminDashboard() {
   const [roleCounts, setRoleCounts] = useState({});
-  const [pairedRecordingsDataset, setPairedRecordingsDataset] = useState([]);
+  const [summary, setSummary] = useState({});
   const [rejectionStats, setRejectionStats] = useState([]);
   const [reasonLabels, setReasonLabels] = useState({});
 
@@ -55,47 +43,18 @@ export default function AdminDashboard() {
       ));
     }).catch(reportError);
 
-    async function loadPairs() {
-      const pairs = [];
-      let page = 1;
-      let totalPages;
-      do {
-        const result = await adminService.getAdminRecordingPairs({ page, pageSize: 100 });
-        if (!active) return;
-        pairs.push(...result.items.map((pair) => ({
-          durationSec: pair.totalDurationSec,
-          status: parseBeRecordingStatus(pair.status),
-        })).filter((pair) => pair.status !== "QcFailed"));
-        totalPages = result.totalPages;
-        page++;
-      } while (page <= totalPages);
-
-      setPairedRecordingsDataset(pairs);
-    }
-
-    loadPairs().catch(reportError);
+    adminService.recordingSummary().then(data => {
+      if (active) setSummary(data);
+    }).catch(reportError);
     return () => { active = false; };
   }, []);
 
   const { TaskManager: taskManagersCount = 0, Reviewer: reviewersCount = 0, Speaker: speakersCount = 0 } = roleCounts;
 
   const qualityStats = useMemo(() => {
-    let totalDuration = 0;
-    let approvedCount = 0;
-    let rejectedCount = 0;
-    let pendingCount = 0;
-
-    pairedRecordingsDataset.forEach((rec) => {
-      totalDuration += rec.durationSec || 0;
-      
-      const status = rec.status || "Pending";
-      if (status === "Approved") approvedCount++;
-      else if (status === "Rejected") rejectedCount++;
-      else pendingCount++;
-
-    });
-
-    const totalRecs = pairedRecordingsDataset.length;
+    const { duration: totalDuration = 0, approved: approvedCount = 0,
+      rejected: rejectedCount = 0, pending: pendingCount = 0 } = summary;
+    const totalRecs = approvedCount + rejectedCount + pendingCount;
     const approvalRate = totalRecs > 0 ? Math.round((approvedCount / totalRecs) * 100) : 0;
 
     const roundedDuration = Math.round(totalDuration);
@@ -111,7 +70,7 @@ export default function AdminDashboard() {
       pendingCount,
       approvalRate,
     };
-  }, [pairedRecordingsDataset]);
+  }, [summary]);
 
   const reviewR = 20;
   const reviewCIRC = 2 * Math.PI * reviewR;

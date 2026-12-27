@@ -99,6 +99,7 @@ public sealed class LabelingPipeline(
 
     internal async Task<ScriptCheck?> CheckScriptAsync(string tagged, string vietnamese, CancellationToken ct, CancellationToken modelBudget)
     {
+        await configs.LoadAsync(ct);
         var crossCheck = CrossCheck;
         if (crossCheck.Count == 0) return null;
         var words = TaggedWords(tagged).ToArray();
@@ -139,6 +140,7 @@ public sealed class LabelingPipeline(
         IReadOnlyDictionary<int, SavedDraft>? savedDrafts = null)
     {
         var results = new Dictionary<int, Suggestion>();
+        await configs.LoadAsync(ct);
         var crossCheck = CrossCheck;
         var primary = InitialTargets;
         var segments = input.Select(item => new Segment(item.Position,

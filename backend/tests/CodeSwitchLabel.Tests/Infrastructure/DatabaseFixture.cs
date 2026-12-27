@@ -38,7 +38,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
     private readonly ILogger<DatabaseFixture> _logger;
     private WebApplicationFactory<Program>? _factory;
     private IServiceProvider? _serviceProvider;
-    private readonly Dictionary<string, byte[]> _storedObjects = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _storedObjects = new(StringComparer.Ordinal);
 
     public DatabaseFixture()
     {
@@ -60,10 +60,12 @@ public sealed class DatabaseFixture : IAsyncLifetime
     }.ConnectionString;
 
     /// <summary>HTTP client for API calls (no auth).</summary>
+    internal IServiceProvider ApiServices => _factory!.Services;
     public HttpClient Client { get; private set; } = null!;
 
     internal IServiceScope CreateScope() => _serviceProvider!.CreateScope();
 
+    internal bool DisableExternalWorkers { get; init; }
     public bool ObjectStorageAvailable { get; set; } = true;
 
     /// <summary>Fake ffprobe duration; tests can override to exercise QC pass/fail branches.</summary>
@@ -191,6 +193,13 @@ public sealed class DatabaseFixture : IAsyncLifetime
 
                 builder.ConfigureTestServices(services =>
                 {
+                    if (DisableExternalWorkers)
+                    {
+                        foreach (var worker in services.Where(x => x.ServiceType == typeof(IHostedService) &&
+                                     (x.ImplementationType == typeof(AiReviewWorker) ||
+                                      x.ImplementationType == typeof(SourceVideoWorker))).ToArray())
+                            services.Remove(worker);
+                    }
                     services.RemoveAll(typeof(IObjectStorage));
                     services.RemoveAll(typeof(IAudioProcessor));
                     services.RemoveAll(typeof(TimeProvider));
@@ -203,6 +212,8 @@ public sealed class DatabaseFixture : IAsyncLifetime
                         service.ImplementationType == typeof(ScriptImportWorker));
                     if (scriptImportWorker is not null)
                         services.Remove(scriptImportWorker);
+                    services.Remove(services.Single(x => x.ServiceType == typeof(IHostedService) &&
+                        x.ImplementationType == typeof(ExportWorker)));
 
                     // KHÔNG tắt AccountStateValidator ở đây. Nó là chỗ thực thi luật "khoá tài khoản,
                     // đổi vai hay đổi mật khẩu có hiệu lực ngay"; tắt đi thì luật đó không còn test nào phủ,
@@ -229,7 +240,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
                     mockStorage.Setup(s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                         .Returns((string key, CancellationToken _) =>
                         {
-                            _storedObjects.Remove(key);
+                            _storedObjects.TryRemove(key, out var ignored);
                             return Task.CompletedTask;
                         });
                     mockStorage.Setup(s => s.GetDownloadUrlAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -285,130 +296,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
 
-        var migrationPath = FindV40Migration();
-        await using var migration = new NpgsqlCommand(
-            await File.ReadAllTextAsync(migrationPath, TestContext.Current.CancellationToken), connection);
-        await migration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-
-        var followUpPath = FindV45Migration();
-        await using var followUp = new NpgsqlCommand(
-            await File.ReadAllTextAsync(followUpPath, TestContext.Current.CancellationToken), connection);
-        await followUp.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-
-        var stageReviewersMigrationPath = FindV46Migration();
-        await using var stageReviewersMigration = new NpgsqlCommand(
-            await File.ReadAllTextAsync(stageReviewersMigrationPath, TestContext.Current.CancellationToken), connection);
-        await stageReviewersMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-
-        var videoProgressMigrationPath = FindV49Migration();
-        await using var videoProgressMigration = new NpgsqlCommand(
-            await File.ReadAllTextAsync(videoProgressMigrationPath, TestContext.Current.CancellationToken), connection);
-        await videoProgressMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-
-        var waveMergeMigrationPath = FindV62Migration();
-        await using var waveMergeMigration = new NpgsqlCommand(
-            await File.ReadAllTextAsync(waveMergeMigrationPath, TestContext.Current.CancellationToken), connection);
-        await waveMergeMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-
-        var domainWarehouseMigrationPath = FindV67Migration();
-        await using var domainWarehouseMigration = new NpgsqlCommand(
-            await File.ReadAllTextAsync(domainWarehouseMigrationPath, TestContext.Current.CancellationToken), connection);
-        await domainWarehouseMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-
-        // The consolidated schema contains V71; reapply it after the fixture's legacy overrides.
-        var warehouseMigrationPath = FindWarehouseMigration();
-        await using var warehouseMigration = new NpgsqlCommand(
-            await File.ReadAllTextAsync(warehouseMigrationPath, TestContext.Current.CancellationToken), connection);
-        await warehouseMigration.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-
-        var sharedWarehousePath = Path.Combine(Path.GetDirectoryName(warehouseMigrationPath)!,
-            "V73__shared_warehouse_imports.sql");
-        await using var sharedWarehouse = new NpgsqlCommand(
-            await File.ReadAllTextAsync(sharedWarehousePath, TestContext.Current.CancellationToken), connection);
-        await sharedWarehouse.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-        var llmPath = Path.Combine(Path.GetDirectoryName(warehouseMigrationPath)!, "V74__llm_configurations.sql");
-        await using var llm = new NpgsqlCommand(await File.ReadAllTextAsync(llmPath, TestContext.Current.CancellationToken), connection);
-        await llm.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-        var retryPath = Path.Combine(Path.GetDirectoryName(llmPath)!, "V76__llm_label_retry.sql");
-        await using var retry = new NpgsqlCommand(await File.ReadAllTextAsync(retryPath, TestContext.Current.CancellationToken), connection);
-        await retry.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-    }
-
-    private static string FindV40Migration()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var path = Path.Combine(dir.FullName, "migrations", "V40__free_batch_and_report_quota.sql");
-            if (File.Exists(path)) return path;
-        }
-
-        throw new FileNotFoundException("V40 migration file not found under the repository.");
-    }
-
-    private static string FindV45Migration()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var path = Path.Combine(dir.FullName, "migrations", "V45__free_batch_sources_and_review_report_task.sql");
-            if (File.Exists(path)) return path;
-        }
-
-        throw new FileNotFoundException("V45 migration file not found under the repository.");
-    }
-
-    private static string FindV46Migration()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var path = Path.Combine(dir.FullName, "migrations", "V46__task_video_stage_reviewers.sql");
-            if (File.Exists(path)) return path;
-        }
-
-        throw new FileNotFoundException("V46 migration file not found under the repository.");
-    }
-
-    private static string FindV49Migration()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var path = Path.Combine(dir.FullName, "migrations", "V49__task_video_progress_without_claim_expiry.sql");
-            if (File.Exists(path)) return path;
-        }
-
-        throw new FileNotFoundException("V49 migration file not found under the repository.");
-    }
-
-    private static string FindV62Migration()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var path = Path.Combine(dir.FullName, "migrations", "V62__allow_admin_to_reparent_wave_tasks.sql");
-            if (File.Exists(path)) return path;
-        }
-
-        throw new FileNotFoundException("V62 migration file not found under the repository.");
-    }
-
-    private static string FindV67Migration()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var path = Path.Combine(dir.FullName, "migrations", "V67__domain_free_warehouse_and_free_batch_migration.sql");
-            if (File.Exists(path)) return path;
-        }
-
-        throw new FileNotFoundException("V67 migration file not found under the repository.");
-    }
-
-    private static string FindWarehouseMigration()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var path = Path.Combine(dir.FullName, "migrations", "V71__warehouse_wave_sources.sql");
-            if (File.Exists(path)) return path;
-        }
-
-        throw new FileNotFoundException("V71 migration file not found under the repository.");
+        // The consolidated schema already includes all migrations through its baseline.
     }
 
 private async Task SeedTestDataAsync()

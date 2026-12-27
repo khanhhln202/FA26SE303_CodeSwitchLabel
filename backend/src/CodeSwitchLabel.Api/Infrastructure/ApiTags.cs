@@ -158,6 +158,8 @@ public static class ApiTags
         "api/recordings/{id}",
         "api/recordings/{id}/audio-url",
         "api/admin/recordings",
+        "api/admin/recordings/filters",
+        "api/admin/recordings/summary",
         "api/recordings/{id}/reject-audio",
         "api/recordings/{id}/discard-pair",
         // Duyệt ghi âm
@@ -217,6 +219,8 @@ public static class ApiTags
         "api/datasets/{id}/release",
         "api/datasets/{id}/download",
         "api/datasets/export",
+        "api/admin/jobs",
+        "api/admin/jobs/{id}/download",
         "api/datasets/{id}/archive",
         // Thống kê
         "api/admin/dashboard",

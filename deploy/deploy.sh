@@ -200,6 +200,12 @@ if [ -z "$LEDGER_EXISTED" ]; then
   [ -n "$BASELINE" ] || die "$SCHEMA_DUMP khong co dong '-- BASELINE: V<so>'.
 Dong do noi luoc do hop nhat da gop migration toi file nao. Them vao roi chay lai."
 
+  # A fresh dump carries its own version. Never infer an untracked DB version from the checkout.
+  actual_baseline="$(psql_q -c "SELECT obj_description('public.background_job'::regclass, 'pg_class')")" ||
+    die "Untracked database. Verify the installed schema and populate its migration ledger before deploying."
+  [ "$actual_baseline" = "CodeSwitchLabel baseline $BASELINE" ] ||
+    die "Database baseline does not match $BASELINE. Verify the installed schema first."
+
   # Duyệt trước, kiểm mốc có thật, RỒI mới ghi: die giữa vòng ghi sẽ để lại sổ
   # ghi dở — tệ hơn sổ trống.
   mapfile -t all_migration_files < <(printf '%s\n' "$MIGRATIONS_DIR"/V*.sql | sort -V)
@@ -260,9 +266,7 @@ if [ -d "$MIGRATIONS_DIR" ]; then
     row="$(psql_q -c "SELECT checksum FROM schema_migration WHERE version = '$version'")"
     if [ -n "$row" ]; then
       if [ "$row" != "$sum" ]; then
-        # Khong dung: V2 da bi sua sau khi ap (6eeeb3a), dung co chu ky cu
-        # khac la chuyen binh thuong. Canh bao de biet, khong dung lai.
-        warn "Migration $version da sua sau khi ap (checksum khac). Van coi la da chay."
+        die "Checksum mismatch for $version. Check the applied SQL and migration ledger before deployment."
       fi
       continue
     fi
@@ -305,8 +309,23 @@ for f in "${pending_files[@]}"; do
 
   say "Ap migration $version ($base)"
   [[ "$version" =~ ^V[0-9]+$ ]] || die "Invalid migration version: $base"
+  if [ "$version" = V82 ]; then
+    before_v82="$(psql_q < deploy/verify-v82.sql)"
+    [ -n "$before_v82" ] || die "Empty V82 inventory before migration."
+  fi
   apply_migration "$f" "$version" "$sum"
   SCHEMA_CHANGED=1
+  if [ "$version" = V82 ]; then
+    after_v82="$(psql_q < deploy/verify-v82.sql)"
+    [ "$before_v82" = "$after_v82" ] || die "V82 data mismatch. Keep writers stopped and compare the backup."
+    say "Verified V82 data before restarting workers."
+  elif [ "$version" = V83 ]; then
+    psql_q < deploy/verify-v83.sql
+    say "Verified recording pairs before restarting workers."
+  elif [ "$version" = V84 ]; then
+    psql_q < deploy/verify-v84.sql
+    say "Verified script lookup coverage before restarting workers."
+  fi
   APPLIED_COUNT=$((APPLIED_COUNT + 1))
 done
 [ "$APPLIED_COUNT" -gt 0 ] && say "Da ap $APPLIED_COUNT migration." || say "Khong co migration moi."

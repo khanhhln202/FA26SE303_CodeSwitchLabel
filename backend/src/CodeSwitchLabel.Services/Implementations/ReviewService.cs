@@ -407,7 +407,8 @@ public class ReviewService(
                 "Hãy lấy lại bản ghi.");
         }
 
-        var taskRecording = await ResolveTaskAsync(request.TaskId, reviewerId, recordingId, ct);
+        var taskRecording = await ResolveTaskAsync(
+            request.TaskId, reviewerId, recordingId, request.IsMachineVote, ct);
 
         var review = new Review
         {
@@ -520,7 +521,8 @@ public class ReviewService(
 
         var reasons = await LoadActiveReasonsAsync(codes, ct);
 
-        var taskRecording = await ResolveTaskAsync(request.TaskId, reviewerId, recordingId, ct);
+        var taskRecording = await ResolveTaskAsync(
+            request.TaskId, reviewerId, recordingId, machineVote: false, ct);
 
         // Chỉ xoá AUDIO. Câu văn bản giữ nguyên status 'validated', và câu quay về
         // hàng đợi ghi âm. Bản 'rejected' không chặn ai: người cũ thu lại được, và
@@ -911,7 +913,7 @@ public class ReviewService(
     }
 
     private async Task<TaskRecording?> ResolveTaskAsync(
-        long? taskId, long reviewerId, string recordingId, CancellationToken ct)
+        long? taskId, long reviewerId, string recordingId, bool machineVote, CancellationToken ct)
     {
         bool IsExpired(TaskRecording item) =>
             item.Task.EnforceDeadline && item.Task.Deadline < clock.GetUtcNow();
@@ -944,8 +946,12 @@ public class ReviewService(
             }
         }
 
-        if(queued.Any(q=>q.Task?.RecordingTaskId!=null))
-            throw new ForbiddenException("task_not_reviewable","Bạn không được phân công duyệt bản ghi này.");
+        // Phiếu của MÁY không bao giờ thuộc task của ai. Máy chỉ vào để phá thế hoà giữa hai
+        // Reviewer người, nên theo luật nghiệp vụ nó không được giao task — và cũng không được
+        // gắn phiếu vào task của người khác, vì như vậy là cộng khống vào tiến độ Done của họ.
+        // Máy luôn ở chế độ spot-check, đúng như trước khi cửa chặn này được thêm vào.
+        if (!machineVote && queued.Any(q => q.Task?.RecordingTaskId != null))
+            throw new ForbiddenException("task_not_reviewable", "Bạn không được phân công duyệt bản ghi này.");
         if (expired)
             throw new ConflictException("task_deadline_passed", "Nhiệm vụ duyệt đã quá hạn.");
         return null;

@@ -73,6 +73,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Dùng giá trị trả về để kiểm tra số người duyệt trước khi tạo phân công ghi âm kết hợp duyệt. Đọc lại
     /// khi thay đổi cấu hình thay vì cố định con số trong giao diện.
     /// </remarks>
+    [SharedRead]
     [HttpGet("recording-review/minimum-reviewers")]
     [Authorize(Roles = "TaskManager,Admin")]
     public async Task<ActionResult<int>> MinimumRecordingReviewers(CancellationToken ct) =>
@@ -576,6 +577,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// Đối chiếu tải công việc và hạn của các nhiệm vụ đang làm trước khi chọn người nhận. Tra lại danh sách
     /// mỗi khi đổi loại nhiệm vụ.
     /// </remarks>
+    [SharedRead]
     [HttpGet("assignable-users")]
     [ProducesResponseType(typeof(IReadOnlyList<AssignableUserDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<AssignableUserDto>>> AssignableUsers(
@@ -589,6 +591,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     ///
     /// Tra danh sách nhiệm vụ để xem từng phân công cụ thể.
     /// </remarks>
+    [SharedRead]
     [HttpGet("by-assignee")]
     [ProducesResponseType(typeof(IReadOnlyList<AssigneeSummaryDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<AssigneeSummaryDto>>> ByAssignee(CancellationToken ct)

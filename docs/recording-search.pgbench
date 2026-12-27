@@ -1,0 +1,3 @@
+\set speaker random(3, 502)
+SELECT count(*) FROM recording WHERE speaker_id = :speaker;
+SELECT * FROM recording WHERE speaker_id = :speaker ORDER BY recorded_at DESC, recording_id LIMIT 20;

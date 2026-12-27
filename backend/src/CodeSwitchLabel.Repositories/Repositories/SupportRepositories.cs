@@ -86,7 +86,7 @@ public interface IUserRepository
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
 
-public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
+public class UserRepository(CodeSwitchLabelDbContext db, InteractiveReads? reads = null) : IUserRepository
 {
     public Task<AppUser?> GetByEmailAsync(string email, CancellationToken ct = default)
     {
@@ -95,6 +95,7 @@ public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
     }
 
     public Task<AppUser?> GetByIdAsync(long userId, CancellationToken ct = default) =>
+        reads != null && InteractiveReads.OutsideTransaction(db) ? reads.ProfileAsync(userId, ct) :
         Load().FirstOrDefaultAsync(u => u.UserId == userId, ct);
 
     public async Task<AppUser?> GetForUpdateAsync(long userId, CancellationToken ct = default)
@@ -204,17 +205,16 @@ public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
 
         var ids = items.Select(u => u.UserId).ToList();
 
-        var pairRows = await approved
+        // The partial unique index permits one approved take per variant.
+        // Count complete scripts in PostgreSQL instead of transferring every take.
+        var counts = await approved
             .Where(r => ids.Contains(r.SpeakerId))
-            .Select(r => new { r.SpeakerId, r.ScriptId, r.SentenceVariant })
-            .Distinct()
-            .ToListAsync(ct);
-
-        var counts = pairRows
             .GroupBy(r => new { r.SpeakerId, r.ScriptId })
             .Where(g => g.Count() == 2)
-            .GroupBy(g => g.Key.SpeakerId)
-            .ToDictionary(g => g.Key, g => g.Count());
+            .Select(g => new { g.Key.SpeakerId })
+            .GroupBy(p => p.SpeakerId)
+            .Select(g => new { SpeakerId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(p => p.SpeakerId, p => p.Count, ct);
 
         return
         (
@@ -232,7 +232,9 @@ public class UserRepository(CodeSwitchLabelDbContext db) : IUserRepository
     }
 
     public Task<UserAuthState?> GetAuthStateAsync(long userId, CancellationToken ct = default) =>
-        db.AppUsers.AsNoTracking()
+        reads != null && db.Database.CurrentTransaction == null && System.Transactions.Transaction.Current == null
+            ? reads.AccountAsync(userId, ct)
+            : db.AppUsers.AsNoTracking()
             .Where(u => u.UserId == userId)
             .Select(u => new UserAuthState(u.Status, u.Role.RoleName, u.PasswordHash))
             .FirstOrDefaultAsync(ct);
