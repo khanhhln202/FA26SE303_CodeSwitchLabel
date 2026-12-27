@@ -65,6 +65,9 @@ public class ScriptService(
         var query = _db.Scripts.AsNoTracking();
 
         if (request.Status.HasValue) query = query.Where(s => s.Status == request.Status.Value);
+        if (request.ReviewedOnly)
+            query = query.Where(s => s.Reviews.Any(r =>
+                r.Action == ScriptReviewAction.Accepted || r.Action == ScriptReviewAction.Edited));
         if (request.Domain is not null) query = query.Where(s => s.Domain == request.Domain);
         if (request.ImportBatchId.HasValue)
             query = query.Where(s => s.ImportBatchId == request.ImportBatchId.Value);

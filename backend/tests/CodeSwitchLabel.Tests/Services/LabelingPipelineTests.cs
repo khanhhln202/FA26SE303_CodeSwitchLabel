@@ -43,6 +43,38 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public async Task AuditUsesSeparateKeyForSharedModelAndReportsMissingAnswers()
+    {
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
+        {
+            Assert.Equal("shared", model);
+            Assert.Equal("Theo dõi", batch[0].GetProperty("vietnameseReference").GetString());
+            Assert.Equal("Không", batch[1].GetProperty("vietnameseReference").GetString());
+            Assert.Equal("vi", batch[0].GetProperty("proposedLabels")[0].GetString());
+            return Task.FromResult("""[{"id":1,"labels":["en"]},{"id":2,"labels":["vi"]},{"id":3,"labels":[]}]""");
+        }));
+        var initial = Options.Create(new LlmOptions
+        {
+            Endpoint = "https://example.org/v1", Model = "shared", ApiKey = "first"
+        });
+        var cross = new Mock<IOptionsMonitor<LlmOptions>>();
+        cross.Setup(o => o.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions
+        {
+            Endpoint = "https://example.org/v1", Model = "shared", ApiKey = "second"
+        });
+        var pipeline = new LabelingPipeline(new LlmTransport(http, TimeProvider.System,
+            NullLogger<LlmTransport>.Instance), new LlmConfigStore(initial, cross.Object),
+            NullLogger<LabelingPipeline>.Instance);
+        var result = await pipeline.AuditAsync([("a", "[vi]track.", "Theo dõi"),
+            ("b", "[vi]không", "Không"), ("c", "[vi]thử", "Thử")], TestContext.Current.CancellationToken);
+        Assert.Equal(new LabelingPipeline.LabelDifference(1, "track", "vi", "en"),
+            Assert.Single(result[0].Differences));
+        Assert.True(result[1].Checked);
+        Assert.Empty(result[1].Differences);
+        Assert.False(result[2].Checked);
+    }
+
+    [Fact]
     public async Task CombinesSpansAndKeepsVietnameseEvidenceThroughBothModels()
     {
         using var http = new HttpClient(new ModelHandler((model, batch, _) =>

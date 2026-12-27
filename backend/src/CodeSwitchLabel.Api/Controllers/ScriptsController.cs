@@ -1,3 +1,5 @@
+using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Services.Implementations;
 using System.ComponentModel.DataAnnotations;
 using CodeSwitchLabel.Api.Infrastructure;
 using CodeSwitchLabel.Repositories.Repositories;
@@ -37,6 +39,22 @@ public class ScriptsController(
     public async Task<ActionResult<PagedResult<ScriptListItemDto>>> Search(
         [FromQuery] ScriptSearchRequest request, CancellationToken ct)
         => Ok(await scriptService.SearchAsync(request, ct));
+
+    /// <summary>Đối chiếu một trang câu đã duyệt, chỉ báo khác biệt và không ghi lại nhãn.</summary>
+    [HttpPost("audit-labels")]
+    [Authorize(Roles = "Admin")]
+    public async Task<PagedResult<LabelingPipeline.AuditResult>> AuditLabels(
+        [FromServices] LabelingPipeline pipeline, [FromQuery, Range(1, 100000)] int page, CancellationToken ct)
+    {
+        var scripts = await scriptService.SearchAsync(new ScriptSearchRequest
+        {
+            Status = ScriptStatus.Validated, ReviewedOnly = true,
+            Page = page, PageSize = 6, Sort = "scriptId", Dir = "asc"
+        }, ct);
+        var items = await pipeline.AuditAsync(
+            scripts.Items.Select(s => (s.ScriptId, s.CsContent, s.ViPlain)).ToArray(), ct);
+        return new(items, scripts.Page, scripts.PageSize, scripts.Total);
+    }
 
     /// <summary>Chi tiết một cặp câu, kèm bản đã bỏ nhãn, alignment và lịch sử duyệt nội dung.</summary>
     /// <remarks>

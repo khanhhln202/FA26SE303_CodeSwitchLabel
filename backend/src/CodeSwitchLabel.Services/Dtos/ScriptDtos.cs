@@ -381,6 +381,7 @@ public record ContributionSearchRequest : PageRequest
 
 public record ScriptSearchRequest : PageRequest
 {
+    public bool ReviewedOnly { get; init; }
     public ScriptStatus? Status { get; init; }
     public string? Domain { get; init; }
     public string? Keyword { get; init; }
