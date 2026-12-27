@@ -36,7 +36,7 @@ public sealed class LabelingPipeline(
 
     internal sealed record Suggestion(string TaggedText, string Language, string Source, bool NeedsReview,
         IReadOnlyList<AlignmentItem> Alignment, string? PendingStage = null);
-    private sealed record Segment(int Id, string[] Tokens);
+    private sealed record Segment(int Id, string[] Tokens, string? Reference = null);
     private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment);
     internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment);
 
@@ -46,9 +46,11 @@ public sealed class LabelingPipeline(
     {
         get
         {
-            var initialModels = InitialTargets.Select(target => target.Model).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var initial = InitialTargets;
             return configs.Targets("crossCheck")
-                .Where(target => !initialModels.Contains(target.Model)).ToArray();
+                .Where(target => !initial.Any(first =>
+                    first.Model.Equals(target.Model, StringComparison.OrdinalIgnoreCase) &&
+                    first.ApiKey == target.ApiKey)).ToArray();
         }
     }
 
@@ -95,6 +97,37 @@ public sealed class LabelingPipeline(
         CodeSwitchText.Parse(tagged)
             .SelectMany(span => Normalize(span.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries)
                 .Select(token => (token, span.IsEnglish ? "en" : "vi")));
+
+    public sealed record LabelDifference(int Position, string Token, string Current, string Suggested);
+    public sealed record AuditResult(string ScriptId, string Text, bool Checked, LabelDifference[] Differences);
+
+    public async Task<AuditResult[]> AuditAsync(
+        IReadOnlyList<(string Id, string Tagged, string Vietnamese)> scripts, CancellationToken ct)
+    {
+        if (scripts.Count == 0) return [];
+        await configs.LoadAsync(ct);
+        var targets = CrossCheck;
+        if (targets.Count == 0)
+            throw new UnprocessableException("cross_check_missing", "Chưa có cấu hình Đối chiếu khả dụng.");
+
+        var words = scripts.Select(s => TaggedWords(s.Tagged).ToArray()).ToArray();
+        var batch = words.Select((tokens, i) => new Segment(i + 1,
+            tokens.Select(t => t.Token).ToArray(), scripts[i].Vietnamese))
+            .Where(s => s.Tokens.Length > 0).ToArray();
+        var proposed = batch.ToDictionary(s => s.Id, s => words[s.Id - 1].Select(t => t.Label).ToArray());
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var answers = await RequestAsync(targets, batch, proposed, ct, budget.Token);
+        return scripts.Select((script, i) =>
+        {
+            var text = CodeSwitchText.Strip(script.Tagged);
+            if (!answers.TryGetValue(i + 1, out var answer))
+                return new AuditResult(script.Id, text, false, []);
+            var differences = words[i].Select((word, index) =>
+                new LabelDifference(index + 1, word.Token, word.Label, answer.Labels[index]))
+                .Where(d => d.Current != d.Suggested).ToArray();
+            return new AuditResult(script.Id, text, true, differences);
+        }).ToArray();
+    }
 
     internal sealed record ScriptCheck(string TaggedText, IReadOnlySet<int> DisputedPositions);
 
@@ -397,7 +430,7 @@ public sealed class LabelingPipeline(
                         {
                             id = segment.Id, tokens = segment.Tokens, proposedLabels = proposed?.GetValueOrDefault(segment.Id),
                             crossCheckLabels = disagreement?.GetValueOrDefault(segment.Id),
-                            vietnameseReference
+                            vietnameseReference = segment.Reference ?? vietnameseReference
                         })) }
                     }
                 }, linked.Token, retryTransient: false);
