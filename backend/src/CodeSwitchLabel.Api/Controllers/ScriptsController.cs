@@ -41,6 +41,11 @@ public class ScriptsController(
         => Ok(await scriptService.SearchAsync(request, ct));
 
     /// <summary>Đối chiếu một trang câu đã duyệt, chỉ báo khác biệt và không ghi lại nhãn.</summary>
+    /// <remarks>
+    /// Bắt đầu với page=1 để kiểm tra tối đa sáu câu đã được reviewer duyệt. Mỗi lần gọi sử dụng hạn mức AI.
+    /// Đọc differences để xem từ và nhãn đề xuất. Nếu checked=false thì câu chưa có kết quả và cần thử lại.
+    /// Khi hasNext=true, tăng page thêm một để tiếp tục kiểm tra.
+    /// </remarks>
     [HttpPost("audit-labels")]
     [Authorize(Roles = "Admin")]
     public async Task<PagedResult<LabelingPipeline.AuditResult>> AuditLabels(
