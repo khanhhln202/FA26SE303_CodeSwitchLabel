@@ -505,7 +505,8 @@ public sealed class LabelingPipeline(
                 var ids = ModelIds(target.Model, envelope.RootElement);
                 foreach (var (id, answer) in answers)
                 {
-                    if (disagreement is null && proposed is not null && answer.Labels.SequenceEqual(proposed[id]))
+                    var segment = eligible.First(s => s.Id == id);
+                    if (disagreement is null && proposed is not null && Agrees(segment, proposed[id], answer.Labels))
                     {
                         if (scriptSources is not null)
                         {
@@ -515,9 +516,9 @@ public sealed class LabelingPipeline(
                         }
                         else if (alignments?.GetValueOrDefault(id) is { Count: > 0 } draft)
                         {
-                            var tokens = eligible.First(s => s.Id == id).Tokens;
-                            ResolveAlignment(tokens, answer.Labels, draft, out var draftComplete);
-                            ResolveAlignment(tokens, answer.Labels, answer.Alignment, out var checkComplete);
+                            var tokens = segment.Tokens;
+                            ResolveAlignment(tokens, proposed[id], draft, out var draftComplete);
+                            ResolveAlignment(tokens, proposed[id], answer.Alignment, out var checkComplete);
                             if (draftComplete && !checkComplete) continue;
                         }
                     }

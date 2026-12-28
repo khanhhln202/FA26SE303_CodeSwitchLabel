@@ -16,6 +16,20 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task NumericTagDifferenceStillRequiresTranslationCoverage()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
+            ? """[{"id":1,"labels":["en","vi"],"alignment":[]}]"""
+            : """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"}]}]""")));
+        var draft = new LabelingPipeline.SavedDraft("[en]scan 2", [new() { Source = "scan", Target = "quét" }]);
+        var result = await Create(http, useInitial: false, backup: true).SuggestAsync([(1, "scan 2")],
+            EmptyDictionary, TestContext.Current.CancellationToken,
+            savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft> { [1] = draft });
+
+        Assert.Equal(LabelingPipeline.Verified, result[1].Source);
+    }
+
+    [Fact]
     public async Task PartialVideoCheckFallsBackToCompleteAnswer()
     {
         using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
