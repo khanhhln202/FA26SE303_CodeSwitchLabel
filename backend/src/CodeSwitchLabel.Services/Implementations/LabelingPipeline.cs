@@ -458,6 +458,7 @@ public sealed class LabelingPipeline(
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget);
         var accepted = new Dictionary<int, Answer>();
         var routedFallback = new Dictionary<int, Answer>();
+        var partialChecks = new Dictionary<int, Answer>();
         // Different segments may come from different initial fallbacks. Keep the
         // configured order within each pass and never resend an accepted segment.
         var attempts = targets.Select(target => (Target: target, Same: false));
@@ -514,12 +515,16 @@ public sealed class LabelingPipeline(
                                 answer.Alignment.Any(a => string.IsNullOrWhiteSpace(a.Target)))
                                 continue;
                         }
-                        else if (alignments?.GetValueOrDefault(id) is { Count: > 0 } draft)
+                        else if (alignments is not null)
                         {
-                            var tokens = segment.Tokens;
-                            ResolveAlignment(tokens, proposed[id], draft, out var draftComplete);
-                            ResolveAlignment(tokens, proposed[id], answer.Alignment, out var checkComplete);
-                            if (draftComplete && !checkComplete) continue;
+                            var matches = ResolveAlignment(segment.Tokens, proposed[id], answer.Alignment, out var complete);
+                            if (!complete || matches.Count != answer.Alignment.Count)
+                            {
+                                // Salvage labels and useful spans only after all complete checks have been tried.
+                                if (matches.Count > 0 || alignments[id].Count == 0)
+                                    partialChecks.TryAdd(id, answer with { LabelModels = ids });
+                                continue;
+                            }
                         }
                     }
                     var result = answer with { LabelModels = ids };
@@ -541,6 +546,7 @@ public sealed class LabelingPipeline(
             }
         }
         foreach (var (id, answer) in routedFallback) accepted.TryAdd(id, answer);
+        foreach (var (id, answer) in partialChecks) accepted.TryAdd(id, answer);
         return accepted;
     }
 

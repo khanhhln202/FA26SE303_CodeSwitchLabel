@@ -16,6 +16,26 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task EmptyCheckForPartialDraftTriesBackupAndKeepsBothTranslations()
+    {
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, _, _) =>
+        {
+            calls.Add(model);
+            return Task.FromResult(model == "cross"
+                ? """[{"id":1,"labels":["en","en"],"alignment":[]}]"""
+                : """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"},{"source":"file","target":"tệp"}]}]""");
+        }));
+        var draft = new LabelingPipeline.SavedDraft("[en]scan file", [new() { Source = "scan", Target = "quét" }]);
+        var result = await Create(http, useInitial: false, backup: true).SuggestAsync([(1, "scan file")],
+            EmptyDictionary, TestContext.Current.CancellationToken,
+            savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft> { [1] = draft });
+
+        Assert.Equal(["cross", "other"], calls);
+        Assert.Equal(["quét", "tệp"], result[1].Alignment.Select(a => a.Target));
+    }
+
+    [Fact]
     public async Task NumericTagDifferenceStillRequiresTranslationCoverage()
     {
         using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
