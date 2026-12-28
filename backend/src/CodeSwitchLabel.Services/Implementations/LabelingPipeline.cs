@@ -154,8 +154,7 @@ public sealed class LabelingPipeline(
         var labels = words.Select(word => word.Label).ToArray();
         var segment = new Segment(1, words.Select(word => word.Token).ToArray());
         var check = await RequestAsync(crossCheck, [segment], new() { [1] = labels }, ct, modelBudget, vietnamese,
-            alignments: new() { [1] = alignment }, labelModels: _ => labelModels,
-            scriptSources: words.Where(w => w.Label == "en").SelectMany(w => CodeSwitchText.Tokenize(w.Token)).ToArray());
+            alignments: new() { [1] = alignment }, labelModels: _ => labelModels);
         if (!check.TryGetValue(1, out var answer)) return null;
         var disputedTokens = DisputedPositions(segment, labels, answer.Labels);
         var disputedWords = new HashSet<int>();
@@ -456,7 +455,7 @@ public sealed class LabelingPipeline(
         Dictionary<int, string[]>? proposed, CancellationToken ct, CancellationToken budget,
         string? vietnameseReference = null, Dictionary<int, Answer>? disagreement = null,
         Dictionary<int, IReadOnlyList<AlignmentItem>>? alignments = null,
-        Func<int, string[]?>? labelModels = null, string[]? scriptSources = null)
+        Func<int, string[]?>? labelModels = null)
     {
         ct.ThrowIfCancellationRequested();
         if (budget.IsCancellationRequested || targets.Count == 0) return [];
@@ -533,28 +532,35 @@ public sealed class LabelingPipeline(
                 foreach (var (id, answer) in answers)
                 {
                     var segment = eligible.First(s => s.Id == id);
-                    if (disagreement is null && proposed is not null && Agrees(segment, proposed[id], answer.Labels))
+                    var result = answer with { LabelModels = ids };
+                    if (disagreement is null && proposed is not null && alignments is not null)
                     {
-                        if (scriptSources is not null)
+                        var agrees = Agrees(segment, proposed[id], answer.Labels);
+                        var labels = agrees ? proposed[id] : answer.Labels;
+                        if (vietnameseReference is not null)
                         {
-                            if (!scriptSources.SequenceEqual(answer.Alignment.Select(a => a.Source), StringComparer.OrdinalIgnoreCase) ||
+                            var sources = segment.Tokens.Where((_, i) => labels[i] == "en")
+                                .SelectMany(token => CodeSwitchText.Tokenize(token));
+                            if (!sources.SequenceEqual(answer.Alignment.Select(a => a.Source), StringComparer.OrdinalIgnoreCase) ||
                                 !answer.Alignment.All(HasValidScriptTarget))
-                                continue;
-                        }
-                        else if (alignments is not null)
-                        {
-                            if (!answer.HasAlignment && alignments[id].Count > 0) continue;
-                            var matches = ResolveAlignment(segment.Tokens, proposed[id], answer.Alignment, out var complete);
-                            if (!complete || matches.Count != answer.Alignment.Count || !answer.Alignment.All(HasValidTarget))
                             {
-                                // Salvage labels and useful spans only after all complete checks have been tried.
-                                if (matches.Count > 0 || alignments[id].Count == 0)
-                                    partialChecks.TryAdd(id, answer with { LabelModels = ids });
+                                if (!agrees) partialChecks.TryAdd(id, result);
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            var matches = ResolveAlignment(segment.Tokens, labels, answer.Alignment, out var complete);
+                            if ((!answer.HasAlignment && alignments[id].Count > 0) ||
+                                !complete || matches.Count != answer.Alignment.Count || !answer.Alignment.All(HasValidTarget))
+                            {
+                                // Salvage disagreements and useful spans only after trying all complete checks.
+                                if (!agrees || matches.Count > 0 || alignments[id].Count == 0)
+                                    partialChecks.TryAdd(id, result);
                                 continue;
                             }
                         }
                     }
-                    var result = answer with { LabelModels = ids };
                     if (!same && ids.Length > 1 && SameModel(labelModels?.Invoke(id), ids[1]))
                         routedFallback.TryAdd(id, result);
                     else

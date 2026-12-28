@@ -42,6 +42,20 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public async Task IncompleteScriptDisagreementWaitsForBackup()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
+            ? """[{"id":1,"labels":["vi","en"]}]"""
+            : """[{"id":1,"labels":["vi","en"],"alignment":[{"source":"file","target":"tệp"}]}]""")));
+        var check = await Create(http, backup: true).CheckScriptAsync("[en]scan file", "scan tệp",
+            [new() { Source = "scan", Target = "quét" }, new() { Source = "file", Target = "tệp" }],
+            TestContext.Current.CancellationToken, default, null);
+        Assert.NotNull(check);
+        Assert.Contains(0, check.DisputedPositions);
+        Assert.Equal("tệp", Assert.Single(check.Alignment).Target);
+    }
+
+    [Fact]
     public async Task OmittedNameCheckTriesBackupWithoutRepair()
     {
         var calls = new List<string>();
