@@ -324,6 +324,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         return db.TaskRecordings.Where(tr => (taskId == null || scope.Contains(tr.TaskId)) && tr.Task.RecordingTaskId != null &&
             db.Reviews.Any(v => v.TaskId == tr.TaskId && v.ReviewerId == reviewerId &&
                 v.Decision == ReviewDecision.Rejected &&
+                // A vote covers the pair available at review time, never later retakes.
+                v.ReviewedAt >= tr.Recording.RecordedAt &&
                 v.Recording.ScriptId == tr.Recording.ScriptId &&
                 v.Recording.SpeakerId == tr.Recording.SpeakerId))
             .Select(tr => tr.RecordingId);
