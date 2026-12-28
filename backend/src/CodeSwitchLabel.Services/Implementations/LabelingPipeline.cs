@@ -277,6 +277,9 @@ public sealed class LabelingPipeline(
                 if (!redone.TryGetValue(segment.Id, out var redo)) continue;
                 var checkedDraft = second[segment.Id];
                 var positions = DisputedPositions(segment, proposed[segment.Id], checkedDraft.Labels);
+                if (saved.ContainsKey(segment.Id))
+                    positions.UnionWith(Enumerable.Range(0, segment.Tokens.Length)
+                        .Where(i => evidence[segment.Id][i] is null));
                 var revised = Resolve(segment, RuleLabels(segment, learned, positions), redo.Labels);
                 var corrected = ResolveAlignment(segment.Tokens, revised, redo.Alignment, out var complete);
                 if (!complete)
