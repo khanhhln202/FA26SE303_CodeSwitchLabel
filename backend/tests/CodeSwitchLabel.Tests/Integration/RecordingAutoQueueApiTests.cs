@@ -48,7 +48,9 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
         var waveId = await CreateWaveAssignedToAsync(admin, await GetUserIdAsync(manager));
         var deadline = DateTimeOffset.UtcNow.AddDays(7);
 
-        var response = await PostAsync("/api/tasks/recording-review", new
+        using var client = CreateAuthenticatedClient(manager);
+        client.DefaultRequestHeaders.Add("X-Forwarded-Proto", "https");
+        using var response = await client.PostAsJsonAsync("/api/tasks/recording-review", new
         {
             recording = new
             {
@@ -68,9 +70,10 @@ public sealed class RecordingAutoQueueApiTests : ApiTestBase
                 deadline,
                 description = "API pair review"
             }
-        }, manager);
+        }, TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal(Uri.UriSchemeHttps, response.Headers.Location?.Scheme);
         using var result = await ReadJsonAsync(response);
         Assert.Equal("Recording", result.RootElement.GetProperty("recording")
             .GetProperty("summary").GetProperty("taskType").GetString());

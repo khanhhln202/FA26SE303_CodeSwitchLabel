@@ -224,11 +224,11 @@ builder.Services.AddCors(options =>
         .AllowAnyMethod());
 });
 
-// Caddy runs in the same Docker bridge network and appends the real client IP to
-// X-Forwarded-For. Trust only Docker's private IPv4 pool, never arbitrary callers.
+// Caddy terminates TLS. Use its public scheme for absolute Location headers
+// and its client IP for rate limiting, keeping the existing proxy trust boundary.
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
     options.KnownIPNetworks.Add(new System.Net.IPNetwork(IPAddress.Parse("172.16.0.0"), 12));
 });
 
