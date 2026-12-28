@@ -96,7 +96,8 @@ public sealed class LabelingPipelineTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task PrefersAnotherModelPerDraftAndFallsBackToTheOriginal(bool unavailable)
+    [InlineData(true, true)]
+    public async Task PrefersAnotherModelPerDraftAndFallsBackToTheOriginal(bool unavailable, bool omitted = false)
     {
         var calls = new List<string>();
         using var http = new HttpClient(new ModelHandler((model, batch, _) =>
@@ -106,7 +107,8 @@ public sealed class LabelingPipelineTests
             calls.Add($"{model}:{id}");
             Assert.Equal("quét", item.GetProperty("proposedAlignment")[0].GetProperty("target").GetString());
             if (unavailable && model == "other")
-                return Task.FromResult("""[{"id":1,"labels":["en"],"alignment":"invalid"}]""");
+                return Task.FromResult(omitted ? """[{"id":1,"labels":["en"]}]"""
+                    : """[{"id":1,"labels":["en"],"alignment":"invalid"}]""");
             return Task.FromResult(JsonSerializer.Serialize(new[] { new
             {
                 id, labels = new[] { "en" }, alignment = new[] { new { source = "scan", target = "quét" } }

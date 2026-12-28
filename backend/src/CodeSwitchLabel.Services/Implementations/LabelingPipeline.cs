@@ -506,6 +506,10 @@ public sealed class LabelingPipeline(
                 var ids = ModelIds(target.Model, envelope.RootElement);
                 foreach (var (id, answer) in answers)
                 {
+                    if (disagreement is null && proposed is not null && answer.Alignment.Count == 0 &&
+                        answer.Labels.Contains("en") && answer.Labels.SequenceEqual(proposed[id]) &&
+                        alignments?.GetValueOrDefault(id)?.Count > 0)
+                        continue;
                     var result = answer with { LabelModels = ids };
                     if (!same && ids.Length > 1 && SameModel(labelModels?.Invoke(id), ids[1]))
                         routedFallback.TryAdd(id, result);
