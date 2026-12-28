@@ -75,6 +75,7 @@ public class SourceSegment
 
     /// <summary>llm, rules_fallback, or reviewer.</summary>
     public string? LabelSuggestionSource { get; set; }
+    public string[]? LabelModels { get; set; }
     public bool LabelNeedsReview { get; set; } = true;
 
     /// <summary>Nhãn ngôn ngữ của câu: "vi", "en", hoặc null khi Reviewer chưa gán.</summary>

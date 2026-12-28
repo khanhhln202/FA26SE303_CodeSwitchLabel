@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V86
+-- BASELINE: V88
 -- ============================================================
 
 BEGIN;
@@ -2515,3 +2515,6 @@ CREATE TABLE llm_key_daily_usage (
     PRIMARY KEY (key_hash, usage_day)
 );
 COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V86';
+
+ALTER TABLE source_segment ADD COLUMN label_models text[];
+COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V88';

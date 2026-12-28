@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Services.Abstractions;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -35,29 +36,34 @@ public sealed class LabelingPipeline(
     private static readonly HashSet<string> VietnameseWords = new(StringComparer.OrdinalIgnoreCase) { "sao", "khong" };
 
     internal sealed record Suggestion(string TaggedText, string Language, string Source, bool NeedsReview,
-        IReadOnlyList<AlignmentItem> Alignment, string? PendingStage = null);
+        IReadOnlyList<AlignmentItem> Alignment, string? PendingStage = null, string[]? LabelModels = null);
     private sealed record Segment(int Id, string[] Tokens, string? Reference = null);
-    private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment);
-    internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment);
+    private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
+    internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
+
+    // A router's configured ID and the model it actually selected both identify the draft.
+    internal static string[] ModelIds(string configured, JsonElement response) =>
+        response.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String &&
+        !string.IsNullOrWhiteSpace(model.GetString()) && model.GetString() != configured
+            ? [configured, model.GetString()!] : [configured];
+
+    private static bool SameModel(string[]? models, string candidate)
+    {
+        static string Name(string id) => id.Trim().Split('/')[^1].Split(':')[0];
+        return models?.Any(id => Name(id).Equals(Name(candidate), StringComparison.OrdinalIgnoreCase)) == true;
+    }
 
     internal IReadOnlyList<LlmTarget> InitialTargets => configs.Targets("initial").ToArray();
 
-    private IReadOnlyList<LlmTarget> CrossCheck
-    {
-        get
-        {
-            var initial = InitialTargets;
-            return configs.Targets("crossCheck")
-                .Where(target => !initial.Any(first =>
-                    first.Model.Equals(target.Model, StringComparison.OrdinalIgnoreCase) &&
-                    first.ApiKey == target.ApiKey)).ToArray();
-        }
-    }
+    private IReadOnlyList<LlmTarget> CrossCheck => configs.Targets("crossCheck").ToArray();
+
+    // A second request is mandatory for AI drafts, even with only one configured model.
+    private IReadOnlyList<LlmTarget> CheckTargets => CrossCheck is { Count: > 0 } targets ? targets : InitialTargets;
 
     internal async Task<DateTimeOffset?> BlockedUntilAsync(string stage, DateTimeOffset now, CancellationToken ct)
     {
         DateTimeOffset? earliest = null;
-        foreach (var target in stage == "initial" ? InitialTargets : CrossCheck)
+        foreach (var target in stage == "initial" ? InitialTargets : CheckTargets)
         {
             var block = await transport.GetBlockAsync(target, ct);
             if (block is null) return null;
@@ -68,7 +74,8 @@ public sealed class LabelingPipeline(
     }
 
     internal Task LoadAsync(CancellationToken ct) => configs.LoadAsync(ct);
-    internal bool CanCrossCheck => CrossCheck.Count > 0;
+    internal bool CanCrossCheck => CheckTargets.Count > 0;
+    internal bool HasConfiguredCheck => CrossCheck.Count > 0;
 
     internal static string Normalize(string text)
     {
@@ -129,17 +136,41 @@ public sealed class LabelingPipeline(
         }).ToArray();
     }
 
-    internal sealed record ScriptCheck(string TaggedText, IReadOnlySet<int> DisputedPositions);
+    internal async Task<VideoTaggedSegment[]> CheckVideoDraftsAsync(VideoTaggedSegment[] drafts, CancellationToken ct)
+    {
+        foreach (var indices in Enumerable.Range(0, drafts.Length).Chunk(BatchSize))
+        {
+            var tokens = indices.ToDictionary(i => i, i => TaggedWords(drafts[i].Tagged).ToArray());
+            var batch = indices.Select(i => new Segment(i, tokens[i].Select(t => t.Token).ToArray())).ToArray();
+            var labels = indices.ToDictionary(i => i, i => tokens[i].Select(t => t.Label).ToArray());
+            var answers = await RequestAsync(CheckTargets, batch, labels, ct, default,
+                alignments: indices.ToDictionary(i => i, i => (IReadOnlyList<AlignmentItem>)drafts[i].Alignment),
+                labelModels: id => drafts[id].LabelModels);
+            foreach (var segment in batch)
+            {
+                var id = segment.Id;
+                if (answers.TryGetValue(id, out var check) && Agrees(segment, labels[id], check.Labels) &&
+                    ConfirmsAlignment(segment, labels[id], drafts[id].Alignment, check))
+                    drafts[id] = drafts[id] with { NeedsReview = false };
+            }
+        }
+        return drafts;
+    }
 
-    internal async Task<ScriptCheck?> CheckScriptAsync(string tagged, string vietnamese, CancellationToken ct, CancellationToken modelBudget)
+    internal sealed record ScriptCheck(string TaggedText, IReadOnlySet<int> DisputedPositions, bool AlignmentConfirmed,
+        IReadOnlyList<AlignmentItem> Alignment);
+
+    internal async Task<ScriptCheck?> CheckScriptAsync(string tagged, string vietnamese,
+        IReadOnlyList<AlignmentItem> alignment, CancellationToken ct, CancellationToken modelBudget, string[]? labelModels)
     {
         await configs.LoadAsync(ct);
-        var crossCheck = CrossCheck;
+        var crossCheck = CheckTargets;
         if (crossCheck.Count == 0) return null;
         var words = TaggedWords(tagged).ToArray();
         var labels = words.Select(word => word.Label).ToArray();
         var segment = new Segment(1, words.Select(word => word.Token).ToArray());
-        var check = await RequestAsync(crossCheck, [segment], new() { [1] = labels }, ct, modelBudget, vietnamese);
+        var check = await RequestAsync(crossCheck, [segment], new() { [1] = labels }, ct, modelBudget, vietnamese,
+            alignments: new() { [1] = alignment }, labelModels: _ => labelModels);
         if (!check.TryGetValue(1, out var answer)) return null;
         var disputedTokens = DisputedPositions(segment, labels, answer.Labels);
         var disputedWords = new HashSet<int>();
@@ -150,7 +181,8 @@ public sealed class LabelingPipeline(
             if (disputedTokens.Contains(index)) disputedWords.UnionWith(Enumerable.Range(wordIndex, count));
             wordIndex += count;
         }
-        return new ScriptCheck(Render(segment.Tokens.Zip(answer.Labels)), disputedWords);
+        return new ScriptCheck(Render(segment.Tokens.Zip(answer.Labels)), disputedWords,
+            ConfirmsAlignment(segment, labels, alignment, answer), answer.Alignment);
     }
 
     private static string Render(IEnumerable<(string Token, string Label)> words)
@@ -175,7 +207,7 @@ public sealed class LabelingPipeline(
     {
         var results = new Dictionary<int, Suggestion>();
         await configs.LoadAsync(ct);
-        var crossCheck = CrossCheck;
+        var crossCheck = CheckTargets;
         var primary = InitialTargets;
         var segments = input.Select(item => new Segment(item.Position,
             Normalize(item.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries)))
@@ -193,7 +225,7 @@ public sealed class LabelingPipeline(
                 {
                     var words = TaggedWords(draft.TaggedText).ToArray();
                     if (segment.Tokens.SequenceEqual(words.Select(word => word.Token)))
-                        saved.Add(segment.Id, new Answer(words.Select(word => word.Label).ToArray(), draft.Alignment));
+                        saved.Add(segment.Id, new Answer(words.Select(word => word.Label).ToArray(), draft.Alignment, draft.LabelModels));
                 }
                 catch (FormatException) { /* Regenerate legacy drafts whose tags cannot be read. */ }
             }
@@ -207,7 +239,7 @@ public sealed class LabelingPipeline(
                     out var complete);
                 if (complete)
                 {
-                    if (crossCheck.Count == 0)
+                    if (!HasConfiguredCheck && !saved.ContainsKey(segment.Id))
                     {
                         results.Add(segment.Id, CreateSuggestion(segment, labels, RulesComplete, false, alignment));
                         continue;
@@ -234,35 +266,55 @@ public sealed class LabelingPipeline(
             var proposed = batch.ToDictionary(segment => segment.Id, segment =>
                 completeRules.GetValueOrDefault(segment.Id)?.Labels ?? Resolve(segment, evidence[segment.Id],
                     (first.GetValueOrDefault(segment.Id) ?? saved.GetValueOrDefault(segment.Id))?.Labels));
-            var second = crossCheck.Count == 0
-                ? new Dictionary<int, Answer>()
-                : await RequestAsync(crossCheck, batch, proposed, ct, modelBudget);
+            var alignments = batch.ToDictionary(s => s.Id, s =>
+                (completeRules.GetValueOrDefault(s.Id) ?? first.GetValueOrDefault(s.Id) ??
+                 saved.GetValueOrDefault(s.Id))?.Alignment ?? []);
+            var toCheck = HasConfiguredCheck ? batch : batch.Where(s => first.ContainsKey(s.Id)).ToArray();
+            var second = await RequestAsync(crossCheck, toCheck, proposed, ct, modelBudget, alignments: alignments,
+                labelModels: id => (first.GetValueOrDefault(id) ?? saved.GetValueOrDefault(id))?.LabelModels);
             var disputed = batch.Where(segment => second.TryGetValue(segment.Id, out var check) &&
-                !Agrees(segment, proposed[segment.Id], check.Labels)).ToArray();
+                (!Agrees(segment, proposed[segment.Id], check.Labels) ||
+                 (check.Alignment.Count > 0 && !ConfirmsAlignment(segment, proposed[segment.Id], alignments[segment.Id], check)))).ToArray();
             var redone = disputed.Length == 0
                 ? new Dictionary<int, Answer>()
                 : await RequestAsync(primary, disputed, proposed, ct, modelBudget,
-                    disagreement: second.ToDictionary(entry => entry.Key, entry => entry.Value.Labels));
+                    disagreement: second, alignments: alignments);
+
+            // Recheck revised drafts once, without starting another correction loop.
+            var revisions = new Dictionary<int, Answer>();
+            foreach (var segment in disputed)
+            {
+                if (!redone.TryGetValue(segment.Id, out var redo)) continue;
+                var checkedDraft = second[segment.Id];
+                var positions = DisputedPositions(segment, proposed[segment.Id], checkedDraft.Labels);
+                var revised = Resolve(segment, RuleLabels(segment, learned, positions), redo.Labels);
+                revisions[segment.Id] = new(revised, ResolveAlignment(segment.Tokens, revised,
+                    redo.Alignment.Concat(alignments[segment.Id]).Concat(checkedDraft.Alignment), out _), redo.LabelModels);
+            }
+            var rechecked = revisions.Count == 0 ? new Dictionary<int, Answer>() : await RequestAsync(crossCheck,
+                disputed.Where(s => revisions.ContainsKey(s.Id)).ToArray(),
+                revisions.ToDictionary(x => x.Key, x => x.Value.Labels), ct, modelBudget,
+                alignments: revisions.ToDictionary(x => x.Key, x => x.Value.Alignment), labelModels: id => revisions[id].LabelModels);
 
             foreach (var segment in batch)
             {
                 var check = second.GetValueOrDefault(segment.Id);
                 var labels = proposed[segment.Id];
                 var draft = first.GetValueOrDefault(segment.Id) ?? saved.GetValueOrDefault(segment.Id);
-                if (check is not null && redone.TryGetValue(segment.Id, out var redo))
+                if (revisions.TryGetValue(segment.Id, out var revision))
                 {
-                    var positions = DisputedPositions(segment, labels, check.Labels);
-                    var redoRules = RuleLabels(segment, learned, positions);
-                    var revised = Resolve(segment, redoRules, redo.Labels);
-                    var previousAlignment = completeRules.GetValueOrDefault(segment.Id)?.Alignment ?? draft?.Alignment ?? [];
-                    var revisedAlignment = ResolveAlignment(segment.Tokens, revised,
-                        redo.Alignment.Concat(previousAlignment).Concat(check.Alignment), out _);
-                    results.Add(segment.Id, CreateSuggestion(segment, revised, InitialOnly, true, revisedAlignment));
+                    var confirmed = rechecked.TryGetValue(segment.Id, out var final) &&
+                        Agrees(segment, revision.Labels, final.Labels) &&
+                        ConfirmsAlignment(segment, revision.Labels, revision.Alignment, final);
+                    results.Add(segment.Id, CreateSuggestion(segment, revision.Labels,
+                        confirmed ? Verified : InitialOnly, !confirmed, revision.Alignment)
+                        with { PendingStage = final is null ? "crossCheck" : null, LabelModels = revision.LabelModels });
                     continue;
                 }
                 if (completeRules.TryGetValue(segment.Id, out var rules))
                 {
-                    var confirmed = check is not null && Agrees(segment, labels, check.Labels);
+                    var confirmed = check is not null && Agrees(segment, labels, check.Labels) &&
+                        ConfirmsAlignment(segment, labels, rules.Alignment, check);
                     var ruleSource = confirmed ? RulesComplete : RulesUnchecked;
                     results.Add(segment.Id, CreateSuggestion(segment, labels, ruleSource, !confirmed, rules.Alignment)
                         with { PendingStage = check is null ? "crossCheck" : null });
@@ -270,7 +322,7 @@ public sealed class LabelingPipeline(
                 }
 
                 var checkAgreed = check is not null && Agrees(segment, labels, check.Labels);
-                var agreed = draft is not null && checkAgreed;
+                var agreed = draft is not null && checkAgreed && ConfirmsAlignment(segment, labels, draft.Alignment, check!);
                 var crossOnly = draft is null && check is not null;
                 if (crossOnly)
                     labels = Resolve(segment, evidence[segment.Id], check!.Labels);
@@ -284,7 +336,7 @@ public sealed class LabelingPipeline(
                 var missing = draft is null && check is null && primary.Count > 0 ? "initial"
                     : check is null && crossCheck.Count > 0 ? "crossCheck" : null;
                 results.Add(segment.Id, CreateSuggestion(segment, labels, source, !agreed, alignment)
-                    with { PendingStage = missing });
+                    with { PendingStage = missing, LabelModels = draft?.LabelModels });
             }
         }
         return results;
@@ -304,12 +356,19 @@ public sealed class LabelingPipeline(
         Enumerable.Range(0, proposed.Length).Where(index =>
             HasLetters(segment.Tokens[index]) && proposed[index] != checkedLabels[index]).ToHashSet();
 
+    private static bool ConfirmsAlignment(Segment segment, string[] labels,
+        IReadOnlyList<AlignmentItem> proposed, Answer check)
+    {
+        var draft = ResolveAlignment(segment.Tokens, labels, proposed, out var complete);
+        var verified = ResolveAlignment(segment.Tokens, labels, check.Alignment, out var checkedAll);
+        return complete && checkedAll && draft.SequenceEqual(verified);
+    }
+
     private static IReadOnlyList<AlignmentItem> ResolveAlignment(string[] tokens, string[] labels,
         IEnumerable<AlignmentItem> candidates, out bool complete)
     {
         var matches = new List<(int Start, AlignmentItem Item)>();
         var covered = new bool[tokens.Length];
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in candidates)
         {
             if (item is null || string.IsNullOrWhiteSpace(item.Source)) continue;
@@ -318,7 +377,7 @@ public sealed class LabelingPipeline(
             var target = item.Target?.Trim();
             var relation = item.Relation?.Trim().ToLowerInvariant();
             var proper = relation == "proper_noun" || string.Equals(source, target, StringComparison.OrdinalIgnoreCase);
-            if (words.Length == 0 || seen.Contains(source) ||
+            if (words.Length == 0 ||
                 (!proper && (string.IsNullOrWhiteSpace(target) || relation != "semantic_equivalent"))) continue;
 
             for (var start = 0; start <= tokens.Length - words.Length; start++)
@@ -336,7 +395,6 @@ public sealed class LabelingPipeline(
                     Relation = proper ? "proper_noun" : "semantic_equivalent"
                 }));
                 Array.Fill(covered, true, start, words.Length);
-                seen.Add(source);
                 break;
             }
         }
@@ -388,7 +446,9 @@ public sealed class LabelingPipeline(
 
     private async Task<Dictionary<int, Answer>> RequestAsync(IReadOnlyList<LlmTarget> targets, Segment[] batch,
         Dictionary<int, string[]>? proposed, CancellationToken ct, CancellationToken budget,
-        string? vietnameseReference = null, Dictionary<int, string[]>? disagreement = null)
+        string? vietnameseReference = null, Dictionary<int, Answer>? disagreement = null,
+        Dictionary<int, IReadOnlyList<AlignmentItem>>? alignments = null,
+        Func<int, string[]?>? labelModels = null)
     {
         ct.ThrowIfCancellationRequested();
         if (budget.IsCancellationRequested || targets.Count == 0) return [];
@@ -405,16 +465,27 @@ public sealed class LabelingPipeline(
             Return an empty alignment array when there are no applicable words. Never change or skip input tokens.
             """;
         var prompt = proposed is null ? instructions : instructions +
-            "\nIndependently verify the proposed labels and return the full label array, correcting any mistakes. " +
+            "\nVerify proposedLabels and proposedAlignment together. Return complete labels and alignment, correcting mistakes. " +
             "When provided, vietnameseReference is the equivalent Vietnamese sentence and may clarify ambiguous words.";
+        if (vietnameseReference is not null)
+            prompt += "\nFor scripts return exactly one alignment per English token in order, without grouping phrases.";
         if (disagreement is not null)
-            prompt += "\nRedo the labeling from the original tokens. proposedLabels and crossCheckLabels are competing suggestions.";
+            prompt += "\nCorrect both labels and alignment from the original tokens. Compare proposedLabels and proposedAlignment with crossCheckLabels and crossCheckAlignment. Preserve correct entries.";
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget);
         var accepted = new Dictionary<int, Answer>();
-        foreach (var target in targets)
+        var routedFallback = new Dictionary<int, Answer>();
+        // Different segments may come from different initial fallbacks. Keep the
+        // configured order within each pass and never resend an accepted segment.
+        var attempts = targets.Select(target => (Target: target, Same: false));
+        if (labelModels is not null) attempts = attempts.Concat(targets.Select(target => (target, true)));
+        foreach (var (target, same) in attempts)
         {
             ct.ThrowIfCancellationRequested();
             if (batch.Length == 0 || budget.IsCancellationRequested) break;
+            var eligible = labelModels is null ? batch : batch.Where(segment =>
+                SameModel(labelModels(segment.Id), target.Model) == same &&
+                (!same || !routedFallback.ContainsKey(segment.Id))).ToArray();
+            if (eligible.Length == 0) continue;
             var received = false;
             try
             {
@@ -422,14 +493,16 @@ public sealed class LabelingPipeline(
                 {
                     model,
                     temperature = 0,
-                    max_tokens = Math.Clamp(256 + batch.Sum(segment => segment.Tokens.Length) * 32, 512, 8192),
+                    max_tokens = Math.Clamp(256 + eligible.Sum(segment => segment.Tokens.Length) * 32, 512, 8192),
                     messages = new[]
                     {
                         new { role = "system", content = prompt },
-                        new { role = "user", content = JsonSerializer.Serialize(batch.Select(segment => new
+                        new { role = "user", content = JsonSerializer.Serialize(eligible.Select(segment => new
                         {
                             id = segment.Id, tokens = segment.Tokens, proposedLabels = proposed?.GetValueOrDefault(segment.Id),
-                            crossCheckLabels = disagreement?.GetValueOrDefault(segment.Id),
+                            proposedAlignment = alignments?.GetValueOrDefault(segment.Id),
+                            crossCheckLabels = disagreement?.GetValueOrDefault(segment.Id)?.Labels,
+                            crossCheckAlignment = disagreement?.GetValueOrDefault(segment.Id)?.Alignment,
                             vietnameseReference = segment.Reference ?? vietnameseReference
                         })) }
                     }
@@ -443,9 +516,17 @@ public sealed class LabelingPipeline(
                     var newline = content.IndexOf('\n');
                     if (newline >= 0 && newline < content.Length - 3) content = content[(newline + 1)..^3].Trim();
                 }
-                var answers = ParseAnswers(content, batch);
+                var answers = ParseAnswers(content, eligible);
                 if (answers.Count == 0) throw new JsonException();
-                foreach (var pair in answers) accepted.Add(pair.Key, pair.Value);
+                var ids = ModelIds(target.Model, envelope.RootElement);
+                foreach (var (id, answer) in answers)
+                {
+                    var result = answer with { LabelModels = ids };
+                    if (!same && ids.Length > 1 && SameModel(labelModels?.Invoke(id), ids[1]))
+                        routedFallback.TryAdd(id, result);
+                    else
+                        accepted.Add(id, result);
+                }
                 batch = batch.Where(x => !accepted.ContainsKey(x.Id)).ToArray();
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && ex is
@@ -458,6 +539,7 @@ public sealed class LabelingPipeline(
                     await transport.InvalidResponseAsync(target, ct);
             }
         }
+        foreach (var (id, answer) in routedFallback) accepted.TryAdd(id, answer);
         return accepted;
     }
 

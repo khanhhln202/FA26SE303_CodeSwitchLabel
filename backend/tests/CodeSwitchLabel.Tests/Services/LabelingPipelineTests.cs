@@ -16,12 +16,18 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
-    public async Task FallbackOnlyInitialModelCannotAlsoCrossCheck()
+    public async Task SameModelAndKeyStillReceiveASeparateCheckWithAlignment()
     {
-        using var http = new HttpClient(new ModelHandler((model, _, _) =>
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
         {
-            Assert.Equal("shared", model);
-            return Task.FromResult("""[{"id":1,"labels":["en","en"]}]""");
+            calls.Add(model);
+            if (calls.Count == 2)
+            {
+                Assert.Equal("en", batch[0].GetProperty("proposedLabels")[0].GetString());
+                Assert.Equal("xin chào thế giới", batch[0].GetProperty("proposedAlignment")[0].GetProperty("target").GetString());
+            }
+            return Task.FromResult("""[{"id":1,"labels":["en","en"],"alignment":[{"source":"Hello world","target":"xin chào thế giới"}]}]""");
         }));
         var transport = new LlmTransport(http, TimeProvider.System, NullLogger<LlmTransport>.Instance);
         var initial = Options.Create(new LlmOptions
@@ -38,8 +44,46 @@ public sealed class LabelingPipelineTests
         var labels = await pipeline.SuggestAsync([(1, "Hello world")], EmptyDictionary,
             TestContext.Current.CancellationToken);
 
-        Assert.False(pipeline.CanCrossCheck);
-        Assert.Equal(LabelingPipeline.InitialOnly, labels[1].Source);
+        Assert.True(pipeline.CanCrossCheck);
+        Assert.Equal(["shared", "SHARED"], calls);
+        Assert.Equal(LabelingPipeline.Verified, labels[1].Source);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrefersAnotherModelPerDraftAndFallsBackToTheOriginal(bool unavailable)
+    {
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
+        {
+            var item = Assert.Single(batch.EnumerateArray());
+            var id = item.GetProperty("id").GetInt32();
+            calls.Add($"{model}:{id}");
+            Assert.Equal("quét", item.GetProperty("proposedAlignment")[0].GetProperty("target").GetString());
+            if (unavailable && model == "other") return Task.FromResult("[]");
+            return Task.FromResult(JsonSerializer.Serialize(new[] { new
+            {
+                id, labels = new[] { "en" }, alignment = new[] { new { source = "scan", target = "quét" } }
+            } }));
+        }));
+        var monitor = new Mock<IOptionsMonitor<LlmOptions>>();
+        monitor.Setup(x => x.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions
+        {
+            Endpoint = "https://cross.example/v1", Model = "gemini",
+            Fallbacks = [new() { Name = "backup", Endpoint = "https://cross.example/v1", Model = "other" }]
+        });
+        var pipeline = new LabelingPipeline(new LlmTransport(http, TimeProvider.System,
+            NullLogger<LlmTransport>.Instance), new LlmConfigStore(Options.Create(new LlmOptions()), monitor.Object),
+            NullLogger<LabelingPipeline>.Instance);
+        var results = await pipeline.SuggestAsync([(1, "scan"), (2, "scan")], EmptyDictionary,
+            TestContext.Current.CancellationToken, savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft>
+            {
+                [1] = new("[en]scan", [new() { Source = "scan", Target = "quét" }], ["openrouter/free", "google/Gemini:free"]),
+                [2] = new("[en]scan", [new() { Source = "scan", Target = "quét" }], ["other"])
+            });
+        Assert.Equal(unavailable ? new[] { "gemini:2", "other:1", "gemini:1" } : ["gemini:2", "other:1"], calls);
+        Assert.All(results.Values, r => Assert.Equal(LabelingPipeline.Verified, r.Source));
     }
 
     [Fact]
@@ -86,12 +130,12 @@ public sealed class LabelingPipelineTests
                 Assert.Equal(["vi", "vi", "vi", "vi", "vi", "en", "en", "en"],
                     batch[0].GetProperty("proposedLabels").EnumerateArray().Select(label => label.GetString()));
                 return Task.FromResult("""
-                    [{"id":5,"labels":["vi","vi","vi","vi","vi","en","en","vi"]},
+                    [{"id":5,"labels":["vi","vi","vi","vi","vi","en","en","vi"],"alignment":[{"source":"machine learning","target":"học máy"}]},
                      {"id":6,"labels":["en","en"]}]
                     """);
             }
             return Task.FromResult("""
-                [{"id":5,"labels":["en","en","en","en","en","en","en","vi"]},
+                [{"id":5,"labels":["en","en","en","en","en","en","en","vi"],"alignment":[{"source":"machine learning","target":"học máy"}]},
                  {"id":6,"labels":["en","en"]}]
                 """);
         }));
@@ -129,17 +173,37 @@ public sealed class LabelingPipelineTests
         {
             calls.Add(model);
             return Task.FromResult(model == "cross" && batch[0].GetProperty("id").GetInt32() == 2
-                ? """[{"id":2,"labels":["vi","en"]}]""" : "[]");
+                ? """[{"id":2,"labels":["vi","en"],"alignment":[{"source":"upload","target":"tải lên"}]}]""" : "[]");
         }));
-        var learned = new Dictionary<string, LearnedWordRole> { ["upload"] = LearnedWordRole.English };
-        var result = await Create(http).SuggestAsync([(1, "Hello"), (2, "Thử upload!")], learned,
+        var result = await Create(http).SuggestAsync([(1, "Hello"), (2, "Thử upload!")], EmptyDictionary,
             TestContext.Current.CancellationToken, savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft>
             {
-                [2] = new("[vi]Thử [en]upload", [])
+                [2] = new("[vi]Thử [en]upload", [new() { Source = "upload", Target = "tải lên" }])
             });
 
         Assert.Equal(["cross", "initial", "cross"], calls);
         Assert.Equal(LabelingPipeline.Verified, result[2].Source);
+    }
+
+    [Fact]
+    public async Task RepairsVideoTranslationAndVerifiesItOnce()
+    {
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
+        {
+            calls.Add(model);
+            if (calls.Count == 3)
+                Assert.Equal("quét", batch[0].GetProperty("crossCheckAlignment")[0].GetProperty("target").GetString());
+            var translation = calls.Count == 1 ? "sao chép" : "quét";
+            return Task.FromResult(JsonSerializer.Serialize(new[] { new
+            {
+                id = 1, labels = new[] { "en" }, alignment = new[] { new { source = "scan", target = translation } }
+            } }));
+        }));
+        var result = await Create(http).SuggestAsync([(1, "scan")], EmptyDictionary, TestContext.Current.CancellationToken);
+        Assert.Equal(["initial", "cross", "initial", "cross"], calls);
+        Assert.Equal(LabelingPipeline.Verified, result[1].Source);
+        Assert.Equal("quét", Assert.Single(result[1].Alignment).Target);
     }
 
     [Fact]
@@ -194,7 +258,7 @@ public sealed class LabelingPipelineTests
 
         Assert.Equal("[vi]Bên [en]ban Anna", labels[1].TaggedText);
         Assert.True(labels[1].NeedsReview);
-        Assert.False(labels[2].NeedsReview);
+        Assert.True(labels[2].NeedsReview); // Both answers omit the English alignment.
         Assert.Equal(LabelingPipeline.CrossCheckOnly, labels[3].Source);
         Assert.Equal("[en]Upload", labels[3].TaggedText);
         Assert.Equal("[vi]sao [en]nay", labels[4].TaggedText);
@@ -233,8 +297,8 @@ public sealed class LabelingPipelineTests
             else
                 Assert.Equal([3, 4], batch.EnumerateArray().Select(item => item.GetProperty("id").GetInt32()));
             return Task.FromResult("""
-                [{"id":1,"labels":["vi","vi","vi"]},{"id":2,"labels":["vi","en"]},
-                 {"id":3,"labels":["vi","en"]},{"id":4,"labels":["vi","vi"]}]
+                [{"id":1,"labels":["vi","vi","vi"]},{"id":2,"labels":["vi","en"],"alignment":[{"source":"scan","target":"quét"}]},
+                 {"id":3,"labels":["vi","en"],"alignment":[{"source":"scan","target":"quét"}]},{"id":4,"labels":["vi","vi"]}]
                 """);
         }));
         var learned = new Dictionary<string, LearnedWordRole>(StringComparer.OrdinalIgnoreCase)
@@ -308,7 +372,7 @@ public sealed class LabelingPipelineTests
         var labels = await Create(http).SuggestAsync([(1, "Mình ship ship"), (2, "Mình ship")], learned,
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(["cross", "initial"], calls);
+        Assert.Equal(["cross", "initial", "cross"], calls);
         Assert.Equal("[vi]Mình [en]ship [vi]ship", labels[1].TaggedText);
         Assert.Equal("giao", Assert.Single(labels[1].Alignment).Target);
         Assert.Equal(LabelingPipeline.InitialOnly, labels[1].Source);

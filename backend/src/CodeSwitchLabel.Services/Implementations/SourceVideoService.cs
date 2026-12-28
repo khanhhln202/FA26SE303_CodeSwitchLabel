@@ -1023,7 +1023,7 @@ public partial class SourceVideoService(
             ? pending.Where(segment => segment.LabelSuggestionSource is LabelingPipeline.InitialOnly or LabelingPipeline.RulesUnchecked &&
                     !string.IsNullOrWhiteSpace(segment.TaggedText))
                 .ToDictionary(segment => segment.Position, segment => new LabelingPipeline.SavedDraft(
-                    segment.TaggedText!, AlignmentItem.Deserialize(segment.Alignment) ?? []))
+                    segment.TaggedText!, AlignmentItem.Deserialize(segment.Alignment) ?? [], segment.LabelModels))
             : null;
         // Leave time for the database write and response before the client's 30-second timeout.
         using var modelBudget = background ? null : new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -1058,6 +1058,7 @@ public partial class SourceVideoService(
             segment.TaggedText = result.TaggedText;
             segment.Alignment = result.Alignment.Count == 0 ? null : JsonSerializer.Serialize(result.Alignment);
             segment.LabelSuggestionSource = result.Source;
+            segment.LabelModels = result.LabelModels;
             segment.LabelNeedsReview = result.NeedsReview;
             updated = true;
         }

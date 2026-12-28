@@ -66,6 +66,7 @@ public sealed class LabelRetryTests(DatabaseFixture fixture)
             db.SourceSegments.AddRange(rows);
             await db.SaveChangesAsync(ct);
             Assert.Null(rows[0].PendingRetry);
+            Assert.Equal(LabelingPipeline.Verified, rows[0].LabelSuggestionSource);
             Assert.NotNull(rows[1].PendingRetry);
             rows[1].PendingRetry!.NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(-1);
             rows[2].PendingRetry!.NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(-1);
@@ -102,6 +103,8 @@ public sealed class LabelRetryTests(DatabaseFixture fixture)
             Assert.All(saved, x => Assert.Null(x.PendingRetry));
             Assert.Equal("en", saved[0].Language);
             Assert.Equal("en", saved[1].Language);
+            Assert.Equal(LabelingPipeline.Verified, saved[1].LabelSuggestionSource);
+            Assert.Equal("test", Assert.Single(saved[1].LabelModels!));
             Assert.Equal("[vi]alpha", saved[2].TaggedText);
         }
         finally
@@ -117,10 +120,15 @@ public sealed class LabelRetryTests(DatabaseFixture fixture)
         {
             using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             using var batch = JsonDocument.Parse(payload.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
-            var id = Interlocked.Increment(ref calls);
-            Assert.Equal(id == 1 ? new[] { 1, 2, 3 } : new[] { 2 },
+            var call = Interlocked.Increment(ref calls);
+            var id = (call + 1) / 2;
+            Assert.InRange(call, 1, 4);
+            if (call % 2 == 0)
+                Assert.Equal("alpha", batch.RootElement[0].GetProperty("proposedAlignment")[0].GetProperty("source").GetString());
+            Assert.Equal(call == 1 ? new[] { 1, 2, 3 } : new[] { id },
                 batch.RootElement.EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToArray());
-            var content = JsonSerializer.Serialize(new[] { new { id, labels = new[] { "en" } } });
+            var content = JsonSerializer.Serialize(new[] { new { id, labels = new[] { "en" },
+                alignment = new[] { new { source = "alpha", target = "an-pha" } } } });
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }))
