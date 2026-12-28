@@ -163,7 +163,7 @@ public sealed class LabelingPipeline(
         }
         return new ScriptCheck(Render(segment.Tokens.Zip(answer.Labels)), disputedWords,
             alignment.SequenceEqual(answer.Alignment) &&
-            alignment.All(item => item.Relation?.Contains("proper", StringComparison.OrdinalIgnoreCase) != true || item.Source == item.Target), answer.Alignment);
+            alignment.All(HasValidScriptTarget), answer.Alignment);
     }
 
     private static string Render(IEnumerable<(string Token, string Label)> words)
@@ -336,6 +336,10 @@ public sealed class LabelingPipeline(
     private static HashSet<int> DisputedPositions(Segment segment, string[] proposed, string[] checkedLabels) =>
         Enumerable.Range(0, proposed.Length).Where(index =>
             HasLetters(segment.Tokens[index]) && proposed[index] != checkedLabels[index]).ToHashSet();
+
+    private static bool HasValidScriptTarget(AlignmentItem item) =>
+        !string.IsNullOrWhiteSpace(item.Target) &&
+        (item.Relation?.Contains("proper", StringComparison.OrdinalIgnoreCase) != true || item.Source == item.Target);
 
     private static bool HasValidTarget(AlignmentItem item) =>
         !string.IsNullOrWhiteSpace(item.Target) &&
@@ -516,7 +520,7 @@ public sealed class LabelingPipeline(
                         if (scriptSources is not null)
                         {
                             if (!scriptSources.SequenceEqual(answer.Alignment.Select(a => a.Source), StringComparer.OrdinalIgnoreCase) ||
-                                answer.Alignment.Any(a => string.IsNullOrWhiteSpace(a.Target)))
+                                !answer.Alignment.All(HasValidScriptTarget))
                                 continue;
                         }
                         else if (alignments is not null)

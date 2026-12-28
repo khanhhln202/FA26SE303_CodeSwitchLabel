@@ -16,6 +16,19 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task ChangedScriptNameTriesBackupBeforeRepair()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
+            ? """[{"id":1,"labels":["en"],"alignment":[{"source":"Paris","target":"London","relation":"proper_noun"}]}]"""
+            : """[{"id":1,"labels":["en"],"alignment":[{"source":"Paris","target":"Paris","relation":"proper_noun"}]}]""")));
+        var check = await Create(http, backup: true).CheckScriptAsync("[en]Paris", "Paris",
+            [new() { Source = "Paris", Target = "Paris", Relation = "proper_noun" }],
+            TestContext.Current.CancellationToken, default, null);
+
+        Assert.True(check?.AlignmentConfirmed);
+    }
+
+    [Fact]
     public async Task MissingProperNameTargetTriesBackupBeforeNormalizing()
     {
         using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
@@ -87,8 +100,7 @@ public sealed class LabelingPipelineTests
         var check = await Create(http).CheckScriptAsync("[en]Paris", "Paris",
             [new() { Source = "Paris", Target = "London", Relation = "PROPER_NOUN" }],
             TestContext.Current.CancellationToken, default, null);
-        Assert.NotNull(check);
-        Assert.False(check.AlignmentConfirmed);
+        Assert.Null(check);
     }
 
     [Theory]
