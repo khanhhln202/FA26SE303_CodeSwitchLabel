@@ -505,13 +505,22 @@ public sealed class LabelingPipeline(
                 var ids = ModelIds(target.Model, envelope.RootElement);
                 foreach (var (id, answer) in answers)
                 {
-                    if (scriptSources is not null && answer.Labels.SequenceEqual(proposed![id]) &&
-                        !scriptSources.SequenceEqual(answer.Alignment.Select(a => a.Source), StringComparer.OrdinalIgnoreCase))
-                        continue;
-                    if (disagreement is null && proposed is not null && answer.Alignment.Count == 0 &&
-                        answer.Labels.Contains("en") && answer.Labels.SequenceEqual(proposed[id]) &&
-                        alignments?.GetValueOrDefault(id)?.Count > 0)
-                        continue;
+                    if (disagreement is null && proposed is not null && answer.Labels.SequenceEqual(proposed[id]))
+                    {
+                        if (scriptSources is not null)
+                        {
+                            if (!scriptSources.SequenceEqual(answer.Alignment.Select(a => a.Source), StringComparer.OrdinalIgnoreCase) ||
+                                answer.Alignment.Any(a => string.IsNullOrWhiteSpace(a.Target)))
+                                continue;
+                        }
+                        else if (alignments?.GetValueOrDefault(id) is { Count: > 0 } draft)
+                        {
+                            var tokens = eligible.First(s => s.Id == id).Tokens;
+                            ResolveAlignment(tokens, answer.Labels, draft, out var draftComplete);
+                            ResolveAlignment(tokens, answer.Labels, answer.Alignment, out var checkComplete);
+                            if (draftComplete && !checkComplete) continue;
+                        }
+                    }
                     var result = answer with { LabelModels = ids };
                     if (!same && ids.Length > 1 && SameModel(labelModels?.Invoke(id), ids[1]))
                         routedFallback.TryAdd(id, result);

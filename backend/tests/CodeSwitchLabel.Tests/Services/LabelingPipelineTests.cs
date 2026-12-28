@@ -16,6 +16,21 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task PartialVideoCheckFallsBackToCompleteAnswer()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
+            ? """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"}]}]"""
+            : """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"},{"source":"file","target":"tệp"}]}]""")));
+        var draft = new LabelingPipeline.SavedDraft("[en]scan file",
+            [new() { Source = "scan", Target = "quét" }, new() { Source = "file", Target = "tệp" }]);
+        var result = await Create(http, useInitial: false, backup: true).SuggestAsync([(1, "scan file")],
+            EmptyDictionary, TestContext.Current.CancellationToken,
+            savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft> { [1] = draft });
+
+        Assert.Equal(LabelingPipeline.Verified, result[1].Source);
+    }
+
+    [Fact]
     public async Task MatchingUppercaseProperNamesCannotChangeTarget()
     {
         using var http = new HttpClient(new ModelHandler((_, _, _) => Task.FromResult(
@@ -27,15 +42,19 @@ public sealed class LabelingPipelineTests
         Assert.False(check.AlignmentConfirmed);
     }
 
-    [Fact]
-    public async Task PartialScriptCheckFallsBackToCompleteAnswer()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PartialScriptCheckFallsBackToCompleteAnswer(bool missingTarget)
     {
         var calls = new List<string>();
         using var http = new HttpClient(new ModelHandler((model, _, _) =>
         {
             calls.Add(model);
             return Task.FromResult(model == "cross"
-                ? """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"}]}]"""
+                ? missingTarget
+                    ? """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"},{"source":"file"}]}]"""
+                    : """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"}]}]"""
                 : """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"},{"source":"file","target":"tệp"}]}]""");
         }));
         var check = await Create(http, backup: true).CheckScriptAsync("[en]scan file", "quét tệp",
