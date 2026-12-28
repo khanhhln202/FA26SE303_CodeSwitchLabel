@@ -16,6 +16,21 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task MissingProperNameTargetTriesBackupBeforeNormalizing()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
+            ? """[{"id":1,"labels":["en"],"alignment":[{"source":"Paris","relation":"proper_noun"}]}]"""
+            : """[{"id":1,"labels":["en"],"alignment":[{"source":"Paris","target":"Paris","relation":"proper_noun"}]}]""")));
+        var draft = new LabelingPipeline.SavedDraft("[en]Paris",
+            [new() { Source = "Paris", Target = "Paris", Relation = "proper_noun" }]);
+        var result = await Create(http, useInitial: false, backup: true).SuggestAsync([(1, "Paris")],
+            EmptyDictionary, TestContext.Current.CancellationToken,
+            savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft> { [1] = draft });
+
+        Assert.Equal(LabelingPipeline.Verified, result[1].Source);
+    }
+
+    [Fact]
     public async Task EmptyCheckForPartialDraftTriesBackupAndKeepsBothTranslations()
     {
         var calls = new List<string>();

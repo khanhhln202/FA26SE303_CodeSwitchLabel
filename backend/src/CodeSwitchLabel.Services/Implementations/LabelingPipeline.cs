@@ -337,14 +337,18 @@ public sealed class LabelingPipeline(
         Enumerable.Range(0, proposed.Length).Where(index =>
             HasLetters(segment.Tokens[index]) && proposed[index] != checkedLabels[index]).ToHashSet();
 
+    private static bool HasValidTarget(AlignmentItem item) =>
+        !string.IsNullOrWhiteSpace(item.Target) &&
+        (item.Relation?.Contains("proper", StringComparison.OrdinalIgnoreCase) != true ||
+         string.Equals(item.Source?.Trim(), item.Target.Trim(), StringComparison.OrdinalIgnoreCase));
+
     private static bool ConfirmsAlignment(Segment segment, string[] labels,
         IReadOnlyList<AlignmentItem> proposed, Answer check)
     {
         var draft = ResolveAlignment(segment.Tokens, labels, proposed, out var complete);
         var verified = ResolveAlignment(segment.Tokens, labels, check.Alignment, out var checkedAll);
         return complete && checkedAll && verified.Count == check.Alignment.Count &&
-            check.Alignment.All(item => !string.Equals(item.Relation?.Trim(), "proper_noun", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(item.Source?.Trim(), item.Target?.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+            check.Alignment.All(HasValidTarget) &&
             draft.SequenceEqual(verified);
     }
 
@@ -518,7 +522,7 @@ public sealed class LabelingPipeline(
                         else if (alignments is not null)
                         {
                             var matches = ResolveAlignment(segment.Tokens, proposed[id], answer.Alignment, out var complete);
-                            if (!complete || matches.Count != answer.Alignment.Count)
+                            if (!complete || matches.Count != answer.Alignment.Count || !answer.Alignment.All(HasValidTarget))
                             {
                                 // Salvage labels and useful spans only after all complete checks have been tried.
                                 if (matches.Count > 0 || alignments[id].Count == 0)
