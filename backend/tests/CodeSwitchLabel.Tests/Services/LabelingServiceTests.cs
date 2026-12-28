@@ -17,6 +17,22 @@ public sealed class LabelingServiceTests
         """{"cs_tagged":"[vi]Em nên [en]scan [vi]tài liệu này.","alignment":[{"source":"scan","target":"quét","relation":"semantic_equivalent"}]}""";
 
     [Fact]
+    public async Task ScriptPromptExcludesVietnameseNames()
+    {
+        var handler = new StubHandler(
+            () => Ok(ChatResponse("""{"cs_tagged":"[vi]Lan thích [en]music","alignment":[{"source":"music","target":"nhạc"}]}""")),
+            () => Ok(ChatResponse("""[{"id":1,"labels":["vi","vi","en"],"alignment":[{"source":"music","target":"nhạc"}]}]""")));
+        var result = await CreateService(handler).LabelAsync("Lan thích music", "Lan thích nhạc",
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.HasUncertainLanguage);
+        using var body = JsonDocument.Parse(handler.LastBody);
+        var prompt = body.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+        Assert.Contains("Exclude all vi tokens, including names", prompt);
+        Assert.DoesNotContain("even if the tokens are labeled vi", prompt);
+    }
+
+    [Fact]
     public async Task PhanHoiHopLe_TraVeNhanVaAlignment()
     {
         var service = CreateService(new StubHandler(() => Ok(ChatResponse(ValidContent))));
@@ -30,6 +46,72 @@ public sealed class LabelingServiceTests
         Assert.Equal("scan", word.Source);
         Assert.Equal("quét", word.Target);
         Assert.Equal("semantic_equivalent", word.Relation);
+    }
+
+    [Theory]
+    [InlineData("quét", false)]
+    [InlineData("sao chép", true)]
+    public async Task SameModelChecksLabelsAndTranslationInASeparateRequest(string translation, bool needsReview)
+    {
+        var handler = new StubHandler(
+            () => Ok(ChatResponse(ValidContent)),
+            () => Ok(ChatResponse(JsonSerializer.Serialize(new[] { new
+            {
+                id = 1, labels = new[] { "vi", "vi", "en", "vi", "vi", "vi" },
+                alignment = new[] { new { source = "scan", target = translation } }
+            } }))));
+        var result = await CreateService(handler).LabelAsync("Em nên scan tài liệu này.", "Em nên quét tài liệu này.",
+            TestContext.Current.CancellationToken);
+        Assert.Equal(needsReview ? 3 : 2, handler.Calls);
+        using var body = JsonDocument.Parse(handler.LastBody);
+        using var input = JsonDocument.Parse(body.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+        if (needsReview)
+        {
+            Assert.True(result.HasUncertainLanguage);
+            Assert.Equal("quét", input.RootElement.GetProperty("draft_alignment")[0].GetProperty("target").GetString());
+            Assert.Equal("sao chép", input.RootElement.GetProperty("cross_check_alignment")[0].GetProperty("target").GetString());
+            return;
+        }
+        Assert.Equal("en", input.RootElement[0].GetProperty("proposedLabels")[2].GetString());
+        Assert.Equal("quét", input.RootElement[0].GetProperty("proposedAlignment")[0].GetProperty("target").GetString());
+        Assert.Equal(needsReview, result.HasUncertainLanguage);
+    }
+
+    [Fact]
+    public async Task RepairsTranslationOnlyAndChecksTheNewAlignment()
+    {
+        const string check = """[{"id":1,"labels":["vi","vi","en","vi","vi","vi"],"alignment":[{"source":"scan","target":"quét"}]}]""";
+        var handler = new StubHandler(
+            () => Ok(ChatResponse(ValidContent.Replace("quét", "sao chép"))),
+            () => Ok(ChatResponse(check)),
+            () => Ok(ChatResponse(ValidContent)),
+            () => Ok(ChatResponse(check)));
+        var result = await CreateService(handler).LabelAsync("Em nên scan tài liệu này", "Em nên quét tài liệu này",
+            TestContext.Current.CancellationToken);
+        Assert.Equal(4, handler.Calls);
+        Assert.Equal("quét", Assert.Single(result.Alignment).Target);
+        Assert.False(result.HasUncertainLanguage);
+        using var body = JsonDocument.Parse(handler.LastBody);
+        using var batch = JsonDocument.Parse(body.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+        Assert.Equal("quét", batch.RootElement[0].GetProperty("proposedAlignment")[0].GetProperty("target").GetString());
+    }
+
+    [Fact]
+    public async Task DifferentCheckModelBeatsHigherPrioritySameModelWithAnotherKey()
+    {
+        var handler = new StubHandler(() => Ok(ChatResponse(ValidContent)),
+            () => Ok(ChatResponse("""[{"id":1,"labels":["vi","vi","en","vi","vi","vi"],"alignment":[{"source":"scan","target":"quét"}]}]""")));
+        var service = CreateService(handler, crossCheck: new LlmOptions
+        {
+            Endpoint = "https://check.example/v1", Model = "test-model", ApiKey = "different-key",
+            Fallbacks = [new() { Name = "backup", Endpoint = "https://check.example/v1", Model = "other" }]
+        });
+        var result = await service.LabelAsync("Em nên scan tài liệu này.", "Em nên quét tài liệu này.",
+            TestContext.Current.CancellationToken);
+        Assert.False(result.HasUncertainLanguage);
+        Assert.Equal(2, handler.Calls);
+        using var body = JsonDocument.Parse(handler.LastBody);
+        Assert.Equal("other", body.RootElement.GetProperty("model").GetString());
     }
 
     [Fact]
@@ -66,7 +148,7 @@ public sealed class LabelingServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[vi]Em nên [en]scan [vi]tài liệu này.", result.CsTagged);
-        Assert.Equal(2, handler.Calls);
+        Assert.Equal(3, handler.Calls);
     }
 
     [Fact]
@@ -170,13 +252,13 @@ public sealed class LabelingServiceTests
         Assert.Equal(needsReview ? "[vi]Mình cần [en]ship [vi]hàng" : "[vi]Mình cần ship hàng", result.CsTagged);
         Assert.Equal(needsReview, result.HasUncertainLanguage);
         Assert.Equal(needsReview, result.SemanticWarning is not null);
-        Assert.Equal(needsReview ? 2 : 1, handler.Calls);
+        Assert.Equal(needsReview ? 3 : 1, handler.Calls);
         using var request = JsonDocument.Parse(handler.LastBody);
         if (needsReview)
         {
             using var payload = JsonDocument.Parse(request.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
-            Assert.Equal("[vi]Mình cần ship hàng", payload.RootElement.GetProperty("draft").GetString());
-            Assert.Equal("[vi]Mình cần [en]ship [vi]hàng", payload.RootElement.GetProperty("cross_check").GetString());
+            Assert.Equal("en", payload.RootElement[0].GetProperty("proposedLabels")[2].GetString());
+            Assert.Equal("giao", payload.RootElement[0].GetProperty("proposedAlignment")[0].GetProperty("target").GetString());
         }
         else Assert.Equal("cross", request.RootElement.GetProperty("model").GetString());
     }
@@ -209,7 +291,8 @@ public sealed class LabelingServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[vi]Em ban cần [en]update", result.CsTagged);
-        Assert.Equal(1, handler.Calls);
+        Assert.Equal(2, handler.Calls);
+        Assert.True(result.HasUncertainLanguage);
     }
 
     [Fact]
@@ -226,7 +309,8 @@ public sealed class LabelingServiceTests
 
         Assert.Equal("[vi]Em ăn cơm rồi [en]code", result.CsTagged);
         Assert.Equal("lập trình", Assert.Single(result.Alignment).Target);
-        Assert.Equal(1, handler.Calls);
+        Assert.Equal(2, handler.Calls);
+        Assert.True(result.HasUncertainLanguage);
     }
 
     [Fact]
@@ -242,7 +326,8 @@ public sealed class LabelingServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[vi]Em nên [en]scan [vi]hồ sơ này", result.CsTagged);
-        Assert.Equal(1, handler.Calls);
+        Assert.Equal(2, handler.Calls);
+        Assert.True(result.HasUncertainLanguage);
     }
 
     [Theory]
@@ -338,12 +423,14 @@ public sealed class LabelingServiceTests
     public async Task TagVideoSegments_PreservesWordsAndAddsInlineLanguageTags()
     {
         const string sentence = "Hãy record lại cho tôi bài thuyết trình này.";
-        var service = CreateService(new StubHandler(
-            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.","alignment":[{"source":"record","target":"ghi lại","relation":"semantic_equivalent"}]}]}"""))));
+        var handler = new StubHandler(
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.","alignment":[{"source":"record","target":"ghi lại","relation":"semantic_equivalent"}]}]}""")));
+        var service = CreateService(handler);
 
         var result = await service.TagVideoSegmentsAsync(
             [sentence], TestContext.Current.CancellationToken);
 
+        Assert.Equal(1, handler.Calls);
         var segment = Assert.Single(result);
         Assert.Equal("[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.", segment.Tagged);
         Assert.Equal("record", Assert.Single(segment.Alignment).Source);
