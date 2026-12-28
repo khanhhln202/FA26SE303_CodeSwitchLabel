@@ -192,8 +192,9 @@ public sealed class LabelingPipeline(
     {
         var results = new Dictionary<int, Suggestion>();
         await configs.LoadAsync(ct);
-        var crossCheck = CheckTargets;
         var primary = InitialTargets;
+        var configured = CrossCheck;
+        var crossCheck = configured.Count > 0 ? configured : primary;
         var segments = input.Select(item => new Segment(item.Position,
             Normalize(item.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries)))
             .Where(segment => segment.Tokens.Length > 0).ToArray();
@@ -228,7 +229,7 @@ public sealed class LabelingPipeline(
                     out var complete);
                 if (complete)
                 {
-                    if (!HasConfiguredCheck && !saved.ContainsKey(segment.Id))
+                    if (configured.Count == 0 && !saved.ContainsKey(segment.Id))
                     {
                         results.Add(segment.Id, CreateSuggestion(segment, labels, RulesComplete, false, alignment));
                         continue;
@@ -258,7 +259,7 @@ public sealed class LabelingPipeline(
             var alignments = batch.ToDictionary(s => s.Id, s =>
                 (completeRules.GetValueOrDefault(s.Id) ?? first.GetValueOrDefault(s.Id) ??
                  saved.GetValueOrDefault(s.Id))?.Alignment ?? []);
-            var toCheck = HasConfiguredCheck ? batch : batch.Where(s => first.ContainsKey(s.Id) || saved.ContainsKey(s.Id)).ToArray();
+            var toCheck = configured.Count > 0 ? batch : batch.Where(s => first.ContainsKey(s.Id) || saved.ContainsKey(s.Id)).ToArray();
             var second = await RequestAsync(crossCheck, toCheck, proposed, ct, modelBudget, alignments: alignments,
                 labelModels: id => (first.GetValueOrDefault(id) ?? saved.GetValueOrDefault(id))?.LabelModels);
             var disputed = batch.Where(segment => second.TryGetValue(segment.Id, out var check) &&
