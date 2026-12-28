@@ -16,6 +16,17 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task ConflictingDuplicateTranslationRequiresReview()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "initial"
+            ? """[{"id":1,"labels":["en"],"alignment":[{"source":"bank","target":"ngân hàng"}]}]"""
+            : """[{"id":1,"labels":["en"],"alignment":[{"source":"bank","target":"ngân hàng"},{"source":"bank","target":"bờ sông"}]}]""")));
+        var result = await Create(http).SuggestAsync([(1, "bank")], EmptyDictionary, TestContext.Current.CancellationToken);
+
+        Assert.True(result[1].NeedsReview);
+    }
+
+    [Fact]
     public async Task SavedTranslationGetsCheckedWhenRulesCoverLabelsAndOnlyInitialModelExists()
     {
         using var http = new HttpClient(new ModelHandler((_, _, _) => Task.FromResult("""
@@ -94,7 +105,8 @@ public sealed class LabelingPipelineTests
             var id = item.GetProperty("id").GetInt32();
             calls.Add($"{model}:{id}");
             Assert.Equal("quét", item.GetProperty("proposedAlignment")[0].GetProperty("target").GetString());
-            if (unavailable && model == "other") return Task.FromResult("[]");
+            if (unavailable && model == "other")
+                return Task.FromResult("""[{"id":1,"labels":["en"],"alignment":"invalid"}]""");
             return Task.FromResult(JsonSerializer.Serialize(new[] { new
             {
                 id, labels = new[] { "en" }, alignment = new[] { new { source = "scan", target = "quét" } }

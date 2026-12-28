@@ -38,8 +38,7 @@ public sealed class LabelingPipeline(
     internal sealed record Suggestion(string TaggedText, string Language, string Source, bool NeedsReview,
         IReadOnlyList<AlignmentItem> Alignment, string? PendingStage = null, string[]? LabelModels = null);
     private sealed record Segment(int Id, string[] Tokens, string? Reference = null);
-    private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null,
-        bool AlignmentValid = true);
+    private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
     internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
 
     // A router's configured ID and the model it actually selected both identify the draft.
@@ -162,7 +161,7 @@ public sealed class LabelingPipeline(
             wordIndex += count;
         }
         return new ScriptCheck(Render(segment.Tokens.Zip(answer.Labels)), disputedWords,
-            answer.AlignmentValid && alignment.SequenceEqual(answer.Alignment) &&
+            alignment.SequenceEqual(answer.Alignment) &&
             words.Where(w => w.Label == "en").SelectMany(w => CodeSwitchText.Tokenize(w.Token))
                 .SequenceEqual(alignment.Select(a => a.Source)) &&
             alignment.All(item => item.Relation != "proper_noun" || item.Source == item.Target), answer.Alignment);
@@ -344,7 +343,10 @@ public sealed class LabelingPipeline(
     {
         var draft = ResolveAlignment(segment.Tokens, labels, proposed, out var complete);
         var verified = ResolveAlignment(segment.Tokens, labels, check.Alignment, out var checkedAll);
-        return complete && checkedAll && draft.SequenceEqual(verified);
+        return complete && checkedAll && verified.Count == check.Alignment.Count &&
+            check.Alignment.All(item => !string.Equals(item.Relation?.Trim(), "proper_noun", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(item.Source?.Trim(), item.Target?.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+            draft.SequenceEqual(verified);
     }
 
     private static IReadOnlyList<AlignmentItem> ResolveAlignment(string[] tokens, string[] labels,
@@ -499,7 +501,7 @@ public sealed class LabelingPipeline(
                     var newline = content.IndexOf('\n');
                     if (newline >= 0 && newline < content.Length - 3) content = content[(newline + 1)..^3].Trim();
                 }
-                var answers = ParseAnswers(content, eligible);
+                var answers = ParseAnswers(content, eligible, proposed is not null && disagreement is null);
                 if (answers.Count == 0) throw new JsonException();
                 var ids = ModelIds(target.Model, envelope.RootElement);
                 foreach (var (id, answer) in answers)
@@ -526,7 +528,7 @@ public sealed class LabelingPipeline(
         return accepted;
     }
 
-    private static Dictionary<int, Answer> ParseAnswers(string content, Segment[] batch)
+    private static Dictionary<int, Answer> ParseAnswers(string content, Segment[] batch, bool verifying)
     {
         using var document = JsonDocument.Parse(content);
         if (document.RootElement.ValueKind != JsonValueKind.Array) return [];
@@ -563,9 +565,10 @@ public sealed class LabelingPipeline(
                     catch (JsonException) { /* Ignore malformed pairs without dropping valid labels or translations. */ }
                 }
             }
-            results.Add(id, new Answer(labels, alignment, AlignmentValid:
-                rawAlignment.ValueKind == JsonValueKind.Undefined ||
-                rawAlignment.ValueKind == JsonValueKind.Array && rawAlignment.GetArrayLength() == alignment.Count));
+            if (verifying && rawAlignment.ValueKind != JsonValueKind.Undefined &&
+                (rawAlignment.ValueKind != JsonValueKind.Array || rawAlignment.GetArrayLength() != alignment.Count))
+                continue;
+            results.Add(id, new Answer(labels, alignment));
         }
         return results;
     }
