@@ -349,8 +349,9 @@ public class LlmTransportTests
             requests.Add(batch.RootElement.EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToArray());
             var content = requests.Count switch
             {
-                1 => """[{"id":1,"labels":["en"]},{"id":2,"labels":["bad"]},{"id":888,"labels":["vi"]}]""",
+                1 => """[{"id":1,"labels":["en"],"alignment":[{"source":"alpha","target":"an-pha"}]},{"id":2,"labels":["bad"]},{"id":888,"labels":["vi"]}]""",
                 2 => "broken",
+                5 => """[{"id":1,"labels":["en"],"alignment":[{"source":"alpha","target":"an-pha"}]}]""",
                 _ => """[{"id":2,"labels":["vi"]}]"""
             };
             return Response(HttpStatusCode.OK, JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }));
@@ -368,7 +369,9 @@ public class LlmTransportTests
         var pipeline = new LabelingPipeline(transport, store, NullLogger<LabelingPipeline>.Instance);
         var result = await pipeline.SuggestAsync([(1,"alpha"),(2,"beta"),(3,"gamma")],
             new Dictionary<string, LearnedWordRole>(), ct);
-        Assert.Equal(3, requests.Count);
+        Assert.Equal(5, requests.Count);
+        Assert.Equal(new[] { 2 }, requests[3]); // a checks the draft produced by c.
+        Assert.Equal(new[] { 1 }, requests[4]); // c checks the draft produced by a.
         Assert.Equal(new[] { 1, 2, 3 }, requests[0]);
         Assert.Equal(new[] { 2, 3 }, requests[1]);
         Assert.Equal(new[] { 2, 3 }, requests[2]);
@@ -405,7 +408,7 @@ public class LlmTransportTests
         Assert.Equal(100, result.Count);
         Assert.All(result.Where(x => x.Key <= 80), x => Assert.Null(x.Value.PendingStage));
         Assert.All(result.Where(x => x.Key > 80), x => Assert.Equal("initial", x.Value.PendingStage));
-        Assert.Equal(6, calls);
+        Assert.Equal(11, calls); // Five batches with a second pass, then one blocked batch.
         Assert.Equal(clock.Now.AddMinutes(5), await pipeline.BlockedUntilAsync("initial", clock.Now, ct));
     }
 

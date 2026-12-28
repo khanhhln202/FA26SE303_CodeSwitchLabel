@@ -427,6 +427,34 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         }
     }
 
+    [Fact]
+    public async Task LinkedReview_PreviousRejectionDoesNotBlockRetake()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var first = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        first.TaskId = source.TaskId;
+        var other = await CreateUserAsync(NewUniqueEmail("retake"), RoleName.Reviewer);
+        var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, first.RecordingId,
+            [ReviewerUserId, other.UserId], 1, ct);
+        task.RecordingTaskId = source.TaskId;
+        await Db.SaveChangesAsync(ct);
+        await DuyetAsync(first.RecordingId, ReviewerUserId, task.TaskId, 1, ct, ReviewDecision.Rejected);
+        await DuyetAsync(first.RecordingId, other.UserId, task.TaskId, 2, ct, ReviewDecision.Rejected);
+
+        var retake = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        retake.TaskId = source.TaskId;
+        Db.TaskRecordings.Add(new TaskRecording { TaskId = task.TaskId, RecordingId = retake.RecordingId,
+            Status = TaskRecordingStatus.Queued });
+        await Db.SaveChangesAsync(ct);
+        await DuyetAsync(retake.RecordingId, ReviewerUserId, task.TaskId, 1, ct);
+        var result = await DuyetAsync(retake.RecordingId, other.UserId, task.TaskId, 2, ct);
+        Assert.Equal(RecordingStatus.Approved, result.RecordingStatus);
+    }
+
     private Task<SubmitReviewResult> DuyetAsync(
         string recordingId, long reviewerId, long taskId, int vong, CancellationToken ct,
         ReviewDecision quyetDinh = ReviewDecision.Approved) =>
