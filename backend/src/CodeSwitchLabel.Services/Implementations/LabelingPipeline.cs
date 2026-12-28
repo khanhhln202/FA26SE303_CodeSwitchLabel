@@ -17,6 +17,7 @@ public sealed class LabelingPipeline(
     ILogger<LabelingPipeline> logger)
 {
     internal const string Verified = "llm_cross_checked";
+    internal const string Revised = "llm_revised";
     internal const string InitialOnly = "llm_initial";
     internal const string CrossCheckOnly = "llm_cross_only";
     internal const string RulesComplete = "rules_complete";
@@ -40,7 +41,8 @@ public sealed class LabelingPipeline(
     private sealed record Segment(int Id, string[] Tokens, string? Reference = null);
     private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null,
         bool HasAlignment = true);
-    internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
+    internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null,
+        bool IsRevision = false);
 
     // A router's configured ID and the model it actually selected both identify the draft.
     internal static string[] ModelIds(string configured, JsonElement response) =>
@@ -202,6 +204,7 @@ public sealed class LabelingPipeline(
         var pending = new List<Segment>();
         var saved = new Dictionary<int, Answer>();
         var completeRules = new Dictionary<int, Answer>();
+        var finalChecks = new HashSet<int>();
         foreach (var segment in segments)
         {
             ct.ThrowIfCancellationRequested();
@@ -214,6 +217,13 @@ public sealed class LabelingPipeline(
                         saved.Add(segment.Id, new Answer(words.Select(word => word.Label).ToArray(), draft.Alignment, draft.LabelModels));
                 }
                 catch (FormatException) { /* Regenerate legacy drafts whose tags cannot be read. */ }
+            }
+
+            if (saved.ContainsKey(segment.Id) && savedDrafts![segment.Id].IsRevision)
+            {
+                finalChecks.Add(segment.Id);
+                pending.Add(segment);
+                continue;
             }
 
             var rules = RuleLabels(segment, learned);
@@ -247,13 +257,14 @@ public sealed class LabelingPipeline(
                      .OrderByDescending(group => group.Key).SelectMany(group => group.Chunk(BatchSize)))
         {
             ct.ThrowIfCancellationRequested();
-            var initialBatch = batch.Where(segment => !completeRules.ContainsKey(segment.Id)).ToArray();
+            var initialBatch = batch.Where(segment => !completeRules.ContainsKey(segment.Id) && !finalChecks.Contains(segment.Id)).ToArray();
             Dictionary<int, Answer> first = [];
             if (initialBatch.Length > 0)
                 first = crossCheck.Count > 0 && saved.ContainsKey(initialBatch[0].Id)
                     ? saved
                     : await RequestAsync(primary, initialBatch, null, ct, modelBudget);
             var proposed = batch.ToDictionary(segment => segment.Id, segment =>
+                finalChecks.Contains(segment.Id) ? saved[segment.Id].Labels :
                 completeRules.GetValueOrDefault(segment.Id)?.Labels ?? Resolve(segment, evidence[segment.Id],
                     (first.GetValueOrDefault(segment.Id) ?? saved.GetValueOrDefault(segment.Id))?.Labels));
             var alignments = batch.ToDictionary(s => s.Id, s =>
@@ -262,7 +273,7 @@ public sealed class LabelingPipeline(
             var toCheck = configured.Count > 0 ? batch : batch.Where(s => first.ContainsKey(s.Id) || saved.ContainsKey(s.Id)).ToArray();
             var second = await RequestAsync(crossCheck, toCheck, proposed, ct, modelBudget, alignments: alignments,
                 labelModels: id => (first.GetValueOrDefault(id) ?? saved.GetValueOrDefault(id))?.LabelModels);
-            var disputed = batch.Where(segment => second.TryGetValue(segment.Id, out var check) &&
+            var disputed = batch.Where(segment => !finalChecks.Contains(segment.Id) && second.TryGetValue(segment.Id, out var check) &&
                 (!Agrees(segment, proposed[segment.Id], check.Labels) ||
                  ((check.Alignment.Count > 0 || alignments[segment.Id].Count > 0) &&
                   !ConfirmsAlignment(segment, proposed[segment.Id], alignments[segment.Id], check)))).ToArray();
@@ -298,13 +309,16 @@ public sealed class LabelingPipeline(
                 var check = second.GetValueOrDefault(segment.Id);
                 var labels = proposed[segment.Id];
                 var draft = first.GetValueOrDefault(segment.Id) ?? saved.GetValueOrDefault(segment.Id);
-                if (revisions.TryGetValue(segment.Id, out var revision))
+                var resumed = finalChecks.Contains(segment.Id);
+                var revision = resumed ? saved[segment.Id] : revisions.GetValueOrDefault(segment.Id);
+                if (revision is not null)
                 {
-                    var confirmed = rechecked.TryGetValue(segment.Id, out var final) &&
+                    var final = resumed ? check : rechecked.GetValueOrDefault(segment.Id);
+                    var confirmed = final is not null &&
                         Agrees(segment, revision.Labels, final.Labels) &&
                         ConfirmsAlignment(segment, revision.Labels, revision.Alignment, final);
                     results.Add(segment.Id, CreateSuggestion(segment, revision.Labels,
-                        confirmed ? Verified : InitialOnly, !confirmed, revision.Alignment)
+                        confirmed ? Verified : final is null ? Revised : InitialOnly, !confirmed, revision.Alignment)
                         with { PendingStage = final is null ? "crossCheck" : null, LabelModels = revision.LabelModels });
                     continue;
                 }

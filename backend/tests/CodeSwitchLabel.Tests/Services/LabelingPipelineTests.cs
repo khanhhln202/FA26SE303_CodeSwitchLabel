@@ -42,6 +42,38 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public async Task TimedOutFinalCheckDoesNotRepeatCorrection()
+    {
+        var calls = new List<string>();
+        using var budget = new CancellationTokenSource();
+        using var http = new HttpClient(new ModelHandler((model, _, ct) =>
+        {
+            calls.Add(model);
+            if (calls.Count == 4)
+            {
+                budget.Cancel();
+                return Task.FromCanceled<string>(ct);
+            }
+            return Task.FromResult(calls.Count is 1 or 5
+                ? """[{"id":1,"labels":["en"],"alignment":[{"source":"scan","target":"rà"}]}]"""
+                : """[{"id":1,"labels":["en"],"alignment":[{"source":"scan","target":"quét"}]}]""");
+        }));
+        var ct = TestContext.Current.CancellationToken;
+        var first = (await Create(http).SuggestAsync([(1, "scan")], EmptyDictionary, ct, budget.Token))[1];
+        Assert.Equal("crossCheck", first.PendingStage);
+        Assert.Equal(LabelingPipeline.Revised, first.Source);
+        var retry = await Create(http).SuggestAsync([(1, "scan")], EmptyDictionary, ct,
+            savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft>
+            {
+                [1] = new(first.TaggedText, first.Alignment, first.LabelModels, IsRevision: true)
+            });
+        Assert.Equal(["initial", "cross", "initial", "cross", "cross"], calls);
+        Assert.True(retry[1].NeedsReview);
+        Assert.Null(retry[1].PendingStage);
+        Assert.Equal("quét", Assert.Single(retry[1].Alignment).Target);
+    }
+
+    [Fact]
     public async Task IncompleteScriptDisagreementWaitsForBackup()
     {
         using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"
@@ -629,7 +661,8 @@ public sealed class LabelingPipelineTests
         Assert.Equal(["cross", "initial", "cross"], calls);
         Assert.Equal("[vi]Mình [en]ship [vi]ship", labels[1].TaggedText);
         Assert.Equal("giao", Assert.Single(labels[1].Alignment).Target);
-        Assert.Equal(LabelingPipeline.InitialOnly, labels[1].Source);
+        Assert.Equal(LabelingPipeline.Revised, labels[1].Source);
+        Assert.Equal("crossCheck", labels[1].PendingStage);
         Assert.True(labels[1].NeedsReview);
         Assert.Equal(LabelingPipeline.RulesComplete, labels[2].Source);
     }
