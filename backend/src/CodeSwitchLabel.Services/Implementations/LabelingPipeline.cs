@@ -38,7 +38,8 @@ public sealed class LabelingPipeline(
     internal sealed record Suggestion(string TaggedText, string Language, string Source, bool NeedsReview,
         IReadOnlyList<AlignmentItem> Alignment, string? PendingStage = null, string[]? LabelModels = null);
     private sealed record Segment(int Id, string[] Tokens, string? Reference = null);
-    private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
+    private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null,
+        bool HasAlignment = true);
     internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
 
     // A router's configured ID and the model it actually selected both identify the draft.
@@ -542,6 +543,7 @@ public sealed class LabelingPipeline(
                         }
                         else if (alignments is not null)
                         {
+                            if (!answer.HasAlignment && alignments[id].Count > 0) continue;
                             var matches = ResolveAlignment(segment.Tokens, proposed[id], answer.Alignment, out var complete);
                             if (!complete || matches.Count != answer.Alignment.Count || !answer.Alignment.All(HasValidTarget))
                             {
@@ -615,7 +617,7 @@ public sealed class LabelingPipeline(
             if (verifying && rawAlignment.ValueKind != JsonValueKind.Undefined &&
                 (rawAlignment.ValueKind != JsonValueKind.Array || rawAlignment.GetArrayLength() != alignment.Count))
                 continue;
-            results.Add(id, new Answer(labels, alignment));
+            results.Add(id, new Answer(labels, alignment, HasAlignment: rawAlignment.ValueKind == JsonValueKind.Array));
         }
         return results;
     }

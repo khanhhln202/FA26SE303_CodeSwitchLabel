@@ -42,6 +42,23 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public async Task OmittedNameCheckTriesBackupWithoutRepair()
+    {
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, _, _) =>
+        {
+            calls.Add(model);
+            return Task.FromResult(model == "cross"
+                ? """[{"id":1,"labels":["vi"]}]"""
+                : """[{"id":1,"labels":["vi"],"alignment":[{"source":"Lan","target":"Lan","relation":"proper_noun"}]}]""");
+        }));
+        var result = await Create(http, backup: true).SuggestAsync([(1, "Lan")], EmptyDictionary, TestContext.Current.CancellationToken);
+        Assert.Equal(["initial", "cross", "other"], calls);
+        Assert.Equal("Lan", Assert.Single(result[1].Alignment).Target);
+        Assert.Equal(LabelingPipeline.Verified, result[1].Source);
+    }
+
+    [Fact]
     public async Task EmptyCheckCanDisputeVietnameseName()
     {
         var calls = new List<string>();
