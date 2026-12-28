@@ -147,6 +147,8 @@ export const SIDEBAR_CONFIG = {
       { name: "Quản lý nhiệm vụ", to: "/task-manager/task-management", icon: ClipboardList },
       // Trang mẫu (dữ liệu minh hoạ, không gọi API): điều phối theo 4 giai đoạn
       { name: "Điều phối nhiệm vụ (mẫu)", to: "/task-manager/coordination-sample", icon: Inbox },
+      // Trang mẫu (dữ liệu minh hoạ, không gọi API): ai đang làm gì, còn bao nhiêu việc
+      { name: "Nhân sự (mẫu)", to: "/task-manager/people-sample", icon: Users },
     ],
     promo: null,
   },

@@ -1,6 +1,6 @@
 // Nội dung từng giai đoạn trong phần mở rộng của một nhiệm vụ
 import { useState } from "react";
-import { Check, Plus, X } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskList";
 import { DONE } from "../../AdminTemplate/AdminAssignTasks/taskShared";
 import { AssignPanel, AssignedChildren } from "./AssignPanel";
@@ -50,20 +50,62 @@ function WorkPanel({ task }) {
 }
 
 /* ---------- 2. Kiểm duyệt ---------- */
-// API chỉ trả số lượng theo từng reviewer, không trả lý do hay kết quả của từng câu báo lỗi
+// Danh sách reviewer để tick chọn, lúc mở chưa ai được chọn; mở ngay trong khung nên không bị bảng cắt mất
+function ReviewerPicker({ people, saved, waiting, busy, onCancel, onSave }) {
+  const [ids, setIds] = useState([]);
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const shown = people.filter((p) => p.fullName.toLowerCase().includes(q));
+  const planned = new Map(evenSplit(ids, waiting).map((p) => [p.toId, p.count]));
+  const full = ids.length >= waiting; // mỗi người ít nhất 1 câu
+  const nameOf = (id) => people.find((p) => p.userId === id)?.fullName;
+  const toggle = (id) => setIds(ids.includes(id) ? ids.filter((x) => x !== id) : waiting === 1 ? [id] : [...ids, id]);
+  return (
+    <div>
+      {people.length > 6 && <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Tìm reviewer" aria-label="Tìm reviewer" className={`${SELECT} mt-2 !cursor-text`} />}
+      <ul aria-label="Danh sách reviewer" className="mt-2 max-h-[220px] overflow-y-auto rounded-lg border border-[#E5E2D8] dark:border-gray-700 divide-y divide-[#EFEDE6] dark:divide-gray-800">
+        {shown.map((p) => {
+          const on = ids.includes(p.userId);
+          const locked = busy || (!on && full && waiting > 1);
+          return (
+            <li key={p.userId}>
+              <label className={`min-h-10 px-3 flex items-center gap-2.5 ${on ? "bg-[#15803D]/[0.06]" : ""} ${locked ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:bg-[#F7F5EF] dark:hover:bg-gray-800"}`}>
+                <input type="checkbox" checked={on} disabled={locked} onChange={() => toggle(p.userId)} className="w-4 h-4 shrink-0 accent-[#15803D] cursor-[inherit]" />
+                <span className="min-w-0 truncate text-[#16171C] dark:text-gray-100" title={p.fullName}>{p.fullName}</span>
+                {saved.includes(p.userId) && <span className="shrink-0 type-caption text-[#6E7078] dark:text-gray-400">đang giữ câu</span>}
+                {on && <span className="ml-auto shrink-0 tabular-nums font-label text-[#15803D] dark:text-[#86EFAC]">{fmt(planned.get(p.userId))} câu</span>}
+              </label>
+            </li>
+          );
+        })}
+        {!shown.length && <li className="px-3 py-3 text-[#6E7078] dark:text-gray-400">{people.length ? "Không tìm thấy reviewer nào." : "Chưa có reviewer nào để giao."}</li>}
+      </ul>
+      <div className="pt-2.5 flex flex-wrap items-center justify-end gap-2">
+        <span className="mr-auto text-[#6E7078] dark:text-gray-400" aria-live="polite">
+          {!ids.length ? "Chưa chọn ai" : ids.length > 1 ? `Đã chọn ${ids.length} người, số câu chia đều` : "Đã chọn 1 người"}
+        </span>
+        <button type="button" disabled={busy} onClick={onCancel} className={`${CANCEL_BTN} !h-8 !px-3 !rounded-lg`}>Hủy</button>
+        <button type="button" disabled={busy || !ids.length} onClick={() => onSave(ids)} className={`${PRIMARY_BTN} !h-8 !px-3 !rounded-lg`}><Check className="w-4 h-4" /> Giao {fmt(waiting)} câu{ids.length ? ` cho ${ids.length === 1 ? nameOf(ids[0]) : `${ids.length} người`}` : ""}</button>
+      </div>
+    </div>
+  );
+}
+
+// API chỉ trả số lượng theo từng reviewer, không trả lý do hay kết quả của từng câu báo lỗi.
+// BE tự giao sẵn cho một reviewer khi có câu báo lỗi, nên phải ghi rõ câu đã được giao cho ai
 function ReportCard({ task, pool, busy, onSave }) {
-  const [draft, setDraft] = useState(null); // chọn xong phải bấm Giao mới lưu
+  const [picking, setPicking] = useState(false);
   const { total, done, waiting, loads } = task.reports;
-  const saved = loads.filter((l) => l.reviewerId && l.waiting > 0).map((l) => l.reviewerId);
-  const ids = draft ?? saved;
-  const dirty = draft !== null && draft.join() !== saved.join();
+  const assigned = loads.filter((l) => l.reviewerId);
+  const saved = assigned.filter((l) => l.waiting > 0).map((l) => l.reviewerId);
+  const unassigned = waiting - assigned.reduce((n, l) => n + l.waiting, 0);
   const canEdit = !task.closed && !task.cancelled && waiting > 0;
   const nameOf = (id) => pool.find((p) => p.userId === id)?.fullName || task.reviewers.find((p) => p.userId === id)?.fullName || `Reviewer #${id}`;
-  const free = pool.filter((p) => !ids.includes(p.userId));
-  const planned = new Map(evenSplit(ids, waiting).map((p) => [p.toId, p.count]));
-  const finished = loads.filter((l) => l.reviewerId && !ids.includes(l.reviewerId) && l.total > l.waiting);
-  const save = async () => {
-    if (await onSave(ids, waiting)) setDraft(null);
+  // Người đang giữ câu có thể không còn trong danh sách reviewer đang hoạt động
+  const people = [...saved.filter((id) => !pool.some((p) => p.userId === id)).map((userId) => ({ userId, fullName: nameOf(userId) })), ...pool];
+  const open = canEdit && picking;
+  const save = async (ids) => {
+    if (await onSave(ids, waiting)) setPicking(false);
   };
   return (
     <ReviewCard
@@ -72,42 +114,20 @@ function ReportCard({ task, pool, busy, onSave }) {
       value={done} total={total} unit="đã duyệt"
       parts={[{ label: "Đã duyệt", value: done, color: BAR.pass }, { label: "Chờ", value: waiting, color: BAR.wait }]}
     >
-      {canEdit && <p className="pt-1 text-[#6E7078] dark:text-gray-400">Giao cho reviewer{!ids.length && <span className="text-[#B42318] dark:text-[#F59B9B]"> · {fmt(waiting)} câu chưa giao</span>}</p>}
-      <ul>
-        {canEdit && ids.map((id) => {
-          const load = loads.find((l) => l.reviewerId === id);
-          return (
-            <PersonRow
-              key={id}
-              done={dirty ? 0 : load.total - load.waiting}
-              total={dirty ? planned.get(id) : load.total}
-              name={
-                <select value={id} disabled={busy} aria-label="Đổi reviewer phụ trách" onChange={(e) => setDraft(ids.map((x) => (x === id ? Number(e.target.value) : x)))} className={`${SELECT} !h-8 my-1`}>
-                  {!pool.some((p) => p.userId === id) && <option value={id}>{nameOf(id)}</option>}
-                  {pool.filter((p) => p.userId === id || !ids.includes(p.userId)).map((p) => <option key={p.userId} value={p.userId}>{p.fullName}</option>)}
-                </select>
-              }
-            >
-              {ids.length > 1 && <button type="button" onClick={() => setDraft(ids.filter((x) => x !== id))} aria-label={`Bỏ ${nameOf(id)}`} title="Bỏ người này, chia đều lại" className="w-6 h-6 -mr-1 rounded inline-flex items-center justify-center hover:text-[#B42318] cursor-pointer"><X className="w-3.5 h-3.5" /></button>}
-            </PersonRow>
-          );
-        })}
-        {(canEdit ? finished : loads.filter((l) => l.reviewerId)).map((l) => <PersonRow key={l.reviewerId} name={nameOf(l.reviewerId)} done={l.total - l.waiting} total={canEdit ? l.total - l.waiting : l.total} />)}
-      </ul>
-      {canEdit && free.length > 0 && ids.length < waiting && (
-        <label className="relative mt-1 inline-flex items-center gap-1 font-label text-[#15803D] dark:text-[#86EFAC] cursor-pointer rounded focus-within:shadow-[0_0_0_2px_#15803D]">
-          <Plus className="w-3.5 h-3.5" /> Thêm reviewer
-          <select value="" aria-label="Thêm reviewer duyệt câu báo lỗi" onChange={(e) => e.target.value && setDraft([...ids, Number(e.target.value)])} className="absolute inset-0 w-full opacity-0 cursor-pointer">
-            <option value="">Chọn reviewer</option>
-            {free.map((p) => <option key={p.userId} value={p.userId}>{p.fullName}</option>)}
-          </select>
-        </label>
+      {canEdit && (
+        <button type="button" disabled={busy} aria-expanded={open} onClick={() => setPicking(!open)} className={`${SELECT} mt-1 flex items-center justify-between gap-2 text-left hover:border-[#15803D] ${open ? "!border-[#15803D]" : ""}`}>
+          Chọn người kiểm duyệt
+          <ChevronDown className={`w-4 h-4 shrink-0 text-[#6E7078] transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+        </button>
       )}
-      {canEdit && dirty && (
-        <div className="pt-2 flex justify-end gap-2">
-          <button type="button" onClick={() => setDraft(null)} className={`${CANCEL_BTN} !h-8 !px-3 !rounded-lg`}>Hủy</button>
-          <button type="button" disabled={busy || !ids.length} onClick={save} className={`${PRIMARY_BTN} !h-8 !px-3 !rounded-lg`}><Check className="w-4 h-4" /> Giao {fmt(waiting)} câu cho {ids.length === 1 ? nameOf(ids[0]) : `${ids.length} người`}</button>
-        </div>
+      {open ? <ReviewerPicker people={people} saved={saved} waiting={waiting} busy={busy} onCancel={() => setPicking(false)} onSave={save} /> : (
+        <>
+          <p className="pt-2 text-[#6E7078] dark:text-gray-400">
+            {assigned.length ? (canEdit ? "Đang giao cho" : "Đã giao cho") : "Chưa giao cho ai"}
+            {canEdit && assigned.length > 0 && unassigned > 0 && <span className="text-[#B42318] dark:text-[#F59B9B]"> · {fmt(unassigned)} câu chưa giao</span>}
+          </p>
+          <ul>{assigned.map((l) => <PersonRow key={l.reviewerId} name={nameOf(l.reviewerId)} done={l.total - l.waiting} total={l.total} />)}</ul>
+        </>
       )}
     </ReviewCard>
   );

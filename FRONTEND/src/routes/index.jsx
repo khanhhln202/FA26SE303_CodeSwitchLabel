@@ -263,6 +263,11 @@ const routes = [
         path: "coordination-sample",
         element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerCoordinationSample/index")),
       },
+      // Trang mẫu (dữ liệu minh hoạ, không gọi API): ai đang làm gì, còn bao nhiêu việc
+      {
+        path: "people-sample",
+        element: lazy(() => import("../pages/TaskManagerTemplate/TaskManagerPeopleSample/index")),
+      },
       // Trang mẫu (dữ liệu minh hoạ) dùng chung giao diện với Admin
       {
         path: "source-videos-sample",

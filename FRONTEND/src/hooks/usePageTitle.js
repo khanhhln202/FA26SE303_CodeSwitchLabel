@@ -52,6 +52,7 @@ export const PAGE_TITLES = {
   '/task-manager/coordination': 'Điều phối nhiệm vụ',
   '/task-manager/task-management': 'Quản lý nhiệm vụ',
   '/task-manager/coordination-sample': 'Điều phối nhiệm vụ (mẫu)',
+  '/task-manager/people-sample': 'Nhân sự (mẫu)',
   '/task-manager/source-videos-sample': 'Video hội thoại (mẫu)',
   '/task-manager/recording-batches-sample': 'Kho câu (mẫu)',
   '/task-manager/assign-tasks-sample': 'Giao nhiệm vụ (mẫu)',
