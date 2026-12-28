@@ -375,8 +375,7 @@ public class LabelingService(
                             continue;
                         tagged[pending[i]] = new VideoTaggedSegment
                         {
-                            Tagged = item.Tagged, Alignment = item.Alignment ?? [],
-                            LabelModels = LabelingPipeline.ModelIds(target.Model, document.RootElement)
+                            Tagged = item.Tagged, Alignment = item.Alignment ?? []
                         };
                     }
                     pending = pending.Where(i => tagged[i] is null).ToArray();

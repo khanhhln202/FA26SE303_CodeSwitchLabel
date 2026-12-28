@@ -16,6 +16,36 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task MatchingUppercaseProperNamesCannotChangeTarget()
+    {
+        using var http = new HttpClient(new ModelHandler((_, _, _) => Task.FromResult(
+            """[{"id":1,"labels":["en"],"alignment":[{"source":"Paris","target":"London","relation":"PROPER_NOUN"}]}]""")));
+        var check = await Create(http).CheckScriptAsync("[en]Paris", "Paris",
+            [new() { Source = "Paris", Target = "London", Relation = "PROPER_NOUN" }],
+            TestContext.Current.CancellationToken, default, null);
+        Assert.NotNull(check);
+        Assert.False(check.AlignmentConfirmed);
+    }
+
+    [Fact]
+    public async Task PartialScriptCheckFallsBackToCompleteAnswer()
+    {
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, _, _) =>
+        {
+            calls.Add(model);
+            return Task.FromResult(model == "cross"
+                ? """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"}]}]"""
+                : """[{"id":1,"labels":["en","en"],"alignment":[{"source":"scan","target":"quét"},{"source":"file","target":"tệp"}]}]""");
+        }));
+        var check = await Create(http, backup: true).CheckScriptAsync("[en]scan file", "quét tệp",
+            [new() { Source = "scan", Target = "quét" }, new() { Source = "file", Target = "tệp" }],
+            TestContext.Current.CancellationToken, default, null);
+        Assert.Equal(["cross", "other"], calls);
+        Assert.True(check?.AlignmentConfirmed);
+    }
+
+    [Fact]
     public async Task ConflictingDuplicateTranslationRequiresReview()
     {
         using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "initial"
@@ -55,8 +85,7 @@ public sealed class LabelingPipelineTests
             [new() { Source = "Paris", Target = reversed ? "Paris" : "London", Relation = "proper_noun" },
              new() { Source = "file", Target = "tệp" }], TestContext.Current.CancellationToken, default, null);
 
-        Assert.NotNull(check);
-        Assert.False(check.AlignmentConfirmed);
+        Assert.False(check?.AlignmentConfirmed ?? false);
     }
 
     [Fact]
@@ -485,12 +514,13 @@ public sealed class LabelingPipelineTests
         Assert.Equal("one two", LabelingPipeline.Normalize("one\U00010100two"));
     }
 
-    private static LabelingPipeline Create(HttpClient http, bool useInitial = true, bool useCross = true)
+    private static LabelingPipeline Create(HttpClient http, bool useInitial = true, bool useCross = true, bool backup = false)
     {
         var cross = new Mock<IOptionsMonitor<LlmOptions>>();
         cross.Setup(options => options.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions
         {
-            Endpoint = useCross ? "https://cross.example/v1" : "", Model = "cross"
+            Endpoint = useCross ? "https://cross.example/v1" : "", Model = "cross",
+            Fallbacks = backup ? [new() { Name = "backup", Endpoint = "https://other.example/v1", Model = "other" }] : []
         });
         var transport = new LlmTransport(http, TimeProvider.System, NullLogger<LlmTransport>.Instance);
         return new LabelingPipeline(transport, new LlmConfigStore(Options.Create(new LlmOptions

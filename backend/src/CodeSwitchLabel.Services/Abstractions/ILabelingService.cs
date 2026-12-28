@@ -31,8 +31,6 @@ public interface ILabelingService
 /// <summary>Một segment video đã gắn nhãn, kèm alignment để luật học từ ngữ.</summary>
 public record VideoTaggedSegment
 {
-    internal string[]? LabelModels { get; init; }
-    public bool NeedsReview { get; init; } = true;
     public string Tagged { get; init; } = string.Empty;
 
     /// <summary>Rỗng khi LLM không trả alignment; không làm hỏng lần gán nhãn.</summary>

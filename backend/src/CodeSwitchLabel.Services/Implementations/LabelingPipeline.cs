@@ -149,7 +149,8 @@ public sealed class LabelingPipeline(
         var labels = words.Select(word => word.Label).ToArray();
         var segment = new Segment(1, words.Select(word => word.Token).ToArray());
         var check = await RequestAsync(crossCheck, [segment], new() { [1] = labels }, ct, modelBudget, vietnamese,
-            alignments: new() { [1] = alignment }, labelModels: _ => labelModels);
+            alignments: new() { [1] = alignment }, labelModels: _ => labelModels,
+            scriptSources: words.Where(w => w.Label == "en").SelectMany(w => CodeSwitchText.Tokenize(w.Token)).ToArray());
         if (!check.TryGetValue(1, out var answer)) return null;
         var disputedTokens = DisputedPositions(segment, labels, answer.Labels);
         var disputedWords = new HashSet<int>();
@@ -162,9 +163,7 @@ public sealed class LabelingPipeline(
         }
         return new ScriptCheck(Render(segment.Tokens.Zip(answer.Labels)), disputedWords,
             alignment.SequenceEqual(answer.Alignment) &&
-            words.Where(w => w.Label == "en").SelectMany(w => CodeSwitchText.Tokenize(w.Token))
-                .SequenceEqual(alignment.Select(a => a.Source)) &&
-            alignment.All(item => item.Relation != "proper_noun" || item.Source == item.Target), answer.Alignment);
+            alignment.All(item => item.Relation?.Contains("proper", StringComparison.OrdinalIgnoreCase) != true || item.Source == item.Target), answer.Alignment);
     }
 
     private static string Render(IEnumerable<(string Token, string Label)> words)
@@ -433,7 +432,7 @@ public sealed class LabelingPipeline(
         Dictionary<int, string[]>? proposed, CancellationToken ct, CancellationToken budget,
         string? vietnameseReference = null, Dictionary<int, Answer>? disagreement = null,
         Dictionary<int, IReadOnlyList<AlignmentItem>>? alignments = null,
-        Func<int, string[]?>? labelModels = null)
+        Func<int, string[]?>? labelModels = null, string[]? scriptSources = null)
     {
         ct.ThrowIfCancellationRequested();
         if (budget.IsCancellationRequested || targets.Count == 0) return [];
@@ -506,6 +505,9 @@ public sealed class LabelingPipeline(
                 var ids = ModelIds(target.Model, envelope.RootElement);
                 foreach (var (id, answer) in answers)
                 {
+                    if (scriptSources is not null && answer.Labels.SequenceEqual(proposed![id]) &&
+                        !scriptSources.SequenceEqual(answer.Alignment.Select(a => a.Source), StringComparer.OrdinalIgnoreCase))
+                        continue;
                     if (disagreement is null && proposed is not null && answer.Alignment.Count == 0 &&
                         answer.Labels.Contains("en") && answer.Labels.SequenceEqual(proposed[id]) &&
                         alignments?.GetValueOrDefault(id)?.Count > 0)
