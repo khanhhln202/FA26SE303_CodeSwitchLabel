@@ -66,6 +66,9 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
         await Tracker.RefreshStatusAsync(task.TaskId, ct);
         Assert.Equal(AssignmentStatus.Completed, assignment.AssignmentStatus);
 
+        var firstCompletion = assignment.FirstCompletedAt;
+        Assert.NotNull(firstCompletion);
+
         // Nâng chỉ tiêu lên 2 cần thêm một cặp còn làm được; nếu không UpdateAsync
         // chặn đúng theo target_exceeds_items.
         var next = await CreateValidatedScriptAsync(
@@ -88,6 +91,7 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
         var mine = Assert.Single(detail.Assignments, a => a.UserId == SpeakerUserId);
         Assert.Equal(AssignmentStatus.Active, mine.Status);
         Assert.Equal(2, mine.TargetQty);
+        Assert.Equal(firstCompletion!.Value.ToUnixTimeMilliseconds(), mine.FirstCompletedAt!.Value.ToUnixTimeMilliseconds());
         Assert.Contains(detail.Summary.Assignees, a => a.UserId == SpeakerUserId);
     }
 

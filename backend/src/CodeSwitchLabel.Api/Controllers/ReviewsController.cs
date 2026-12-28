@@ -34,7 +34,8 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     /// Kèm sẵn câu cần đối chiếu (`scriptText` đã bỏ nhãn, `scriptTagged` còn nhãn để tô màu),
     /// thời lượng và link nghe tạm.
     ///
-    /// Lọc theo `speakerId` để duyệt theo từng người đọc, hoặc `random=true` để lấy ngẫu nhiên.
+    /// Task duyệt ghép với ghi âm luôn lấy ngẫu nhiên và bỏ qua speakerId.
+    /// Hàng chờ khác vẫn hỗ trợ speakerId và random.
     /// Truyền `taskId` thì chỉ nhận bản đang chờ trong task đó.
     ///
     /// Endpoint này **không giữ chỗ** — hai Reviewer có thể nhận cùng một bản. Người bấm duyệt sau

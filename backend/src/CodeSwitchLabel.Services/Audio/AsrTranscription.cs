@@ -80,6 +80,7 @@ public class WhisperAsrClient(
     }
 
     private AsrOptions Options => options.Value;
+    internal AsrCooldown Cooldown { get; init; } = new();
 
     public bool IsConfigured =>
         !string.IsNullOrWhiteSpace(Options.Endpoint) && !string.IsNullOrWhiteSpace(Options.Model);
@@ -158,8 +159,11 @@ public class WhisperAsrClient(
         string url, Func<HttpContent> createAudio, string fileName, string contentType, string responseFormat,
         CancellationToken ct, bool wordTimestamps = false)
     {
+        ct.ThrowIfCancellationRequested();
         for (var attempt = 1; ; attempt++)
         {
+            // A retry competes with other jobs for the single recovery probe.
+            using var probe = Cooldown.Enter();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, Options.TimeoutSeconds)));
 
@@ -201,6 +205,7 @@ public class WhisperAsrClient(
                 if (response.StatusCode == HttpStatusCode.TooManyRequests && attempt == 1)
                 {
                     var wait = RetryAfter(response);
+                    Cooldown.Pause(wait);
 
                     if (wait > MaxRetryAfter)
                     {
@@ -214,12 +219,13 @@ public class WhisperAsrClient(
                     logger.LogWarning(
                         "ASR giới hạn tần suất; chờ {Seconds:0.#}s rồi thử lại một lần.", wait.TotalSeconds);
 
-                    await Task.Delay(wait, ct);
+                    await Task.Delay(wait + TimeSpan.FromMilliseconds(5), ct);
                     continue;
                 }
 
                 if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
+                    Cooldown.Pause(RetryAfter(response));
                     throw new UnprocessableException(
                         "asr_rate_limited",
                         "Dịch vụ nhận dạng vẫn giới hạn tần suất sau một lần chờ. "

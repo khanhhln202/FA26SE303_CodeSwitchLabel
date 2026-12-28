@@ -868,7 +868,8 @@ public partial class SourceVideoService(
             });
 
             var serializedAlignment = input.Alignment is not null
-                ? SerializeAlignment(input.Alignment)
+                ? (!textChanged && SameAlignment(segment?.Alignment, input.Alignment)
+                    ? segment?.Alignment : SerializeAlignment(input.Alignment))
                 : (!textChanged ? segment?.Alignment : null);
 
             if (segment is null)
@@ -1597,7 +1598,7 @@ public partial class SourceVideoService(
             video.DurationSec = probe.DurationSec;
 
             var transcript = await TranscribeSourceAsync(audio, asr, wavPath, probe.DurationSec,
-                Options.ProcessTimeoutSeconds, ct);
+                Options.ProcessTimeoutSeconds, ct, Options.RecognitionWindowSeconds);
             var segments = TranscriptSegmenter.BuildSegments(transcript, probe.DurationSec);
 
             if (segments.Count == 0)
@@ -1872,9 +1873,9 @@ public partial class SourceVideoService(
 
     internal static async Task<AsrTranscript> TranscribeSourceAsync(
         IAudioProcessor audio, ITimedAsrClient asr, string wavPath, decimal duration,
-        int timeoutSeconds, CancellationToken ct)
+        int timeoutSeconds, CancellationToken ct, int windowSeconds = 600)
     {
-        const int window = 120;
+        var window = Math.Clamp(windowSeconds, 30, 600);
         if (duration <= window)
         {
             var mp3 = Path.Combine(Path.GetDirectoryName(wavPath)!, "recognition.mp3");
@@ -1890,10 +1891,12 @@ public partial class SourceVideoService(
         var completeWords = true;
         var model = "";
         duration = Math.Round(duration, 3);
-        for (decimal start = 0; start < duration; start += window)
+        decimal next = 0;
+        while (next < duration)
         {
             ct.ThrowIfCancellationRequested();
-            var end = Math.Min(start + window, duration);
+            var start = next;
+            var end = next = Math.Min(start + window, duration);
             await audio.CutAsync(wavPath, clip, start, end, ct);
             var part = await asr.TranscribeFileAsync(clip, ct);
             model = part.Model;
@@ -1904,15 +1907,52 @@ public partial class SourceVideoService(
                     $"ASR không trả mốc thời gian cho đoạn {start}–{end} giây.");
             }
 
-            texts.Add(part.Text.Trim());
-            decimal Offset(decimal time) => Math.Clamp(start + time, start, end);
-            foreach (var s in part.Segments)
+            // Re-decode the tail from the last sentence boundary or pause. Only
+            // commit the prefix once, using the same boundary for words and segments.
+            if (end < duration)
+            {
+                for (int n = part.Segments.Count - 1; n > 0; n--)
+                {
+                    var previous = part.Segments[n - 1];
+                    var following = part.Segments[n];
+                    if (following.StartSec < window - 25) break;
+                    if (following.StartSec >= window || previous.EndSec > following.StartSec) continue;
+                    if (following.StartSec - previous.EndSec < 0.35m &&
+                        !previous.Text.TrimEnd().EndsWith('.') &&
+                        !previous.Text.TrimEnd().EndsWith('?') &&
+                        !previous.Text.TrimEnd().EndsWith('!')) continue;
+                    // Bound replay even across long silences and malformed timestamps.
+                    next = start + Math.Max(window - 25, (previous.EndSec + following.StartSec) / 2);
+                    break;
+                }
+            }
+            // Continuous speech may have no sentence break. Replay the final
+            // partial sentence from a word boundary rather than cutting a word.
+            if (next == end && end < duration && part.Words is { Count: > 1 } timed)
+            {
+                var resume = timed.LastOrDefault(w => w.StartSec >= window - 10 && w.StartSec <= window - 3);
+                if (resume != null && timed[0].StartSec < resume.StartSec)
+                {
+                    next = start + resume.StartSec;
+                    var prefix = timed.Where(w => w.StartSec < resume.StartSec).ToArray();
+                    var cues = part.Segments.Where(s => s.EndSec <= resume.StartSec).ToList();
+                    var tail = prefix.Where(w => w.StartSec >= (cues.LastOrDefault()?.EndSec ?? 0)).ToArray();
+                    if (tail.Length > 0)
+                        cues.Add(new(tail[0].StartSec, resume.StartSec,
+                            string.Join(" ", tail.Select(w => w.Text.Trim()))));
+                    part = part with { Segments = cues };
+                }
+            }
+            var kept = part.Segments.Where(s => start + s.StartSec < next).ToArray();
+            texts.Add(next == end ? part.Text.Trim() : string.Join(" ", kept.Select(s => s.Text.Trim())));
+            decimal Offset(decimal time) => Math.Clamp(start + time, start, next);
+            foreach (var s in kept)
                 segments.Add(new AsrSegment(Offset(s.StartSec), Offset(s.EndSec), s.Text));
 
             // BuildSegments prefers words. A partial word list would silently drop entire clips.
             if (part.Words is not { Count: > 0 }) completeWords = false;
             else if (completeWords)
-                foreach (var w in part.Words)
+                foreach (var w in part.Words.Where(w => start + w.StartSec < next))
                     words.Add(new AsrWord(Offset(w.StartSec), Offset(w.EndSec), w.Text));
         }
         return new AsrTranscript(string.Join(" ", texts), model, segments, completeWords ? words : null);
@@ -2024,7 +2064,7 @@ public partial class SourceVideoService(
             .Select(s => new SourceSegmentDto(
                 s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
                 s.TranscriptReviewedBy, s.LabelsReviewedBy, s.LabelSuggestionSource, s.LabelNeedsReview,
-                AlignmentItem.Deserialize(s.Alignment)))
+                UniqueLabels(AlignmentItem.Deserialize(s.Alignment))))
             .ToList();
 
         string? audioUrl = null;
@@ -2071,6 +2111,9 @@ public partial class SourceVideoService(
             DeserializeChecklist(video.QualityChecklistResults));
     }
 
+    internal static IReadOnlyList<AlignmentItem>? UniqueLabels(IReadOnlyList<AlignmentItem>? items) =>
+        items?.DistinctBy(a => a.Source.Trim(), StringComparer.OrdinalIgnoreCase).ToArray();
+
     private static string? SerializeAlignment(IReadOnlyList<AlignmentItem>? alignment)
     {
         if (alignment is null || alignment.Count == 0) return null;
@@ -2078,7 +2121,7 @@ public partial class SourceVideoService(
     }
 
     private static bool SameAlignment(string? stored, IReadOnlyList<AlignmentItem> requested) =>
-        (AlignmentItem.Deserialize(stored) ?? []).SequenceEqual(requested);
+        (UniqueLabels(AlignmentItem.Deserialize(stored)) ?? []).SequenceEqual(requested);
 
     private static IReadOnlyDictionary<string, bool?>? DeserializeChecklist(string? value)
     {

@@ -2451,7 +2451,7 @@ public class TaskService(
         return new TaskDetailDto(
             summary,
             [.. history.Select(a => new TaskAssignmentDto(
-                a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt))],
+                a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt, a.FirstCompletedAt))],
             items,
             row.ImportedQty,
             row.RecordingTaskId,

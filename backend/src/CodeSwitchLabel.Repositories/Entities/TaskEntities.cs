@@ -119,6 +119,7 @@ public class TaskAssignment
     public long TaskId { get; set; }
     public long UserId { get; set; }
     public DateTimeOffset AssignedAt { get; set; }
+    public DateTimeOffset? FirstCompletedAt { get; set; }
     public AssignmentStatus AssignmentStatus { get; set; }
 
     /// <summary>

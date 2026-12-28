@@ -155,6 +155,7 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         var detail = await ReviewService.GetTaskAsync(review.TaskId, id, ct);
         Assert.Equal(1, detail.Summary.Progress.Done);
         Assert.Equal(1, Assert.Single(detail.Summary.Assignees, a => a.UserId == id).Done);
+        Assert.Equal(2, Assert.Single(detail.Summary.Assignees, a => a.UserId == id).CompletedReviews);
     }
 
     [Theory]
@@ -405,9 +406,16 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
             Assert.Equal(expected, progress.Done);
             var row = (await Tasks.GetRowAsync(task.TaskId, ct))!;
             Assert.Equal(expected, Assert.Single(row.Assignees).Done);
+            var detail = await ReviewService.GetTaskAsync(task.TaskId, ReviewerUserId, ct);
+            var self = Assert.Single(detail.Summary.Assignees);
+            Assert.Equal(expected, self.CompletedReviews);
+            Assert.Equal(0.6m * expected, self.SuggestedMinimum);
+            Assert.False(self.BelowMinimum);
         }
 
         await Check(0);
+        var mixed = await ReviewService.GetNextAsync(ReviewerUserId, task.TaskId, -1, false, ct);
+        Assert.Equal(SpeakerUserId, mixed?.SpeakerId);
         if (action == "remove")
             await ReviewService.RejectAudioAsync(cs.RecordingId, ReviewerUserId,
                 new() { TaskId = task.TaskId, RejectionReasonCodes = ["background_noise"] }, ct);

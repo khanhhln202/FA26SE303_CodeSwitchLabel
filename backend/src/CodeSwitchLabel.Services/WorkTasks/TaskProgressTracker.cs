@@ -316,6 +316,9 @@ public class TaskProgressTracker(
         if (open.Count == 0) return false;
 
         var done = await tasks.GetAssigneeDoneAsync(task.TaskId, task.TaskType, ct);
+        var submissions = task.TaskType == TaskType.Recording && open.Any(a =>
+            a.FirstCompletedAt == null && a.AssignmentStatus == AssignmentStatus.Active)
+            ? await tasks.GetAssigneeSubmittedAsync(task.TaskId, task.TaskType, ct) : null;
         var byUser = open.ToDictionary(a => a.UserId);
         var changed = false;
 
@@ -335,6 +338,13 @@ public class TaskProgressTracker(
                 ? AssignmentStatus.Completed
                 : AssignmentStatus.Active;
 
+            if (submissions != null && assignment.FirstCompletedAt == null &&
+                assignment.AssignmentStatus == AssignmentStatus.Active && quota > 0 &&
+                (submissions.GetValueOrDefault(assignee.UserId) >= quota || desired == AssignmentStatus.Completed))
+            {
+                assignment.FirstCompletedAt = clock.GetUtcNow();
+                changed = true;
+            }
             if (assignment.AssignmentStatus == desired) continue;
 
             assignment.AssignmentStatus = desired;

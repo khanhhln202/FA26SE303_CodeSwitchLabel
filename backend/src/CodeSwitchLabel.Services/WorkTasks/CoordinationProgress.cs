@@ -164,13 +164,16 @@ public sealed partial class CoordinationService
         var rows = await tasks.GetFamilyAsync(ids, ct);
         var reviews = rows.Where(r => r.RecordingTaskId != null || r.ContributionTaskId != null)
             .ToDictionary(r => r.RecordingTaskId ?? r.ContributionTaskId!.Value);
+        var stats = await Participation.LoadAsync(db, reviews.Values.Where(r => r.RecordingTaskId != null)
+            .Select(r => r.TaskId).ToArray(), ct);
         var result = new Dictionary<long, TaskListItemDto>();
         var now = clock.GetUtcNow();
         foreach (var row in rows.Where(r => r.TaskType != TaskType.Review))
         {
             var detail = row.ToListItem(now);
             if (reviews.TryGetValue(row.TaskId, out var paired))
-                detail = detail with { Reviewers = paired.ToListItem(now).Assignees, ReviewTaskId = paired.TaskId };
+                detail = detail with { Reviewers = paired.ToListItem(now).Assignees
+                    .Select(a => Participation.Apply(stats, paired.TaskId, a)).ToList(), ReviewTaskId = paired.TaskId };
             result.Add(row.TaskId, detail);
         }
         return result;

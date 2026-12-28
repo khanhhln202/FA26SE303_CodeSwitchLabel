@@ -10,6 +10,14 @@ namespace CodeSwitchLabel.Tests.Services;
 public class CoordinationRuleTests
 {
     [Fact]
+    public void LeapDayCountsAsAFullStageDay()
+    {
+        var ends = CoordinationRules.StageEnds(new DateOnly(2028, 2, 28), 1, 1);
+        Assert.Equal(new DateTimeOffset(2028, 2, 28, 17, 0, 0, TimeSpan.Zero), ends[0]);
+        Assert.Equal(ends[0].AddDays(1), ends[1]);
+    }
+
+    [Fact]
     public void FiveDeadlinesAndOptimisticVersion()
     {
         var t = new WorkTask { TaskType = TaskType.Recording, Status = WorkTaskStatus.InProgress };

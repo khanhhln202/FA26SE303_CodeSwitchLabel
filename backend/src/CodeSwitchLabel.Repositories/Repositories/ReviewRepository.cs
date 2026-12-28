@@ -10,7 +10,10 @@ namespace CodeSwitchLabel.Repositories.Repositories;
 public record ReviewTaskProgress(
     long TaskId, string? Description, int TargetQty, int Done, DateTimeOffset? Deadline,
     TaskType TaskType = TaskType.Review, string? Stage = null,
-    long? RecordingTaskId = null, long? ContributionTaskId = null, long? RetakeRootId = null);
+    long? RecordingTaskId = null, long? ContributionTaskId = null, long? RetakeRootId = null)
+{
+    public bool Settled { get; init; }
+}
 
 /// <summary>
 /// Một hàng trong danh sách bản ghi của task duyệt. Chỉ mang con số lượt đã có và cờ
@@ -737,7 +740,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 a.Task.RecordingTaskId,
                 a.Task.ContributionTaskId,
                 db.WorkTasks.Where(c => c.TaskId == a.Task.RecordingTaskId && c.ChildKind == "Retake")
-                    .Select(c => c.ParentTaskId).FirstOrDefault()))).ToListAsync(ct);
+                    .Select(c => c.ParentTaskId).FirstOrDefault())
+                { Settled = a.Task.RecordingTaskId != null && a.Task.Status == WorkTaskStatus.Completed })).ToListAsync(ct);
     }
 
     public void Add(Review review) => db.Reviews.Add(review);

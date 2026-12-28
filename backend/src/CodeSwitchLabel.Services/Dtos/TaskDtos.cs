@@ -279,7 +279,13 @@ public record AttachTaskRequest
 /// <param name="TargetQty">Chỉ tiêu riêng của người này; null với lượt giao cũ chưa có quota.</param>
 /// <param name="Done">Số mục người này đã hoàn thành.</param>
 /// <param name="Failed">Số lượt duyệt người này chấm không đạt.</param>
-public record TaskAssigneeDto(long UserId, string FullName, int? TargetQty, int Done = 0, int Failed = 0);
+public record TaskAssigneeDto(long UserId, string FullName, int? TargetQty, int Done = 0, int Failed = 0)
+{
+    public int? CompletedReviews { get; init; }
+    public DateTimeOffset? ComparisonStart { get; init; }
+    public decimal? SuggestedMinimum { get; init; }
+    public bool? BelowMinimum { get; init; }
+}
 
 /// <param name="CanDelete">Task rảnh (chưa gắn đợt, chưa có ai nhận, chưa có mục) thì xoá cứng được.</param>
 /// <param name="DeleteBlockedReason">Vì sao không xoá được — tiếng Việt để frontend hiện thẳng cho người dùng.</param>
@@ -315,7 +321,8 @@ public record TaskAssignmentDto(
     string FullName,
     int? TargetQty,
     AssignmentStatus Status,
-    DateTimeOffset AssignedAt);
+    DateTimeOffset AssignedAt,
+    DateTimeOffset? FirstCompletedAt = null);
 
 /// <param name="Id">script_id với task thu âm/đóng góp, recording_id với task duyệt.</param>
 /// <param name="AssigneeUserId">Speaker được gán cặp câu này; null = chưa gán hoặc task duyệt.</param>

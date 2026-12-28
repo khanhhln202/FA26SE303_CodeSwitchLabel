@@ -88,8 +88,8 @@ public sealed class SourceVideoSegmentTests
     }
 
     [Theory]
-    [InlineData(1200, 10)]
-    [InlineData(1327, 12)]
+    [InlineData(1200, 2)]
+    [InlineData(1327, 3)]
     public async Task LongVideo_UsesSequentialWindowsAndAbsoluteTimes(int duration, int count)
     {
         var audio = new Mock<IAudioProcessor>(MockBehavior.Strict);
@@ -100,21 +100,21 @@ public sealed class SourceVideoSegmentTests
         audio.Setup(a => a.CutAsync(path, clip, It.IsAny<decimal>(), It.IsAny<decimal>(), TestContext.Current.CancellationToken))
             .Callback<string, string, decimal, decimal, CancellationToken>((_, _, start, end, _) =>
             {
-                Assert.Equal(calls * 120m, start);
-                Assert.Equal(Math.Min(start + 120, duration), end);
+                Assert.Equal(calls * 600m, start);
+                Assert.Equal(Math.Min(start + 600, duration), end);
             }).Returns(Task.CompletedTask);
         asr.Setup(a => a.TranscribeFileAsync(clip, TestContext.Current.CancellationToken)).ReturnsAsync(() =>
         {
             calls++;
-            return new AsrTranscript("Hello.", "test", [new(0, 121, "Hello.")], [new(1, 2, "Hello.")]);
+            return new AsrTranscript("Hello.", "test", [new(0, 601, "Hello.")], [new(1, 2, "Hello.")]);
         });
 
         var result = await SourceVideoService.TranscribeSourceAsync(audio.Object, asr.Object,
             path, duration, 900, TestContext.Current.CancellationToken);
         Assert.Equal(count, calls);
         Assert.Equal(duration, result.Segments[^1].EndSec);
-        Assert.Equal(120, result.Segments[0].EndSec);
-        Assert.Equal(121, result.Words![1].StartSec);
+        Assert.Equal(600, result.Segments[0].EndSec);
+        Assert.Equal(601, result.Words![1].StartSec);
         Assert.Equal(string.Join(" ", Enumerable.Repeat("Hello.", count)), result.Text);
         Assert.NotEmpty(TranscriptSegmenter.BuildSegments(result, duration));
     }
@@ -128,7 +128,7 @@ public sealed class SourceVideoSegmentTests
             .ReturnsAsync(new AsrTranscript("", "test", []))
             .ReturnsAsync(new AsrTranscript("Last.", "test", [new(1, 3, "Last.")]));
         var result = await SourceVideoService.TranscribeSourceAsync(Mock.Of<IAudioProcessor>(),
-            asr.Object, "audio.wav", 245, 900, TestContext.Current.CancellationToken);
+            asr.Object, "audio.wav", 245, 900, TestContext.Current.CancellationToken, windowSeconds: 120);
         Assert.Null(result.Words);
         Assert.Equal("First. Last.", result.Text);
         Assert.Equal(241, result.Segments[^1].StartSec);

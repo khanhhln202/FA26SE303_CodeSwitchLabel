@@ -64,6 +64,13 @@ public class ReviewService(
                 "task_not_reviewable", $"Task #{taskId} không phải task duyệt đang giao cho bạn.");
         }
 
+        if (taskId.HasValue && await db.WorkTasks.AnyAsync(t =>
+            t.TaskId == taskId && t.RecordingTaskId != null, ct))
+        {
+            speakerId = null;
+            random = true;
+        }
+
         var roundsRequired = await RoundsRequiredAsync(ct);
 
         var recording = await reviews.GetNextForReviewerAsync(
@@ -194,8 +201,21 @@ public class ReviewService(
                 "task_not_reviewable", $"Task #{taskId} không phải task duyệt được giao cho bạn.");
 
         var members = await reviews.GetRetakeGroupAsync(taskId, reviewerId, ct);
-        if (members.Count == 0) return await taskService.GetAsync(taskId, ct: ct);
+        var detail = members.Count == 0 ? await taskService.GetAsync(taskId, ct: ct)
+            : await LoadRetakesAsync(members, reviewerId, ct);
+        if (detail.RecordingTaskId == null) return detail;
+        var ids = members.Select(m => m.TaskId).ToArray();
+        var stats = await Participation.LoadAsync(db, ids.Length > 0 ? ids : [taskId], ct, combine: true);
+        return detail with { Summary = detail.Summary with
+        {
+            Assignees = detail.Summary.Assignees.Select(a => a.UserId == reviewerId
+                ? Participation.Apply(stats, taskId, a) : a).ToList()
+        }};
+    }
 
+    private async Task<TaskDetailDto> LoadRetakesAsync(
+        List<ReviewTaskProgress> members, long reviewerId, CancellationToken ct)
+    {
         var ids = members.Select(m => m.TaskId).ToArray();
         var rows = (await tasks.GetRowsAsync(ids, ct)).ToDictionary(r => r.TaskId);
         var histories = (await tasks.GetAssignmentHistoryAsync(ids, ct)).ToLookup(a => a.TaskId);
@@ -211,7 +231,7 @@ public class ReviewService(
             return new TaskDetailDto(
                 row.ToListItem(now),
                 [.. histories[member.TaskId].Select(a => new TaskAssignmentDto(
-                    a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt))],
+                    a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt, a.FirstCompletedAt))],
                 [.. recordings[member.TaskId].Select(i => new TaskItemDto(
                     i.RecordingId, i.Status.ToString(), i.RecordingPreview(), i.IncludedAt))],
                 row.ImportedQty, row.RecordingTaskId, row.ContributionTaskId);
@@ -236,7 +256,8 @@ public class ReviewService(
             Summary = first.Summary with
             {
                 Progress = progress,
-                Status = group.Done < group.TargetQty ? WorkTaskStatus.InProgress : first.Summary.Status,
+                Status = details.Any(d => d.Summary.Status == WorkTaskStatus.InProgress)
+                    ? WorkTaskStatus.InProgress : first.Summary.Status,
                 Assignees = details.Zip(members)
                     .SelectMany(p => p.First.Summary.Assignees.Select(a =>
                         a with { Done = Math.Min(a.Done, p.Second.TargetQty) }))
@@ -699,6 +720,7 @@ public class ReviewService(
         var now = clock.GetUtcNow();
         var tasks = (await reviews.GetActiveTaskProgressAsync(reviewerId, now, ct))
             .GroupBy(t => (t.RetakeRootId, SingleId: t.RetakeRootId == null ? t.TaskId : 0))
+            .Where(group => group.Any(t => !t.Settled))
             .Select(CombineRetakes)
             .Where(t => t.Stage != null || t.Done < t.TargetQty)
             .Concat(await reviews.GetActiveContributionTaskProgressAsync(reviewerId, now, ct))

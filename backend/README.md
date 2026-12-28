@@ -237,11 +237,13 @@ Lỗi 429 dùng Retry-After hoặc 5 phút. Lỗi 403 và 404 chờ 30 phút, l�
   chính họ thì mở đủ phiếu sau khi họ đã bỏ phiếu (xem `docs/FE-INTEGRATION.md`).
 - **Trigger `trg_review_majority` chốt ngay khi một bên đủ đa số** `(n/2)+1` — với 3 lượt là 2 phiếu.
   Lượt thứ ba chỉ còn cần khi hai phiếu đầu lệch nhau; hoà ở số vòng chẵn thì tính là trượt.
-- **Quota của task Review ghép với task Recording là quota riêng cho từng Reviewer.** N recording
-  cần N lượt của mỗi Reviewer được giao; các Reviewer cùng thấy pool, không chia thành các nửa câu
-  riêng. Mặc định cần ít nhất `review.rounds_required` Reviewer người. Với cấu hình mặc định 3 lượt,
+- **Reviewer dùng chung hàng chờ ghi âm.** GET next theo task ghép luôn chọn ngẫu nhiên,
+  bỏ qua bộ lọc Speaker. Chỉ tiêu cá nhân không chặn lượt duyệt tiếp theo. Mức gợi ý bằng
+  60% trung bình của nhóm người trong khoảng thời gian từ khi từng Reviewer được giao việc.
+  Xem [quy tắc đếm và ví dụ](../docs/task-coordination-api.md#theo-dõi-đóng-góp).
+  Mặc định cần ít nhất `review.rounds_required` Reviewer người. Với cấu hình mặc định 3 lượt,
   ngưỡng giảm còn 2 khi máy duyệt được bật, ASR đã cấu hình và tài khoản AI Reviewer tồn tại; AI xử lý
-  lượt thứ ba nếu hai phiếu người bất đồng. Tiến độ task đếm recording đã chốt; quota mỗi người đếm phiếu.
+  lượt thứ ba nếu hai phiếu người bất đồng. Tiến độ task đếm kết quả đã chốt; đóng góp đếm cặp câu.
 - **Từ chối bắt buộc ít nhất một lý do**; duyệt đạt thì không được kèm lý do.
 - **Lý do thuộc nhóm `content`** là lỗi của bản ghi — người đọc đọc lệch văn bản.
   Từ V18, từ chối bản ghi vì nhóm này **không** đưa cặp câu về `pending_validation` nữa;
@@ -322,6 +324,41 @@ POST /api/reviewer/proposals/12/resolve             (Reviewer)
   trong lúc chờ thì đề xuất tự đóng.
 - Ba bất biến trên do **trigger database** giữ (`fn_script_proposal_guard` /
   `fn_script_proposal_close_on_script`), không chỉ ở service — đường ghi SQL thẳng cũng phải tuân.
+
+## Nhận dạng video và nhãn tiếng Anh
+
+`POST /api/source-videos/upload` giữ nguyên hợp đồng. `SourceCorpus__RecognitionWindowSeconds`
+mặc định 600 giây, giới hạn 30–600. Có thể giảm về 120 trên máy ít RAM. Video ngắn
+được nhận dạng một lần. Với video dài, dịch vụ ưu tiên khoảng lặng hoặc cuối câu trong
+25 giây cuối mỗi đoạn. Khi lời nói liên tục, dịch vụ thử mốc từ để nhận dạng lại phần
+giao nhau. Nếu mô hình không trả mốc phù hợp, dịch vụ dùng hết đoạn hiện tại.
+
+Kết quả `alignment` của từng đoạn video giữ lần xuất hiện đầu tiên của mỗi từ, bỏ khoảng
+trắng hai đầu khi so sánh và không phân biệt hoa thường. Câu gốc vẫn giữ các lần lặp.
+Không chạy cập nhật hàng loạt trên nhãn đã duyệt.
+
+Khi gặp HTTP 429, các tác vụ trong cùng tiến trình dùng chung thời gian chờ theo
+endpoint và model. Sau thời gian chờ chỉ một yêu cầu thăm dò được chạy. Kiểm duyệt
+ghi âm có thể dùng ASR dự phòng đã cấu hình. Video có mốc thời gian vẫn chỉ dùng
+ASR cục bộ. Các tiến trình API khác nhau không chia sẻ bộ đếm này.
+
+### Kiểm tra cửa sổ nhận dạng
+
+Đo một lượt trong container cục bộ giới hạn 2 CPU và 4 GiB, dùng faster-whisper
+large-v3-turbo CT2, int8, VAD, beam 1, tiếng Anh và mốc từng từ. Đặt hai câu giọng
+tổng hợp có từ “coffee” lặp lại ở giây 117, phần còn lại im lặng. Mẫu 30 giây đặt giọng
+ở giây 10. Mỗi cấu hình đều trả đủ hai câu và cả hai lần nói “coffee”.
+
+| Độ dài | ASR với đoạn 120 giây | ASR với đoạn 600 giây |
+| --- | ---: | ---: |
+| 30 giây | 47,42 giây | Cùng một yêu cầu |
+| 19 phút | 93,22 giây | 66,63 giây |
+| 30 phút | 110,46 giây | 57,72 giây |
+
+RSS cao nhất của tiến trình nhận dạng là 1,61 GiB. Thời gian chỉ tính nhận dạng trực tiếp
+trên mẫu đã giải mã, chưa bao gồm tải lên, hàng chờ và ghi dữ liệu. VAD bỏ qua phần
+im lặng nên cần đo lại với hội thoại liên tục trước khi ước tính năng lực máy chủ.
+Các ca trong `MeetingRegressionTests` kiểm tra việc nối lại câu và mốc từ bằng ASR giả lập.
 
 ## Giao việc
 

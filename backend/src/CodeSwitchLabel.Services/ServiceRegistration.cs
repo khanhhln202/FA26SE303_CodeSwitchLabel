@@ -85,18 +85,21 @@ public static class ServiceRegistration
         // Khai Asr:Fallback:Endpoint thì bọc thêm một lớp tự lùi đường: gọi dịch vụ chính
         // trước, hỏng thì gọi dịch vụ dự phòng. Không khai thì chỉ có một client như cũ,
         // nên cấu hình cũ chạy y nguyên.
+        // One quota window per configured endpoint/model across scoped clients.
+        var cooldowns = new System.Collections.Concurrent.ConcurrentDictionary<(string?, string?), AsrCooldown>();
+        AsrCooldown Window(AsrOptions o) => cooldowns.GetOrAdd((o.Endpoint, o.Model), _ => new());
         services.AddScoped<IAsrClient>(sp =>
         {
             var http = sp.GetRequiredService<HttpClient>();
             var loggers = sp.GetRequiredService<ILoggerFactory>();
             var options = sp.GetRequiredService<IOptions<AsrOptions>>().Value;
 
-            var chinh = new WhisperAsrClient(http, options, loggers.CreateLogger<WhisperAsrClient>());
+            var chinh = new WhisperAsrClient(http, options, loggers.CreateLogger<WhisperAsrClient>()) { Cooldown = Window(options) };
 
             if (string.IsNullOrWhiteSpace(options.Fallback?.Endpoint)) return chinh;
 
             var lui = new WhisperAsrClient(
-                http, options.Fallback, loggers.CreateLogger<WhisperAsrClient>());
+                http, options.Fallback, loggers.CreateLogger<WhisperAsrClient>()) { Cooldown = Window(options.Fallback) };
 
             return new FallbackAsrClient(chinh, lui, loggers.CreateLogger<FallbackAsrClient>());
         });
@@ -120,7 +123,7 @@ public static class ServiceRegistration
             };
 
             return new WhisperAsrClient(
-                http, timed, loggers.CreateLogger<WhisperAsrClient>());
+                http, timed, loggers.CreateLogger<WhisperAsrClient>()) { Cooldown = Window(timed) };
         });
 
         services.AddScoped<IAiReviewRepository, AiReviewRepository>();
