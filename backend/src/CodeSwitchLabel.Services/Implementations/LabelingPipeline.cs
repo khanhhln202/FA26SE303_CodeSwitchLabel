@@ -216,6 +216,10 @@ public sealed class LabelingPipeline(
             }
 
             var rules = RuleLabels(segment, learned);
+            // Saved suggestions already applied the rules and may override a disputed occurrence.
+            if (saved.TryGetValue(segment.Id, out var previous))
+                for (var i = 0; i < rules.Length; i++)
+                    if (rules[i] != previous.Labels[i]) rules[i] = null;
             if (rules.Any(label => label is not null) &&
                 segment.Tokens.Select((token, index) => rules[index] is not null || !HasLetters(token)).All(known => known))
             {
@@ -259,7 +263,8 @@ public sealed class LabelingPipeline(
                 labelModels: id => (first.GetValueOrDefault(id) ?? saved.GetValueOrDefault(id))?.LabelModels);
             var disputed = batch.Where(segment => second.TryGetValue(segment.Id, out var check) &&
                 (!Agrees(segment, proposed[segment.Id], check.Labels) ||
-                 (check.Alignment.Count > 0 && !ConfirmsAlignment(segment, proposed[segment.Id], alignments[segment.Id], check)))).ToArray();
+                 ((check.Alignment.Count > 0 || alignments[segment.Id].Count > 0) &&
+                  !ConfirmsAlignment(segment, proposed[segment.Id], alignments[segment.Id], check)))).ToArray();
             var redone = disputed.Length == 0
                 ? new Dictionary<int, Answer>()
                 : await RequestAsync(primary, disputed, proposed, ct, modelBudget,
@@ -273,8 +278,11 @@ public sealed class LabelingPipeline(
                 var checkedDraft = second[segment.Id];
                 var positions = DisputedPositions(segment, proposed[segment.Id], checkedDraft.Labels);
                 var revised = Resolve(segment, RuleLabels(segment, learned, positions), redo.Labels);
-                revisions[segment.Id] = new(revised, ResolveAlignment(segment.Tokens, revised,
-                    redo.Alignment.Concat(alignments[segment.Id]).Concat(checkedDraft.Alignment), out _), redo.LabelModels);
+                var corrected = ResolveAlignment(segment.Tokens, revised, redo.Alignment, out var complete);
+                if (!complete)
+                    corrected = ResolveAlignment(segment.Tokens, revised,
+                        redo.Alignment.Concat(alignments[segment.Id]).Concat(checkedDraft.Alignment), out _);
+                revisions[segment.Id] = new(revised, corrected, redo.LabelModels);
             }
             var rechecked = revisions.Count == 0 ? new Dictionary<int, Answer>() : await RequestAsync(crossCheck,
                 disputed.Where(s => revisions.ContainsKey(s.Id)).ToArray(),

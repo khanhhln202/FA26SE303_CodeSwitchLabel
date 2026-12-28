@@ -16,6 +16,40 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task RetryPreservesCorrectedOccurrenceAgainstLearnedRule()
+    {
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
+        {
+            Assert.Equal("cross", model);
+            Assert.Equal("en", batch[0].GetProperty("proposedLabels")[1].GetString());
+            Assert.Equal("giao", batch[0].GetProperty("proposedAlignment")[0].GetProperty("target").GetString());
+            return Task.FromResult("""[{"id":1,"labels":["vi","en","vi"],"alignment":[{"source":"ship","target":"giao"}]}]""");
+        }));
+        var draft = new LabelingPipeline.SavedDraft("[vi]Mình [en]ship [vi]ship", [new() { Source = "ship", Target = "giao" }]);
+        var result = await Create(http).SuggestAsync([(1, "Mình ship ship")],
+            new Dictionary<string, LearnedWordRole> { ["ship"] = LearnedWordRole.Vietnamese },
+            TestContext.Current.CancellationToken, savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft> { [1] = draft });
+        Assert.Equal(LabelingPipeline.Verified, result[1].Source);
+    }
+
+    [Fact]
+    public async Task EmptyCheckCanDisputeVietnameseName()
+    {
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, _, _) =>
+        {
+            calls.Add(model);
+            return Task.FromResult(calls.Count == 1
+                ? """[{"id":1,"labels":["vi"],"alignment":[{"source":"Lan","target":"Lan","relation":"proper_noun"}]}]"""
+                : """[{"id":1,"labels":["vi"],"alignment":[]}]""");
+        }));
+        var result = await Create(http).SuggestAsync([(1, "Lan")], EmptyDictionary, TestContext.Current.CancellationToken);
+        Assert.Equal(["initial", "cross", "initial", "cross"], calls);
+        Assert.Empty(result[1].Alignment);
+        Assert.Equal(LabelingPipeline.Verified, result[1].Source);
+    }
+
+    [Fact]
     public async Task PrefersDifferentModelSizeBeforeReusingDraftModel()
     {
         var calls = new List<string>();
