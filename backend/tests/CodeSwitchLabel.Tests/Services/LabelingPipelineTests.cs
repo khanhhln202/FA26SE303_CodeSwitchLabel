@@ -16,6 +16,30 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task PrefersDifferentModelSizeBeforeReusingDraftModel()
+    {
+        var calls = new List<string>();
+        using var http = new HttpClient(new ModelHandler((model, _, _) =>
+        {
+            calls.Add(model);
+            return Task.FromResult("""[{"id":1,"labels":["en"],"alignment":[{"source":"scan","target":"quét"}]}]""");
+        }));
+        var monitor = new Mock<IOptionsMonitor<LlmOptions>>();
+        monitor.Setup(x => x.Get(LlmOptions.CrossCheckSectionName)).Returns(new LlmOptions
+        {
+            Endpoint = "https://cross.example/v1", Model = "qwen:7b",
+            Fallbacks = [new() { Name = "backup", Endpoint = "https://cross.example/v1", Model = "qwen:32b" }]
+        });
+        var pipeline = new LabelingPipeline(new LlmTransport(http, TimeProvider.System,
+            NullLogger<LlmTransport>.Instance), new LlmConfigStore(Options.Create(new LlmOptions()), monitor.Object),
+            NullLogger<LabelingPipeline>.Instance);
+        await pipeline.CheckScriptAsync("[en]scan", "quét", [new() { Source = "scan", Target = "quét" }],
+            TestContext.Current.CancellationToken, default, ["qwen:7b"]);
+
+        Assert.Equal(["qwen:32b"], calls);
+    }
+
+    [Fact]
     public async Task ChangedScriptNameTriesBackupBeforeRepair()
     {
         using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "cross"

@@ -17,6 +17,22 @@ public sealed class LabelingServiceTests
         """{"cs_tagged":"[vi]Em nên [en]scan [vi]tài liệu này.","alignment":[{"source":"scan","target":"quét","relation":"semantic_equivalent"}]}""";
 
     [Fact]
+    public async Task ScriptPromptExcludesVietnameseNames()
+    {
+        var handler = new StubHandler(
+            () => Ok(ChatResponse("""{"cs_tagged":"[vi]Lan thích [en]music","alignment":[{"source":"music","target":"nhạc"}]}""")),
+            () => Ok(ChatResponse("""[{"id":1,"labels":["vi","vi","en"],"alignment":[{"source":"music","target":"nhạc"}]}]""")));
+        var result = await CreateService(handler).LabelAsync("Lan thích music", "Lan thích nhạc",
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.HasUncertainLanguage);
+        using var body = JsonDocument.Parse(handler.LastBody);
+        var prompt = body.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+        Assert.Contains("Exclude all vi tokens, including names", prompt);
+        Assert.DoesNotContain("even if the tokens are labeled vi", prompt);
+    }
+
+    [Fact]
     public async Task PhanHoiHopLe_TraVeNhanVaAlignment()
     {
         var service = CreateService(new StubHandler(() => Ok(ChatResponse(ValidContent))));

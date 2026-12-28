@@ -49,7 +49,11 @@ public sealed class LabelingPipeline(
 
     private static bool SameModel(string[]? models, string candidate)
     {
-        static string Name(string id) => id.Trim().Split('/')[^1].Split(':')[0];
+        static string Name(string id)
+        {
+            var name = id.Trim().Split('/')[^1];
+            return name.EndsWith(":free", StringComparison.OrdinalIgnoreCase) ? name[..^5] : name;
+        }
         return models?.Any(id => Name(id).Equals(Name(candidate), StringComparison.OrdinalIgnoreCase)) == true;
     }
 
@@ -453,14 +457,16 @@ public sealed class LabelingPipeline(
             Supply alignment for every English word or natural phrase, using contiguous input tokens verbatim as
             source, and its Vietnamese translation in context as target with relation "semantic_equivalent".
             For proper names and terms with no Vietnamese translation, use the same text for source and target
-            and relation "proper_noun", even if the tokens are labeled vi. Do not overlap alignment entries.
+            and relation "proper_noun". Do not overlap alignment entries.
             Return an empty alignment array when there are no applicable words. Never change or skip input tokens.
             """;
         var prompt = proposed is null ? instructions : instructions +
             "\nVerify proposedLabels and proposedAlignment together. Return complete labels and alignment, correcting mistakes. " +
             "When provided, vietnameseReference is the equivalent Vietnamese sentence and may clarify ambiguous words.";
         if (vietnameseReference is not null)
-            prompt += "\nFor scripts return exactly one alignment per English token in order, without grouping phrases.";
+            prompt += "\nFor scripts return exactly one alignment per English token in order, without grouping phrases. Exclude all vi tokens, including names.";
+        else
+            prompt += "\nInclude proper names even if the tokens are labeled vi.";
         if (disagreement is not null)
             prompt += "\nCorrect both labels and alignment from the original tokens. Compare proposedLabels and proposedAlignment with crossCheckLabels and crossCheckAlignment. Preserve correct entries.";
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget);
