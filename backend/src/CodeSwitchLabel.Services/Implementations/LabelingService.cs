@@ -392,7 +392,7 @@ public class LabelingService(
             }
             if (pending.Length > 0) throw error ?? ParseError("Thiếu nhãn cho một số câu.");
         }
-        return await pipeline.CheckVideoDraftsAsync(tagged, ct);
+        return tagged;
     }
 
     private static bool HasValidTags(string tagged, string original)

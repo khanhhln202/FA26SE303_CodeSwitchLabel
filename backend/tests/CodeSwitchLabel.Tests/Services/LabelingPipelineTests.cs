@@ -16,6 +16,39 @@ public sealed class LabelingPipelineTests
     private static readonly Dictionary<string, LearnedWordRole> EmptyDictionary = [];
 
     [Fact]
+    public async Task SavedTranslationGetsCheckedWhenRulesCoverLabelsAndOnlyInitialModelExists()
+    {
+        using var http = new HttpClient(new ModelHandler((_, _, _) => Task.FromResult("""
+            [{"id":1,"labels":["vi","en"],"alignment":[{"source":"scan","target":"quét"}]}]
+            """)));
+        var draft = new LabelingPipeline.SavedDraft("[vi]Thử [en]scan", [new() { Source = "scan", Target = "quét" }]);
+        var result = await Create(http, useCross: false).SuggestAsync([(1, "Thử scan")],
+            new Dictionary<string, LearnedWordRole> { ["scan"] = LearnedWordRole.English },
+            TestContext.Current.CancellationToken,
+            savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft> { [1] = draft });
+
+        Assert.False(result[1].NeedsReview);
+        Assert.Null(result[1].PendingStage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScriptRejectsReversedEntriesOrChangedProperName(bool reversed)
+    {
+        var response = reversed
+            ? """[{"id":1,"labels":["en","en"],"alignment":[{"source":"file","target":"tệp"},{"source":"Paris","target":"Paris","relation":"proper_noun"}]}]"""
+            : """[{"id":1,"labels":["en","en"],"alignment":[{"source":"Paris","target":"Paris","relation":"proper_noun"},{"source":"file","target":"tệp"}]}]""";
+        using var http = new HttpClient(new ModelHandler((_, _, _) => Task.FromResult(response)));
+        var check = await Create(http).CheckScriptAsync("[en]Paris file", "Paris tệp",
+            [new() { Source = "Paris", Target = reversed ? "Paris" : "London", Relation = "proper_noun" },
+             new() { Source = "file", Target = "tệp" }], TestContext.Current.CancellationToken, default, null);
+
+        Assert.NotNull(check);
+        Assert.False(check.AlignmentConfirmed);
+    }
+
+    [Fact]
     public async Task SameModelAndKeyStillReceiveASeparateCheckWithAlignment()
     {
         var calls = new List<string>();

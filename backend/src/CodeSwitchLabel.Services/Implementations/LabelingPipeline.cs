@@ -38,7 +38,8 @@ public sealed class LabelingPipeline(
     internal sealed record Suggestion(string TaggedText, string Language, string Source, bool NeedsReview,
         IReadOnlyList<AlignmentItem> Alignment, string? PendingStage = null, string[]? LabelModels = null);
     private sealed record Segment(int Id, string[] Tokens, string? Reference = null);
-    private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
+    private sealed record Answer(string[] Labels, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null,
+        bool AlignmentValid = true);
     internal sealed record SavedDraft(string TaggedText, IReadOnlyList<AlignmentItem> Alignment, string[]? LabelModels = null);
 
     // A router's configured ID and the model it actually selected both identify the draft.
@@ -136,27 +137,6 @@ public sealed class LabelingPipeline(
         }).ToArray();
     }
 
-    internal async Task<VideoTaggedSegment[]> CheckVideoDraftsAsync(VideoTaggedSegment[] drafts, CancellationToken ct)
-    {
-        foreach (var indices in Enumerable.Range(0, drafts.Length).Chunk(BatchSize))
-        {
-            var tokens = indices.ToDictionary(i => i, i => TaggedWords(drafts[i].Tagged).ToArray());
-            var batch = indices.Select(i => new Segment(i, tokens[i].Select(t => t.Token).ToArray())).ToArray();
-            var labels = indices.ToDictionary(i => i, i => tokens[i].Select(t => t.Label).ToArray());
-            var answers = await RequestAsync(CheckTargets, batch, labels, ct, default,
-                alignments: indices.ToDictionary(i => i, i => (IReadOnlyList<AlignmentItem>)drafts[i].Alignment),
-                labelModels: id => drafts[id].LabelModels);
-            foreach (var segment in batch)
-            {
-                var id = segment.Id;
-                if (answers.TryGetValue(id, out var check) && Agrees(segment, labels[id], check.Labels) &&
-                    ConfirmsAlignment(segment, labels[id], drafts[id].Alignment, check))
-                    drafts[id] = drafts[id] with { NeedsReview = false };
-            }
-        }
-        return drafts;
-    }
-
     internal sealed record ScriptCheck(string TaggedText, IReadOnlySet<int> DisputedPositions, bool AlignmentConfirmed,
         IReadOnlyList<AlignmentItem> Alignment);
 
@@ -182,7 +162,10 @@ public sealed class LabelingPipeline(
             wordIndex += count;
         }
         return new ScriptCheck(Render(segment.Tokens.Zip(answer.Labels)), disputedWords,
-            ConfirmsAlignment(segment, labels, alignment, answer), answer.Alignment);
+            answer.AlignmentValid && alignment.SequenceEqual(answer.Alignment) &&
+            words.Where(w => w.Label == "en").SelectMany(w => CodeSwitchText.Tokenize(w.Token))
+                .SequenceEqual(alignment.Select(a => a.Source)) &&
+            alignment.All(item => item.Relation != "proper_noun" || item.Source == item.Target), answer.Alignment);
     }
 
     private static string Render(IEnumerable<(string Token, string Label)> words)
@@ -269,7 +252,7 @@ public sealed class LabelingPipeline(
             var alignments = batch.ToDictionary(s => s.Id, s =>
                 (completeRules.GetValueOrDefault(s.Id) ?? first.GetValueOrDefault(s.Id) ??
                  saved.GetValueOrDefault(s.Id))?.Alignment ?? []);
-            var toCheck = HasConfiguredCheck ? batch : batch.Where(s => first.ContainsKey(s.Id)).ToArray();
+            var toCheck = HasConfiguredCheck ? batch : batch.Where(s => first.ContainsKey(s.Id) || saved.ContainsKey(s.Id)).ToArray();
             var second = await RequestAsync(crossCheck, toCheck, proposed, ct, modelBudget, alignments: alignments,
                 labelModels: id => (first.GetValueOrDefault(id) ?? saved.GetValueOrDefault(id))?.LabelModels);
             var disputed = batch.Where(segment => second.TryGetValue(segment.Id, out var check) &&
@@ -317,7 +300,7 @@ public sealed class LabelingPipeline(
                         ConfirmsAlignment(segment, labels, rules.Alignment, check);
                     var ruleSource = confirmed ? RulesComplete : RulesUnchecked;
                     results.Add(segment.Id, CreateSuggestion(segment, labels, ruleSource, !confirmed, rules.Alignment)
-                        with { PendingStage = check is null ? "crossCheck" : null });
+                        with { PendingStage = check is null ? "crossCheck" : null, LabelModels = saved.GetValueOrDefault(segment.Id)?.LabelModels });
                     continue;
                 }
 
@@ -580,7 +563,9 @@ public sealed class LabelingPipeline(
                     catch (JsonException) { /* Ignore malformed pairs without dropping valid labels or translations. */ }
                 }
             }
-            results.Add(id, new Answer(labels, alignment));
+            results.Add(id, new Answer(labels, alignment, AlignmentValid:
+                rawAlignment.ValueKind == JsonValueKind.Undefined ||
+                rawAlignment.ValueKind == JsonValueKind.Array && rawAlignment.GetArrayLength() == alignment.Count));
         }
         return results;
     }

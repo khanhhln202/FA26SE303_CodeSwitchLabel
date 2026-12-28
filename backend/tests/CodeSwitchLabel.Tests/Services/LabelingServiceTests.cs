@@ -407,12 +407,14 @@ public sealed class LabelingServiceTests
     public async Task TagVideoSegments_PreservesWordsAndAddsInlineLanguageTags()
     {
         const string sentence = "Hãy record lại cho tôi bài thuyết trình này.";
-        var service = CreateService(new StubHandler(
-            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.","alignment":[{"source":"record","target":"ghi lại","relation":"semantic_equivalent"}]}]}"""))));
+        var handler = new StubHandler(
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.","alignment":[{"source":"record","target":"ghi lại","relation":"semantic_equivalent"}]}]}""")));
+        var service = CreateService(handler);
 
         var result = await service.TagVideoSegmentsAsync(
             [sentence], TestContext.Current.CancellationToken);
 
+        Assert.Equal(1, handler.Calls);
         var segment = Assert.Single(result);
         Assert.Equal("[vi]Hãy [en]record [vi]lại cho tôi bài thuyết trình này.", segment.Tagged);
         Assert.Equal("record", Assert.Single(segment.Alignment).Source);
