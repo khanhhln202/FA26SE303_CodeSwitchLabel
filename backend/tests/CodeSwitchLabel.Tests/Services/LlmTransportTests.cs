@@ -349,9 +349,9 @@ public class LlmTransportTests
             requests.Add(batch.RootElement.EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToArray());
             var content = requests.Count switch
             {
-                1 => """[{"id":1,"labels":["en"]},{"id":2,"labels":["bad"]},{"id":888,"labels":["vi"]}]""",
+                1 => """[{"id":1,"labels":["en"],"alignment":[{"source":"alpha","target":"an-pha"}]},{"id":2,"labels":["bad"]},{"id":888,"labels":["vi"]}]""",
                 2 => "broken",
-                5 => """[{"id":1,"labels":["en"]}]""",
+                5 => """[{"id":1,"labels":["en"],"alignment":[{"source":"alpha","target":"an-pha"}]}]""",
                 _ => """[{"id":2,"labels":["vi"]}]"""
             };
             return Response(HttpStatusCode.OK, JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }));
