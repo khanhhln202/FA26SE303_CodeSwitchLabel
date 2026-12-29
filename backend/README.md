@@ -547,3 +547,13 @@ Giới hạn đã biết:
 - **Chưa bắt đổi mật khẩu tạm** ở lần đăng nhập đầu; lược đồ không có cột đánh dấu mật khẩu tạm.
 - **Số người đọc trên dashboard lệch** vì `v_dashboard_summary` đếm theo số hồ sơ: người đọc đã đổi sang vai khác
   vẫn được đếm (hồ sơ được giữ lại vì gắn với bản ghi cũ). Tài khoản bị khoá cũng được đếm, cả người đọc lẫn người duyệt.
+
+## Chẩn đoán ASR dành cho Admin
+
+Gọi `GET /api/admin/asr/diagnostics` với token Admin sau khi chạy một lượt duyệt AI.
+Thao tác chỉ đọc, không gửi audio hay gọi nhà cung cấp.
+
+- `primary` và `fallback` cho biết host, model, tình trạng có khóa (`keyPresent`) và lỗi cấu hình (`configurationIssue`). Có khóa không đảm bảo khóa còn hiệu lực.
+- `recent` chứa tối đa 20 lượt vừa kết thúc trên tiến trình API hiện tại, mới nhất trước, mất khi khởi động lại. Mỗi bản sao API có lịch sử riêng.
+- Với `workflow=review`, nếu `route=fallback`, xem `fallbackReason` để biết lý do bỏ qua hoặc thất bại ở đường chính. Ví dụ `http_401` là lỗi xác thực, `http_402` liên quan thanh toán, `asr_rate_limited` là giới hạn tần suất hoặc đang chờ thử lại. Với `asr_not_configured`, kiểm tra `primary.configurationIssue`.
+- `failure` trống nghĩa là lượt phiên âm thành công. Nếu cả hai đường lỗi, trường này ghi lỗi của đường lui. Video nguồn (`source_video`) chỉ dùng đường chính.

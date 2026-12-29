@@ -104,6 +104,23 @@ public class WhisperAsrClient(
 
     public async Task<AsrTranscript> TranscribeFileAsync(string filePath, CancellationToken ct = default)
     {
+        try
+        {
+            var result = await TranscribeFileCoreAsync(filePath, ct);
+            Diagnostics?.Record("source_video", null, null);
+            return result;
+        }
+        catch (Exception error)
+        {
+            Diagnostics?.Record("source_video", null, error);
+            throw;
+        }
+    }
+
+    internal AsrDiagnostics? Diagnostics { get; init; }
+
+    private async Task<AsrTranscript> TranscribeFileCoreAsync(string filePath, CancellationToken ct)
+    {
         EnsureUsable(emptyAudio: false);
 
         var url = TranscriptionUrl();
@@ -234,7 +251,7 @@ public class WhisperAsrClient(
 
                 throw new UnprocessableException(
                     "asr_failed",
-                    $"Dịch vụ nhận dạng trả lỗi {(int)response.StatusCode}: {Truncate(body)}");
+                    $"Dịch vụ nhận dạng trả lỗi {(int)response.StatusCode}: {Truncate(body)}") { Data = { [nameof(AsrDiagnostics)] = (int)response.StatusCode } };
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -246,7 +263,7 @@ public class WhisperAsrClient(
 
                 throw new UnprocessableException(
                     "asr_failed",
-                    $"Dịch vụ nhận dạng không phản hồi sau {Options.TimeoutSeconds} giây.");
+                    $"Dịch vụ nhận dạng không phản hồi sau {Options.TimeoutSeconds} giây.") { Data = { [nameof(AsrDiagnostics)] = "timeout" } };
             }
             catch (HttpRequestException ex)
             {
@@ -259,7 +276,7 @@ public class WhisperAsrClient(
                 }
 
                 throw new UnprocessableException(
-                    "asr_failed", $"Không gọi được dịch vụ nhận dạng: {ex.Message}");
+                    "asr_failed", $"Không gọi được dịch vụ nhận dạng: {ex.Message}") { Data = { [nameof(AsrDiagnostics)] = "network" } };
             }
         }
     }

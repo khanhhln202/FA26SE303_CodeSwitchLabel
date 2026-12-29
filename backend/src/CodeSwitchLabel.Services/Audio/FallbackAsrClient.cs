@@ -20,34 +20,43 @@ namespace CodeSwitchLabel.Services.Audio;
 /// </summary>
 public sealed class FallbackAsrClient(
     IAsrClient primary,
-    IAsrClient fallback,
-    ILogger<FallbackAsrClient> logger) : IAsrClient
+    IAsrClient? fallback,
+    ILogger<FallbackAsrClient> logger,
+    AsrDiagnostics? diagnostics = null) : IAsrClient
 {
-    public bool IsConfigured => primary.IsConfigured || fallback.IsConfigured;
+    public bool IsConfigured => primary.IsConfigured || fallback?.IsConfigured == true;
 
     public async Task<AsrResult> TranscribeAsync(
         byte[] audio, string fileName, CancellationToken ct = default)
     {
-        if (!primary.IsConfigured)
-        {
-            // Không cấu hình đường chính thì đi thẳng đường lui, đừng ném lỗi rồi mới lùi:
-            // làm vậy mỗi lượt lại ghi một dòng cảnh báo vô nghĩa vào log.
-            return await fallback.TranscribeAsync(audio, fileName, ct);
-        }
-
+        string? reason = null;
         try
         {
-            return await primary.TranscribeAsync(audio, fileName, ct);
-        }
-        catch (UnprocessableException ex) when (CoTheLuiDuoc(ex.Code) && fallback.IsConfigured)
-        {
-            logger.LogWarning(
-                ex,
-                "Đường chính hỏng ({Code}); chuyển sang đường lui cho {FileName}. "
-                + "Lượt này sẽ chậm hơn bình thường.",
-                ex.Code, fileName);
+            if (!primary.IsConfigured && fallback != null)
+                reason = "asr_not_configured";
+            else
+            {
+                try
+                {
+                    var result = await primary.TranscribeAsync(audio, fileName, ct);
+                    diagnostics?.Record("review", null, null);
+                    return result;
+                }
+                catch (UnprocessableException ex) when (CoTheLuiDuoc(ex.Code) && fallback?.IsConfigured == true)
+                {
+                    reason = AsrDiagnostics.Reason(ex);
+                    logger.LogWarning("ASR primary failed ({Reason}), using fallback.", reason);
+                }
+            }
 
-            return await fallback.TranscribeAsync(audio, fileName, ct);
+            var recovered = await fallback!.TranscribeAsync(audio, fileName, ct);
+            diagnostics?.Record("review", reason, null);
+            return recovered;
+        }
+        catch (Exception error)
+        {
+            diagnostics?.Record("review", reason, error);
+            throw;
         }
     }
 

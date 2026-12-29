@@ -85,6 +85,8 @@ public static class ServiceRegistration
         // Khai Asr:Fallback:Endpoint thì bọc thêm một lớp tự lùi đường: gọi dịch vụ chính
         // trước, hỏng thì gọi dịch vụ dự phòng. Không khai thì chỉ có một client như cũ,
         // nên cấu hình cũ chạy y nguyên.
+        services.AddSingleton<AsrDiagnostics>();
+
         services.AddScoped<IAsrClient>(sp =>
         {
             var http = sp.GetRequiredService<HttpClient>();
@@ -93,12 +95,12 @@ public static class ServiceRegistration
 
             var chinh = new WhisperAsrClient(http, options, loggers.CreateLogger<WhisperAsrClient>());
 
-            if (string.IsNullOrWhiteSpace(options.Fallback?.Endpoint)) return chinh;
+            var lui = string.IsNullOrWhiteSpace(options.Fallback?.Endpoint) ? null
+                : new WhisperAsrClient(http, options.Fallback, loggers.CreateLogger<WhisperAsrClient>());
 
-            var lui = new WhisperAsrClient(
-                http, options.Fallback, loggers.CreateLogger<WhisperAsrClient>());
+            return new FallbackAsrClient(chinh, lui, loggers.CreateLogger<FallbackAsrClient>(),
+                sp.GetRequiredService<AsrDiagnostics>());
 
-            return new FallbackAsrClient(chinh, lui, loggers.CreateLogger<FallbackAsrClient>());
         });
         // Corpus hội thoại: CHỈ dùng endpoint ASR cục bộ đã cấu hình, cố ý không bọc
         // FallbackAsrClient — video nguồn không được lặng lẽ đẩy sang nhà cung cấp khác.
@@ -120,7 +122,8 @@ public static class ServiceRegistration
             };
 
             return new WhisperAsrClient(
-                http, timed, loggers.CreateLogger<WhisperAsrClient>());
+                http, timed, loggers.CreateLogger<WhisperAsrClient>()) { Diagnostics = sp.GetRequiredService<AsrDiagnostics>() };
+
         });
 
         services.AddScoped<IAiReviewRepository, AiReviewRepository>();
