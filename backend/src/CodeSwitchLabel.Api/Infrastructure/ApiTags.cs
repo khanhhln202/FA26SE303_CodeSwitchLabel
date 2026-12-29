@@ -108,6 +108,7 @@ public static class ApiTags
         // Nhiệm vụ
         "api/task-manager/overview",
         "api/task-manager/text-queue/stats",
+        "api/tasks/people",
         "api/tasks/assignable-users",
         "api/tasks/assignable-videos",
         "api/tasks/recording-review/minimum-reviewers",

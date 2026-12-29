@@ -16,6 +16,35 @@ public class TaskRepositoryTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task ReviewerRateCountsOnlyRecordingVotes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var reviewer = await CreateUserWithBuilderAsync(RoleName.Reviewer, NewUniqueEmail("votes"), "Votes");
+        async Task<AssignableUserRow> Read() => Assert.Single(
+            await Tasks.GetAssignableUsersAsync(RoleName.Reviewer, DateTimeOffset.UtcNow, ct),
+            row => row.UserId == reviewer.UserId);
+        Assert.Null((await Read()).ApprovalRatePct);
+        for (var i = 0; i < 10; i++)
+        {
+            var script = await CreateValidatedScriptAsync(
+                $"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.", $"[vi]Em câu {Guid.NewGuid():N}.",
+                "ItTechnology", AdminUserId);
+            var recording = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+            Db.Reviews.Add(new Review
+            {
+                ReviewerId = reviewer.UserId, RecordingId = recording.RecordingId, ReviewRound = 1,
+                Decision = i < 8 ? ReviewDecision.Approved : ReviewDecision.Rejected,
+                Comment = "Recording decision", ReviewedAt = DateTimeOffset.UtcNow
+            });
+        }
+        await Db.SaveChangesAsync(ct);
+        var row = await Read();
+        Assert.Equal(8, row.ApprovedCount);
+        Assert.Equal(10, row.ReviewedCount);
+        Assert.Equal(80m, row.ApprovalRatePct);
+    }
+
+    [Fact]
     public async Task GetForUpdateAsync_ReturnsTask_WhenTaskExists()
     {
         // Arrange

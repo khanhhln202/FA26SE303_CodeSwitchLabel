@@ -2063,6 +2063,23 @@ public class TaskService(
         return new SpeakerProgressDto(submitted, approved, active);
     }
 
+    public async Task<IReadOnlyList<TaskPersonDto>> GetPeopleAsync(RoleName role, long actor, bool admin, CancellationToken ct)
+    {
+        var users = await tasks.GetAssignableUsersAsync(role, clock.GetUtcNow(), ct);
+        var duties = (await tasks.GetDutiesAsync(actor, admin, ct)).ToLookup(d => d.UserId);
+        return users.Where(u => !string.Equals(u.Email, "ai-reviewer@codeswitchlabel.local", StringComparison.OrdinalIgnoreCase))
+            .Select(u =>
+            {
+                var all = duties[u.UserId];
+                var visible = all.Where(d => d.Visible)
+                    .OrderByDescending(d => d.Doing).ThenBy(d => d.Deadline ?? DateTimeOffset.MaxValue)
+                    .Select(d => new PersonTaskDto(d.TaskId, d.Name, d.Type, d.Stage, d.Deadline,
+                        d.Done, d.Target, d.Report, d.Doing ? "doing" : "waiting")).ToArray();
+                return new TaskPersonDto(u.UserId, u.FullName, u.Role, all.Count(d => d.Doing),
+                    all.Count(d => !d.Doing), u.ReviewedCount, u.ApprovedCount, u.ApprovalRatePct, visible);
+            }).ToArray();
+    }
+
     public async Task<IReadOnlyList<AssignableUserDto>> GetAssignableUsersAsync(
         TaskType taskType, CancellationToken ct = default)
     {
@@ -2077,9 +2094,11 @@ public class TaskService(
         foreach (var assignableRole in roles)
             rows.AddRange(await tasks.GetAssignableUsersAsync(assignableRole, clock.GetUtcNow(), ct));
 
+        var duties = (await tasks.GetDutiesAsync(null, false, ct)).ToLookup(d => d.UserId);
         return [.. rows.Select(r => new AssignableUserDto(
             r.UserId, r.FullName, r.Email, r.Phone, r.Role, r.ActiveTasks,
-            r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks, r.ActiveVideoCount,r.ReviewedCount,r.ApprovedCount))];
+            r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks, r.ActiveVideoCount, r.ReviewedCount, r.ApprovedCount,
+            duties[r.UserId].Count(d => d.Doing), duties[r.UserId].Count(d => !d.Doing)))];
     }
 
     public Task<int> GetMinimumRecordingReviewersAsync(CancellationToken ct = default) =>

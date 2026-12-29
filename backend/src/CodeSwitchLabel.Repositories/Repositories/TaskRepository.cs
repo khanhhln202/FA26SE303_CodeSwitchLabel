@@ -65,6 +65,7 @@ public record AssignableUserRow(
 
 public interface ITaskRepository
 {
+    Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct);
     Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 
     void Add(WorkTask task);
@@ -322,7 +323,7 @@ public interface ITaskRepository
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
 
-public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, InteractiveReads? reads = null) : ITaskRepository
+public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, InteractiveReads? reads = null) : ITaskRepository
 {
     public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
         db.BeginTransactionIfNeededAsync(ct);
@@ -1121,6 +1122,23 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, Int
                     (tv.TranscriptReviewerUserId == x.u.UserId || tv.LabelsReviewerUserId == x.u.UserId))
             })
             .ToListAsync(ct);
+
+        if (role == RoleName.Reviewer)
+        {
+            var decisions = await db.ReviewerPerformance.AsNoTracking()
+                .ToDictionaryAsync(x => x.UserId, ct);
+            users = users.Select(u =>
+            {
+                decisions.TryGetValue(u.UserId, out var stats);
+                var approved = stats?.Approvals ?? 0;
+                var total = approved + (stats?.Rejections ?? 0);
+                return u with
+                {
+                    ReviewedCount = total, ApprovedCount = approved,
+                    ApprovalRatePct = total == 0 ? null : Math.Round(100m * approved / total, 2)
+                };
+            }).ToList();
+        }
 
         return [.. users
             .OrderByDescending(u => u.ApprovalRatePct.HasValue)

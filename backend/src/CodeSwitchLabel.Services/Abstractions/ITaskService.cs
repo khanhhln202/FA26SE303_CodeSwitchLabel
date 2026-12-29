@@ -82,6 +82,7 @@ public interface ITaskService
     Task<SpeakerProgressDto> GetSpeakerProgressAsync(long speakerId, CancellationToken ct = default);
 
     /// <summary>Người giao được loại task này, kèm khối lượng đang gánh.</summary>
+    Task<IReadOnlyList<TaskPersonDto>> GetPeopleAsync(RoleName role, long actor, bool admin, CancellationToken ct);
     Task<IReadOnlyList<AssignableUserDto>> GetAssignableUsersAsync(TaskType taskType, CancellationToken ct = default);
 
     /// <summary>Minimum human Reviewers for recording review, accounting for an available AI tiebreaker.</summary>

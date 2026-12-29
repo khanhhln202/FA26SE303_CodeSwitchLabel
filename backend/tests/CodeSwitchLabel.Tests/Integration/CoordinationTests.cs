@@ -150,6 +150,14 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         {
             Assignments = [new() { UserId = ReviewerUserId }, new() { UserId = second.UserId }]
         }, ct, ManagerUserId);
+        var people = await TaskService.GetPeopleAsync(RoleName.Reviewer, ManagerUserId, false, ct);
+        foreach (var (user, quota) in new[] { (ReviewerUserId, 2), (second.UserId, 1) })
+        {
+            var person = Assert.Single(people, p => p.UserId == user);
+            var duty = Assert.Single(person.Tasks, t => t.TaskId == root.TaskId);
+            Assert.True(duty.Report);
+            Assert.Equal(("doing", 0, quota), (duty.State, duty.Done, duty.Target));
+        }
         var mine = await ProposalService.ListAsync(query, ct, ReviewerUserId);
         Assert.Equal(2, mine.Total);
         Assert.Equal(2, mine.Items.Single(p => p.ProposalId == first.ProposalId).Reports!.Count);
@@ -169,6 +177,9 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         }, ct, ManagerUserId);
         Assert.Equal(2, (await ProposalService.ListAsync(query, ct, second.UserId)).Total);
         Assert.Equal(0, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
+        var after = await TaskService.GetPeopleAsync(RoleName.Reviewer, ManagerUserId, false, ct);
+        var audioOnly = Assert.Single(after.Single(p => p.UserId == ReviewerUserId).Tasks, t => t.TaskId == root.TaskId);
+        Assert.Equal(("waiting", 0, false), (audioOnly.State, audioOnly.Target, audioOnly.Report));
         var page = await Service.Page(root.TaskId, ManagerUserId, false, null, null, null, 1, 20, ct);
         Assert.Equal(1, page.ReportReview!.Done);
         Assert.Equal(2, page.ReportReview.Waiting);
