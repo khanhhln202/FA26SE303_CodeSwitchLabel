@@ -209,6 +209,7 @@ public static class ApiTags
         "api/admin/source-videos/{id}/export",
         "api/admin/source-corpus/export",
         // Duyệt tự động
+        "api/admin/asr/diagnostics",
         "api/ai-review/pending",
         "api/ai-review/run",
         "api/recordings/{id}/ai-review",
