@@ -1341,6 +1341,7 @@ public partial class SourceVideoService(
         video.Status = SourceVideoStatus.Queued;
         video.ErrorMessage = null;
         video.Attempts = 0;
+        video.NextRetryAt = null;
         video.UpdatedAt = clock.GetUtcNow();
 
         await db.SaveChangesAsync(ct);
@@ -1523,11 +1524,12 @@ public partial class SourceVideoService(
         return string.IsNullOrWhiteSpace(safe) ? "unknown" : safe;
     }
 
-    public async Task<bool> ProcessNextAsync(CancellationToken ct = default)
+    public async Task<bool> ProcessNextAsync(CancellationToken ct = default, Action<long, Guid>? onClaim = null)
     {
         var video = await ClaimForProcessingAsync(ct);
         if (video is null) return false;
 
+        onClaim?.Invoke(video.SourceVideoId, video.ProcessingToken!.Value);
         await ProcessAsync(video, ct);
         return true;
     }
@@ -1536,9 +1538,8 @@ public partial class SourceVideoService(
     {
         var now = clock.GetUtcNow();
 
-        // Job "processing" cũ hơn trần xử lý là dấu hiệu API đã chết giữa chừng;
-        // nhận lại để không kẹt vĩnh viễn. SourceVideoWorker giữ khóa liên tiến trình khi xử lý.
-        var staleBefore = now.AddSeconds(-(Options.ProcessTimeoutSeconds + 120));
+        var staleBefore = now.AddSeconds(-Options.LeaseSeconds);
+        var legacyBefore = now.AddSeconds(-(Options.ProcessTimeoutSeconds + 120));
 
         var tx = db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct)
@@ -1548,8 +1549,9 @@ public partial class SourceVideoService(
         {
             var rows = await db.SourceVideos.FromSqlInterpolated($"""
                 SELECT * FROM source_video
-                WHERE status = 'queued'
-                   OR (status = 'processing' AND updated_at < {staleBefore})
+                WHERE (status = 'queued' AND (next_retry_at IS NULL OR next_retry_at <= {now}))
+                   OR (status = 'processing' AND (heartbeat_at < {staleBefore}
+                       OR (heartbeat_at IS NULL AND updated_at < {legacyBefore})))
                 ORDER BY created_at, source_video_id
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
@@ -1563,7 +1565,22 @@ public partial class SourceVideoService(
                 return null;
             }
 
+            if (video.Status == SourceVideoStatus.Processing && video.Attempts >= Options.MaxAttempts)
+            {
+                video.Status = SourceVideoStatus.Failed;
+                video.ErrorMessage = "Tiến trình xử lý bị gián đoạn quá nhiều lần.";
+                video.ProcessingToken = null;
+                video.HeartbeatAt = null;
+                video.UpdatedAt = now;
+                await db.SaveChangesAsync(ct);
+                if (tx is not null) await tx.CommitAsync(ct);
+                return null;
+            }
+
             video.Status = SourceVideoStatus.Processing;
+            video.ProcessingToken = Guid.NewGuid();
+            video.HeartbeatAt = now;
+            video.NextRetryAt = null;
             video.Attempts += 1;
             video.ErrorMessage = null;
             video.UpdatedAt = now;
@@ -1583,12 +1600,16 @@ public partial class SourceVideoService(
     {
         var claimed = db.Entry(video).CurrentValues.Clone();
         DirectoryInfo? tempDir = null;
+        string? stagedKey = null;
+        var timer = Stopwatch.StartNew();
+        var age = clock.GetUtcNow() - video.CreatedAt;
 
         try
         {
             ct.ThrowIfCancellationRequested();
             tempDir = Directory.CreateTempSubdirectory("csl-source-");
             var inputPath = await DownloadAsync(video, tempDir.FullName, ct);
+            var downloaded = timer.Elapsed;
             var wavPath = Path.Combine(tempDir.FullName, "audio.wav");
 
             await audio.ConvertToWavAsync(
@@ -1597,8 +1618,10 @@ public partial class SourceVideoService(
             var probe = await audio.ProbeAsync(wavPath, ct);
             video.DurationSec = probe.DurationSec;
 
+            var converted = timer.Elapsed;
             var transcript = await TranscribeSourceAsync(audio, asr, wavPath, probe.DurationSec,
                 Options.ProcessTimeoutSeconds, ct, Options.RecognitionWindowSeconds);
+            var transcribed = timer.Elapsed;
             var segments = TranscriptSegmenter.BuildSegments(transcript, probe.DurationSec);
 
             if (segments.Count == 0)
@@ -1610,12 +1633,22 @@ public partial class SourceVideoService(
 
             await SuggestSegmentLabelsAsync(segments, ct, background: true);
 
-            var key = $"source-audio/{video.SourceVideoId}.wav";
+            var key = $"source-audio/{video.SourceVideoId}/{video.ProcessingToken ?? Guid.NewGuid():N}.wav";
+            stagedKey = key;
             await storage.UploadAsync(key, wavPath, "audio/wav", ct);
 
             await using var transaction = db.Database.CurrentTransaction is null
                 ? await db.Database.BeginTransactionAsync(ct)
                 : null;
+            if (video.ProcessingToken is Guid owner)
+            {
+                var owned = await db.Database.SqlQuery<long>($"""
+                    SELECT source_video_id AS "Value" FROM source_video
+                    WHERE source_video_id = {video.SourceVideoId} AND processing_token = {owner}
+                        AND status = 'processing' FOR UPDATE
+                    """).ToListAsync(ct);
+                if (owned.Count == 0) return;
+            }
             var hasExistingSegments = await db.SourceSegments
                 .AnyAsync(s => s.SourceVideoId == video.SourceVideoId, ct);
 
@@ -1631,10 +1664,19 @@ public partial class SourceVideoService(
             }
 
             video.Status = SourceVideoStatus.ReadyForTranscriptReview;
+            video.ProcessingToken = null;
+            video.HeartbeatAt = null;
             video.ErrorMessage = null;
             video.UpdatedAt = clock.GetUtcNow();
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
+            db.ChangeTracker.AcceptAllChanges();
+            stagedKey = null;
+            logger.LogInformation(
+                "Video {VideoId} attempt {Attempt} completed. Age at claim {Age}, download {Download}, " +
+                "conversion {Conversion}, transcription {Transcription}, labels and storage {Publish}, total {Total}",
+                video.SourceVideoId, video.Attempts, age, downloaded, converted - downloaded,
+                transcribed - converted, timer.Elapsed - transcribed, timer.Elapsed);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1653,16 +1695,26 @@ public partial class SourceVideoService(
 
             db.Entry(video).CurrentValues.SetValues(claimed);
             await MarkFailedOrRequeueAsync(video, ex.Message, CancellationToken.None,
-                rateLimited: ex is UnprocessableException { Code: "source_rate_limited" });
+                failure: ex);
         }
         finally
         {
             if (tempDir is not null) TryDelete(tempDir);
+            if (stagedKey is not null)
+            {
+                try
+                {
+                    // Commit acknowledgement may have been lost. Never delete published audio.
+                    if (!await db.SourceVideos.AnyAsync(v => v.AudioKey == stagedKey, CancellationToken.None))
+                        await storage.DeleteAsync(stagedKey, CancellationToken.None);
+                }
+                catch (Exception ex) { logger.LogWarning(ex, "Could not clean staged audio {Key}", stagedKey); }
+            }
         }
     }
 
     private async Task MarkFailedOrRequeueAsync(
-        SourceVideo video, string error, CancellationToken ct, bool interrupted = false, bool rateLimited = false)
+        SourceVideo video, string error, CancellationToken ct, bool interrupted = false, Exception? failure = null)
     {
         // Lần lưu thành công thất bại có thể còn câu mới trong change tracker;
         // bỏ chúng đi để không ghi dữ liệu dở dang kèm trạng thái lỗi.
@@ -1672,15 +1724,34 @@ public partial class SourceVideoService(
             entry.State = EntityState.Detached;
         }
 
-        video.Status = rateLimited || (!interrupted && video.Attempts >= Math.Max(1, Options.MaxAttempts))
+        var permanent = failure is AppException { Code: "source_video_unavailable" or "source_transcript_empty"
+            or "source_timed_transcript_missing" or "source_invalid_url" or "asr_empty_audio" or "asr_not_configured" }
+            or HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized
+                or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound };
+        video.Status = permanent || (!interrupted && video.Attempts >= Math.Max(1, Options.MaxAttempts))
             ? SourceVideoStatus.Failed
             : SourceVideoStatus.Queued;
+        video.ProcessingToken = null;
+        video.HeartbeatAt = null;
+        video.NextRetryAt = null;
+        if (!interrupted && video.Status == SourceVideoStatus.Queued)
+        {
+            var delay = Options.RetryDelaySeconds * Math.Pow(2, Math.Clamp(video.Attempts - 1, 0, 6));
+            var due = clock.GetUtcNow().AddSeconds(delay * (1 + Random.Shared.NextDouble() * 0.2));
+            video.NextRetryAt = failure is AppException { Code: "asr_rate_limited" }
+                && asr is WhisperAsrClient client && client.Cooldown.Until is { } until && until > due
+                ? until : due;
+        }
         video.ErrorMessage = Truncate(error, 2000);
         video.UpdatedAt = clock.GetUtcNow();
 
         try
         {
             await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            logger.LogInformation("Ignoring stale video claim {VideoId}.", video.SourceVideoId);
         }
         catch (Exception ex)
         {
@@ -1814,14 +1885,16 @@ public partial class SourceVideoService(
 
         // IP datacenter bị YouTube chặn: nói rõ để người trực biết phải làm mới cookie,
         // không phải đi tìm link khác.
-        if (lower.Contains("sign in to confirm"))
+        if (lower.Contains("sign in to confirm") || lower.Contains("login required")
+            || lower.Contains("http error 401") || lower.Contains("cookies have expired"))
         {
             return new UnprocessableException(
                 "source_video_unavailable",
                 "YouTube yêu cầu đăng nhập từ máy chủ. Cookie yt-dlp thiếu hoặc đã hết hạn.");
         }
 
-        if (lower.Contains("private video")
+        if (lower.Contains("unsupported url") || lower.Contains("invalid url")
+            || lower.Contains("private video")
             || lower.Contains("video unavailable")
             || lower.Contains("not available in your country")
             || lower.Contains("this video is unavailable"))

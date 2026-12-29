@@ -16,57 +16,79 @@ public sealed class SourceVideoWorker(
     IOptions<SourceCorpusOptions> options,
     ILogger<SourceVideoWorker> logger) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(Enumerable.Range(0, options.Value.GlobalSlots)
+            .Select(slot => RunAsync(slot, stoppingToken)));
+
+    private async Task RunAsync(int slot, CancellationToken ct)
     {
-        logger.LogInformation(
-            "Tiến trình tải video nguồn đã khởi động (yt-dlp: {YtDlp}, JS runtime: {Js}).",
-            options.Value.YtDlpPath, options.Value.JsRuntimes);
-
-        var idleDelay = TimeSpan.FromSeconds(Math.Max(1, options.Value.PollSeconds));
-
-        while (!stoppingToken.IsCancellationRequested)
+        var idle = TimeSpan.FromSeconds(Math.Max(1, options.Value.PollSeconds));
+        while (!ct.IsCancellationRequested)
         {
-            var worked = false;
-
             try
             {
-                // Mỗi lượt một phạm vi riêng: job chạy lâu, không giữ DbContext của request nào.
-                // Giữ khóa trên kết nối riêng suốt quá trình tải, chuyển đổi và phiên âm.
-                await using var lockScope = scopes.CreateAsyncScope();
-                var db = lockScope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
-                await using var queueLock = await db.Database.BeginTransactionAsync(stoppingToken);
-                var ownsQueue = await db.Database.SqlQueryRaw<bool>(
-                    "SELECT pg_try_advisory_xact_lock(431509, 2) AS \"Value\"")
-                    .SingleAsync(stoppingToken);
-                if (ownsQueue)
-                {
-                    using var scope = scopes.CreateScope();
-                    var service = scope.ServiceProvider.GetRequiredService<ISourceVideoService>();
-                    worked = await service.ProcessNextAsync(stoppingToken);
-                }
+                if (await TryProcessAsync(slot, ct)) continue;
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                // Để lọt ra khỏi ExecuteAsync là cả tiến trình nền dừng hẳn, lặng lẽ.
-                logger.LogError(ex, "Lượt xử lý video nguồn hỏng. Sẽ thử lại lượt sau.");
+                logger.LogError(ex, "Video worker slot {Slot} failed.", slot);
             }
+            await Task.Delay(idle, ct);
+        }
+    }
 
-            if (worked) continue;
-
+    internal async Task<bool> TryProcessAsync(int slot, CancellationToken ct)
+    {
+        // Dedicated session and namespace. No transaction spans download or inference.
+        await using var session = scopes.CreateAsyncScope();
+        var db = session.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+        await db.Database.OpenConnectionAsync(ct);
+        try
+        {
+            if (!await db.Database.SqlQuery<bool>($"SELECT pg_try_advisory_lock(431510, {slot}) AS \"Value\"")
+                .SingleAsync(ct)) return false;
             try
             {
-                await Task.Delay(idleDelay, stoppingToken);
+                await using var job = scopes.CreateAsyncScope();
+                var service = job.ServiceProvider.GetRequiredService<ISourceVideoService>();
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var heartbeat = Task.CompletedTask;
+                try
+                {
+                    return await service.ProcessNextAsync(stop.Token, (id, token) =>
+                        heartbeat = RenewAsync(db, id, token, stop));
+                }
+                finally
+                {
+                    await stop.CancelAsync();
+                    await heartbeat;
+                }
             }
-            catch (OperationCanceledException)
+            finally
             {
-                break;
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_unlock(431510, {slot})", CancellationToken.None);
             }
         }
+        finally { await db.Database.CloseConnectionAsync(); }
+    }
 
-        logger.LogInformation("Tiến trình tải video nguồn đã dừng.");
+    private async Task RenewAsync(CodeSwitchLabelDbContext db, long id, Guid token, CancellationTokenSource stop)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.Value.HeartbeatSeconds));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stop.Token))
+            {
+                var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE source_video SET heartbeat_at = now()
+                    WHERE source_video_id = {id} AND processing_token = {token} AND status = 'processing'
+                    """, stop.Token);
+                if (changed == 0) break;
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { await stop.CancelAsync(); }
     }
 }

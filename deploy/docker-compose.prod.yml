@@ -198,6 +198,7 @@ services:
       # YouTube chặn IP datacenter bằng "Sign in to confirm you're not a bot".
       # File cookie Netscape ở deploy/secrets/youtube-cookies.txt (không commit).
       # Thiếu file thì yt-dlp chạy như cũ; xem deploy/README.md.
+      SourceCorpus__GlobalSlots: ${SOURCE_VIDEO_GLOBAL_SLOTS:-1}
       SourceCorpus__CookiesPath: /run/secrets/youtube-cookies.txt
 
       # Trình duyệt chỉ cho frontend gọi API nếu origin nằm trong danh sách này.

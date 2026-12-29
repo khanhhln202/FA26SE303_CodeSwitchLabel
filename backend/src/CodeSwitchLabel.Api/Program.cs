@@ -83,8 +83,12 @@ builder.Services.Configure<AsrOptions>(
 
 // Corpus hội thoại: yt-dlp + ffmpeg + ASR cục bộ. Thiếu yt-dlp thì API vẫn chạy,
 // chỉ job tải video ghi lỗi vào hàng của nó.
-builder.Services.Configure<SourceCorpusOptions>(
-    builder.Configuration.GetSection(SourceCorpusOptions.SectionName));
+builder.Services.AddOptions<SourceCorpusOptions>()
+    .Bind(builder.Configuration.GetSection(SourceCorpusOptions.SectionName))
+    .Validate(o => o.GlobalSlots is >= 1 and <= 32 && o.HeartbeatSeconds > 0
+        && o.LeaseSeconds >= 3L * o.HeartbeatSeconds && o.RetryDelaySeconds is > 0 and <= 3600
+        && o.MaxAttempts > 0, "Invalid source video worker settings.")
+    .ValidateOnStart();
 
 // ---------------------------------------------------------------- dịch vụ
 

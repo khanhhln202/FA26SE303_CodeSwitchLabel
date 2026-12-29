@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V89
+-- BASELINE: V90
 -- ============================================================
 
 BEGIN;
@@ -854,6 +854,9 @@ CREATE TABLE source_video (
     transcript       TEXT,                            -- bản phiên âm gốc của ASR
     status           source_video_status NOT NULL DEFAULT 'queued',
     error_message    TEXT,                            -- lỗi gần nhất để Admin xem
+    processing_token UUID,
+    heartbeat_at     TIMESTAMPTZ,
+    next_retry_at    TIMESTAMPTZ,
     attempts         INT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     submitted_by     BIGINT NOT NULL REFERENCES app_user(user_id),
     claimed_by       BIGINT REFERENCES app_user(user_id),
@@ -884,6 +887,7 @@ CREATE TABLE source_video (
 -- Cùng một video có thể được dán bằng watch / youtu.be / shorts; cột id chặn trùng.
 CREATE UNIQUE INDEX uq_source_video_youtube ON source_video (youtube_video_id)
     WHERE youtube_video_id IS NOT NULL;
+CREATE INDEX idx_source_video_recent ON source_video (created_at DESC, source_video_id DESC);
 CREATE INDEX idx_source_video_status ON source_video (status, created_at);
 CREATE INDEX idx_source_video_submitter_status ON source_video (submitted_by, status);
 
@@ -2518,4 +2522,4 @@ CREATE TABLE llm_key_daily_usage (
 COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V86';
 
 ALTER TABLE source_segment ADD COLUMN label_models text[];
-COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V89';
+COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V90';

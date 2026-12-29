@@ -9,6 +9,8 @@ internal sealed class AsrCooldown(TimeProvider? time = null)
     private DateTimeOffset? until;
     private bool probing;
 
+    internal DateTimeOffset? Until { get { lock (sync) return until; } }
+
     public void Pause(TimeSpan wait)
     {
         lock (sync)

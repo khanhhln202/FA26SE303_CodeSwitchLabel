@@ -633,6 +633,7 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
         modelBuilder.Entity<SourceVideo>(e =>
         {
             e.ToTable("source_video");
+            e.Property(x => x.ProcessingToken).IsConcurrencyToken();
             e.HasKey(x => x.SourceVideoId);
             e.Property(x => x.YoutubeUrl).HasMaxLength(1024);
             e.Property(x => x.YoutubeVideoId).HasMaxLength(32);
