@@ -88,6 +88,7 @@ public static class ServiceRegistration
         // One quota window per configured endpoint/model across scoped clients.
         var cooldowns = new System.Collections.Concurrent.ConcurrentDictionary<(string?, string?), AsrCooldown>();
         AsrCooldown Window(AsrOptions o) => cooldowns.GetOrAdd((o.Endpoint, o.Model), _ => new());
+        services.AddSingleton<AsrDiagnostics>();
         services.AddScoped<IAsrClient>(sp =>
         {
             var http = sp.GetRequiredService<HttpClient>();
@@ -96,12 +97,12 @@ public static class ServiceRegistration
 
             var chinh = new WhisperAsrClient(http, options, loggers.CreateLogger<WhisperAsrClient>()) { Cooldown = Window(options) };
 
-            if (string.IsNullOrWhiteSpace(options.Fallback?.Endpoint)) return chinh;
+            var lui = string.IsNullOrWhiteSpace(options.Fallback?.Endpoint) ? null
+                : new WhisperAsrClient(http, options.Fallback, loggers.CreateLogger<WhisperAsrClient>())
+                    { Cooldown = Window(options.Fallback) };
 
-            var lui = new WhisperAsrClient(
-                http, options.Fallback, loggers.CreateLogger<WhisperAsrClient>()) { Cooldown = Window(options.Fallback) };
-
-            return new FallbackAsrClient(chinh, lui, loggers.CreateLogger<FallbackAsrClient>());
+            return new FallbackAsrClient(chinh, lui, loggers.CreateLogger<FallbackAsrClient>(),
+                sp.GetRequiredService<AsrDiagnostics>());
         });
         // Corpus hội thoại: CHỈ dùng endpoint ASR cục bộ đã cấu hình, cố ý không bọc
         // FallbackAsrClient — video nguồn không được lặng lẽ đẩy sang nhà cung cấp khác.
@@ -123,7 +124,7 @@ public static class ServiceRegistration
             };
 
             return new WhisperAsrClient(
-                http, timed, loggers.CreateLogger<WhisperAsrClient>()) { Cooldown = Window(timed) };
+                http, timed, loggers.CreateLogger<WhisperAsrClient>()) { Cooldown = Window(timed), Diagnostics = sp.GetRequiredService<AsrDiagnostics>() };
         });
 
         services.AddScoped<IAiReviewRepository, AiReviewRepository>();
