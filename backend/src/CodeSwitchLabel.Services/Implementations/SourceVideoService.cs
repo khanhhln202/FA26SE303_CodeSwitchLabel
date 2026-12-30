@@ -1724,17 +1724,22 @@ public partial class SourceVideoService(
             entry.State = EntityState.Detached;
         }
 
+        // A shared cooldown rejected this call before any provider request.
+        var deferred = failure as AsrCooldownException;
+        if (deferred != null) video.Attempts = Math.Max(0, video.Attempts - 1);
         var permanent = failure is AppException { Code: "source_video_unavailable" or "source_transcript_empty"
             or "source_timed_transcript_missing" or "source_invalid_url" or "asr_empty_audio" or "asr_not_configured" }
             or HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized
                 or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound };
-        video.Status = permanent || (!interrupted && video.Attempts >= Math.Max(1, Options.MaxAttempts))
+        video.Status = permanent || (deferred == null && !interrupted && video.Attempts >= Math.Max(1, Options.MaxAttempts))
             ? SourceVideoStatus.Failed
             : SourceVideoStatus.Queued;
         video.ProcessingToken = null;
         video.HeartbeatAt = null;
         video.NextRetryAt = null;
-        if (!interrupted && video.Status == SourceVideoStatus.Queued)
+        if (deferred != null)
+            video.NextRetryAt = deferred.RetryAt ?? clock.GetUtcNow().AddSeconds(5);
+        else if (!interrupted && video.Status == SourceVideoStatus.Queued)
         {
             var delay = Options.RetryDelaySeconds * Math.Pow(2, Math.Clamp(video.Attempts - 1, 0, 6));
             var due = clock.GetUtcNow().AddSeconds(delay * (1 + Random.Shared.NextDouble() * 0.2));

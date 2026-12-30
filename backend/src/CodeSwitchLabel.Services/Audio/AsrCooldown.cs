@@ -2,6 +2,12 @@ using CodeSwitchLabel.Services.Common;
 
 namespace CodeSwitchLabel.Services.Audio;
 
+internal sealed class AsrCooldownException(DateTimeOffset? retryAt)
+    : UnprocessableException("asr_rate_limited", "ASR is waiting for the provider retry window.")
+{
+    public DateTimeOffset? RetryAt { get; } = retryAt;
+}
+
 internal sealed class AsrCooldown(TimeProvider? time = null)
 {
     private readonly TimeProvider clock = time ?? TimeProvider.System;
@@ -25,7 +31,7 @@ internal sealed class AsrCooldown(TimeProvider? time = null)
         lock (sync)
         {
             if (probing || until > clock.GetUtcNow())
-                throw new UnprocessableException("asr_rate_limited", "ASR is waiting for the provider retry window.");
+                throw new AsrCooldownException(until);
             if (until is null) return null;
             probing = true;
             until = null;

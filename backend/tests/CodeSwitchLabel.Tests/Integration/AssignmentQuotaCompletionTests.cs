@@ -58,6 +58,22 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
     }
 
     [Fact]
+    public async Task LegacySpeakerTargetsShareTheRemainderInNameOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, first) = await TaoGhiAmAsync(5, 0, ct);
+        first.TargetQty = null;
+        var other = await CreateUserAsync(NewUniqueEmail(), RoleName.Speaker);
+        other.FullName = "AAA";
+        Db.TaskAssignments.Add(new TaskAssignment { TaskId = task.TaskId, UserId = other.UserId,
+            AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        await Db.SaveChangesAsync(ct);
+        var duties = await Tasks.GetDutiesAsync(ManagerUserId, false, ct);
+        Assert.Equal(3, Assert.Single(duties, d => d.TaskId == task.TaskId && d.UserId == other.UserId).Target);
+        Assert.Equal(2, Assert.Single(duties, d => d.TaskId == task.TaskId && d.UserId == SpeakerUserId).Target);
+    }
+
+    [Fact]
     public async Task FirstCompletionUsesPendingPairAndRejectedTakeReopensWorkload()
     {
         var ct = TestContext.Current.CancellationToken;

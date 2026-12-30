@@ -253,9 +253,8 @@ public sealed class WhisperAsrClientTests
 
         Assert.Equal("asr_rate_limited", ex.Code);
         Assert.Contains("300", ex.Message);
-        await Assert.ThrowsAsync<UnprocessableException>(() =>
+        await Assert.ThrowsAsync<AsrCooldownException>(() =>
             client.TranscribeAsync(Audio, "b.wav", TestContext.Current.CancellationToken));
-        Assert.Equal(1, handler.Calls);
         Assert.Equal(1, handler.Calls);
     }
 

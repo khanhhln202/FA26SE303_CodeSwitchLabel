@@ -1923,14 +1923,8 @@ public class TaskService(
     /// đúng bằng chỉ tiêu task. Min 1 cho dữ liệu cũ bất thường (target &lt; số người),
     /// cùng công thức backfill V12.
     /// </summary>
-    internal static int SplitQuotaAt(int targetQty, int count, int index)
-    {
-        if (count <= 0) return targetQty;
-
-        if (index < 0 || index >= count) index = 0;
-        var quotas = SplitQuota(targetQty, count);
-        return Math.Max(1, quotas[index]);
-    }
+    internal static int SplitQuotaAt(int targetQty, int count, int index) =>
+        TaskRepository.SplitQuotaAt(targetQty, count, index);
 
     /// <summary>
     /// task duyệt trong đợt nhận việc qua đường tự đẩy lúc Speaker nộp, nên hàng chờ

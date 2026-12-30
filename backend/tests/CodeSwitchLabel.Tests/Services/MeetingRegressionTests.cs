@@ -48,10 +48,10 @@ public sealed class MeetingRegressionTests
         var clock = new Clock();
         var gate = new AsrCooldown(clock);
         gate.Pause(TimeSpan.FromSeconds(30));
-        Assert.Throws<UnprocessableException>(() => gate.Enter());
+        Assert.Throws<AsrCooldownException>(() => gate.Enter());
         clock.Now = clock.Now.AddSeconds(30);
         using (gate.Enter())
-            Assert.Throws<UnprocessableException>(() => gate.Enter());
+            Assert.Throws<AsrCooldownException>(() => gate.Enter());
         Assert.Null(gate.Enter());
     }
 

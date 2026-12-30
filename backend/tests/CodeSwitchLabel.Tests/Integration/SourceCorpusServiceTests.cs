@@ -302,6 +302,29 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task LocalCooldownPreservesLastAttempt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new AsrCooldown();
+        gate.Pause(TimeSpan.FromMinutes(5));
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(x => x.OpenReadAsync(It.IsAny<string>(), ct))
+            .ThrowsAsync(Assert.Throws<AsrCooldownException>(() => gate.Enter()));
+        var service = CreateCorpus(storage: storage.Object, options: new SourceCorpusOptions { MaxAttempts = 3 });
+        var video = await SeedReadyVideoAsync("cooldown001", ct);
+        video.YoutubeUrl = "upload://test.mp3";
+        video.Status = SourceVideoStatus.Processing;
+        video.Attempts = 3;
+        video.ProcessingToken = Guid.NewGuid();
+        await Db.SaveChangesAsync(ct);
+        await service.ProcessAsync(video, ct);
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Equal(SourceVideoStatus.Queued, video.Status);
+        Assert.Equal(2, video.Attempts);
+        Assert.Equal(gate.Until!.Value.ToUnixTimeMilliseconds(), video.NextRetryAt!.Value.ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
     public async Task Worker_RenewsHeartbeatAndCancelsJobAfterOwnershipChanges()
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -466,6 +489,18 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var duty = Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct), d => d.TaskId == task.TaskId);
         Assert.Equal(next, duty.UserId);
         Assert.True(duty.Doing);
+
+        task.CreatedAt = DateTimeOffset.UtcNow.AddDays(-2);
+        task.Deadline = DateTimeOffset.UtcNow.AddDays(-1);
+        await Db.SaveChangesAsync(ct);
+        Assert.False(Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.TaskId == task.TaskId).Doing);
+        video.ClaimedBy = next;
+        video.Status = SourceVideoStatus.TranscriptInReview;
+        video.ClaimExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10);
+        await Db.SaveChangesAsync(ct);
+        Assert.True(Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.TaskId == task.TaskId).Doing);
     }
 
     [Fact]

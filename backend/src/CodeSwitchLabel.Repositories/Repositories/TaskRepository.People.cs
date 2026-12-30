@@ -8,6 +8,13 @@ public record PersonDuty(long UserId, long TaskId, string Name, TaskType Type, i
 
 public partial class TaskRepository
 {
+    public static int SplitQuotaAt(int targetQty, int count, int index)
+    {
+        if (count <= 0) return targetQty;
+        if (index < 0 || index >= count) index = 0;
+        return Math.Max(1, targetQty / count + (index < targetQty % count ? 1 : 0));
+    }
+
     // Read open families in batches. A finished turn still belongs to the workflow until it closes.
     public async Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct,
         int roundsRequired = 3, DateTimeOffset? hideTiesNewerThan = null)
@@ -38,13 +45,14 @@ public partial class TaskRepository
             (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed) &&
             a.Task.Status != WorkTaskStatus.Cancelled &&
             members.Contains(a.Task.ReportRootTaskId ?? a.Task.RecordingTaskId ?? a.Task.ContributionTaskId ?? a.TaskId))
+            .OrderBy(a => a.User.FullName).ThenBy(a => a.UserId)
             .Select(a => new
             {
                 a.UserId, a.TaskId, a.Task.TaskType, a.Task.Deadline, a.Task.Status, a.AssignmentStatus,
                 Source = a.Task.ReportRootTaskId ?? a.Task.RecordingTaskId ?? a.Task.ContributionTaskId ?? a.TaskId,
                 Report = a.Task.ReportRootTaskId != null,
                 Reviewer = a.User.Role.RoleName == RoleName.Reviewer,
-                Target = a.TargetQty ?? a.Task.TargetQty,
+                a.TargetQty, TeamTarget = a.Task.TargetQty, a.Task.RecordingTaskId,
                 Done = a.Task.ReportRootTaskId != null
                     ? db.ScriptProposals.Count(p => p.ReviewTaskId == a.TaskId && p.AssignedReviewerId == a.UserId &&
                         p.Status != ProposalStatus.Pending)
@@ -57,6 +65,14 @@ public partial class TaskRepository
                     : 0
             }).ToListAsync(ct);
 
+        var quotas = rows.Where(a => !a.Reviewer || a.TaskType is TaskType.Review or TaskType.Video)
+            .GroupBy(a => a.TaskId)
+            .SelectMany(team => team.Select((a, index) => new
+            {
+                a.TaskId, a.UserId,
+                Target = a.TargetQty ?? (a.RecordingTaskId != null ? a.TeamTarget
+                    : SplitQuotaAt(a.TeamTarget, team.Count(), index))
+            })).ToDictionary(a => (a.TaskId, a.UserId), a => a.Target);
         var submissions = await db.Scripts.Where(s => s.ContributionTaskId != null && ids.Contains(s.ContributionTaskId.Value))
             .GroupBy(s => s.ContributionTaskId!.Value).Select(g => new { Id = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.Id, x => x.Count, ct);
@@ -77,9 +93,9 @@ public partial class TaskRepository
         var recorded = await SubmittedByTaskAsync(db, members, TaskType.Recording, ct);
         var videos = await db.TaskVideos.AsNoTracking().Where(v => ids.Contains(v.TaskId) &&
                 v.Status != TaskVideoStatus.Cancelled && v.Status != TaskVideoStatus.Reassigned)
-            .Select(v => new { v.TaskId, v.TranscriptReviewerUserId, v.LabelsReviewerUserId, v.Status }).ToListAsync(ct);
+            .Select(v => new { v.TaskId, v.TranscriptReviewerUserId, v.LabelsReviewerUserId, v.Status, v.Video.ClaimedBy }).ToListAsync(ct);
         var videoOwners = videos.SelectMany(v => new[] { v.TranscriptReviewerUserId, v.LabelsReviewerUserId }
-            .Distinct().Where(id => id.HasValue).Select(id => (User: id!.Value, v.TaskId, v.Status)))
+            .Distinct().Where(id => id.HasValue).Select(id => (User: id!.Value, v.TaskId, v.Status, v.ClaimedBy)))
             .ToLookup(v => (v.User, v.TaskId));
         var ownedVideoTasks = videoOwners.Select(g => g.Key.TaskId).ToHashSet();
         var duties = new List<PersonDuty>();
@@ -110,7 +126,7 @@ public partial class TaskRepository
                 };
                 var done = a.TaskType == TaskType.Recording
                     ? recorded.GetValueOrDefault(a.TaskId)?.GetValueOrDefault(a.UserId) ?? 0 : a.Done;
-                var target = a.Target;
+                var target = quotas.GetValueOrDefault((a.TaskId, a.UserId), a.TargetQty ?? a.TeamTarget);
                 // A planned review quota does not make unsubmitted pairs actionable.
                 if (a.Reviewer && !a.Report && root.TaskType == TaskType.Recording && current)
                     target = Math.Min(target, done + remaining.GetValueOrDefault((a.TaskId, a.UserId)));
@@ -141,8 +157,10 @@ public partial class TaskRepository
         {
             var root = roots[group.Key.TaskId];
             var done = group.Count(v => v.Status == TaskVideoStatus.Reviewed);
+            var doing = group.Any(v => v.Status != TaskVideoStatus.Reviewed &&
+                (root.Deadline == null || root.Deadline > now || v.ClaimedBy == group.Key.User));
             duties.Add(new(group.Key.User, root.TaskId, root.Name ?? $"Nhiệm vụ #{root.TaskId}",
-                TaskType.Video, 1, root.Deadline, done, group.Count(), false, done < group.Count(), root.Visible));
+                TaskType.Video, 1, root.Deadline, done, group.Count(), false, doing, root.Visible));
         }
         return duties;
     }
