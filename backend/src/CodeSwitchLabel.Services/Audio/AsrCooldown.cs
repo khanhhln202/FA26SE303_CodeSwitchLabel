@@ -16,6 +16,7 @@ internal sealed class AsrCooldown(TimeProvider? time = null)
     private bool probing;
 
     internal DateTimeOffset? Until { get { lock (sync) return until; } }
+    internal bool IsPaused { get { lock (sync) return probing || until > clock.GetUtcNow(); } }
 
     public void Pause(TimeSpan wait)
     {

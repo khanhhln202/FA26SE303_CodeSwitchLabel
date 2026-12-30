@@ -1526,6 +1526,7 @@ public partial class SourceVideoService(
 
     public async Task<bool> ProcessNextAsync(CancellationToken ct = default, Action<long, Guid>? onClaim = null)
     {
+        if (asr is WhisperAsrClient client && client.Cooldown.IsPaused) return false;
         var video = await ClaimForProcessingAsync(ct);
         if (video is null) return false;
 
@@ -2198,11 +2199,14 @@ public partial class SourceVideoService(
     }
 
     internal static IReadOnlyList<AlignmentItem>? UniqueLabels(IReadOnlyList<AlignmentItem>? items) =>
-        items?.DistinctBy(a => a.Source.Trim(), StringComparer.OrdinalIgnoreCase).ToArray();
+        items?.Where(a => !string.IsNullOrWhiteSpace(a?.Source))
+            .DistinctBy(a => a.Source.Trim(), StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static string? SerializeAlignment(IReadOnlyList<AlignmentItem>? alignment)
     {
         if (alignment is null || alignment.Count == 0) return null;
+        if (alignment.Any(a => string.IsNullOrWhiteSpace(a?.Source)))
+            throw new UnprocessableException("source_alignment_invalid", "Mỗi mục căn chỉnh phải có từ nguồn.");
         return JsonSerializer.Serialize(alignment);
     }
 

@@ -302,6 +302,24 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task PausedTimedClientLeavesQueuedUploadUntouched()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var http = new HttpClient();
+        var client = new WhisperAsrClient(http, new AsrOptions(), NullLogger<WhisperAsrClient>.Instance);
+        client.Cooldown.Pause(TimeSpan.FromMinutes(5));
+        var video = await SeedReadyVideoAsync("cooldown002", ct);
+        video.YoutubeUrl = "upload://test.mp3";
+        video.Status = SourceVideoStatus.Queued;
+        await Db.SaveChangesAsync(ct);
+        Assert.False(await CreateCorpus(timed: client).ProcessNextAsync(ct, (_, _) => Assert.Fail("Unexpected claim")));
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Equal(SourceVideoStatus.Queued, video.Status);
+        Assert.Equal(0, video.Attempts);
+        Assert.Null(video.ProcessingToken);
+    }
+
+    [Fact]
     public async Task LocalCooldownPreservesLastAttempt()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -1074,6 +1092,29 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var kept = Assert.Single(suggestedAgain.Segments);
         Assert.Equal("reviewer", kept.LabelSuggestionSource);
         Assert.Equal("[vi]Hello", kept.TaggedText);
+    }
+
+    [Fact]
+    public async Task CombinedReviewSkipsMalformedStoredLabelsAndRejectsNewOnes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("badlabels01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Combined);
+        var input = new CombinedSourceSegmentInput { Position = 1, StartSec = 0, EndSec = 2,
+            Text = "Hello", TaggedText = "[en]Hello" };
+        await _corpus.SaveCombinedReviewAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveCombinedSourceVideoReviewRequest { Segments = [input] }, ct);
+        var segment = await Db.SourceSegments.FirstAsync(s => s.SourceVideoId == video.SourceVideoId, ct);
+        segment.Alignment = """[null,{},{"source":null},{"source":"coffee","target":"cà phê"}]""";
+        await Db.SaveChangesAsync(ct);
+        var detail = await _corpus.GetAsync(video.SourceVideoId, SpeakerUserId, isAdmin: true, ct);
+        var row = Assert.Single(detail.Segments, s => s.SourceSegmentId == segment.SourceSegmentId);
+        Assert.Equal("coffee", Assert.Single(row.Alignment!).Source);
+        input = input with { Alignment = [null!] };
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() => _corpus.SaveCombinedReviewAsync(
+            video.SourceVideoId, ReviewerUserId, new SaveCombinedSourceVideoReviewRequest { Segments = [input] }, ct));
+        Assert.Equal("source_alignment_invalid", error.Code);
     }
 
     [Fact]
