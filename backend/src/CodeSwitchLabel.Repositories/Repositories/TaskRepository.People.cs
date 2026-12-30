@@ -55,9 +55,10 @@ public partial class TaskRepository
                 Locked = (a.Task.TaskType == TaskType.Recording || a.Task.TaskType == TaskType.Contribution) &&
                     locked.Any(t => t.TaskId == a.TaskId),
                 Reviewer = a.Task.TaskType == TaskType.Review,
-                TextReady = a.Task.ContributionTaskId != null && db.ScriptQueue.Any(q =>
+                TextReady = a.Task.TaskType == TaskType.Review && db.ScriptQueue.Any(q =>
                     q.Stage == QueueStage.TextReview && (q.State == QueueState.Queued || q.State == QueueState.Claimed) &&
-                    (q.TaskId == null || q.TaskId == a.TaskId) && q.Script.ContributionTaskId == a.Task.ContributionTaskId &&
+                    (q.TaskId == a.TaskId || (q.TaskId == null && a.Task.ContributionTaskId != null)) &&
+                    q.Script.ContributionTaskId == a.Task.ContributionTaskId &&
                     q.Script.Status == ScriptStatus.PendingValidation),
                 a.TargetQty, TeamTarget = a.Task.TargetQty, a.Task.RecordingTaskId,
                 Done = a.Task.ReportRootTaskId != null
@@ -87,13 +88,14 @@ public partial class TaskRepository
         var remaining = await (from tr in db.TaskRecordings
             join take in eligible on tr.RecordingId equals take.RecordingId
             join a in db.TaskAssignments on tr.TaskId equals a.TaskId
-            where tr.Task.RecordingTaskId != null && members.Contains(tr.Task.RecordingTaskId.Value)
+            where members.Contains(tr.Task.RecordingTaskId ?? tr.TaskId)
                 && tr.Status == TaskRecordingStatus.Queued && a.AssignmentStatus == AssignmentStatus.Active
                 && a.UserId != take.SpeakerId && !take.Reviews.Any(v => v.ReviewerId == a.UserId)
-                && !db.Reviews.Any(v => v.TaskId == tr.TaskId && v.ReviewerId == a.UserId &&
+                && (tr.Task.RecordingTaskId == null || !db.Reviews.Any(v => v.TaskId == tr.TaskId && v.ReviewerId == a.UserId &&
                     v.Decision == ReviewDecision.Rejected && v.ReviewedAt >= take.RecordedAt &&
-                    v.Recording.ScriptId == take.ScriptId && v.Recording.SpeakerId == take.SpeakerId)
-            select new { tr.TaskId, a.UserId, take.SpeakerId, take.ScriptId })
+                    v.Recording.ScriptId == take.ScriptId && v.Recording.SpeakerId == take.SpeakerId))
+            select new { tr.TaskId, a.UserId, take.SpeakerId, take.ScriptId,
+                Single = tr.Task.RecordingTaskId == null ? take.RecordingId : null })
             .Distinct().GroupBy(p => new { p.TaskId, p.UserId })
             .Select(g => new { g.Key.TaskId, g.Key.UserId, Count = g.Count() })
             .ToDictionaryAsync(p => (p.TaskId, p.UserId), p => p.Count, ct);
@@ -127,6 +129,8 @@ public partial class TaskRepository
                     "Retake" => stage == 3,
                     "Reserve" => stage == 4,
                     "Supplement" => !a.Reviewer || a.TextReady,
+                    _ when root.TaskType == TaskType.Review =>
+                        a.TextReady || remaining.ContainsKey((a.TaskId, a.UserId)),
                     _ when root.TaskType == TaskType.Contribution && a.Reviewer =>
                         (phase == null || stage == 2) && a.TextReady,
                     _ when root.TaskType == TaskType.Recording && root.CoordinationStage == null =>
@@ -135,7 +139,8 @@ public partial class TaskRepository
                 };
                 var done = a.TaskType == TaskType.Recording
                     ? recorded.GetValueOrDefault(a.TaskId)?.GetValueOrDefault(a.UserId) ?? 0 : a.Done;
-                var target = quotas.GetValueOrDefault((a.TaskId, a.UserId), a.TargetQty ?? a.TeamTarget);
+                var quota = quotas.GetValueOrDefault((a.TaskId, a.UserId), a.TargetQty ?? a.TeamTarget);
+                var target = quota;
                 // A planned review quota does not make unsubmitted pairs actionable.
                 if (a.Reviewer && !a.Report && root.TaskType == TaskType.Recording && current)
                     target = Math.Min(target, done + remaining.GetValueOrDefault((a.TaskId, a.UserId)));
@@ -146,7 +151,8 @@ public partial class TaskRepository
                 }
                 var doing = current && !a.Locked && !(root.StartDate > today) && a.Status == WorkTaskStatus.InProgress &&
                     !(a.TaskType == TaskType.Review && a.EnforceDeadline && a.Deadline < now) &&
-                    a.AssignmentStatus == AssignmentStatus.Active && done < target;
+                    a.AssignmentStatus == AssignmentStatus.Active &&
+                    done < (root.TaskType == TaskType.Contribution ? quota : target);
                 return new { a.Report, Child = child != null, current, doing, done, target, a.Deadline, a.TaskId };
             }).OrderByDescending(x => x.doing).ThenByDescending(x => x.current)
                 .ThenByDescending(x => x.Report && x.doing).ThenByDescending(x => x.TaskId).ToList();

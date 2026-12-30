@@ -323,6 +323,8 @@ public sealed class ScriptQueueAndMultiAssigneeTests(DatabaseFixture fixture)
 
         // Assert — có lượt giao Active thật, không phải chỉ không ném lỗi.
         Assert.Contains(detail.Assignments, a => a.Status == AssignmentStatus.Active);
+        var duties = await Tasks.GetDutiesAsync(task.CreatedBy, false, TestContext.Current.CancellationToken);
+        Assert.False(Assert.Single(duties, d => d.TaskId == task.TaskId && d.UserId == reviewer.UserId).Doing);
         Assert.True(await Tasks.IsActiveTaskOfAsync(
             task.TaskId, reviewer.UserId, TaskType.Review, TestContext.Current.CancellationToken));
     }

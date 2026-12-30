@@ -374,20 +374,27 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TextReviewWorkloadFollowsPendingContributions(bool scheduled)
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    [InlineData(true, 3)]
+    public async Task TextReviewWorkloadFollowsPendingContributions(bool scheduled, int reviewers)
     {
         var ct = TestContext.Current.CancellationToken;
-        var root = await CreateTaskAsync(WaveId, TaskType.Contribution, 4, ManagerUserId);
+        var root = await CreateTaskAsync(WaveId, TaskType.Contribution, 2 * reviewers, ManagerUserId);
         if (scheduled)
         {
             root.WriteUntil = DateTimeOffset.UtcNow.AddMinutes(-1);
             root.ReviewUntil = DateTimeOffset.UtcNow.AddDays(1);
             root.CoordinationStage = "Review";
         }
-        var review = await CreateTaskAsync(WaveId, TaskType.Review, 4, ManagerUserId);
+        var review = await CreateTaskAsync(WaveId, TaskType.Review, 2 * reviewers, ManagerUserId);
         review.ContributionTaskId = root.TaskId;
+        if (reviewers == 3)
+        {
+            var third = await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Third text reviewer");
+            review.Assignments.Add(new TaskAssignment { UserId = third.UserId, TargetQty = 2,
+                AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        }
         var other = await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Other text reviewer");
         Db.UserDomains.Add(new UserDomain { UserId = other.UserId, Domain = "ItTechnology",
             AssignedAt = DateTimeOffset.UtcNow });

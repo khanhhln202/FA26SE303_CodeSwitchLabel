@@ -61,7 +61,9 @@ public class PeopleApiTests(DatabaseFixture fixture) : ApiTestBase(fixture)
         var mine = await Read(manager);
         var all = await Read(admin);
         Assert.DoesNotContain(mine.Tasks, t => t.TaskId == hidden.TaskId || t.TaskName == hidden.Description);
-        Assert.Contains(all.Tasks, t => t.TaskId == hidden.TaskId && t.State == "doing" && t.Target == 5);
+        var busy = role == "Speaker" ? 1 : 0; // The standalone review has no queued items.
+        Assert.Contains(all.Tasks, t => t.TaskId == hidden.TaskId &&
+            t.State == (busy == 1 ? "doing" : "waiting") && t.Target == 5);
         Assert.Equal((all.Doing, all.Waiting), (mine.Doing, mine.Waiting));
         var picker = await GetAsync("/api/tasks/assignable-users?taskType=" + type, manager);
         var users = await picker.Content.ReadFromJsonAsync<AssignableUserDto[]>(Json, ct);
@@ -70,9 +72,9 @@ public class PeopleApiTests(DatabaseFixture fixture) : ApiTestBase(fixture)
         hidden.Assignments.Single().AssignmentStatus = AssignmentStatus.Completed;
         await db.SaveChangesAsync(ct);
         var waiting = await Read(manager);
-        Assert.Equal((mine.Doing - 1, mine.Waiting + 1), (waiting.Doing, waiting.Waiting));
+        Assert.Equal((mine.Doing - busy, mine.Waiting + busy), (waiting.Doing, waiting.Waiting));
         hidden.Status = WorkTaskStatus.Completed;
         await db.SaveChangesAsync(ct);
-        Assert.Equal(mine.Waiting, (await Read(manager)).Waiting);
+        Assert.Equal(waiting.Waiting - 1, (await Read(manager)).Waiting);
     }
 }
