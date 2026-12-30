@@ -2011,14 +2011,22 @@ public partial class SourceVideoService(
                 var resume = timed.LastOrDefault(w => w.StartSec >= window - 10 && w.StartSec <= window - 3);
                 if (resume != null && timed[0].StartSec < resume.StartSec)
                 {
-                    next = start + resume.StartSec;
                     var prefix = timed.Where(w => w.StartSec < resume.StartSec).ToArray();
                     var cues = part.Segments.Where(s => s.EndSec <= resume.StartSec).ToList();
                     var tail = prefix.Where(w => w.StartSec >= (cues.LastOrDefault()?.EndSec ?? 0)).ToArray();
                     if (tail.Length > 0)
                         cues.Add(new(tail[0].StartSec, resume.StartSec,
                             string.Join(" ", tail.Select(w => w.Text.Trim()))));
-                    part = part with { Segments = cues };
+                    // Partial timestamps must never erase text from the original cues.
+                    var reconstructed = cues.Select(c => c.Text.Trim())
+                        .Concat(timed.Where(w => w.StartSec >= resume.StartSec).Select(w => w.Text.Trim()));
+                    var original = string.Join(" ", part.Segments.Select(c => c.Text.Trim()));
+                    if (string.Join(" ", reconstructed) == original && original == part.Text.Trim())
+                    {
+                        next = start + resume.StartSec;
+                        part = part with { Segments = cues };
+                    }
+                    else completeWords = false;
                 }
             }
             var kept = part.Segments.Where(s => start + s.StartSec < next).ToArray();

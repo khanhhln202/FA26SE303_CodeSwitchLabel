@@ -72,6 +72,23 @@ public sealed class MeetingRegressionTests
     }
 
     [Fact]
+    public async Task MissingWordTimestampPreservesOriginalCueAndWindowEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var asr = new Mock<ITimedAsrClient>();
+        asr.SetupSequence(a => a.TranscribeFileAsync(It.IsAny<string>(), ct))
+            .ReturnsAsync(new AsrTranscript("keep this replay", "mock",
+                [new(109, 120, "keep this replay")], [new(109, 110, "keep"), new(115, 119, "replay")]))
+            .ReturnsAsync(new AsrTranscript("end", "mock", [new(0, 4, "end")], [new(0, 4, "end")]));
+        var result = await SourceVideoService.TranscribeSourceAsync(Mock.Of<IAudioProcessor>(), asr.Object,
+            "sample.wav", 130, 900, ct, 120);
+        Assert.Equal("keep this replay end", result.Text);
+        Assert.Equal("keep this replay", result.Segments[0].Text);
+        Assert.Equal(120, result.Segments[1].StartSec);
+        Assert.Null(result.Words);
+    }
+
+    [Fact]
     public async Task SentenceSpanningBoundaryIsDecodedOnce()
     {
         var ct = TestContext.Current.CancellationToken;
