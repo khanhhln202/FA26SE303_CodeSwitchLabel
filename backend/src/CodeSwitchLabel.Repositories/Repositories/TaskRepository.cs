@@ -1137,6 +1137,7 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
         if (role == RoleName.Reviewer)
         {
             var decisions = await db.ReviewerPerformance.AsNoTracking()
+                .Select(x => new { x.UserId, x.Approvals, x.Rejections })
                 .ToDictionaryAsync(x => x.UserId, ct);
             users = users.Select(u =>
             {
