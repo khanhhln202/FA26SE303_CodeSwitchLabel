@@ -19,7 +19,7 @@ public interface ITaskProgressTracker
     /// đang mở trong cùng đợt — Reviewer nhận việc trước vẫn có việc ngay, Task Manager
     /// không phải "Thêm mục" thủ công lần nữa. Sau đó vẫn tính lại trạng thái task thu âm.
     /// </summary>
-    Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default);
+    Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default, bool replacement = false);
 
     /// <summary>
     /// Gọi SAU khi đã ghi lượt duyệt và đọc lại trạng thái bản ghi do trigger chốt.
@@ -50,7 +50,7 @@ public class TaskProgressTracker(
     ITaskRepository tasks, IWaveRepository waves, TimeProvider clock, CoordinationService? coordination=null)
     : ITaskProgressTracker
 {
-    public async Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default)
+    public async Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default, bool replacement = false)
     {
         if (recording.TaskId is not { } taskId) return;
 
@@ -69,7 +69,7 @@ public class TaskProgressTracker(
             await tasks.SaveChangesAsync(ct);
         }
 
-        await RefreshAsync(taskId, recording.Status == RecordingStatus.PendingReview ? recording : null, ct);
+        await RefreshAsync(taskId, !replacement && recording.Status == RecordingStatus.PendingReview ? recording : null, ct);
     }
 
     /// <summary>

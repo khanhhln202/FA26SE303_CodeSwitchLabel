@@ -126,12 +126,14 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task LegacyPendingPairKeepsUnknownTimeUntilQuotaCrossing(int quota)
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public async Task LegacyPendingPairKeepsUnknownTimeUntilQuotaCrossing(int quota, bool legacyTarget)
     {
         var ct = TestContext.Current.CancellationToken;
         var (task, assignment) = await TaoGhiAmAsync(quota, 1, ct);
+        if (legacyTarget) assignment.TargetQty = null;
         var item = await Db.TaskScripts.SingleAsync(s => s.TaskId == task.TaskId, ct);
         item.AssigneeUserId = SpeakerUserId;
         item.Status = TaskScriptStatus.Pending;
@@ -144,7 +146,18 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
         await Db.SaveChangesAsync(ct);
         await Tracker.OnReviewSubmittedAsync(takes[0], RecordingStatus.PendingReview, null, ct);
         Assert.Null(assignment.FirstCompletedAt);
-        if (quota == 2)
+        if (quota == 1)
+        {
+            var old = takes[0];
+            old.Status = RecordingStatus.Rejected;
+            await Db.SaveChangesAsync(ct);
+            var replacement = await CreateRecordingAsync(item.ScriptId, SpeakerUserId, old.SentenceVariant);
+            replacement.TaskId = task.TaskId;
+            await Db.SaveChangesAsync(ct);
+            await Tracker.OnRecordingSubmittedAsync(replacement, ct, replacement: true);
+            Assert.Null(assignment.FirstCompletedAt);
+        }
+        else
         {
             await AddAvailableScriptAsync(task, ct);
             var detail = await TaskService.UpdateAsync(task.TaskId, new UpdateTaskRequest { TargetQty = 1 }, ct, ManagerUserId);

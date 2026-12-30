@@ -2269,16 +2269,22 @@ public class TaskService(
         Func<TaskAssignment, int, int?> newQuota, CancellationToken ct)
     {
         if (task.TaskType != TaskType.Recording) return;
-        var reduced = assignments.Select((a, i) => (Assignment: a, Target: newQuota(a, i)))
-            .Where(x => x.Assignment.AssignmentStatus == AssignmentStatus.Active &&
-                x.Assignment.FirstCompletedAt == null && x.Target > 0 && x.Target < x.Assignment.TargetQty)
-            .ToList();
-        if (reduced.Count == 0) return;
-        var counts = await tasks.GetAssigneeSubmittedAsync(task.TaskId, task.TaskType, ct);
-        foreach (var (assignment, target) in reduced)
+        // Read the original team before assignment changes are saved. The tracker uses the same name order.
+        var team = assignments.Any(a => a.TargetQty == null)
+            ? (await tasks.GetRowAsync(task.TaskId, ct))?.Assignees : null;
+        var legacy = team?.Select((a, index) => (a.UserId, Target: SplitQuotaAt(task.TargetQty, team.Count, index)))
+            .ToDictionary(x => x.UserId, x => x.Target);
+        Dictionary<long, int>? counts = null;
+        for (var i = 0; i < assignments.Count; i++)
         {
+            var assignment = assignments[i];
+            var target = newQuota(assignment, i);
+            var previous = assignment.TargetQty ?? legacy?.GetValueOrDefault(assignment.UserId);
+            if (assignment.AssignmentStatus != AssignmentStatus.Active || assignment.FirstCompletedAt != null ||
+                !(target > 0 && target < previous)) continue;
+            counts ??= await tasks.GetAssigneeSubmittedAsync(task.TaskId, task.TaskType, ct);
             var count = counts.GetValueOrDefault(assignment.UserId);
-            if (count >= target && count < assignment.TargetQty) assignment.FirstCompletedAt = clock.GetUtcNow();
+            if (count >= target && count < previous) assignment.FirstCompletedAt = clock.GetUtcNow();
         }
     }
 
