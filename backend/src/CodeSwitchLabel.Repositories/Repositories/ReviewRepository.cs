@@ -429,8 +429,9 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 tr.Task.Assignments.Any(a => a.UserId == reviewerId &&
                     a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled));
             var available = WithinDeadline(mine, now);
-            query = query.Where(r => !mine.Any(tr => tr.RecordingId == r.RecordingId) ||
-                available.Any(tr => tr.RecordingId == r.RecordingId));
+            query = query.Where(r => available.Any(tr => tr.RecordingId == r.RecordingId) ||
+                (!mine.Any(tr => tr.RecordingId == r.RecordingId) &&
+                 !queued.Any(tr => tr.RecordingId == r.RecordingId && tr.Task.RecordingTaskId != null)));
         }
 
         // Không chọn ngẫu nhiên thì ưu tiên bản gần đủ vòng nhất rồi tới bản cũ nhất,

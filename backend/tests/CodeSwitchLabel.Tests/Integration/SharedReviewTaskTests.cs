@@ -296,6 +296,32 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
     }
 
     [Fact]
+    public async Task GeneralQueueSkipsAnotherReviewersLinkedWorkButAllowsSpotChecks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        var speaker = await CreateUserAsync(NewUniqueEmail("queue-speaker"), RoleName.Speaker);
+        var other = await CreateUserAsync(NewUniqueEmail("queue-reviewer"), RoleName.Reviewer);
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var take = await CreateRecordingAsync(script.ScriptId, speaker.UserId, SentenceVariant.CodeSwitching);
+        take.TaskId = source.TaskId;
+        var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, take.RecordingId, [ReviewerUserId], 1, ct);
+        task.RecordingTaskId = source.TaskId;
+        await Db.SaveChangesAsync(ct);
+
+        Task<Recording?> Next(long user) => Reviews.GetNextForReviewerAsync(user, null, speaker.UserId, false, 3, null, ct);
+        Assert.Equal(take.RecordingId, (await Next(ReviewerUserId))?.RecordingId);
+        Assert.Null(await Next(other.UserId));
+
+        var free = await CreateValidatedScriptAsync($"[vi]Mở [en]file{Dau()} [vi]giúp mình.",
+            "[vi]Mở tệp giúp mình.", "ItTechnology", SpeakerUserId);
+        var spot = await CreateRecordingAsync(free.ScriptId, speaker.UserId, SentenceVariant.CodeSwitching);
+        Assert.Equal(spot.RecordingId, (await Next(other.UserId))?.RecordingId);
+    }
+
+    [Fact]
     public async Task Review_HardDeadlineAppliesEvenWhenTaskIdIsOmitted()
     {
         var ct = TestContext.Current.CancellationToken;
