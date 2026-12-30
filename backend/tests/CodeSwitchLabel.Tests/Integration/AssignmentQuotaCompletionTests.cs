@@ -58,6 +58,43 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
     }
 
     [Fact]
+    public async Task FirstCompletionUsesPendingPairAndRejectedTakeReopensWorkload()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, assignment) = await TaoGhiAmAsync(1, 0, ct);
+        var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em thử {Guid.NewGuid():N} câu.", "ItTechnology", AdminUserId);
+        var item = new TaskScript { TaskId = task.TaskId, AssigneeUserId = SpeakerUserId,
+            ScriptId = script.ScriptId, Status = TaskScriptStatus.Pending, IncludedAt = DateTimeOffset.UtcNow };
+        Db.TaskScripts.Add(item);
+        var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        cs.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+        await Tracker.RefreshStatusAsync(task.TaskId, ct);
+        Assert.Null(assignment.FirstCompletedAt);
+
+        var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        vi.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+        await Tracker.RefreshStatusAsync(task.TaskId, ct);
+        var submitted = assignment.FirstCompletedAt;
+        Assert.NotNull(submitted);
+        Assert.Equal(AssignmentStatus.Active, assignment.AssignmentStatus);
+
+        vi.Status = RecordingStatus.Rejected;
+        await Db.SaveChangesAsync(ct);
+        var duties = await Tasks.GetDutiesAsync(ManagerUserId, false, ct);
+        Assert.Contains(duties, d => d.TaskId == task.TaskId && d.UserId == SpeakerUserId && d.Doing && d.Done == 0);
+
+        vi.Status = cs.Status = RecordingStatus.Approved;
+        item.Status = TaskScriptStatus.Completed;
+        await Db.SaveChangesAsync(ct);
+        await Tracker.RefreshStatusAsync(task.TaskId, ct);
+        Assert.Equal(AssignmentStatus.Completed, assignment.AssignmentStatus);
+        Assert.Equal(submitted, assignment.FirstCompletedAt);
+    }
+
+    [Fact]
     public async Task GhiAm_NangChiTieu_LuotGiaoMoLaiActive()
     {
         var ct = TestContext.Current.CancellationToken;

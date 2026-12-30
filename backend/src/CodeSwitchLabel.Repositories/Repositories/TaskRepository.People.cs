@@ -14,10 +14,12 @@ public partial class TaskRepository
         var open = db.WorkTasks.AsNoTracking().Where(t => t.Status == WorkTaskStatus.InProgress &&
             t.ParentTaskId == null && t.RecordingTaskId == null && t.ContributionTaskId == null &&
             t.ReportRootTaskId == null && t.CoordinationStage != "Finished");
+        var blocked = ReviewRepository.BlockedRecordingTasks(db, clock.GetUtcNow());
         var roots = await open.Select(t => new
         {
             t.TaskId, t.TaskType, t.CoordinationStage, t.TargetQty, t.Deadline, t.RecordingUntil,
             t.WriteUntil, t.ReviewUntil, t.RetakeUntil, t.FinalReviewUntil, t.ReserveUntil,
+            ReviewOpen = t.TaskType == TaskType.Recording && t.CoordinationStage == null && !blocked.Contains(t.TaskId),
             Name = t.Description ?? t.Wave!.WaveName,
             Visible = admin || (actor != null && (t.WaveId != null
                 ? t.Wave!.AssignedTo == actor : t.CreatedBy == actor || t.AssignedManagerId == actor))
@@ -62,18 +64,19 @@ public partial class TaskRepository
             .Where(g => g.Select(v => v.SentenceVariant).Distinct().Count() >= 2)
             .Select(g => new { Id = g.Key.TaskId!.Value, g.Key.SpeakerId }).ToListAsync(ct);
         var submittedPairs = pairs.CountBy(x => x.Id).ToDictionary();
-        var recorded = pairs.ToLookup(x => (x.Id, x.SpeakerId));
+        var recorded = await SubmittedByTaskAsync(db, members, TaskType.Recording, ct);
         var videos = await db.TaskVideos.AsNoTracking().Where(v => ids.Contains(v.TaskId) &&
                 v.Status != TaskVideoStatus.Cancelled && v.Status != TaskVideoStatus.Reassigned)
             .Select(v => new { v.TaskId, v.TranscriptReviewerUserId, v.LabelsReviewerUserId, v.Status }).ToListAsync(ct);
         var videoOwners = videos.SelectMany(v => new[] { v.TranscriptReviewerUserId, v.LabelsReviewerUserId }
             .Distinct().Where(id => id.HasValue).Select(id => (User: id!.Value, v.TaskId, v.Status)))
             .ToLookup(v => (v.User, v.TaskId));
+        var ownedVideoTasks = videoOwners.Select(g => g.Key.TaskId).ToHashSet();
         var duties = new List<PersonDuty>();
         foreach (var group in rows.GroupBy(a => (a.UserId, Root: family[a.Source].Root)))
         {
             var root = roots[group.Key.Root];
-            if (root.TaskType == TaskType.Video && videoOwners.Contains(group.Key)) continue;
+            if (root.TaskType == TaskType.Video && ownedVideoTasks.Contains(group.Key.Root)) continue;
             var stage = root.CoordinationStage switch
             {
                 "Review" => 2, "Retake" => 3, "Reserve" => 4,
@@ -87,9 +90,10 @@ public partial class TaskRepository
                     "Retake" => stage == 3,
                     "Reserve" => stage == 4,
                     "Supplement" => true,
-                    _ => a.Reviewer ? stage == 2 : stage == 1
+                    _ => a.Reviewer ? stage == 2 || root.ReviewOpen : stage == 1
                 };
-                var done = a.TaskType == TaskType.Recording ? recorded[(a.TaskId, a.UserId)].Count() : a.Done;
+                var done = a.TaskType == TaskType.Recording
+                    ? recorded.GetValueOrDefault(a.TaskId)?.GetValueOrDefault(a.UserId) ?? 0 : a.Done;
                 var target = a.Target;
                 // A planned review quota does not make unsubmitted pairs actionable.
                 if (a.Reviewer && !a.Report && root.TaskType == TaskType.Recording && current)

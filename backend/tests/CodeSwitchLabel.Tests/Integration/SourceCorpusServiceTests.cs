@@ -302,6 +302,54 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task Worker_RenewsHeartbeatAndCancelsJobAfterOwnershipChanges()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        var jobs = new Mock<ISourceVideoService>();
+        await using var provider = new ServiceCollection()
+            .AddDbContext<CodeSwitchLabelDbContext>(o => o.UseNpgsql(connectionString))
+            .AddSingleton(jobs.Object).BuildServiceProvider();
+        await using var scope = Services.CreateAsyncScope();
+        var observer = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+        var owner = Guid.NewGuid();
+        var video = new SourceVideo
+        {
+            YoutubeUrl = "https://youtu.be/heartbeat01", YoutubeVideoId = "heartbeat01",
+            SubmittedBy = await observer.AppUsers.MinAsync(u => u.UserId, ct),
+            Status = SourceVideoStatus.Processing, ProcessingToken = owner,
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+        };
+        jobs.Setup(x => x.ProcessNextAsync(It.IsAny<CancellationToken>(), It.IsAny<Action<long, Guid>>()))
+            .Returns(async (CancellationToken job, Action<long, Guid> claim) =>
+            {
+                claim(video.SourceVideoId, owner);
+                while (video.HeartbeatAt == null)
+                {
+                    await Task.Delay(100, ct);
+                    await observer.Entry(video).ReloadAsync(ct);
+                }
+                Assert.False(job.IsCancellationRequested);
+                video.ProcessingToken = Guid.NewGuid();
+                await observer.SaveChangesAsync(ct);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Delay(Timeout.Infinite, job));
+                ct.ThrowIfCancellationRequested();
+                return true;
+            });
+        var worker = new SourceVideoWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new SourceCorpusOptions { HeartbeatSeconds = 1 }), NullLogger<SourceVideoWorker>.Instance);
+        observer.SourceVideos.Add(video);
+        await observer.SaveChangesAsync(ct);
+        try { Assert.True(await worker.TryProcessAsync(0, ct)); }
+        finally
+        {
+            await observer.SourceVideos.Where(v => v.SourceVideoId == video.SourceVideoId)
+                .ExecuteDeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Worker_SlotsAreSharedAcrossSessionsAndIndependentOfExports()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -401,6 +449,23 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
             SpeakerUserId, ct));
 
         Assert.Equal("source_video_exists", trung.Code);
+    }
+
+    [Fact]
+    public async Task MovingLastVideoRemovesPreviousReviewerDuty()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("abcdefghijk", ct);
+        var next = await AddSecondReviewerAsync(ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+        Db.TaskAssignments.Add(new TaskAssignment { TaskId = task.TaskId, UserId = ReviewerUserId,
+            TargetQty = 1, AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        await Db.SaveChangesAsync(ct);
+        await _corpus.AssignReviewerAsync(video.SourceVideoId,
+            new AssignSourceVideoReviewerRequest { ReviewerId = next, Stage = SourceVideoReviewStage.Transcript }, ct);
+        var duty = Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct), d => d.TaskId == task.TaskId);
+        Assert.Equal(next, duty.UserId);
+        Assert.True(duty.Doing);
     }
 
     [Fact]

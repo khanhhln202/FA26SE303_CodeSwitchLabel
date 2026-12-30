@@ -1,7 +1,8 @@
 # API điều phối Recording và Contribution
 
-Từ V88, chạy [V89](../migrations/V89__assignment_first_completion.sql) trước khi nâng cấp API.
-Database mới dùng schema hợp nhất V89. `assignments[].firstCompletedAt` ghi lần đầu Speaker
+Từ V88, chạy lần lượt [V89](../migrations/V89__assignment_first_completion.sql) và
+[V90](../migrations/V90__source_video_processing.sql) trước khi nâng cấp API.
+Database mới dùng schema hợp nhất V90. `assignments[].firstCompletedAt` ghi lần đầu Speaker
 đạt chỉ tiêu nộp đủ hai bản. Khi mở lại nhiệm vụ, mốc này giữ nguyên. Giá trị null nghĩa là
 chưa có mốc đáng tin cậy. Có thể quay lại API cũ mà vẫn giữ cột mới.
 

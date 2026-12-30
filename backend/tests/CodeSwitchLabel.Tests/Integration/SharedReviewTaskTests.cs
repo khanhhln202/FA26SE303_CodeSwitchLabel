@@ -414,6 +414,8 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         }
 
         await Check(0);
+        var duties = await Tasks.GetDutiesAsync(manager.UserId, false, ct);
+        Assert.Contains(duties, d => d.TaskId == source.TaskId && d.UserId == ReviewerUserId && d.Doing);
         var mixed = await ReviewService.GetNextAsync(ReviewerUserId, task.TaskId, -1, false, ct);
         Assert.Equal(SpeakerUserId, mixed?.SpeakerId);
         if (action == "remove")
