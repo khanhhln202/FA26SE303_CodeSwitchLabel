@@ -425,12 +425,16 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Contains((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
             t => t.TaskId == pair.TaskId);
         var request = new ChildRequest("Supplement", [new() { UserId = SpeakerUserId, TargetQty = 20 }],
-            task.ReviewUntil.Value, "supplement");
+            task.ReviewUntil.Value.AddHours(-5), "supplement");
         await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(task.TaskId,
             request with { Deadline = task.ReviewUntil.Value.AddTicks(10) }, ManagerUserId, false, ct));
         var result = await Service.Execute(task.TaskId, request, ManagerUserId, false, ct);
         Assert.Equal(task.TaskId, result.Child?.ParentTaskId);
         Assert.NotNull(result.Child!.ReviewTaskId);
+        var duty = Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.UserId == SpeakerUserId && d.TaskId == task.TaskId);
+        Assert.True(duty.Doing);
+        Assert.Equal(request.Deadline.ToUnixTimeMilliseconds(), duty.Deadline!.Value.ToUnixTimeMilliseconds());
         Assert.Contains((await TaskService.GetSpeakerProgressAsync(SpeakerUserId, ct)).ActiveTasks,
             t => t.TaskId == result.Child.TaskId);
         Assert.Contains((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,

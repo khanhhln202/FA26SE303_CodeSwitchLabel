@@ -41,6 +41,7 @@ public partial class TaskRepository
             .ToDictionaryAsync(t => t.TaskId, ct);
         var members = family.Keys.ToArray();
         var completed = ReviewProgress.Completed(db);
+        var locked = HardLockedTasks(now);
         var rows = await db.TaskAssignments.AsNoTracking().Where(a =>
             (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed) &&
             a.Task.Status != WorkTaskStatus.Cancelled &&
@@ -51,6 +52,8 @@ public partial class TaskRepository
                 a.UserId, a.TaskId, a.Task.TaskType, a.Task.Deadline, a.Task.EnforceDeadline, a.Task.Status, a.AssignmentStatus,
                 Source = a.Task.ReportRootTaskId ?? a.Task.RecordingTaskId ?? a.Task.ContributionTaskId ?? a.TaskId,
                 Report = a.Task.ReportRootTaskId != null,
+                Locked = (a.Task.TaskType == TaskType.Recording || a.Task.TaskType == TaskType.Contribution) &&
+                    locked.Any(t => t.TaskId == a.TaskId),
                 Reviewer = a.User.Role.RoleName == RoleName.Reviewer,
                 a.TargetQty, TeamTarget = a.Task.TargetQty, a.Task.RecordingTaskId,
                 Done = a.Task.ReportRootTaskId != null
@@ -135,14 +138,15 @@ public partial class TaskRepository
                     var submitted = submissions.GetValueOrDefault(root.TaskId);
                     target = (int)Math.Round((decimal)submitted * target / Math.Max(1, root.TargetQty), MidpointRounding.AwayFromZero);
                 }
-                var doing = current && !(root.StartDate > today) && a.Status == WorkTaskStatus.InProgress &&
+                var doing = current && !a.Locked && !(root.StartDate > today) && a.Status == WorkTaskStatus.InProgress &&
                     !(a.TaskType == TaskType.Review && a.EnforceDeadline && a.Deadline < now) &&
                     a.AssignmentStatus == AssignmentStatus.Active && done < target;
-                return new { a.Report, current, doing, done, target, a.Deadline, a.TaskId };
+                return new { a.Report, Child = child != null, current, doing, done, target, a.Deadline, a.TaskId };
             }).OrderByDescending(x => x.doing).ThenByDescending(x => x.current)
                 .ThenByDescending(x => x.Report && x.doing).ThenByDescending(x => x.TaskId).ToList();
             var turn = turns[0];
             var same = turns.Where(x => x.current && x.Report == turn.Report).ToList();
+            var childDeadline = same.Where(x => x.doing && x.Child).Min(x => x.Deadline);
             var deadline = turn.Report ? turn.Deadline ?? root.Deadline : (stage switch
             {
                 2 => root.ReviewUntil,
@@ -150,6 +154,7 @@ public partial class TaskRepository
                 4 => root.ReserveUntil,
                 _ => root.WriteUntil ?? root.RecordingUntil
             }) ?? turn.Deadline ?? root.Deadline;
+            if (childDeadline.HasValue && (deadline == null || childDeadline < deadline)) deadline = childDeadline;
             duties.Add(new(group.Key.UserId, root.TaskId, root.Name ?? $"Nhiệm vụ #{root.TaskId}",
                 root.TaskType, stage, deadline, same.Count == 0 ? turn.done : same.Sum(x => x.done),
                 same.Count == 0 ? turn.target : same.Sum(x => x.target), turn.Report, turn.doing, root.Visible));

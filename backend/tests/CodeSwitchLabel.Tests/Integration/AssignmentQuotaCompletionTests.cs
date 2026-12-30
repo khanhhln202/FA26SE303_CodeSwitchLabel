@@ -57,6 +57,21 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
             .SingleAsync(t => t.TaskId == task.TaskId, ct)).Status);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OverdueSpeakerDutyMatchesUploadLock(bool enforce)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, _) = await TaoGhiAmAsync(1, 0, ct);
+        task.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
+        task.EnforceDeadline = enforce;
+        await Db.SaveChangesAsync(ct);
+        var duty = Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.TaskId == task.TaskId && d.UserId == SpeakerUserId);
+        Assert.Equal(!enforce, duty.Doing);
+    }
+
     [Fact]
     public async Task LegacySpeakerTargetsShareTheRemainderInNameOrder()
     {

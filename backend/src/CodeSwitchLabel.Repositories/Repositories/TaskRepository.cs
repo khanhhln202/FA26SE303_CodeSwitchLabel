@@ -840,10 +840,10 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
 
     public Task<bool> IsHardLockedAsync(
         long taskId, DateTimeOffset now, CancellationToken ct = default) =>
-        db.WorkTasks
-            .AsNoTracking()
-            .Where(t => t.TaskId == taskId &&
-                        t.Status != WorkTaskStatus.Cancelled &&
+        HardLockedTasks(now).AnyAsync(t => t.TaskId == taskId, ct);
+
+    private IQueryable<WorkTask> HardLockedTasks(DateTimeOffset now) =>
+        db.WorkTasks.Where(t => t.Status != WorkTaskStatus.Cancelled &&
                         (t.CoordinationStage != null
                             ? (t.CoordinationStage != "Recording" && t.CoordinationStage != "Contribution") ||
                               t.StartDate > DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime) ||
@@ -854,8 +854,7 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                             ? t.EnforceDeadline && t.Deadline < now
                             : t.StartDate > DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime)
                               || (now >= t.RecordingUntil && now < t.ReviewUntil)
-                              || now >= t.RetakeUntil))
-            .AnyAsync(ct);
+                              || now >= t.RetakeUntil));
 
     public Task<List<TaskScript>> GetScriptItemsTrackedAsync(long taskId, CancellationToken ct = default) =>        db.TaskScripts
             .Where(ts => ts.TaskId == taskId)
