@@ -484,6 +484,11 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Db.TaskAssignments.Add(new TaskAssignment { TaskId = task.TaskId, UserId = ReviewerUserId,
             TargetQty = 1, AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
         await Db.SaveChangesAsync(ct);
+        var item = await Db.TaskVideos.SingleAsync(v => v.TaskId == task.TaskId, ct);
+        item.TranscriptReviewerUserId = item.LabelsReviewerUserId = null;
+        video.TranscriptAssignedTo = video.LabelsAssignedTo = null;
+        await Db.SaveChangesAsync(ct);
+        Assert.DoesNotContain(await Tasks.GetDutiesAsync(ManagerUserId, false, ct), d => d.TaskId == task.TaskId);
         await _corpus.AssignReviewerAsync(video.SourceVideoId,
             new AssignSourceVideoReviewerRequest { ReviewerId = next, Stage = SourceVideoReviewStage.Transcript }, ct);
         var duty = Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct), d => d.TaskId == task.TaskId);
@@ -516,6 +521,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         assignment.LabelsReviewerUserId = secondReviewerId;
         video.LabelsAssignedTo = secondReviewerId;
         await Db.SaveChangesAsync(ct);
+        Assert.DoesNotContain(await Tasks.GetDutiesAsync(ManagerUserId, false, ct), d => d.TaskId == task.TaskId);
 
         await _corpus.AssignReviewerAsync(video.SourceVideoId,
             new AssignSourceVideoReviewerRequest

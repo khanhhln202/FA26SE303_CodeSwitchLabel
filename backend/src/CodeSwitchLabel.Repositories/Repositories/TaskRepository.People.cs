@@ -101,17 +101,15 @@ public partial class TaskRepository
             .ToDictionaryAsync(p => (p.TaskId, p.UserId), p => p.Count, ct);
         var recorded = await SubmittedByTaskAsync(db, members, TaskType.Recording, ct);
         var videos = await db.TaskVideos.AsNoTracking().Where(v => ids.Contains(v.TaskId) &&
+                v.TranscriptReviewerUserId != null && v.TranscriptReviewerUserId == v.LabelsReviewerUserId &&
                 v.Status != TaskVideoStatus.Cancelled && v.Status != TaskVideoStatus.Reassigned)
-            .Select(v => new { v.TaskId, v.TranscriptReviewerUserId, v.LabelsReviewerUserId, v.Status, v.Video.ClaimedBy }).ToListAsync(ct);
-        var videoOwners = videos.SelectMany(v => new[] { v.TranscriptReviewerUserId, v.LabelsReviewerUserId }
-            .Distinct().Where(id => id.HasValue).Select(id => (User: id!.Value, v.TaskId, v.Status, v.ClaimedBy)))
-            .ToLookup(v => (v.User, v.TaskId));
-        var ownedVideoTasks = videoOwners.Select(g => g.Key.TaskId).ToHashSet();
+            .Select(v => new { v.TaskId, User = v.TranscriptReviewerUserId!.Value, v.Status, v.Video.ClaimedBy })
+            .ToListAsync(ct);
         var duties = new List<PersonDuty>();
         foreach (var group in rows.GroupBy(a => (a.UserId, Root: family[a.Source].Root)))
         {
             var root = roots[group.Key.Root];
-            if (root.TaskType == TaskType.Video && ownedVideoTasks.Contains(group.Key.Root)) continue;
+            if (root.TaskType == TaskType.Video) continue;
             var phase = root.CoordinationStage;
             if (phase == null && root.RecordingUntil != null)
                 phase = now < root.RecordingUntil ? "Recording" : now < root.ReviewUntil ? "Review"
@@ -124,7 +122,7 @@ public partial class TaskRepository
             var turns = group.Select(a =>
             {
                 var child = family[a.Source].ChildKind;
-                var current = a.Report || root.TaskType == TaskType.Video || child switch
+                var current = a.Report || child switch
                 {
                     "Retake" => stage == 3,
                     "Reserve" => stage == 4,
@@ -171,7 +169,7 @@ public partial class TaskRepository
                 root.TaskType, stage, deadline, same.Count == 0 ? turn.done : same.Sum(x => x.done),
                 same.Count == 0 ? turn.target : same.Sum(x => x.target), turn.Report, turn.doing, root.Visible));
         }
-        foreach (var group in videoOwners)
+        foreach (var group in videos.GroupBy(v => (v.User, v.TaskId)))
         {
             var root = roots[group.Key.TaskId];
             var done = group.Count(v => v.Status == TaskVideoStatus.Reviewed);
