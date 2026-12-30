@@ -500,48 +500,14 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         var scope = ReviewScope(taskId, reviewerId);
         var query = db.TaskRecordings.AsNoTracking().Where(tr => scope.Contains(tr.TaskId));
 
-        var rejected = RejectedPairRecordings(reviewerId, taskId);
         if (!onlyReviewable) return query;
-        query = WithinDeadline(query, (clock ?? TimeProvider.System).GetUtcNow())
-            .Where(tr => tr.Status == TaskRecordingStatus.Queued && !rejected.Contains(tr.RecordingId));
-        var blocked = BlockedRecordingTasks();
-        query = query.Where(tr => !tr.Recording.TaskId.HasValue || !blocked.Contains(tr.Recording.TaskId));
-
-        // Giống hệt bộ lọc của GetNextForReviewerAsync, để danh sách và GET next không nói khác nhau.
-        query = query
-            .Where(tr => tr.Recording.Status == RecordingStatus.PendingReview)
-            .Where(tr =>
-                !db.Recordings.Any(sibling =>
-                    sibling.ScriptId == tr.Recording.ScriptId &&
-                    sibling.SpeakerId == tr.Recording.SpeakerId &&
-                    sibling.SentenceVariant != tr.Recording.SentenceVariant)
-                || db.Recordings
-                    .Where(sibling =>
-                        sibling.ScriptId == tr.Recording.ScriptId &&
-                        sibling.SpeakerId == tr.Recording.SpeakerId &&
-                        sibling.SentenceVariant != tr.Recording.SentenceVariant)
-                    .OrderByDescending(sibling => sibling.Status == RecordingStatus.PendingReview ||
-                        sibling.Status == RecordingStatus.Approved)
-                    .ThenByDescending(sibling => sibling.RecordedAt)
-                    .ThenByDescending(sibling => sibling.RecordingId)
-                    .Select(sibling => sibling.Status)
-                    .FirstOrDefault() != RecordingStatus.QcFailed)
-            .Where(tr => tr.Recording.SpeakerId != reviewerId)
-            .Where(tr => !tr.Recording.Reviews.Any(v => v.ReviewerId == reviewerId))
-            .Where(tr => tr.Recording.Reviews.Count < roundsRequired);
-
-        // Hai phiếu TRÙNG nhau đã bị trigger chốt ở trên (hết pending_review), nên thứ còn
-        // lọt tới đây với hai phiếu chỉ có thể là thế hoà 1–1 — vòng ba của nó thuộc về máy.
-        if (hideTiesNewerThan is { } moc)
-        {
-            query = query.Where(tr => !(
-                tr.Recording.Reviews.Count == TieReviewCount
-                && tr.Recording.Reviews.Count(v => v.Decision == ReviewDecision.Approved)
-                   == TieApprovedCount
-                && tr.Recording.Reviews.Max(v => v.ReviewedAt) > moc));
-        }
-
-        return query;
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var eligible = ReviewableRecordings(db, now, roundsRequired, hideTiesNewerThan);
+        var rejected = RejectedPairRecordings(reviewerId, taskId);
+        return WithinDeadline(query, now)
+            .Where(tr => tr.Status == TaskRecordingStatus.Queued && !rejected.Contains(tr.RecordingId))
+            .Where(tr => eligible.Any(r => r.RecordingId == tr.RecordingId &&
+                r.SpeakerId != reviewerId && !r.Reviews.Any(v => v.ReviewerId == reviewerId)));
     }
 
     private IQueryable<TaskReviewRow> TaskReviewRows(
