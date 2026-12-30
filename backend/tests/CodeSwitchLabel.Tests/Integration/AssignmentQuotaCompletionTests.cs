@@ -101,13 +101,13 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
         var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
         cs.TaskId = task.TaskId;
         await Db.SaveChangesAsync(ct);
-        await Tracker.RefreshStatusAsync(task.TaskId, ct);
+        await Tracker.OnRecordingSubmittedAsync(cs, ct);
         Assert.Null(assignment.FirstCompletedAt);
 
         var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
         vi.TaskId = task.TaskId;
         await Db.SaveChangesAsync(ct);
-        await Tracker.RefreshStatusAsync(task.TaskId, ct);
+        await Tracker.OnRecordingSubmittedAsync(vi, ct);
         var submitted = assignment.FirstCompletedAt;
         Assert.NotNull(submitted);
         Assert.Equal(AssignmentStatus.Active, assignment.AssignmentStatus);
@@ -125,20 +125,35 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
         Assert.Equal(submitted, assignment.FirstCompletedAt);
     }
 
-    [Fact]
-    public async Task GhiAm_NangChiTieu_LuotGiaoMoLaiActive()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task LegacyPendingPairKeepsUnknownTimeUntilQuotaCrossing(int quota)
     {
         var ct = TestContext.Current.CancellationToken;
-        var (task, assignment) = await TaoGhiAmAsync(quota: 1, done: 1, ct);
+        var (task, assignment) = await TaoGhiAmAsync(quota, 1, ct);
+        var item = await Db.TaskScripts.SingleAsync(s => s.TaskId == task.TaskId, ct);
+        item.AssigneeUserId = SpeakerUserId;
+        item.Status = TaskScriptStatus.Pending;
+        var takes = await Db.Recordings.Where(r => r.ScriptId == item.ScriptId).ToListAsync(ct);
+        foreach (var take in takes)
+        {
+            take.Status = RecordingStatus.PendingReview;
+            take.TaskId = task.TaskId;
+        }
+        await Db.SaveChangesAsync(ct);
+        await Tracker.OnReviewSubmittedAsync(takes[0], RecordingStatus.PendingReview, null, ct);
+        Assert.Null(assignment.FirstCompletedAt);
+        if (quota == 2)
+        {
+            await AddAvailableScriptAsync(task, ct);
+            var detail = await TaskService.UpdateAsync(task.TaskId, new UpdateTaskRequest { TargetQty = 1 }, ct, ManagerUserId);
+            Assert.NotNull(Assert.Single(detail.Assignments).FirstCompletedAt);
+        }
+    }
 
-        await Tracker.RefreshStatusAsync(task.TaskId, ct);
-        Assert.Equal(AssignmentStatus.Completed, assignment.AssignmentStatus);
-
-        var firstCompletion = assignment.FirstCompletedAt;
-        Assert.NotNull(firstCompletion);
-
-        // Nâng chỉ tiêu lên 2 cần thêm một cặp còn làm được; nếu không UpdateAsync
-        // chặn đúng theo target_exceeds_items.
+    private async Task AddAvailableScriptAsync(WorkTask task, CancellationToken ct)
+    {
         var next = await CreateValidatedScriptAsync(
             $"[vi]Em [en]thêm {Guid.NewGuid():N} [vi]một câu.",
             $"[vi]Em thêm {Guid.NewGuid():N} một câu.",
@@ -151,6 +166,25 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
             IncludedAt = DateTimeOffset.UtcNow
         });
         await Db.SaveChangesAsync(ct);
+    }
+
+    [Fact]
+    public async Task GhiAm_NangChiTieu_LuotGiaoMoLaiActive()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, assignment) = await TaoGhiAmAsync(quota: 1, done: 1, ct);
+        assignment.FirstCompletedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        await Db.SaveChangesAsync(ct);
+
+        await Tracker.RefreshStatusAsync(task.TaskId, ct);
+        Assert.Equal(AssignmentStatus.Completed, assignment.AssignmentStatus);
+
+        var firstCompletion = assignment.FirstCompletedAt;
+        Assert.NotNull(firstCompletion);
+
+        // Nâng chỉ tiêu lên 2 cần thêm một cặp còn làm được; nếu không UpdateAsync
+        // chặn đúng theo target_exceeds_items.
+        await AddAvailableScriptAsync(task, ct);
 
         var detail = await TaskService.UpdateAsync(
             task.TaskId, new UpdateTaskRequest { TargetQty = 2 }, ct, ManagerUserId);

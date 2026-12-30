@@ -69,7 +69,7 @@ public class TaskProgressTracker(
             await tasks.SaveChangesAsync(ct);
         }
 
-        await RefreshStatusAsync(taskId, ct);
+        await RefreshAsync(taskId, recording.Status == RecordingStatus.PendingReview ? recording : null, ct);
     }
 
     /// <summary>
@@ -256,7 +256,10 @@ public class TaskProgressTracker(
         }
     }
 
-    public async Task RefreshStatusAsync(long taskId, CancellationToken ct = default)
+    public Task RefreshStatusAsync(long taskId, CancellationToken ct = default) =>
+        RefreshAsync(taskId, null, ct);
+
+    private async Task RefreshAsync(long taskId, Recording? submitted, CancellationToken ct)
     {
         var task = await tasks.GetForUpdateAsync(taskId, ct);
         var row = await tasks.GetRowAsync(taskId, ct);
@@ -266,7 +269,7 @@ public class TaskProgressTracker(
         if (coordination != null && (task.CoordinationStage != null || task.ParentTaskId != null))
         {
             var root=task.ParentTaskId is {} parent ? await tasks.GetForUpdateAsync(parent,ct) : task;
-            await SyncAssignmentStatusesAsync(task, row, ct);
+            await SyncAssignmentStatusesAsync(task, row, submitted, ct);
             if (root != null) await coordination.Refresh(root, ct);
             return;
         }
@@ -277,7 +280,7 @@ public class TaskProgressTracker(
 
         // V17: trạng thái lượt giao cũng là HÀM của số liệu thật — đạt quota riêng thì
         // Completed, tụt xuống dưới quota (bản ghi bị từ chối, chỉ tiêu tăng) thì Active.
-        var assignmentsChanged = await SyncAssignmentStatusesAsync(task, row, ct);
+        var assignmentsChanged = await SyncAssignmentStatusesAsync(task, row, submitted, ct);
 
         if (!taskStatusChanged && !assignmentsChanged)
         {
@@ -306,7 +309,7 @@ public class TaskProgressTracker(
     /// Lượt giao Cancelled/Reassigned không bị đụng — người đó đã rời task.
     /// </summary>
     private async Task<bool> SyncAssignmentStatusesAsync(
-        WorkTask task, TaskRow row, CancellationToken ct)
+        WorkTask task, TaskRow row, Recording? submitted, CancellationToken ct)
     {
         // Task đã huỷ thì không mở lại lượt giao nào; CancelAsync đã chuyển các lượt
         // đang chờ sang Cancelled.
@@ -316,9 +319,6 @@ public class TaskProgressTracker(
         if (open.Count == 0) return false;
 
         var done = await tasks.GetAssigneeDoneAsync(task.TaskId, task.TaskType, ct);
-        var submissions = task.TaskType == TaskType.Recording && open.Any(a =>
-            a.FirstCompletedAt == null && a.AssignmentStatus == AssignmentStatus.Active)
-            ? await tasks.GetAssigneeSubmittedAsync(task.TaskId, task.TaskType, ct) : null;
         var byUser = open.ToDictionary(a => a.UserId);
         var changed = false;
 
@@ -338,9 +338,10 @@ public class TaskProgressTracker(
                 ? AssignmentStatus.Completed
                 : AssignmentStatus.Active;
 
-            if (submissions != null && assignment.FirstCompletedAt == null &&
-                assignment.AssignmentStatus == AssignmentStatus.Active && quota > 0 &&
-                (submissions.GetValueOrDefault(assignee.UserId) >= quota || desired == AssignmentStatus.Completed))
+            // A later review or refresh cannot establish when a legacy submission happened.
+            if (submitted != null && submitted.SpeakerId == assignee.UserId && task.TaskType == TaskType.Recording &&
+                assignment.FirstCompletedAt == null && assignment.AssignmentStatus == AssignmentStatus.Active &&
+                quota > 0 && await tasks.ReachedQuotaAsync(task.TaskId, submitted, quota, ct))
             {
                 assignment.FirstCompletedAt = clock.GetUtcNow();
                 changed = true;

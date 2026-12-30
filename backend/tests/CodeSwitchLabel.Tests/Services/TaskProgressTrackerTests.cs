@@ -53,9 +53,6 @@ public sealed class TaskProgressTrackerTests
                     TargetQty = target,
                     AssignmentStatus = AssignmentStatus.Active
                 }]);
-            _tasks.Setup(t => t.GetAssigneeSubmittedAsync(
-                    It.IsAny<long>(), TaskType.Recording, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new Dictionary<long, int> { [assignee.Value] = done });
             _tasks.Setup(t => t.GetAssigneeDoneAsync(
                     It.IsAny<long>(), It.IsAny<TaskType>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new Dictionary<long, int> { [assignee.Value] = done });
