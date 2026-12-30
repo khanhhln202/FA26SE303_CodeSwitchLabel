@@ -369,7 +369,30 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
 
         var assignable = await TaskService.GetAssignableUsersAsync(TaskType.Contribution, ct);
         Assert.Contains(assignable, user => user.UserId == speakers[0].UserId && user.Role == RoleName.Speaker);
-        Assert.Contains(assignable, user => user.UserId == reviewers[0].UserId && user.Role == RoleName.Reviewer);
+        Assert.Contains(assignable, user => user.UserId == reviewers[0].UserId && user.Role == RoleName.Reviewer &&
+            user.Doing == 1);
+    }
+
+    [Fact]
+    public async Task UnscheduledTextReviewStartsWithFirstQueuedContribution()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = await CreateTaskAsync(WaveId, TaskType.Contribution, 2, ManagerUserId);
+        var review = await CreateTaskAsync(WaveId, TaskType.Review, 2, ManagerUserId);
+        review.ContributionTaskId = root.TaskId;
+        review.Assignments.Add(new TaskAssignment { UserId = ReviewerUserId, TargetQty = 2,
+            AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        await Db.SaveChangesAsync(ct);
+        async Task<bool> DoingAsync() => Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.TaskId == root.TaskId && d.UserId == ReviewerUserId).Doing;
+        Assert.False(await DoingAsync());
+        var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em thử {Guid.NewGuid():N} câu.", "ItTechnology", SpeakerUserId);
+        script.ContributionTaskId = root.TaskId;
+        script.Status = ScriptStatus.PendingValidation;
+        // The database enqueues the script when it enters PendingValidation.
+        await Db.SaveChangesAsync(ct);
+        Assert.True(await DoingAsync());
     }
 
     [Fact]

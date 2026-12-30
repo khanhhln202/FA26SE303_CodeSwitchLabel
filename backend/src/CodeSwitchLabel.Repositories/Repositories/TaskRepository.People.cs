@@ -54,7 +54,11 @@ public partial class TaskRepository
                 Report = a.Task.ReportRootTaskId != null,
                 Locked = (a.Task.TaskType == TaskType.Recording || a.Task.TaskType == TaskType.Contribution) &&
                     locked.Any(t => t.TaskId == a.TaskId),
-                Reviewer = a.User.Role.RoleName == RoleName.Reviewer,
+                Reviewer = a.Task.TaskType == TaskType.Review,
+                TextReady = a.Task.ContributionTaskId != null && db.ScriptQueue.Any(q =>
+                    q.Stage == QueueStage.TextReview && (q.State == QueueState.Queued || q.State == QueueState.Claimed) &&
+                    (q.TaskId == null || q.TaskId == a.TaskId) && q.Script.ContributionTaskId == a.Task.ContributionTaskId &&
+                    q.Script.Status == ScriptStatus.PendingValidation),
                 a.TargetQty, TeamTarget = a.Task.TargetQty, a.Task.RecordingTaskId,
                 Done = a.Task.ReportRootTaskId != null
                     ? db.ScriptProposals.Count(p => p.ReviewTaskId == a.TaskId && p.AssignedReviewerId == a.UserId &&
@@ -68,7 +72,7 @@ public partial class TaskRepository
                     : 0
             }).ToListAsync(ct);
 
-        var quotas = rows.Where(a => !a.Reviewer || a.TaskType is TaskType.Review or TaskType.Video)
+        var quotas = rows
             .GroupBy(a => a.TaskId)
             .SelectMany(team => team.Select((a, index) => new
             {
@@ -123,6 +127,7 @@ public partial class TaskRepository
                     "Retake" => stage == 3,
                     "Reserve" => stage == 4,
                     "Supplement" => true,
+                    _ when root.TaskType == TaskType.Contribution && phase == null && a.Reviewer => a.TextReady,
                     _ when root.TaskType == TaskType.Recording && root.CoordinationStage == null =>
                         a.Reviewer ? phase is null or "Review" or "FinalReview" : phase is null or "Recording" or "Retake",
                     _ => a.Reviewer ? stage == 2 : stage == 1
