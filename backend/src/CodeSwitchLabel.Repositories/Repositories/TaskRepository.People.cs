@@ -127,7 +127,8 @@ public partial class TaskRepository
                     "Retake" => stage == 3,
                     "Reserve" => stage == 4,
                     "Supplement" => !a.Reviewer || a.TextReady,
-                    _ when root.TaskType == TaskType.Contribution && phase == null && a.Reviewer => a.TextReady,
+                    _ when root.TaskType == TaskType.Contribution && a.Reviewer =>
+                        (phase == null || stage == 2) && a.TextReady,
                     _ when root.TaskType == TaskType.Recording && root.CoordinationStage == null =>
                         a.Reviewer ? phase is null or "Review" or "FinalReview" : phase is null or "Recording" or "Retake",
                     _ => a.Reviewer ? stage == 2 : stage == 1
