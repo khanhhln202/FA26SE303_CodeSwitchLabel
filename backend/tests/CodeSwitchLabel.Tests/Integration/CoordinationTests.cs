@@ -452,6 +452,16 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             request with { RequestId = "other" }, ManagerUserId, false, ct));
         await Assert.ThrowsAsync<ForbiddenException>(() => Service.Page(task.TaskId, SpeakerUserId, false, null, null, null, 1, 20, ct));
 
+        async Task<bool> ReviewerDoingAsync() => Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.UserId == ReviewerUserId && d.TaskId == task.TaskId).Doing;
+        Assert.False(await ReviewerDoingAsync());
+        var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em thử {Guid.NewGuid():N} câu.", "ItTechnology", SpeakerUserId);
+        script.ContributionTaskId = result.Child.TaskId;
+        script.Status = ScriptStatus.PendingValidation;
+        await Db.SaveChangesAsync(ct);
+        Assert.True(await ReviewerDoingAsync());
+
         var supplement = await Db.WorkTasks.SingleAsync(t => t.TaskId == result.Child!.TaskId, ct);
         supplement.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
         await Db.SaveChangesAsync(ct);
