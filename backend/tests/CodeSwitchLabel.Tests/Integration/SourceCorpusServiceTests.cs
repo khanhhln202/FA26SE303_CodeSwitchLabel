@@ -301,6 +301,43 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         Assert.Null(video.ProcessingToken);
     }
 
+    private sealed class AsrErrorHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(status));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    [InlineData(HttpStatusCode.NotFound, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    public async Task TimedClientFailuresRespectRetryPolicy(HttpStatusCode status, bool retry)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var http = new HttpClient(new AsrErrorHandler(status));
+        var client = new WhisperAsrClient(http, new AsrOptions { Endpoint = "https://asr.test", Model = "test" },
+            NullLogger<WhisperAsrClient>.Instance);
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(s => s.OpenReadAsync(It.IsAny<string>(), ct)).ReturnsAsync(() => new MemoryStream([1, 2, 3]));
+        var audio = new Mock<IAudioProcessor>();
+        audio.Setup(a => a.ProbeAsync(It.IsAny<string>(), ct))
+            .ReturnsAsync(new AudioProbeResult(5, 16000, 1, "pcm_s16le"));
+        audio.Setup(a => a.ConvertToMp3Async(It.IsAny<string>(), It.IsAny<string>(), ct, It.IsAny<int?>()))
+            .Returns((string _, string path, CancellationToken token, int? _) => File.WriteAllBytesAsync(path, [1], token));
+        var video = await SeedReadyVideoAsync("asrstatus01", ct);
+        video.YoutubeUrl = "upload://test.mp3";
+        video.Status = SourceVideoStatus.Processing;
+        video.Attempts = 1;
+        video.ProcessingToken = Guid.NewGuid();
+        await Db.SaveChangesAsync(ct);
+        await CreateCorpus(audio.Object, storage.Object, timed: client).ProcessAsync(video, ct);
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Contains(((int)status).ToString(), video.ErrorMessage);
+        Assert.Equal(retry ? SourceVideoStatus.Queued : SourceVideoStatus.Failed, video.Status);
+        Assert.Equal(retry, video.NextRetryAt.HasValue);
+    }
+
     [Fact]
     public async Task PausedTimedClientLeavesQueuedUploadUntouched()
     {

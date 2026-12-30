@@ -1731,7 +1731,9 @@ public partial class SourceVideoService(
         var permanent = failure is AppException { Code: "source_video_unavailable" or "source_transcript_empty"
             or "source_timed_transcript_missing" or "source_invalid_url" or "asr_empty_audio" or "asr_not_configured" }
             or HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized
-                or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound };
+                or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound }
+            || (failure is AppException { Code: "asr_failed" } &&
+                failure.Data[nameof(AsrDiagnostics)] is 401 or 403 or 404);
         video.Status = permanent || (deferred == null && !interrupted && video.Attempts >= Math.Max(1, Options.MaxAttempts))
             ? SourceVideoStatus.Failed
             : SourceVideoStatus.Queued;
