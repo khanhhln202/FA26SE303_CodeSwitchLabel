@@ -48,7 +48,7 @@ public partial class TaskRepository
             .OrderBy(a => a.User.FullName).ThenBy(a => a.UserId)
             .Select(a => new
             {
-                a.UserId, a.TaskId, a.Task.TaskType, a.Task.Deadline, a.Task.Status, a.AssignmentStatus,
+                a.UserId, a.TaskId, a.Task.TaskType, a.Task.Deadline, a.Task.EnforceDeadline, a.Task.Status, a.AssignmentStatus,
                 Source = a.Task.ReportRootTaskId ?? a.Task.RecordingTaskId ?? a.Task.ContributionTaskId ?? a.TaskId,
                 Report = a.Task.ReportRootTaskId != null,
                 Reviewer = a.User.Role.RoleName == RoleName.Reviewer,
@@ -136,6 +136,7 @@ public partial class TaskRepository
                     target = (int)Math.Round((decimal)submitted * target / Math.Max(1, root.TargetQty), MidpointRounding.AwayFromZero);
                 }
                 var doing = current && !(root.StartDate > today) && a.Status == WorkTaskStatus.InProgress &&
+                    !(a.TaskType == TaskType.Review && a.EnforceDeadline && a.Deadline < now) &&
                     a.AssignmentStatus == AssignmentStatus.Active && done < target;
                 return new { a.Report, current, doing, done, target, a.Deadline, a.TaskId };
             }).OrderByDescending(x => x.doing).ThenByDescending(x => x.current)

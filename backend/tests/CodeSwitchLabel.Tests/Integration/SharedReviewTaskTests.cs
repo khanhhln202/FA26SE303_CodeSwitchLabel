@@ -304,6 +304,9 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         task.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
         task.EnforceDeadline = true;
         await Db.SaveChangesAsync(ct);
+        async Task<bool> IsDoingAsync() => Assert.Single(await Tasks.GetDutiesAsync(manager.UserId, false, ct),
+            d => d.TaskId == task.TaskId && d.UserId == ReviewerUserId).Doing;
+        Assert.False(await IsDoingAsync());
         var expired = await Assert.ThrowsAsync<ConflictException>(() =>
             DuyetAsync(id, ReviewerUserId, task.TaskId, 1, ct));
         Assert.Equal("task_deadline_passed", expired.Code);
@@ -313,6 +316,7 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         Assert.Equal(expired.Code, implicitTask.Code);
         task.EnforceDeadline = false;
         await Db.SaveChangesAsync(ct);
+        Assert.True(await IsDoingAsync());
         Assert.Equal(1, (await DuyetAsync(id, ReviewerUserId, task.TaskId, 1, ct)).Round);
     }
 
