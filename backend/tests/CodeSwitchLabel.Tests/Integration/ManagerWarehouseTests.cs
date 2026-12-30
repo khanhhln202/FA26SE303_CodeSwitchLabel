@@ -46,6 +46,7 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
         Assert.DoesNotContain(page.Items, v => v.SourceVideoId == speakerVideo.SourceVideoId);
         var result = await warehouse.Video(adminVideo.SourceVideoId, ct);
         var detail = Assert.IsType<WarehouseVideoDetailDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(detail.Segments.Count, detail.Video.SegmentCount);
         Assert.Equal(4m, detail.Video.DurationSec);
         Assert.Equal(new[] { "Viết code.", "Second sentence." }, detail.Segments.Select(s => s.Text));
         var labeled = detail.Segments[0];

@@ -1479,3 +1479,25 @@ Với kho đợt, gửi cùng `waveId` ở hai task và bỏ `freePoolOnly`. V�
 góp, gửi `sourceContributionTaskId` ở task thu âm và bỏ `freePoolOnly`.
 Lấy số Reviewer tối thiểu qua `GET /api/tasks/recording-review/minimum-reviewers`.
 Nếu nguồn đã được giao trước khi lưu, đọc ProblemDetails và tải lại bộ chọn.
+
+## Nhân sự và tải công việc
+
+Task Manager và Admin dùng `GET /api/tasks/people?role=Speaker` hoặc `GET /api/tasks/people?role=Reviewer`. Thiếu vai trò hoặc chọn vai trò khác trả về HTTP 400. Mỗi phần tử trong mảng có dạng sau.
+
+```json
+{
+  "userId": 42, "fullName": "Mai", "role": "Reviewer",
+  "doing": 1, "waiting": 1, "reviewedCount": 10, "approvedCount": 8,
+  "approvalRatePct": 80,
+  "tasks": [{
+    "taskId": 17, "taskName": "Đợt 17", "taskType": "Recording", "stage": 2,
+    "deadline": "2027-01-15T09:00:00Z", "done": 3, "target": 5,
+    "report": false, "state": "doing"
+  }]
+}
+```
+
+- Dùng `doing` và `waiting` toàn hệ thống để sắp xếp và xác định ai đang rảnh. Mỗi nhiệm vụ gốc chỉ tính một lần. Khi cả hai bằng 0, người đó đang rảnh.
+- Mảng `tasks` chỉ chứa nhiệm vụ được phép xem. Ví dụ trên có một nhiệm vụ đang chờ của quản lý khác. Chỉ tìm kiếm và lọc công việc trên chi tiết được trả về. Hạn có thể là null.
+- Với Reviewer, chỉ tính quyết định duyệt bản ghi. Không có quyết định thì tỉ lệ là null. Câu báo lỗi, đóng góp và video không ảnh hưởng đến tỉ lệ này.
+- `GET /api/tasks/assignable-users?taskType=Review` cũng trả về `doing` và `waiting`. Giữ nguyên `activeTasks` cho các màn hình cũ. Sau khi gọi `PUT /api/tasks/{id}/assignments`, tải lại danh sách và tiến độ.

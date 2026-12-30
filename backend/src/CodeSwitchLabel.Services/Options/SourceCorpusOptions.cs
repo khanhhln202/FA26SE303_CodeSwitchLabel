@@ -6,6 +6,14 @@ namespace CodeSwitchLabel.Services.Options;
 /// </summary>
 public class SourceCorpusOptions
 {
+    public int GlobalSlots { get; set; } = 1;
+    public int HeartbeatSeconds { get; set; } = 15;
+    public int LeaseSeconds { get; set; } = 90;
+    public int RetryDelaySeconds { get; set; } = 30;
+
+    // Lower this for memory-constrained local recognizers.
+    public int RecognitionWindowSeconds { get; set; } = 600;
+
     public const string SectionName = "SourceCorpus";
 
     /// <summary>Để "yt-dlp" thì tìm trong PATH; image Docker đã cài sẵn.</summary>

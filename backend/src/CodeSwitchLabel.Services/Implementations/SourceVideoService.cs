@@ -868,7 +868,8 @@ public partial class SourceVideoService(
             });
 
             var serializedAlignment = input.Alignment is not null
-                ? SerializeAlignment(input.Alignment)
+                ? (!textChanged && SameAlignment(segment?.Alignment, input.Alignment)
+                    ? segment?.Alignment : SerializeAlignment(input.Alignment))
                 : (!textChanged ? segment?.Alignment : null);
 
             if (segment is null)
@@ -1340,6 +1341,7 @@ public partial class SourceVideoService(
         video.Status = SourceVideoStatus.Queued;
         video.ErrorMessage = null;
         video.Attempts = 0;
+        video.NextRetryAt = null;
         video.UpdatedAt = clock.GetUtcNow();
 
         await db.SaveChangesAsync(ct);
@@ -1522,11 +1524,13 @@ public partial class SourceVideoService(
         return string.IsNullOrWhiteSpace(safe) ? "unknown" : safe;
     }
 
-    public async Task<bool> ProcessNextAsync(CancellationToken ct = default)
+    public async Task<bool> ProcessNextAsync(CancellationToken ct = default, Action<long, Guid>? onClaim = null)
     {
+        if (asr is WhisperAsrClient client && client.Cooldown.IsPaused) return false;
         var video = await ClaimForProcessingAsync(ct);
         if (video is null) return false;
 
+        onClaim?.Invoke(video.SourceVideoId, video.ProcessingToken!.Value);
         await ProcessAsync(video, ct);
         return true;
     }
@@ -1535,9 +1539,8 @@ public partial class SourceVideoService(
     {
         var now = clock.GetUtcNow();
 
-        // Job "processing" cũ hơn trần xử lý là dấu hiệu API đã chết giữa chừng;
-        // nhận lại để không kẹt vĩnh viễn. SourceVideoWorker giữ khóa liên tiến trình khi xử lý.
-        var staleBefore = now.AddSeconds(-(Options.ProcessTimeoutSeconds + 120));
+        var staleBefore = now.AddSeconds(-Options.LeaseSeconds);
+        var legacyBefore = now.AddSeconds(-(Options.ProcessTimeoutSeconds + 120));
 
         var tx = db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct)
@@ -1547,8 +1550,9 @@ public partial class SourceVideoService(
         {
             var rows = await db.SourceVideos.FromSqlInterpolated($"""
                 SELECT * FROM source_video
-                WHERE status = 'queued'
-                   OR (status = 'processing' AND updated_at < {staleBefore})
+                WHERE (status = 'queued' AND (next_retry_at IS NULL OR next_retry_at <= {now}))
+                   OR (status = 'processing' AND (heartbeat_at < {staleBefore}
+                       OR (heartbeat_at IS NULL AND updated_at < {legacyBefore})))
                 ORDER BY created_at, source_video_id
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
@@ -1562,7 +1566,22 @@ public partial class SourceVideoService(
                 return null;
             }
 
+            if (video.Status == SourceVideoStatus.Processing && video.Attempts >= Options.MaxAttempts)
+            {
+                video.Status = SourceVideoStatus.Failed;
+                video.ErrorMessage = "Tiến trình xử lý bị gián đoạn quá nhiều lần.";
+                video.ProcessingToken = null;
+                video.HeartbeatAt = null;
+                video.UpdatedAt = now;
+                await db.SaveChangesAsync(ct);
+                if (tx is not null) await tx.CommitAsync(ct);
+                return null;
+            }
+
             video.Status = SourceVideoStatus.Processing;
+            video.ProcessingToken = Guid.NewGuid();
+            video.HeartbeatAt = now;
+            video.NextRetryAt = null;
             video.Attempts += 1;
             video.ErrorMessage = null;
             video.UpdatedAt = now;
@@ -1582,12 +1601,16 @@ public partial class SourceVideoService(
     {
         var claimed = db.Entry(video).CurrentValues.Clone();
         DirectoryInfo? tempDir = null;
+        string? stagedKey = null;
+        var timer = Stopwatch.StartNew();
+        var age = clock.GetUtcNow() - video.CreatedAt;
 
         try
         {
             ct.ThrowIfCancellationRequested();
             tempDir = Directory.CreateTempSubdirectory("csl-source-");
             var inputPath = await DownloadAsync(video, tempDir.FullName, ct);
+            var downloaded = timer.Elapsed;
             var wavPath = Path.Combine(tempDir.FullName, "audio.wav");
 
             await audio.ConvertToWavAsync(
@@ -1596,8 +1619,10 @@ public partial class SourceVideoService(
             var probe = await audio.ProbeAsync(wavPath, ct);
             video.DurationSec = probe.DurationSec;
 
+            var converted = timer.Elapsed;
             var transcript = await TranscribeSourceAsync(audio, asr, wavPath, probe.DurationSec,
-                Options.ProcessTimeoutSeconds, ct);
+                Options.ProcessTimeoutSeconds, ct, Options.RecognitionWindowSeconds);
+            var transcribed = timer.Elapsed;
             var segments = TranscriptSegmenter.BuildSegments(transcript, probe.DurationSec);
 
             if (segments.Count == 0)
@@ -1609,12 +1634,22 @@ public partial class SourceVideoService(
 
             await SuggestSegmentLabelsAsync(segments, ct, background: true);
 
-            var key = $"source-audio/{video.SourceVideoId}.wav";
+            var key = $"source-audio/{video.SourceVideoId}/{video.ProcessingToken ?? Guid.NewGuid():N}.wav";
+            stagedKey = key;
             await storage.UploadAsync(key, wavPath, "audio/wav", ct);
 
             await using var transaction = db.Database.CurrentTransaction is null
                 ? await db.Database.BeginTransactionAsync(ct)
                 : null;
+            if (video.ProcessingToken is Guid owner)
+            {
+                var owned = await db.Database.SqlQuery<long>($"""
+                    SELECT source_video_id AS "Value" FROM source_video
+                    WHERE source_video_id = {video.SourceVideoId} AND processing_token = {owner}
+                        AND status = 'processing' FOR UPDATE
+                    """).ToListAsync(ct);
+                if (owned.Count == 0) return;
+            }
             var hasExistingSegments = await db.SourceSegments
                 .AnyAsync(s => s.SourceVideoId == video.SourceVideoId, ct);
 
@@ -1630,10 +1665,19 @@ public partial class SourceVideoService(
             }
 
             video.Status = SourceVideoStatus.ReadyForTranscriptReview;
+            video.ProcessingToken = null;
+            video.HeartbeatAt = null;
             video.ErrorMessage = null;
             video.UpdatedAt = clock.GetUtcNow();
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
+            db.ChangeTracker.AcceptAllChanges();
+            stagedKey = null;
+            logger.LogInformation(
+                "Video {VideoId} attempt {Attempt} completed. Age at claim {Age}, download {Download}, " +
+                "conversion {Conversion}, transcription {Transcription}, labels and storage {Publish}, total {Total}",
+                video.SourceVideoId, video.Attempts, age, downloaded, converted - downloaded,
+                transcribed - converted, timer.Elapsed - transcribed, timer.Elapsed);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1652,16 +1696,26 @@ public partial class SourceVideoService(
 
             db.Entry(video).CurrentValues.SetValues(claimed);
             await MarkFailedOrRequeueAsync(video, ex.Message, CancellationToken.None,
-                rateLimited: ex is UnprocessableException { Code: "source_rate_limited" });
+                failure: ex);
         }
         finally
         {
             if (tempDir is not null) TryDelete(tempDir);
+            if (stagedKey is not null)
+            {
+                try
+                {
+                    // Commit acknowledgement may have been lost. Never delete published audio.
+                    if (!await db.SourceVideos.AnyAsync(v => v.AudioKey == stagedKey, CancellationToken.None))
+                        await storage.DeleteAsync(stagedKey, CancellationToken.None);
+                }
+                catch (Exception ex) { logger.LogWarning(ex, "Could not clean staged audio {Key}", stagedKey); }
+            }
         }
     }
 
     private async Task MarkFailedOrRequeueAsync(
-        SourceVideo video, string error, CancellationToken ct, bool interrupted = false, bool rateLimited = false)
+        SourceVideo video, string error, CancellationToken ct, bool interrupted = false, Exception? failure = null)
     {
         // Lần lưu thành công thất bại có thể còn câu mới trong change tracker;
         // bỏ chúng đi để không ghi dữ liệu dở dang kèm trạng thái lỗi.
@@ -1671,15 +1725,41 @@ public partial class SourceVideoService(
             entry.State = EntityState.Detached;
         }
 
-        video.Status = rateLimited || (!interrupted && video.Attempts >= Math.Max(1, Options.MaxAttempts))
+        // A shared cooldown rejected this call before any provider request.
+        var deferred = failure as AsrCooldownException;
+        if (deferred != null) video.Attempts = Math.Max(0, video.Attempts - 1);
+        var permanent = failure is AppException { Code: "source_video_unavailable" or "source_transcript_empty"
+            or "source_timed_transcript_missing" or "source_invalid_url" or "asr_empty_audio" or "asr_not_configured" }
+            or HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized
+                or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound }
+            || (failure is AppException { Code: "asr_failed" } &&
+                failure.Data[nameof(AsrDiagnostics)] is 401 or 403 or 404);
+        video.Status = permanent || (deferred == null && !interrupted && video.Attempts >= Math.Max(1, Options.MaxAttempts))
             ? SourceVideoStatus.Failed
             : SourceVideoStatus.Queued;
+        video.ProcessingToken = null;
+        video.HeartbeatAt = null;
+        video.NextRetryAt = null;
+        if (deferred != null)
+            video.NextRetryAt = deferred.RetryAt ?? clock.GetUtcNow().AddSeconds(5);
+        else if (!interrupted && video.Status == SourceVideoStatus.Queued)
+        {
+            var delay = Options.RetryDelaySeconds * Math.Pow(2, Math.Clamp(video.Attempts - 1, 0, 6));
+            var due = clock.GetUtcNow().AddSeconds(delay * (1 + Random.Shared.NextDouble() * 0.2));
+            video.NextRetryAt = failure is AppException { Code: "asr_rate_limited" }
+                && asr is WhisperAsrClient client && client.Cooldown.Until is { } until && until > due
+                ? until : due;
+        }
         video.ErrorMessage = Truncate(error, 2000);
         video.UpdatedAt = clock.GetUtcNow();
 
         try
         {
             await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            logger.LogInformation("Ignoring stale video claim {VideoId}.", video.SourceVideoId);
         }
         catch (Exception ex)
         {
@@ -1813,14 +1893,16 @@ public partial class SourceVideoService(
 
         // IP datacenter bị YouTube chặn: nói rõ để người trực biết phải làm mới cookie,
         // không phải đi tìm link khác.
-        if (lower.Contains("sign in to confirm"))
+        if (lower.Contains("sign in to confirm") || lower.Contains("login required")
+            || lower.Contains("http error 401") || lower.Contains("cookies have expired"))
         {
             return new UnprocessableException(
                 "source_video_unavailable",
                 "YouTube yêu cầu đăng nhập từ máy chủ. Cookie yt-dlp thiếu hoặc đã hết hạn.");
         }
 
-        if (lower.Contains("private video")
+        if (lower.Contains("unsupported url") || lower.Contains("invalid url")
+            || lower.Contains("private video")
             || lower.Contains("video unavailable")
             || lower.Contains("not available in your country")
             || lower.Contains("this video is unavailable"))
@@ -1872,9 +1954,9 @@ public partial class SourceVideoService(
 
     internal static async Task<AsrTranscript> TranscribeSourceAsync(
         IAudioProcessor audio, ITimedAsrClient asr, string wavPath, decimal duration,
-        int timeoutSeconds, CancellationToken ct)
+        int timeoutSeconds, CancellationToken ct, int windowSeconds = 600)
     {
-        const int window = 120;
+        var window = Math.Clamp(windowSeconds, 30, 600);
         if (duration <= window)
         {
             var mp3 = Path.Combine(Path.GetDirectoryName(wavPath)!, "recognition.mp3");
@@ -1890,10 +1972,12 @@ public partial class SourceVideoService(
         var completeWords = true;
         var model = "";
         duration = Math.Round(duration, 3);
-        for (decimal start = 0; start < duration; start += window)
+        decimal next = 0;
+        while (next < duration)
         {
             ct.ThrowIfCancellationRequested();
-            var end = Math.Min(start + window, duration);
+            var start = next;
+            var end = next = Math.Min(start + window, duration);
             await audio.CutAsync(wavPath, clip, start, end, ct);
             var part = await asr.TranscribeFileAsync(clip, ct);
             model = part.Model;
@@ -1904,15 +1988,60 @@ public partial class SourceVideoService(
                     $"ASR không trả mốc thời gian cho đoạn {start}–{end} giây.");
             }
 
-            texts.Add(part.Text.Trim());
-            decimal Offset(decimal time) => Math.Clamp(start + time, start, end);
-            foreach (var s in part.Segments)
+            // Re-decode the tail from the last sentence boundary or pause. Only
+            // commit the prefix once, using the same boundary for words and segments.
+            if (end < duration)
+            {
+                for (int n = part.Segments.Count - 1; n > 0; n--)
+                {
+                    var previous = part.Segments[n - 1];
+                    var following = part.Segments[n];
+                    if (following.StartSec < window - 25) break;
+                    if (following.StartSec >= window || previous.EndSec > following.StartSec) continue;
+                    if (following.StartSec - previous.EndSec < 0.35m &&
+                        !previous.Text.TrimEnd().EndsWith('.') &&
+                        !previous.Text.TrimEnd().EndsWith('?') &&
+                        !previous.Text.TrimEnd().EndsWith('!')) continue;
+                    // Bound replay even across long silences and malformed timestamps.
+                    next = start + Math.Max(window - 25, (previous.EndSec + following.StartSec) / 2);
+                    break;
+                }
+            }
+            // Continuous speech may have no sentence break. Replay the final
+            // partial sentence from a word boundary rather than cutting a word.
+            if (next == end && end < duration && part.Words is { Count: > 1 } timed)
+            {
+                var resume = timed.LastOrDefault(w => w.StartSec >= window - 10 && w.StartSec <= window - 3);
+                if (resume != null && timed[0].StartSec < resume.StartSec)
+                {
+                    var prefix = timed.Where(w => w.StartSec < resume.StartSec).ToArray();
+                    var cues = part.Segments.Where(s => s.EndSec <= resume.StartSec).ToList();
+                    var tail = prefix.Where(w => w.StartSec >= (cues.LastOrDefault()?.EndSec ?? 0)).ToArray();
+                    if (tail.Length > 0)
+                        cues.Add(new(tail[0].StartSec, resume.StartSec,
+                            string.Join(" ", tail.Select(w => w.Text.Trim()))));
+                    // Partial timestamps must never erase text from the original cues.
+                    var reconstructed = cues.Select(c => c.Text.Trim())
+                        .Concat(timed.Where(w => w.StartSec >= resume.StartSec).Select(w => w.Text.Trim()));
+                    var original = string.Join(" ", part.Segments.Select(c => c.Text.Trim()));
+                    if (string.Join(" ", reconstructed) == original && original == part.Text.Trim())
+                    {
+                        next = start + resume.StartSec;
+                        part = part with { Segments = cues };
+                    }
+                    else completeWords = false;
+                }
+            }
+            var kept = part.Segments.Where(s => start + s.StartSec < next).ToArray();
+            texts.Add(next == end ? part.Text.Trim() : string.Join(" ", kept.Select(s => s.Text.Trim())));
+            decimal Offset(decimal time) => Math.Clamp(start + time, start, next);
+            foreach (var s in kept)
                 segments.Add(new AsrSegment(Offset(s.StartSec), Offset(s.EndSec), s.Text));
 
             // BuildSegments prefers words. A partial word list would silently drop entire clips.
             if (part.Words is not { Count: > 0 }) completeWords = false;
             else if (completeWords)
-                foreach (var w in part.Words)
+                foreach (var w in part.Words.Where(w => start + w.StartSec < next))
                     words.Add(new AsrWord(Offset(w.StartSec), Offset(w.EndSec), w.Text));
         }
         return new AsrTranscript(string.Join(" ", texts), model, segments, completeWords ? words : null);
@@ -2024,7 +2153,7 @@ public partial class SourceVideoService(
             .Select(s => new SourceSegmentDto(
                 s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
                 s.TranscriptReviewedBy, s.LabelsReviewedBy, s.LabelSuggestionSource, s.LabelNeedsReview,
-                AlignmentItem.Deserialize(s.Alignment)))
+                UniqueLabels(AlignmentItem.Deserialize(s.Alignment))))
             .ToList();
 
         string? audioUrl = null;
@@ -2071,14 +2200,20 @@ public partial class SourceVideoService(
             DeserializeChecklist(video.QualityChecklistResults));
     }
 
+    internal static IReadOnlyList<AlignmentItem>? UniqueLabels(IReadOnlyList<AlignmentItem>? items) =>
+        items?.Where(a => !string.IsNullOrWhiteSpace(a?.Source))
+            .DistinctBy(a => a.Source.Trim(), StringComparer.OrdinalIgnoreCase).ToArray();
+
     private static string? SerializeAlignment(IReadOnlyList<AlignmentItem>? alignment)
     {
         if (alignment is null || alignment.Count == 0) return null;
+        if (alignment.Any(a => string.IsNullOrWhiteSpace(a?.Source)))
+            throw new UnprocessableException("source_alignment_invalid", "Mỗi mục căn chỉnh phải có từ nguồn.");
         return JsonSerializer.Serialize(alignment);
     }
 
     private static bool SameAlignment(string? stored, IReadOnlyList<AlignmentItem> requested) =>
-        (AlignmentItem.Deserialize(stored) ?? []).SequenceEqual(requested);
+        (UniqueLabels(AlignmentItem.Deserialize(stored)) ?? []).SequenceEqual(requested);
 
     private static IReadOnlyDictionary<string, bool?>? DeserializeChecklist(string? value)
     {

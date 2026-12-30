@@ -74,7 +74,14 @@ public record AssignableUserDto(
     int TotalTarget,
     decimal? ApprovalRatePct,
     int OverdueTasks,
-    int ActiveVideoCount = 0, long ReviewedCount=0, long ApprovedCount=0);
+    int ActiveVideoCount = 0, long ReviewedCount=0, long ApprovedCount=0,
+    int Doing = 0, int Waiting = 0);
+
+public record PersonTaskDto(long TaskId, string TaskName, TaskType TaskType, int Stage,
+    DateTimeOffset? Deadline, int Done, int Target, bool Report, string State);
+
+public record TaskPersonDto(long UserId, string FullName, RoleName Role, int Doing, int Waiting,
+    long ReviewedCount, long ApprovedCount, decimal? ApprovalRatePct, IReadOnlyList<PersonTaskDto> Tasks);
 
 public record UserSearchRequest : PageRequest
 {

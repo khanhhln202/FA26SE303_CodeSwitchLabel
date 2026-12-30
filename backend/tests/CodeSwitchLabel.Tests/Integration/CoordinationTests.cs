@@ -150,6 +150,14 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         {
             Assignments = [new() { UserId = ReviewerUserId }, new() { UserId = second.UserId }]
         }, ct, ManagerUserId);
+        var people = await TaskService.GetPeopleAsync(RoleName.Reviewer, ManagerUserId, false, ct);
+        foreach (var (user, quota) in new[] { (ReviewerUserId, 2), (second.UserId, 1) })
+        {
+            var person = Assert.Single(people, p => p.UserId == user);
+            var duty = Assert.Single(person.Tasks, t => t.TaskId == root.TaskId);
+            Assert.True(duty.Report);
+            Assert.Equal(("doing", 0, quota), (duty.State, duty.Done, duty.Target));
+        }
         var mine = await ProposalService.ListAsync(query, ct, ReviewerUserId);
         Assert.Equal(2, mine.Total);
         Assert.Equal(2, mine.Items.Single(p => p.ProposalId == first.ProposalId).Reports!.Count);
@@ -169,6 +177,9 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         }, ct, ManagerUserId);
         Assert.Equal(2, (await ProposalService.ListAsync(query, ct, second.UserId)).Total);
         Assert.Equal(0, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
+        var after = await TaskService.GetPeopleAsync(RoleName.Reviewer, ManagerUserId, false, ct);
+        var audioOnly = Assert.Single(after.Single(p => p.UserId == ReviewerUserId).Tasks, t => t.TaskId == root.TaskId);
+        Assert.Equal(("waiting", 0, false), (audioOnly.State, audioOnly.Target, audioOnly.Report));
         var page = await Service.Page(root.TaskId, ManagerUserId, false, null, null, null, 1, 20, ct);
         Assert.Equal(1, page.ReportReview!.Done);
         Assert.Equal(2, page.ReportReview.Waiting);
@@ -414,12 +425,16 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Contains((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
             t => t.TaskId == pair.TaskId);
         var request = new ChildRequest("Supplement", [new() { UserId = SpeakerUserId, TargetQty = 20 }],
-            task.ReviewUntil.Value, "supplement");
+            task.ReviewUntil.Value.AddHours(-5), "supplement");
         await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(task.TaskId,
             request with { Deadline = task.ReviewUntil.Value.AddTicks(10) }, ManagerUserId, false, ct));
         var result = await Service.Execute(task.TaskId, request, ManagerUserId, false, ct);
         Assert.Equal(task.TaskId, result.Child?.ParentTaskId);
         Assert.NotNull(result.Child!.ReviewTaskId);
+        var duty = Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.UserId == SpeakerUserId && d.TaskId == task.TaskId);
+        Assert.True(duty.Doing);
+        Assert.Equal(request.Deadline.ToUnixTimeMilliseconds(), duty.Deadline!.Value.ToUnixTimeMilliseconds());
         Assert.Contains((await TaskService.GetSpeakerProgressAsync(SpeakerUserId, ct)).ActiveTasks,
             t => t.TaskId == result.Child.TaskId);
         Assert.Contains((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
@@ -436,6 +451,16 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(task.TaskId,
             request with { RequestId = "other" }, ManagerUserId, false, ct));
         await Assert.ThrowsAsync<ForbiddenException>(() => Service.Page(task.TaskId, SpeakerUserId, false, null, null, null, 1, 20, ct));
+
+        async Task<bool> ReviewerDoingAsync() => Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.UserId == ReviewerUserId && d.TaskId == task.TaskId).Doing;
+        Assert.False(await ReviewerDoingAsync());
+        var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em thử {Guid.NewGuid():N} câu.", "ItTechnology", SpeakerUserId);
+        script.ContributionTaskId = result.Child.TaskId;
+        script.Status = ScriptStatus.PendingValidation;
+        await Db.SaveChangesAsync(ct);
+        Assert.True(await ReviewerDoingAsync());
 
         var supplement = await Db.WorkTasks.SingleAsync(t => t.TaskId == result.Child!.TaskId, ct);
         supplement.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);

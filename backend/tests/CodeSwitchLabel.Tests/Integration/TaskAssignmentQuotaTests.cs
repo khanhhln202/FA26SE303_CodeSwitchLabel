@@ -369,7 +369,56 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
 
         var assignable = await TaskService.GetAssignableUsersAsync(TaskType.Contribution, ct);
         Assert.Contains(assignable, user => user.UserId == speakers[0].UserId && user.Role == RoleName.Speaker);
-        Assert.Contains(assignable, user => user.UserId == reviewers[0].UserId && user.Role == RoleName.Reviewer);
+        Assert.Contains(assignable, user => user.UserId == reviewers[0].UserId && user.Role == RoleName.Reviewer &&
+            user.Doing == 1);
+    }
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    [InlineData(true, 3)]
+    public async Task TextReviewWorkloadFollowsPendingContributions(bool scheduled, int reviewers)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = await CreateTaskAsync(WaveId, TaskType.Contribution, 2 * reviewers, ManagerUserId);
+        if (scheduled)
+        {
+            root.WriteUntil = DateTimeOffset.UtcNow.AddMinutes(-1);
+            root.ReviewUntil = DateTimeOffset.UtcNow.AddDays(1);
+            root.CoordinationStage = "Review";
+        }
+        var review = await CreateTaskAsync(WaveId, TaskType.Review, 2 * reviewers, ManagerUserId);
+        review.ContributionTaskId = root.TaskId;
+        if (reviewers == 3)
+        {
+            var third = await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Third text reviewer");
+            review.Assignments.Add(new TaskAssignment { UserId = third.UserId, TargetQty = 2,
+                AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        }
+        var other = await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Other text reviewer");
+        Db.UserDomains.Add(new UserDomain { UserId = other.UserId, Domain = "ItTechnology",
+            AssignedAt = DateTimeOffset.UtcNow });
+        review.Assignments.Add(new TaskAssignment { UserId = other.UserId, TargetQty = 2,
+            AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        review.Assignments.Add(new TaskAssignment { UserId = ReviewerUserId, TargetQty = 2,
+            AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        await Db.SaveChangesAsync(ct);
+        async Task<bool> DoingAsync() => Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.TaskId == root.TaskId && d.UserId == ReviewerUserId).Doing;
+        Assert.False(await DoingAsync());
+        var script = await CreateScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em thử {Guid.NewGuid():N} câu.", "ItTechnology", SpeakerUserId);
+        script.ContributionTaskId = root.TaskId;
+        script.Status = ScriptStatus.PendingValidation;
+        // The database enqueues the script when it enters PendingValidation.
+        await Db.SaveChangesAsync(ct);
+        Assert.True(await DoingAsync());
+        Db.ScriptReviews.Add(new ScriptReview { ScriptId = script.ScriptId, UserId = other.UserId,
+            Action = ScriptReviewAction.Accepted, ReviewedAt = DateTimeOffset.UtcNow });
+        await Db.SaveChangesAsync(ct);
+        script.Status = ScriptStatus.Validated;
+        await Db.SaveChangesAsync(ct);
+        Assert.False(await DoingAsync());
     }
 
     [Fact]

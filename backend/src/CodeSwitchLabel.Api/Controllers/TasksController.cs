@@ -570,6 +570,22 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
         return Ok(videos);
     }
 
+    /// <summary>Xem tải công việc của Speaker hoặc Reviewer.</summary>
+    /// <remarks>
+    /// Chọn role=Speaker hoặc role=Reviewer. Số nhiệm vụ đang làm và đang chờ tính trên toàn hệ thống.
+    /// Chỉ trả chi tiết nhiệm vụ thuộc quyền quản lý. Tỉ lệ của Reviewer chỉ tính quyết định duyệt bản ghi.
+    /// </remarks>
+    [HttpGet("people")]
+    [ProducesResponseType(typeof(IReadOnlyList<TaskPersonDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<IReadOnlyList<TaskPersonDto>>> People(
+        [FromQuery, BindRequired] RoleName role, CancellationToken ct)
+    {
+        if (role is not (RoleName.Speaker or RoleName.Reviewer))
+            return BadRequest("Choose Speaker or Reviewer.");
+        return Ok(await taskService.GetPeopleAsync(role, User.GetUserId(), User.IsInRole("Admin"), ct));
+    }
+
     /// <summary>Danh sách người có thể giao việc theo loại task.</summary>
     /// <remarks>
     /// Chỉ trả người đang hoạt động và đúng vai. Thông tin gồm liên hệ, số task và chỉ tiêu đang nhận để hỗ trợ phân công.

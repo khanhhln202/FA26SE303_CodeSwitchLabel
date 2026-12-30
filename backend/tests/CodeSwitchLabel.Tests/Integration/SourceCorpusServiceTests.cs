@@ -4,6 +4,9 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
 using CodeSwitchLabel.Api.Controllers;
+using CodeSwitchLabel.Api.BackgroundJobs;
+using CodeSwitchLabel.Repositories.Persistence;
+using Microsoft.Extensions.Logging.Abstractions;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Storage;
@@ -60,8 +63,13 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
     private readonly StubLabelingHandler _labeling = new();
 
+    private readonly string connectionString;
+
     public SourceCorpusServiceTests(DatabaseFixture fixture) : base(fixture)
-        => _corpus = CreateCorpus();
+    {
+        connectionString = fixture.ConnectionString;
+        _corpus = CreateCorpus();
+    }
 
     private SourceVideoService CreateCorpus(IAudioProcessor? audio = null, IObjectStorage? storage = null,
         SourceCorpusOptions? options = null, ITimedAsrClient? timed = null)
@@ -182,10 +190,46 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var video = await Db.SourceVideos.SingleAsync(x => x.SourceVideoId == dto.SourceVideoId, ct);
         var key = $"source-input/{video.SourceVideoId}";
         storage.Verify(s => s.UploadAsync(key, It.IsAny<string>(), It.IsAny<string>(), ct), Times.Once);
+        video.Status = SourceVideoStatus.Processing;
+        video.ProcessingToken = Guid.NewGuid();
+        await Db.SaveChangesAsync(ct);
         await service.ProcessAsync(video, ct);
+        Assert.Null(video.ProcessingToken);
         storage.Verify(s => s.OpenReadAsync(key, ct), Times.Once);
         Assert.Equal(SourceVideoStatus.ReadyForTranscriptReview, video.Status);
         Assert.Equal("Xin chào", video.Transcript);
+    }
+
+    [Fact]
+    public async Task ReclaimedVideo_RejectsLatePublishAndDeletesOnlyStagedAudio()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("lateowner01", ct);
+        var oldToken = Guid.NewGuid();
+        var newToken = Guid.NewGuid();
+        video.Status = SourceVideoStatus.Processing;
+        video.ProcessingToken = oldToken;
+        video.YoutubeUrl = "upload://late.mp3";
+        await Db.SaveChangesAsync(ct);
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(s => s.OpenReadAsync(It.IsAny<string>(), ct))
+            .ReturnsAsync(() => new MemoryStream([1, 2, 3]));
+        var audio = new Mock<IAudioProcessor>();
+        audio.Setup(a => a.ProbeAsync(It.IsAny<string>(), ct))
+            .ReturnsAsync(new AudioProbeResult(5, 16000, 1, "pcm_s16le"));
+        var asr = new Mock<ITimedAsrClient>();
+        asr.Setup(a => a.TranscribeFileAsync(It.IsAny<string>(), ct))
+            .ReturnsAsync(new AsrTranscript("Late", "test", [new AsrSegment(0, 3, "Late")]));
+        // Simulate a new worker claiming the row while the old worker still has its tracked copy.
+        await Db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE source_video SET processing_token={newToken} WHERE source_video_id={video.SourceVideoId}", ct);
+        await CreateCorpus(audio.Object, storage.Object, timed: asr.Object).ProcessAsync(video, ct);
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Equal(newToken, video.ProcessingToken);
+        Assert.Equal("source-audio/test.wav", video.AudioKey);
+        Assert.False(await Db.SourceSegments.AnyAsync(s => s.SourceVideoId == video.SourceVideoId, ct));
+        storage.Verify(s => s.DeleteAsync($"source-audio/{video.SourceVideoId}/{oldToken:N}.wav",
+            CancellationToken.None), Times.Once);
     }
 
     [Fact]
@@ -199,6 +243,218 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         }
         Assert.Null(SourceCorpusRules.AlternativeUrl("https://facebook.com.example.org/reel/123456"));
         Assert.Null(SourceCorpusRules.AlternativeUrl("http://localhost/reel/123456"));
+    }
+
+    [Fact]
+    public async Task Queue_SkipsDelayedAndLiveClaimsAndRecoversExpiredOwner()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var service = CreateCorpus(options: new SourceCorpusOptions { YtDlpPath = Guid.NewGuid().ToString() });
+        // Other tests may have committed videos in the shared fixture. Isolate this transaction.
+        await Db.Database.ExecuteSqlRawAsync("UPDATE source_video SET status = 'failed' WHERE status IN ('queued','processing')", ct);
+        var first = await service.SubmitAsync(new() { YoutubeUrl = "https://youtu.be/aaaaaaaaaaa" }, SpeakerUserId, ct);
+        var second = await service.SubmitAsync(new() { YoutubeUrl = "https://youtu.be/bbbbbbbbbbb" }, SpeakerUserId, ct);
+        var delayed = await Db.SourceVideos.FindAsync([first.SourceVideoId], ct);
+        delayed!.NextRetryAt = DateTimeOffset.UtcNow.AddHours(1);
+        var active = await Db.SourceVideos.FindAsync([second.SourceVideoId], ct);
+        active!.Status = SourceVideoStatus.Processing;
+        active.ProcessingToken = Guid.NewGuid();
+        active.HeartbeatAt = DateTimeOffset.UtcNow;
+        await Db.SaveChangesAsync(ct);
+        Assert.False(await service.ProcessNextAsync(ct));
+
+        var previous = active.ProcessingToken;
+        active.HeartbeatAt = DateTimeOffset.UtcNow.AddHours(-1);
+        await Db.SaveChangesAsync(ct);
+        Guid? claimed = null;
+        Assert.True(await service.ProcessNextAsync(ct, (_, owner) => claimed = owner));
+        Assert.NotNull(claimed);
+        Assert.NotEqual(previous, claimed);
+        Assert.Null(active.ProcessingToken);
+        Assert.Null(active.HeartbeatAt);
+        Assert.True(active.NextRetryAt > DateTimeOffset.UtcNow);
+        Assert.Equal(0, delayed.Attempts);
+        Assert.False(await service.ProcessNextAsync(ct));
+    }
+
+    [Theory]
+    [InlineData("source_rate_limited", true)]
+    [InlineData("source_video_unavailable", false)]
+    [InlineData("source_download_timeout", true)]
+    public async Task Queue_ClassifiesFailures(string code, bool retry)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(x => x.OpenReadAsync(It.IsAny<string>(), ct))
+            .ThrowsAsync(new UnprocessableException(code, "Test failure"));
+        var service = CreateCorpus(storage: storage.Object);
+        var video = await SeedReadyVideoAsync("retrycase01", ct);
+        video.YoutubeUrl = "upload://test.mp3";
+        video.Status = SourceVideoStatus.Processing;
+        video.Attempts = 1;
+        video.ProcessingToken = Guid.NewGuid();
+        await Db.SaveChangesAsync(ct);
+        await service.ProcessAsync(video, ct);
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Equal(retry ? SourceVideoStatus.Queued : SourceVideoStatus.Failed, video.Status);
+        Assert.Equal(retry, video.NextRetryAt.HasValue);
+        Assert.Null(video.ProcessingToken);
+    }
+
+    private sealed class AsrErrorHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(status));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    [InlineData(HttpStatusCode.NotFound, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    public async Task TimedClientFailuresRespectRetryPolicy(HttpStatusCode status, bool retry)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var http = new HttpClient(new AsrErrorHandler(status));
+        var client = new WhisperAsrClient(http, new AsrOptions { Endpoint = "https://asr.test", Model = "test" },
+            NullLogger<WhisperAsrClient>.Instance);
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(s => s.OpenReadAsync(It.IsAny<string>(), ct)).ReturnsAsync(() => new MemoryStream([1, 2, 3]));
+        var audio = new Mock<IAudioProcessor>();
+        audio.Setup(a => a.ProbeAsync(It.IsAny<string>(), ct))
+            .ReturnsAsync(new AudioProbeResult(5, 16000, 1, "pcm_s16le"));
+        audio.Setup(a => a.ConvertToMp3Async(It.IsAny<string>(), It.IsAny<string>(), ct, It.IsAny<int?>()))
+            .Returns((string _, string path, CancellationToken token, int? _) => File.WriteAllBytesAsync(path, [1], token));
+        var video = await SeedReadyVideoAsync("asrstatus01", ct);
+        video.YoutubeUrl = "upload://test.mp3";
+        video.Status = SourceVideoStatus.Processing;
+        video.Attempts = 1;
+        video.ProcessingToken = Guid.NewGuid();
+        await Db.SaveChangesAsync(ct);
+        await CreateCorpus(audio.Object, storage.Object, timed: client).ProcessAsync(video, ct);
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Contains(((int)status).ToString(), video.ErrorMessage);
+        Assert.Equal(retry ? SourceVideoStatus.Queued : SourceVideoStatus.Failed, video.Status);
+        Assert.Equal(retry, video.NextRetryAt.HasValue);
+    }
+
+    [Fact]
+    public async Task PausedTimedClientLeavesQueuedUploadUntouched()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var http = new HttpClient();
+        var client = new WhisperAsrClient(http, new AsrOptions(), NullLogger<WhisperAsrClient>.Instance);
+        client.Cooldown.Pause(TimeSpan.FromMinutes(5));
+        var video = await SeedReadyVideoAsync("cooldown002", ct);
+        video.YoutubeUrl = "upload://test.mp3";
+        video.Status = SourceVideoStatus.Queued;
+        await Db.SaveChangesAsync(ct);
+        Assert.False(await CreateCorpus(timed: client).ProcessNextAsync(ct, (_, _) => Assert.Fail("Unexpected claim")));
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Equal(SourceVideoStatus.Queued, video.Status);
+        Assert.Equal(0, video.Attempts);
+        Assert.Null(video.ProcessingToken);
+    }
+
+    [Fact]
+    public async Task LocalCooldownPreservesLastAttempt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new AsrCooldown();
+        gate.Pause(TimeSpan.FromMinutes(5));
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(x => x.OpenReadAsync(It.IsAny<string>(), ct))
+            .ThrowsAsync(Assert.Throws<AsrCooldownException>(() => gate.Enter()));
+        var service = CreateCorpus(storage: storage.Object, options: new SourceCorpusOptions { MaxAttempts = 3 });
+        var video = await SeedReadyVideoAsync("cooldown001", ct);
+        video.YoutubeUrl = "upload://test.mp3";
+        video.Status = SourceVideoStatus.Processing;
+        video.Attempts = 3;
+        video.ProcessingToken = Guid.NewGuid();
+        await Db.SaveChangesAsync(ct);
+        await service.ProcessAsync(video, ct);
+        await Db.Entry(video).ReloadAsync(ct);
+        Assert.Equal(SourceVideoStatus.Queued, video.Status);
+        Assert.Equal(2, video.Attempts);
+        Assert.Equal(gate.Until!.Value.ToUnixTimeMilliseconds(), video.NextRetryAt!.Value.ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
+    public async Task Worker_RenewsHeartbeatAndCancelsJobAfterOwnershipChanges()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        var jobs = new Mock<ISourceVideoService>();
+        await using var provider = new ServiceCollection()
+            .AddDbContext<CodeSwitchLabelDbContext>(o => o.UseNpgsql(connectionString))
+            .AddSingleton(jobs.Object).BuildServiceProvider();
+        await using var scope = Services.CreateAsyncScope();
+        var observer = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+        var owner = Guid.NewGuid();
+        var video = new SourceVideo
+        {
+            YoutubeUrl = "https://youtu.be/heartbeat01", YoutubeVideoId = "heartbeat01",
+            SubmittedBy = await observer.AppUsers.MinAsync(u => u.UserId, ct),
+            Status = SourceVideoStatus.Processing, ProcessingToken = owner,
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+        };
+        jobs.Setup(x => x.ProcessNextAsync(It.IsAny<CancellationToken>(), It.IsAny<Action<long, Guid>>()))
+            .Returns(async (CancellationToken job, Action<long, Guid> claim) =>
+            {
+                claim(video.SourceVideoId, owner);
+                while (video.HeartbeatAt == null)
+                {
+                    await Task.Delay(100, ct);
+                    await observer.Entry(video).ReloadAsync(ct);
+                }
+                Assert.False(job.IsCancellationRequested);
+                video.ProcessingToken = Guid.NewGuid();
+                await observer.SaveChangesAsync(ct);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Delay(Timeout.Infinite, job));
+                ct.ThrowIfCancellationRequested();
+                return true;
+            });
+        var worker = new SourceVideoWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new SourceCorpusOptions { HeartbeatSeconds = 1 }), NullLogger<SourceVideoWorker>.Instance);
+        observer.SourceVideos.Add(video);
+        await observer.SaveChangesAsync(ct);
+        try { Assert.True(await worker.TryProcessAsync(0, ct)); }
+        finally
+        {
+            await observer.SourceVideos.Where(v => v.SourceVideoId == video.SourceVideoId)
+                .ExecuteDeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Worker_SlotsAreSharedAcrossSessionsAndIndependentOfExports()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var jobs = new Mock<ISourceVideoService>();
+        jobs.Setup(x => x.ProcessNextAsync(It.IsAny<CancellationToken>(), It.IsAny<Action<long, Guid>>()))
+            .Returns(() => { entered.TrySetResult(); return resume.Task; });
+        await using var provider = new ServiceCollection()
+            .AddDbContext<CodeSwitchLabelDbContext>(o => o.UseNpgsql(connectionString))
+            .AddSingleton(jobs.Object).BuildServiceProvider();
+        SourceVideoWorker CreateWorker() => new(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new SourceCorpusOptions { GlobalSlots = 2 }), NullLogger<SourceVideoWorker>.Instance);
+
+        await Db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(431509, 2)", ct);
+        var first = CreateWorker().TryProcessAsync(0, ct);
+        try
+        {
+            await Task.WhenAny(entered.Task, first).WaitAsync(TimeSpan.FromSeconds(15), ct);
+            if (first.IsCompleted) Assert.True(await first);
+            Assert.False(await CreateWorker().TryProcessAsync(0, ct));
+            resume.SetResult(true);
+            Assert.True(await CreateWorker().TryProcessAsync(1, ct));
+        }
+        finally { resume.TrySetResult(true); }
+        Assert.True(await first);
+        Assert.True(await CreateWorker().TryProcessAsync(0, ct));
     }
 
     [Fact]
@@ -274,6 +530,40 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task MovingLastVideoRemovesPreviousReviewerDuty()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("abcdefghijk", ct);
+        var next = await AddSecondReviewerAsync(ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+        Db.TaskAssignments.Add(new TaskAssignment { TaskId = task.TaskId, UserId = ReviewerUserId,
+            TargetQty = 1, AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        await Db.SaveChangesAsync(ct);
+        var item = await Db.TaskVideos.SingleAsync(v => v.TaskId == task.TaskId, ct);
+        item.TranscriptReviewerUserId = item.LabelsReviewerUserId = null;
+        video.TranscriptAssignedTo = video.LabelsAssignedTo = null;
+        await Db.SaveChangesAsync(ct);
+        Assert.DoesNotContain(await Tasks.GetDutiesAsync(ManagerUserId, false, ct), d => d.TaskId == task.TaskId);
+        await _corpus.AssignReviewerAsync(video.SourceVideoId,
+            new AssignSourceVideoReviewerRequest { ReviewerId = next, Stage = SourceVideoReviewStage.Transcript }, ct);
+        var duty = Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct), d => d.TaskId == task.TaskId);
+        Assert.Equal(next, duty.UserId);
+        Assert.True(duty.Doing);
+
+        task.CreatedAt = DateTimeOffset.UtcNow.AddDays(-2);
+        task.Deadline = DateTimeOffset.UtcNow.AddDays(-1);
+        await Db.SaveChangesAsync(ct);
+        Assert.False(Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.TaskId == task.TaskId).Doing);
+        video.ClaimedBy = next;
+        video.Status = SourceVideoStatus.TranscriptInReview;
+        video.ClaimExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10);
+        await Db.SaveChangesAsync(ct);
+        Assert.True(Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.TaskId == task.TaskId).Doing);
+    }
+
+    [Fact]
     public async Task Duyet_CatClipRoiMoiXuatHienTrongExportTheoVideo()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -286,6 +576,7 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         assignment.LabelsReviewerUserId = secondReviewerId;
         video.LabelsAssignedTo = secondReviewerId;
         await Db.SaveChangesAsync(ct);
+        Assert.DoesNotContain(await Tasks.GetDutiesAsync(ManagerUserId, false, ct), d => d.TaskId == task.TaskId);
 
         await _corpus.AssignReviewerAsync(video.SourceVideoId,
             new AssignSourceVideoReviewerRequest
@@ -838,6 +1129,29 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var kept = Assert.Single(suggestedAgain.Segments);
         Assert.Equal("reviewer", kept.LabelSuggestionSource);
         Assert.Equal("[vi]Hello", kept.TaggedText);
+    }
+
+    [Fact]
+    public async Task CombinedReviewSkipsMalformedStoredLabelsAndRejectsNewOnes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("badlabels01", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Combined);
+        var input = new CombinedSourceSegmentInput { Position = 1, StartSec = 0, EndSec = 2,
+            Text = "Hello", TaggedText = "[en]Hello" };
+        await _corpus.SaveCombinedReviewAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveCombinedSourceVideoReviewRequest { Segments = [input] }, ct);
+        var segment = await Db.SourceSegments.FirstAsync(s => s.SourceVideoId == video.SourceVideoId, ct);
+        segment.Alignment = """[null,{},{"source":null},{"source":"coffee","target":"cà phê"}]""";
+        await Db.SaveChangesAsync(ct);
+        var detail = await _corpus.GetAsync(video.SourceVideoId, SpeakerUserId, isAdmin: true, ct);
+        var row = Assert.Single(detail.Segments, s => s.SourceSegmentId == segment.SourceSegmentId);
+        Assert.Equal("coffee", Assert.Single(row.Alignment!).Source);
+        input = input with { Alignment = [null!] };
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() => _corpus.SaveCombinedReviewAsync(
+            video.SourceVideoId, ReviewerUserId, new SaveCombinedSourceVideoReviewRequest { Segments = [input] }, ct));
+        Assert.Equal("source_alignment_invalid", error.Code);
     }
 
     [Fact]

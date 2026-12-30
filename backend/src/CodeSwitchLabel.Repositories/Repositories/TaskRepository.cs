@@ -65,6 +65,8 @@ public record AssignableUserRow(
 
 public interface ITaskRepository
 {
+    Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct,
+        int roundsRequired = 3, DateTimeOffset? hideTiesNewerThan = null);
     Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 
     void Add(WorkTask task);
@@ -176,6 +178,7 @@ public interface ITaskRepository
     /// số việc đã NỘP của từng người trong task — khác <see cref="GetAssigneeDoneAsync"/>
     /// ở chỗ nộp rồi vẫn có thể chưa được duyệt đạt.
     /// </summary>
+    Task<bool> ReachedQuotaAsync(long taskId, Recording submitted, int quota, CancellationToken ct);
     Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(long taskId, TaskType type, CancellationToken ct = default);
     Task<(int Recording, int Reviews, int Overdue)> OverviewCountsAsync(DateTimeOffset now, CancellationToken ct);
     Task<List<AssigneeSummaryRow>> GetAssigneeSummaryAsync(DateTimeOffset now, CancellationToken ct = default);
@@ -322,7 +325,7 @@ public interface ITaskRepository
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
 
-public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, InteractiveReads? reads = null) : ITaskRepository
+public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, InteractiveReads? reads = null) : ITaskRepository
 {
     public Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default) =>
         db.BeginTransactionIfNeededAsync(ct);
@@ -608,17 +611,27 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, Int
             .ToListAsync(ct);
     }
 
+    private static IQueryable<TaskScript> SubmittedScripts(CodeSwitchLabelDbContext db, long[] ids) =>
+        db.TaskScripts.Where(ts => ids.Contains(ts.TaskId) && ts.AssigneeUserId != null &&
+                    ts.Status != TaskScriptStatus.Buffer && ts.Status != TaskScriptStatus.Rejected)
+                .Where(ts => ts.Status != TaskScriptStatus.Reported && ts.Script.Recordings
+                    .Where(r => r.SpeakerId == ts.AssigneeUserId &&
+                                (r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved))
+                    .Select(r => r.SentenceVariant).Distinct().Count() == 2);
+
+    public async Task<bool> ReachedQuotaAsync(long taskId, Recording submitted, int quota, CancellationToken ct)
+    {
+        var scripts = SubmittedScripts(db, [taskId]).Where(ts => ts.AssigneeUserId == submitted.SpeakerId);
+        return await scripts.GroupBy(ts => ts.TaskId)
+            .AnyAsync(g => g.Count() == quota && g.Any(ts => ts.ScriptId == submitted.ScriptId), ct);
+    }
+
     internal static async Task<Dictionary<long, Dictionary<long, int>>> SubmittedByTaskAsync(
         CodeSwitchLabelDbContext db, long[] ids, TaskType type, CancellationToken ct)
     {
         if (type == TaskType.Recording)
         {
-            var rows = await db.TaskScripts.Where(ts => ids.Contains(ts.TaskId) && ts.AssigneeUserId != null &&
-                    ts.Status != TaskScriptStatus.Buffer && ts.Status != TaskScriptStatus.Rejected)
-                .Where(ts => ts.Status != TaskScriptStatus.Reported && ts.Script.Recordings
-                    .Where(r => r.SpeakerId == ts.AssigneeUserId &&
-                                (r.Status == RecordingStatus.PendingReview || r.Status == RecordingStatus.Approved))
-                    .Select(r => r.SentenceVariant).Distinct().Count() == 2)
+            var rows = await SubmittedScripts(db, ids)
                 .GroupBy(ts => new { ts.TaskId, UserId = ts.AssigneeUserId!.Value })
                 .Select(g => new { g.Key.TaskId, g.Key.UserId, Submitted = g.Count() })
                 .ToListAsync(ct);
@@ -838,10 +851,10 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, Int
 
     public Task<bool> IsHardLockedAsync(
         long taskId, DateTimeOffset now, CancellationToken ct = default) =>
-        db.WorkTasks
-            .AsNoTracking()
-            .Where(t => t.TaskId == taskId &&
-                        t.Status != WorkTaskStatus.Cancelled &&
+        HardLockedTasks(now).AnyAsync(t => t.TaskId == taskId, ct);
+
+    private IQueryable<WorkTask> HardLockedTasks(DateTimeOffset now) =>
+        db.WorkTasks.Where(t => t.Status != WorkTaskStatus.Cancelled &&
                         (t.CoordinationStage != null
                             ? (t.CoordinationStage != "Recording" && t.CoordinationStage != "Contribution") ||
                               t.StartDate > DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime) ||
@@ -852,8 +865,7 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, Int
                             ? t.EnforceDeadline && t.Deadline < now
                             : t.StartDate > DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime)
                               || (now >= t.RecordingUntil && now < t.ReviewUntil)
-                              || now >= t.RetakeUntil))
-            .AnyAsync(ct);
+                              || now >= t.RetakeUntil));
 
     public Task<List<TaskScript>> GetScriptItemsTrackedAsync(long taskId, CancellationToken ct = default) =>        db.TaskScripts
             .Where(ts => ts.TaskId == taskId)
@@ -1121,6 +1133,24 @@ public class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider clock, Int
                     (tv.TranscriptReviewerUserId == x.u.UserId || tv.LabelsReviewerUserId == x.u.UserId))
             })
             .ToListAsync(ct);
+
+        if (role == RoleName.Reviewer)
+        {
+            var decisions = await db.ReviewerPerformance.AsNoTracking()
+                .Select(x => new { x.UserId, x.Approvals, x.Rejections })
+                .ToDictionaryAsync(x => x.UserId, ct);
+            users = users.Select(u =>
+            {
+                decisions.TryGetValue(u.UserId, out var stats);
+                var approved = stats?.Approvals ?? 0;
+                var total = approved + (stats?.Rejections ?? 0);
+                return u with
+                {
+                    ReviewedCount = total, ApprovedCount = approved,
+                    ApprovalRatePct = total == 0 ? null : Math.Round(100m * approved / total, 2)
+                };
+            }).ToList();
+        }
 
         return [.. users
             .OrderByDescending(u => u.ApprovalRatePct.HasValue)

@@ -52,7 +52,7 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
     {
         var video = await VisibleVideos().Where(v => v.SourceVideoId == id)
             .Select(v => new WarehouseVideoDto(v.SourceVideoId, v.YoutubeUrl, v.Title, v.Status,
-                v.Segments.Count, v.CreatedAt, AssignableVideos().Any(p => p.SourceVideoId == id), v.DurationSec))
+                0, v.CreatedAt, AssignableVideos().Any(p => p.SourceVideoId == id), v.DurationSec))
             .SingleOrDefaultAsync(ct);
         if (video is null) return NotFound();
 

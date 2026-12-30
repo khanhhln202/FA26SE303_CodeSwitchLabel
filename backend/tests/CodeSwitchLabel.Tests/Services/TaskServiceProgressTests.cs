@@ -95,7 +95,7 @@ public sealed class TaskServiceProgressTests
     [Theory]
     [InlineData(10)]
     [InlineData(11)]
-    public async Task Speaker_HidesCompletedRecordingQuotaAndKeepsTotals(int submitted)
+    public async Task Speaker_KeepsCompletedRecordingQuotaUntilStageChanges(int submitted)
     {
         _tasks.Setup(t => t.GetActiveRowsForAssigneeAsync(9, TaskType.Recording, It.IsAny<CancellationToken>()))
             .ReturnsAsync([Row(submittedPairs: 10)]);
@@ -106,9 +106,10 @@ public sealed class TaskServiceProgressTests
 
         var result = await _service.GetSpeakerProgressAsync(9, TestContext.Current.CancellationToken);
 
-        Assert.Empty(result.ActiveTasks);
+        var progress = Assert.Single(result.ActiveTasks).MyProgress;
+        Assert.Equal(submitted, progress.Done);
+        Assert.Equal(100, progress.Percent);
         Assert.Equal(10, result.TotalSubmitted);
-        Assert.Equal(100, TaskStateMachine.Percent(submitted, 10));
     }
 
     /// <summary>

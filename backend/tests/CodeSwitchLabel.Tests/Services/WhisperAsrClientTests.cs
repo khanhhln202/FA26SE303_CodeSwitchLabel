@@ -246,12 +246,15 @@ public sealed class WhisperAsrClientTests
     {
         // Giữ một request HTTP treo hàng phút là cách chắc chắn để nghẽn cả lượt chạy lô.
         var handler = new StubHandler(() => TooMany(TimeSpan.FromSeconds(300)));
+        var client = Create(handler);
 
         var ex = await Assert.ThrowsAsync<UnprocessableException>(
-            () => Create(handler).TranscribeAsync(Audio, "a.wav", TestContext.Current.CancellationToken));
+            () => client.TranscribeAsync(Audio, "a.wav", TestContext.Current.CancellationToken));
 
         Assert.Equal("asr_rate_limited", ex.Code);
         Assert.Contains("300", ex.Message);
+        await Assert.ThrowsAsync<AsrCooldownException>(() =>
+            client.TranscribeAsync(Audio, "b.wav", TestContext.Current.CancellationToken));
         Assert.Equal(1, handler.Calls);
     }
 

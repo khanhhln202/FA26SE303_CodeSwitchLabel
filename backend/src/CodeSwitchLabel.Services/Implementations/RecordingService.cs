@@ -162,7 +162,7 @@ public class RecordingService(
                 // vừa lưu bản ghi là tính lại task thu âm VÀ tự đẩy bản chờ duyệt
                 // vào hàng chờ của các task duyệt đang mở cùng đợt (không có thì thôi —
                 // bản thu ngoài task/ngoài đợt vẫn nằm ở hàng chờ chung như trước).
-                await taskTracker.OnRecordingSubmittedAsync(recording, ct);
+                await taskTracker.OnRecordingSubmittedAsync(recording, ct, replacement: oldTake != null);
 
                 if (transaction is not null)
                 {

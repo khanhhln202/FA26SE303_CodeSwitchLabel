@@ -359,16 +359,11 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             .Where(a => a.UserId != speakerId)
             .AnyAsync(a => !db.Reviews.Any(v => v.RecordingId == recordingId && v.ReviewerId == a.UserId), ct);
 
-    public Task<Recording?> GetNextForReviewerAsync(
-        long reviewerId, long? taskId, long? speakerId, bool random,
-        int roundsRequired, DateTimeOffset? hideTiesNewerThan, CancellationToken ct = default)
+    internal static IQueryable<Recording> ReviewableRecordings(CodeSwitchLabelDbContext db,
+        DateTimeOffset now, int roundsRequired, DateTimeOffset? hideTiesNewerThan)
     {
-        var blocked = BlockedRecordingTasks();
-        var rejected = RejectedPairRecordings(reviewerId, taskId);
-        var query = db.Recordings
-            .Where(r => !rejected.Contains(r.RecordingId))
-            .AsNoTracking()
-            .Include(r => r.Script)
+        var blocked = BlockedRecordingTasks(db, now);
+        var query = db.Recordings.AsNoTracking()
             .Where(r => !r.TaskId.HasValue || !blocked.Contains(r.TaskId))
             .Where(r => r.Status == RecordingStatus.PendingReview)
             .Where(r =>
@@ -387,8 +382,6 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                     .ThenByDescending(sibling => sibling.RecordingId)
                     .Select(sibling => sibling.Status)
                     .FirstOrDefault() != RecordingStatus.QcFailed)
-            .Where(r => r.SpeakerId != reviewerId)                        // không tự duyệt bản của mình
-            .Where(r => !r.Reviews.Any(v => v.ReviewerId == reviewerId))  // mỗi người chỉ duyệt một lần
             .Where(r => r.Reviews.Count < roundsRequired);
 
         // Thế hoà còn tươi thuộc về máy duyệt. Điều kiện phải TRÙNG KHÍT với
@@ -402,13 +395,43 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 && r.Reviews.Max(v => v.ReviewedAt) > mocNext));
         }
 
+        return query;
+    }
+
+    private static IQueryable<TaskRecording> WithinDeadline(IQueryable<TaskRecording> items, DateTimeOffset now) =>
+        items.Where(tr => !tr.Task.EnforceDeadline || tr.Task.Deadline == null || tr.Task.Deadline >= now);
+
+    public Task<Recording?> GetNextForReviewerAsync(
+        long reviewerId, long? taskId, long? speakerId, bool random,
+        int roundsRequired, DateTimeOffset? hideTiesNewerThan, CancellationToken ct = default)
+    {
+        var rejected = RejectedPairRecordings(reviewerId, taskId);
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var query = ReviewableRecordings(db, now, roundsRequired, hideTiesNewerThan)
+            .Include(r => r.Script)
+            .Where(r => !rejected.Contains(r.RecordingId) && r.SpeakerId != reviewerId &&
+                !r.Reviews.Any(v => v.ReviewerId == reviewerId));
+
         if (speakerId.HasValue) query = query.Where(r => r.SpeakerId == speakerId.Value);
 
+        var queued = db.TaskRecordings.Where(tr => tr.Status == TaskRecordingStatus.Queued);
         if (taskId.HasValue)
         {
             var scope = ReviewScope(taskId.Value, reviewerId);
-            query = query.Where(r => r.TaskRecordings.Any(tr =>
-                scope.Contains(tr.TaskId) && tr.Status == TaskRecordingStatus.Queued));
+            var available = WithinDeadline(queued, now).Where(tr => scope.Contains(tr.TaskId));
+            query = query.Where(r => available.Any(tr => tr.RecordingId == r.RecordingId));
+        }
+        else
+        {
+            // Without a task ID, submission resolves any open assignment before falling back to spot checks.
+            var mine = queued.Where(tr => tr.Task.TaskType == TaskType.Review &&
+                tr.Task.Status != WorkTaskStatus.Cancelled && tr.Task.ReportRootTaskId == null &&
+                tr.Task.Assignments.Any(a => a.UserId == reviewerId &&
+                    a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled));
+            var available = WithinDeadline(mine, now);
+            query = query.Where(r => available.Any(tr => tr.RecordingId == r.RecordingId) ||
+                (!mine.Any(tr => tr.RecordingId == r.RecordingId) &&
+                 !queued.Any(tr => tr.RecordingId == r.RecordingId && tr.Task.RecordingTaskId != null)));
         }
 
         // Không chọn ngẫu nhiên thì ưu tiên bản gần đủ vòng nhất rồi tới bản cũ nhất,
@@ -477,47 +500,14 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         var scope = ReviewScope(taskId, reviewerId);
         var query = db.TaskRecordings.AsNoTracking().Where(tr => scope.Contains(tr.TaskId));
 
-        var rejected = RejectedPairRecordings(reviewerId, taskId);
         if (!onlyReviewable) return query;
-        query = query.Where(tr => !rejected.Contains(tr.RecordingId));
-        var blocked = BlockedRecordingTasks();
-        query = query.Where(tr => !tr.Recording.TaskId.HasValue || !blocked.Contains(tr.Recording.TaskId));
-
-        // Giống hệt bộ lọc của GetNextForReviewerAsync, để danh sách và GET next không nói khác nhau.
-        query = query
-            .Where(tr => tr.Recording.Status == RecordingStatus.PendingReview)
-            .Where(tr =>
-                !db.Recordings.Any(sibling =>
-                    sibling.ScriptId == tr.Recording.ScriptId &&
-                    sibling.SpeakerId == tr.Recording.SpeakerId &&
-                    sibling.SentenceVariant != tr.Recording.SentenceVariant)
-                || db.Recordings
-                    .Where(sibling =>
-                        sibling.ScriptId == tr.Recording.ScriptId &&
-                        sibling.SpeakerId == tr.Recording.SpeakerId &&
-                        sibling.SentenceVariant != tr.Recording.SentenceVariant)
-                    .OrderByDescending(sibling => sibling.Status == RecordingStatus.PendingReview ||
-                        sibling.Status == RecordingStatus.Approved)
-                    .ThenByDescending(sibling => sibling.RecordedAt)
-                    .ThenByDescending(sibling => sibling.RecordingId)
-                    .Select(sibling => sibling.Status)
-                    .FirstOrDefault() != RecordingStatus.QcFailed)
-            .Where(tr => tr.Recording.SpeakerId != reviewerId)
-            .Where(tr => !tr.Recording.Reviews.Any(v => v.ReviewerId == reviewerId))
-            .Where(tr => tr.Recording.Reviews.Count < roundsRequired);
-
-        // Hai phiếu TRÙNG nhau đã bị trigger chốt ở trên (hết pending_review), nên thứ còn
-        // lọt tới đây với hai phiếu chỉ có thể là thế hoà 1–1 — vòng ba của nó thuộc về máy.
-        if (hideTiesNewerThan is { } moc)
-        {
-            query = query.Where(tr => !(
-                tr.Recording.Reviews.Count == TieReviewCount
-                && tr.Recording.Reviews.Count(v => v.Decision == ReviewDecision.Approved)
-                   == TieApprovedCount
-                && tr.Recording.Reviews.Max(v => v.ReviewedAt) > moc));
-        }
-
-        return query;
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var eligible = ReviewableRecordings(db, now, roundsRequired, hideTiesNewerThan);
+        var rejected = RejectedPairRecordings(reviewerId, taskId);
+        return WithinDeadline(query, now)
+            .Where(tr => tr.Status == TaskRecordingStatus.Queued && !rejected.Contains(tr.RecordingId))
+            .Where(tr => eligible.Any(r => r.RecordingId == tr.RecordingId &&
+                r.SpeakerId != reviewerId && !r.Reviews.Any(v => v.ReviewerId == reviewerId)));
     }
 
     private IQueryable<TaskReviewRow> TaskReviewRows(

@@ -1,5 +1,52 @@
 # API điều phối Recording và Contribution
 
+Từ V88, chạy lần lượt [V89](../migrations/V89__assignment_first_completion.sql) và
+[V90](../migrations/V90__source_video_processing.sql) trước khi nâng cấp API.
+Database mới dùng schema hợp nhất V90. `assignments[].firstCompletedAt` ghi lần đầu Speaker
+đạt chỉ tiêu nộp đủ hai bản. Khi mở lại nhiệm vụ, mốc này giữ nguyên. Giá trị null nghĩa là
+chưa có mốc đáng tin cậy. Có thể quay lại API cũ mà vẫn giữ cột mới.
+
+## Theo dõi đóng góp
+
+`GET /api/tasks/{id}/coordination` trả số liệu tại `reviewers[]` của từng nhiệm vụ.
+`GET /api/reviewer/tasks/{taskId}` trả số liệu của người gọi tại `summary.assignees[]`.
+Các trường mới chỉ áp dụng cho duyệt bản ghi ghép với nhiệm vụ thu âm.
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `comparisonStart` | Thời điểm Reviewer được giao việc. |
+| `completedReviews` | Số cặp câu đã xử lý trong khoảng so sánh. |
+| `suggestedMinimum` | 60% trung bình của các Reviewer người trong cùng khoảng, kể cả người chưa duyệt. |
+| `belowMinimum` | Chỉ đúng khi số đã xử lý thấp hơn mức gợi ý. Không khóa thao tác. |
+
+Mỗi người được tính một lần cho mỗi tổ hợp nhiệm vụ, Speaker và câu khi đã duyệt đủ hai
+bản hoặc từ chối hay loại trực tiếp một bản. Không tính AI. Nếu từ lúc người thứ ba vào,
+ba người xử lý 12, 10 và 2 cặp thì mức gợi ý của người thứ ba là 4,8. Người đó được đánh
+dấu dưới mức gợi ý. Lượt trước đó của hai người còn lại vẫn nằm trong lịch sử.
+Khi gộp các nhiệm vụ ghi lại, `done` vẫn giới hạn theo từng nhiệm vụ con, còn
+`completedReviews` giữ số thực tế. Không dùng mức gợi ý để quyết định đóng nhiệm vụ.
+
+## Luồng ghi âm
+
+```mermaid
+flowchart TD
+    R[Giao câu cố định cho Speaker] --> A[Ghi âm hai bản]
+    A -->|Báo lỗi câu| P[Duyệt đề xuất sửa câu]
+    A -->|Báo lỗi câu| B[Cấp câu thay thế nếu còn]
+    B --> A
+    A --> Q[Duyệt ghi âm ngẫu nhiên]
+    Q -->|Đạt| D[Hoàn tất cặp]
+    Q -->|Từ chối| T[Giao lại Speaker cũ kèm lý do]
+    R -->|Chưa nộp khi sang Retake| T
+    T --> M[Nhóm Reviewer cũ duyệt lại]
+    M -->|Đạt| D
+    M -->|Còn thiếu khi sang Reserve| S[Giao Speaker khác]
+    S --> V[Duyệt ghi âm dự phòng]
+    V -->|Đạt| D
+```
+
+Chuyển giai đoạn sớm giữ nguyên các hạn sau. Duyệt báo lỗi câu độc lập với duyệt audio.
+
 Cơ sở dữ liệu mới dùng `docs/FA26SE303_CodeSwitchLabel.sql`. Với PostgreSQL đang ở V76, chạy một lần `migrations/V77__task_coordination.sql` trong một giao dịch trước khi chạy backend mới. Không áp dụng lại V77 trên schema đã tích hợp. Nhiệm vụ cũ chưa có lịch điều phối giữ nguyên hành vi cũ.
 
 ## Tạo nhiệm vụ và đặt lịch

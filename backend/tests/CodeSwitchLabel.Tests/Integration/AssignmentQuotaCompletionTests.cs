@@ -57,17 +57,116 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
             .SingleAsync(t => t.TaskId == task.TaskId, ct)).Status);
     }
 
-    [Fact]
-    public async Task GhiAm_NangChiTieu_LuotGiaoMoLaiActive()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OverdueSpeakerDutyMatchesUploadLock(bool enforce)
     {
         var ct = TestContext.Current.CancellationToken;
-        var (task, assignment) = await TaoGhiAmAsync(quota: 1, done: 1, ct);
+        var (task, _) = await TaoGhiAmAsync(1, 0, ct);
+        task.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
+        task.EnforceDeadline = enforce;
+        await Db.SaveChangesAsync(ct);
+        var duty = Assert.Single(await Tasks.GetDutiesAsync(ManagerUserId, false, ct),
+            d => d.TaskId == task.TaskId && d.UserId == SpeakerUserId);
+        Assert.Equal(!enforce, duty.Doing);
+    }
 
+    [Fact]
+    public async Task LegacySpeakerTargetsShareTheRemainderInNameOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, first) = await TaoGhiAmAsync(5, 0, ct);
+        first.TargetQty = null;
+        var other = await CreateUserAsync(NewUniqueEmail(), RoleName.Speaker);
+        other.FullName = "AAA";
+        Db.TaskAssignments.Add(new TaskAssignment { TaskId = task.TaskId, UserId = other.UserId,
+            AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        await Db.SaveChangesAsync(ct);
+        var duties = await Tasks.GetDutiesAsync(ManagerUserId, false, ct);
+        Assert.Equal(3, Assert.Single(duties, d => d.TaskId == task.TaskId && d.UserId == other.UserId).Target);
+        Assert.Equal(2, Assert.Single(duties, d => d.TaskId == task.TaskId && d.UserId == SpeakerUserId).Target);
+    }
+
+    [Fact]
+    public async Task FirstCompletionUsesPendingPairAndRejectedTakeReopensWorkload()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, assignment) = await TaoGhiAmAsync(1, 0, ct);
+        var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+            $"[vi]Em thử {Guid.NewGuid():N} câu.", "ItTechnology", AdminUserId);
+        var item = new TaskScript { TaskId = task.TaskId, AssigneeUserId = SpeakerUserId,
+            ScriptId = script.ScriptId, Status = TaskScriptStatus.Pending, IncludedAt = DateTimeOffset.UtcNow };
+        Db.TaskScripts.Add(item);
+        var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        cs.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+        await Tracker.OnRecordingSubmittedAsync(cs, ct);
+        Assert.Null(assignment.FirstCompletedAt);
+
+        var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        vi.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+        await Tracker.OnRecordingSubmittedAsync(vi, ct);
+        var submitted = assignment.FirstCompletedAt;
+        Assert.NotNull(submitted);
+        Assert.Equal(AssignmentStatus.Active, assignment.AssignmentStatus);
+
+        vi.Status = RecordingStatus.Rejected;
+        await Db.SaveChangesAsync(ct);
+        var duties = await Tasks.GetDutiesAsync(ManagerUserId, false, ct);
+        Assert.Contains(duties, d => d.TaskId == task.TaskId && d.UserId == SpeakerUserId && d.Doing && d.Done == 0);
+
+        vi.Status = cs.Status = RecordingStatus.Approved;
+        item.Status = TaskScriptStatus.Completed;
+        await Db.SaveChangesAsync(ct);
         await Tracker.RefreshStatusAsync(task.TaskId, ct);
         Assert.Equal(AssignmentStatus.Completed, assignment.AssignmentStatus);
+        Assert.Equal(submitted, assignment.FirstCompletedAt);
+    }
 
-        // Nâng chỉ tiêu lên 2 cần thêm một cặp còn làm được; nếu không UpdateAsync
-        // chặn đúng theo target_exceeds_items.
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public async Task LegacyPendingPairKeepsUnknownTimeUntilQuotaCrossing(int quota, bool legacyTarget)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, assignment) = await TaoGhiAmAsync(quota, 1, ct);
+        if (legacyTarget) assignment.TargetQty = null;
+        var item = await Db.TaskScripts.SingleAsync(s => s.TaskId == task.TaskId, ct);
+        item.AssigneeUserId = SpeakerUserId;
+        item.Status = TaskScriptStatus.Pending;
+        var takes = await Db.Recordings.Where(r => r.ScriptId == item.ScriptId).ToListAsync(ct);
+        foreach (var take in takes)
+        {
+            take.Status = RecordingStatus.PendingReview;
+            take.TaskId = task.TaskId;
+        }
+        await Db.SaveChangesAsync(ct);
+        await Tracker.OnReviewSubmittedAsync(takes[0], RecordingStatus.PendingReview, null, ct);
+        Assert.Null(assignment.FirstCompletedAt);
+        if (quota == 1)
+        {
+            var old = takes[0];
+            old.Status = RecordingStatus.Rejected;
+            await Db.SaveChangesAsync(ct);
+            var replacement = await CreateRecordingAsync(item.ScriptId, SpeakerUserId, old.SentenceVariant);
+            replacement.TaskId = task.TaskId;
+            await Db.SaveChangesAsync(ct);
+            await Tracker.OnRecordingSubmittedAsync(replacement, ct, replacement: true);
+            Assert.Null(assignment.FirstCompletedAt);
+        }
+        else
+        {
+            await AddAvailableScriptAsync(task, ct);
+            var detail = await TaskService.UpdateAsync(task.TaskId, new UpdateTaskRequest { TargetQty = 1 }, ct, ManagerUserId);
+            Assert.NotNull(Assert.Single(detail.Assignments).FirstCompletedAt);
+        }
+    }
+
+    private async Task AddAvailableScriptAsync(WorkTask task, CancellationToken ct)
+    {
         var next = await CreateValidatedScriptAsync(
             $"[vi]Em [en]thêm {Guid.NewGuid():N} [vi]một câu.",
             $"[vi]Em thêm {Guid.NewGuid():N} một câu.",
@@ -80,6 +179,25 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
             IncludedAt = DateTimeOffset.UtcNow
         });
         await Db.SaveChangesAsync(ct);
+    }
+
+    [Fact]
+    public async Task GhiAm_NangChiTieu_LuotGiaoMoLaiActive()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (task, assignment) = await TaoGhiAmAsync(quota: 1, done: 1, ct);
+        assignment.FirstCompletedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        await Db.SaveChangesAsync(ct);
+
+        await Tracker.RefreshStatusAsync(task.TaskId, ct);
+        Assert.Equal(AssignmentStatus.Completed, assignment.AssignmentStatus);
+
+        var firstCompletion = assignment.FirstCompletedAt;
+        Assert.NotNull(firstCompletion);
+
+        // Nâng chỉ tiêu lên 2 cần thêm một cặp còn làm được; nếu không UpdateAsync
+        // chặn đúng theo target_exceeds_items.
+        await AddAvailableScriptAsync(task, ct);
 
         var detail = await TaskService.UpdateAsync(
             task.TaskId, new UpdateTaskRequest { TargetQty = 2 }, ct, ManagerUserId);
@@ -88,6 +206,7 @@ public sealed class AssignmentQuotaCompletionTests(DatabaseFixture fixture) : In
         var mine = Assert.Single(detail.Assignments, a => a.UserId == SpeakerUserId);
         Assert.Equal(AssignmentStatus.Active, mine.Status);
         Assert.Equal(2, mine.TargetQty);
+        Assert.Equal(firstCompletion!.Value.ToUnixTimeMilliseconds(), mine.FirstCompletedAt!.Value.ToUnixTimeMilliseconds());
         Assert.Contains(detail.Summary.Assignees, a => a.UserId == SpeakerUserId);
     }
 

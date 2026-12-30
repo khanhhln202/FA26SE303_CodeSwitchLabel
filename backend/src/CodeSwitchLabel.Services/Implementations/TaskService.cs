@@ -961,6 +961,7 @@ public class TaskService(
 
                 // Đổi chỉ tiêu thì chia lại quota cho những người đang nhận, nếu không
                 // tổng quota cũ sẽ lệch với target mới và Speaker thấy mục tiêu sai.
+                await RecordQuotaReductionsAsync(task, active, (_, i) => quotas[i], ct);
                 for (var i = 0; i < active.Count; i++) active[i].TargetQty = quotas[i];
             }
 
@@ -1327,6 +1328,7 @@ public class TaskService(
         var now = clock.GetUtcNow();
 
         // Giao thêm người là chia lại quota cho cả nhóm; người cũ cũng nhận quota mới.
+        await RecordQuotaReductionsAsync(task, current, (_, i) => quotas[i], ct);
         for (var i = 0; i < current.Count; i++) current[i].TargetQty = quotas[i];
 
         for (var i = 0; i < fresh.Count; i++)
@@ -1525,6 +1527,7 @@ public class TaskService(
             .Select((a, i) => new { a.UserId, TargetQty = quotas[i] })
             .ToDictionary(x => x.UserId, x => x.TargetQty);
 
+        await RecordQuotaReductionsAsync(task, active, (a, _) => quotaByUser.GetValueOrDefault(a.UserId), ct);
         foreach (var assignment in active)
         {
             if (wanted.Contains(assignment.UserId))
@@ -1728,6 +1731,7 @@ public class TaskService(
         else if (remaining.Count > 0 && task.TargetQty >= remaining.Count)
         {
             var quotas = SplitQuota(task.TargetQty, remaining.Count);
+            await RecordQuotaReductionsAsync(task, remaining, (_, i) => quotas[i], ct);
             for (var i = 0; i < remaining.Count; i++) remaining[i].TargetQty = quotas[i];
 
             if (task.TaskType == TaskType.Recording)
@@ -1923,14 +1927,8 @@ public class TaskService(
     /// đúng bằng chỉ tiêu task. Min 1 cho dữ liệu cũ bất thường (target &lt; số người),
     /// cùng công thức backfill V12.
     /// </summary>
-    internal static int SplitQuotaAt(int targetQty, int count, int index)
-    {
-        if (count <= 0) return targetQty;
-
-        if (index < 0 || index >= count) index = 0;
-        var quotas = SplitQuota(targetQty, count);
-        return Math.Max(1, quotas[index]);
-    }
+    internal static int SplitQuotaAt(int targetQty, int count, int index) =>
+        TaskRepository.SplitQuotaAt(targetQty, count, index);
 
     /// <summary>
     /// task duyệt trong đợt nhận việc qua đường tự đẩy lúc Speaker nộp, nên hàng chờ
@@ -2051,9 +2049,6 @@ public class TaskService(
             var myTarget = row.Assignees.FirstOrDefault(a => a.UserId == speakerId)?.TargetQty
                            ?? SplitQuotaAt(row.TargetQty, row.Assignees.Count, myIndex);
 
-            if (row.TaskType == TaskType.Recording && nop.GetValueOrDefault(speakerId) >= myTarget)
-                continue;
-
             active.Add(row.ToSpeakerActiveTask(
                 now, nop.GetValueOrDefault(speakerId), myTarget, nop.Values.Sum()));
         }
@@ -2061,6 +2056,23 @@ public class TaskService(
         var (submitted, approved) = await tasks.GetSpeakerTotalsAsync(speakerId, ct);
 
         return new SpeakerProgressDto(submitted, approved, active);
+    }
+
+    public async Task<IReadOnlyList<TaskPersonDto>> GetPeopleAsync(RoleName role, long actor, bool admin, CancellationToken ct)
+    {
+        var users = await tasks.GetAssignableUsersAsync(role, clock.GetUtcNow(), ct);
+        var duties = (await GetDutiesAsync(actor, admin, ct)).ToLookup(d => d.UserId);
+        return users.Where(u => !string.Equals(u.Email, "ai-reviewer@codeswitchlabel.local", StringComparison.OrdinalIgnoreCase))
+            .Select(u =>
+            {
+                var all = duties[u.UserId];
+                var visible = all.Where(d => d.Visible)
+                    .OrderByDescending(d => d.Doing).ThenBy(d => d.Deadline ?? DateTimeOffset.MaxValue)
+                    .Select(d => new PersonTaskDto(d.TaskId, d.Name, d.Type, d.Stage, d.Deadline,
+                        d.Done, d.Target, d.Report, d.Doing ? "doing" : "waiting")).ToArray();
+                return new TaskPersonDto(u.UserId, u.FullName, u.Role, all.Count(d => d.Doing),
+                    all.Count(d => !d.Doing), u.ReviewedCount, u.ApprovedCount, u.ApprovalRatePct, visible);
+            }).ToArray();
     }
 
     public async Task<IReadOnlyList<AssignableUserDto>> GetAssignableUsersAsync(
@@ -2077,9 +2089,11 @@ public class TaskService(
         foreach (var assignableRole in roles)
             rows.AddRange(await tasks.GetAssignableUsersAsync(assignableRole, clock.GetUtcNow(), ct));
 
+        var duties = (await GetDutiesAsync(null, false, ct)).ToLookup(d => d.UserId);
         return [.. rows.Select(r => new AssignableUserDto(
             r.UserId, r.FullName, r.Email, r.Phone, r.Role, r.ActiveTasks,
-            r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks, r.ActiveVideoCount,r.ReviewedCount,r.ApprovedCount))];
+            r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks, r.ActiveVideoCount, r.ReviewedCount, r.ApprovedCount,
+            duties[r.UserId].Count(d => d.Doing), duties[r.UserId].Count(d => !d.Doing)))];
     }
 
     public Task<int> GetMinimumRecordingReviewersAsync(CancellationToken ct = default) =>
@@ -2247,6 +2261,33 @@ public class TaskService(
 
         return message;
     }
+
+    private async Task RecordQuotaReductionsAsync(WorkTask task, IReadOnlyList<TaskAssignment> assignments,
+        Func<TaskAssignment, int, int?> newQuota, CancellationToken ct)
+    {
+        if (task.TaskType != TaskType.Recording) return;
+        // Read the original team before assignment changes are saved. The tracker uses the same name order.
+        var team = assignments.Any(a => a.TargetQty == null)
+            ? (await tasks.GetRowAsync(task.TaskId, ct))?.Assignees : null;
+        var legacy = team?.Select((a, index) => (a.UserId, Target: SplitQuotaAt(task.TargetQty, team.Count, index)))
+            .ToDictionary(x => x.UserId, x => x.Target);
+        Dictionary<long, int>? counts = null;
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            var target = newQuota(assignment, i);
+            var previous = assignment.TargetQty ?? legacy?.GetValueOrDefault(assignment.UserId);
+            if (assignment.AssignmentStatus != AssignmentStatus.Active || assignment.FirstCompletedAt != null ||
+                !(target > 0 && target < previous)) continue;
+            counts ??= await tasks.GetAssigneeSubmittedAsync(task.TaskId, task.TaskType, ct);
+            var count = counts.GetValueOrDefault(assignment.UserId);
+            if (count >= target && count < previous) assignment.FirstCompletedAt = clock.GetUtcNow();
+        }
+    }
+
+    private async Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct) =>
+        await tasks.GetDutiesAsync(actor, admin, ct, await RoundsRequiredAsync(ct),
+            await ReviewService.HideTiesNewerThanAsync(config, clock, ct));
 
     private Task<int> RoundsRequiredAsync(CancellationToken ct) =>
         config.GetIntAsync(ConfigKeys.ReviewRoundsRequired, ReviewRules.DefaultRoundsRequired, ct);
@@ -2451,7 +2492,7 @@ public class TaskService(
         return new TaskDetailDto(
             summary,
             [.. history.Select(a => new TaskAssignmentDto(
-                a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt))],
+                a.AssignmentId, a.UserId, a.User.FullName, a.TargetQty, a.AssignmentStatus, a.AssignedAt, a.FirstCompletedAt))],
             items,
             row.ImportedQty,
             row.RecordingTaskId,

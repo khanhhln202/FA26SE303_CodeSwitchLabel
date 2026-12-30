@@ -69,5 +69,5 @@ public interface ISourceVideoService
     Task<DatasetFileDto> ExportVideoAsync(long sourceVideoId, CancellationToken ct = default);
 
     /// <summary>Một lượt của tiến trình nền. Trả false khi không còn video nào cần xử lý.</summary>
-    Task<bool> ProcessNextAsync(CancellationToken ct = default);
+    Task<bool> ProcessNextAsync(CancellationToken ct = default, Action<long, Guid>? onClaim = null);
 }

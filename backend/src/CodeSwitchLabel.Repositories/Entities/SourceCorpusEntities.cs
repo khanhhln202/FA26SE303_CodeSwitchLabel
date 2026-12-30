@@ -20,6 +20,9 @@ public class SourceVideo
     public string? Transcript { get; set; }
     public SourceVideoStatus Status { get; set; }
     public string? ErrorMessage { get; set; }
+    public Guid? ProcessingToken { get; set; }
+    public DateTimeOffset? HeartbeatAt { get; set; }
+    public DateTimeOffset? NextRetryAt { get; set; }
     public int Attempts { get; set; }
 
     public long SubmittedBy { get; set; }

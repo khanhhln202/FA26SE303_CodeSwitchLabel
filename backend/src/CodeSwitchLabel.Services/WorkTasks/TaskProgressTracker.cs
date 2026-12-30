@@ -19,7 +19,7 @@ public interface ITaskProgressTracker
     /// đang mở trong cùng đợt — Reviewer nhận việc trước vẫn có việc ngay, Task Manager
     /// không phải "Thêm mục" thủ công lần nữa. Sau đó vẫn tính lại trạng thái task thu âm.
     /// </summary>
-    Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default);
+    Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default, bool replacement = false);
 
     /// <summary>
     /// Gọi SAU khi đã ghi lượt duyệt và đọc lại trạng thái bản ghi do trigger chốt.
@@ -50,7 +50,7 @@ public class TaskProgressTracker(
     ITaskRepository tasks, IWaveRepository waves, TimeProvider clock, CoordinationService? coordination=null)
     : ITaskProgressTracker
 {
-    public async Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default)
+    public async Task OnRecordingSubmittedAsync(Recording recording, CancellationToken ct = default, bool replacement = false)
     {
         if (recording.TaskId is not { } taskId) return;
 
@@ -69,7 +69,7 @@ public class TaskProgressTracker(
             await tasks.SaveChangesAsync(ct);
         }
 
-        await RefreshStatusAsync(taskId, ct);
+        await RefreshAsync(taskId, !replacement && recording.Status == RecordingStatus.PendingReview ? recording : null, ct);
     }
 
     /// <summary>
@@ -256,7 +256,10 @@ public class TaskProgressTracker(
         }
     }
 
-    public async Task RefreshStatusAsync(long taskId, CancellationToken ct = default)
+    public Task RefreshStatusAsync(long taskId, CancellationToken ct = default) =>
+        RefreshAsync(taskId, null, ct);
+
+    private async Task RefreshAsync(long taskId, Recording? submitted, CancellationToken ct)
     {
         var task = await tasks.GetForUpdateAsync(taskId, ct);
         var row = await tasks.GetRowAsync(taskId, ct);
@@ -266,7 +269,7 @@ public class TaskProgressTracker(
         if (coordination != null && (task.CoordinationStage != null || task.ParentTaskId != null))
         {
             var root=task.ParentTaskId is {} parent ? await tasks.GetForUpdateAsync(parent,ct) : task;
-            await SyncAssignmentStatusesAsync(task, row, ct);
+            await SyncAssignmentStatusesAsync(task, row, submitted, ct);
             if (root != null) await coordination.Refresh(root, ct);
             return;
         }
@@ -277,7 +280,7 @@ public class TaskProgressTracker(
 
         // V17: trạng thái lượt giao cũng là HÀM của số liệu thật — đạt quota riêng thì
         // Completed, tụt xuống dưới quota (bản ghi bị từ chối, chỉ tiêu tăng) thì Active.
-        var assignmentsChanged = await SyncAssignmentStatusesAsync(task, row, ct);
+        var assignmentsChanged = await SyncAssignmentStatusesAsync(task, row, submitted, ct);
 
         if (!taskStatusChanged && !assignmentsChanged)
         {
@@ -306,7 +309,7 @@ public class TaskProgressTracker(
     /// Lượt giao Cancelled/Reassigned không bị đụng — người đó đã rời task.
     /// </summary>
     private async Task<bool> SyncAssignmentStatusesAsync(
-        WorkTask task, TaskRow row, CancellationToken ct)
+        WorkTask task, TaskRow row, Recording? submitted, CancellationToken ct)
     {
         // Task đã huỷ thì không mở lại lượt giao nào; CancelAsync đã chuyển các lượt
         // đang chờ sang Cancelled.
@@ -335,6 +338,14 @@ public class TaskProgressTracker(
                 ? AssignmentStatus.Completed
                 : AssignmentStatus.Active;
 
+            // A later review or refresh cannot establish when a legacy submission happened.
+            if (submitted != null && submitted.SpeakerId == assignee.UserId && task.TaskType == TaskType.Recording &&
+                assignment.FirstCompletedAt == null && assignment.AssignmentStatus == AssignmentStatus.Active &&
+                quota > 0 && await tasks.ReachedQuotaAsync(task.TaskId, submitted, quota, ct))
+            {
+                assignment.FirstCompletedAt = clock.GetUtcNow();
+                changed = true;
+            }
             if (assignment.AssignmentStatus == desired) continue;
 
             assignment.AssignmentStatus = desired;
