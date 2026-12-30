@@ -720,9 +720,7 @@ public class ReviewService(
         var now = clock.GetUtcNow();
         var tasks = (await reviews.GetActiveTaskProgressAsync(reviewerId, now, ct))
             .GroupBy(t => (t.RetakeRootId, SingleId: t.RetakeRootId == null ? t.TaskId : 0))
-            .Where(group => group.Any(t => !t.Settled))
             .Select(CombineRetakes)
-            .Where(t => t.Stage != null || t.Done < t.TargetQty)
             .Concat(await reviews.GetActiveContributionTaskProgressAsync(reviewerId, now, ct))
             .Concat(await reviews.GetActiveVideoTaskProgressAsync(reviewerId, now, ct))
             .ToList();

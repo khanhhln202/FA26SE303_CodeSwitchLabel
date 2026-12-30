@@ -95,8 +95,12 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         var next = await Reviews.GetNextForReviewerAsync(id, key, null, false, 3, null, ct);
         Assert.Equal(second.Take.RecordingId, next?.RecordingId);
         await DuyetAsync(second.Take.RecordingId, id, key, 1, ct, ReviewDecision.Rejected);
-        Assert.Empty((await ReviewService.GetProgressAsync(id, ct)).ActiveTasks);
+        var completed = Assert.Single((await ReviewService.GetProgressAsync(id, ct)).ActiveTasks);
+        Assert.Equal((key, 2, 2), (completed.TaskId, completed.Done, completed.TargetQty));
         Assert.True(await Db.Reviews.AnyAsync(v => v.TaskId == second.Review.TaskId && v.ReviewerId == id, ct));
+        root.CoordinationStage = "Reserve";
+        await Db.SaveChangesAsync(ct);
+        Assert.Empty((await ReviewService.GetProgressAsync(id, ct)).ActiveTasks);
     }
 
     [Fact]
