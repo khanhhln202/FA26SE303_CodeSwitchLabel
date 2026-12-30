@@ -302,7 +302,8 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         var (manager, wave) = await TaoDotAsync(Dau(), ct);
         var script = await CreateValidatedScriptAsync("[vi]Mở [en]dashboard [vi]giúp mình.",
             "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
-        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var speaker = await CreateUserAsync(NewUniqueEmail("deadline-speaker"), RoleName.Speaker);
+        var take = await CreateRecordingAsync(script.ScriptId, speaker.UserId, SentenceVariant.CodeSwitching);
         var id = take.RecordingId;
         var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, id, [ReviewerUserId], 1, ct);
         task.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
@@ -311,6 +312,13 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         async Task<bool> IsDoingAsync() => Assert.Single(await Tasks.GetDutiesAsync(manager.UserId, false, ct),
             d => d.TaskId == task.TaskId && d.UserId == ReviewerUserId).Doing;
         Assert.False(await IsDoingAsync());
+        async Task<int> CountAsync(bool onlyReviewable) =>
+            (await ReviewService.GetTaskRecordingsAsync(task.TaskId, ReviewerUserId,
+                new TaskReviewQuery { OnlyReviewable = onlyReviewable }, ct)).Total;
+        Assert.Null(await ReviewService.GetNextAsync(ReviewerUserId, task.TaskId, null, false, ct));
+        Assert.Null(await ReviewService.GetNextAsync(ReviewerUserId, null, speaker.UserId, false, ct));
+        Assert.Equal(0, await CountAsync(true));
+        Assert.Equal(1, await CountAsync(false));
         var expired = await Assert.ThrowsAsync<ConflictException>(() =>
             DuyetAsync(id, ReviewerUserId, task.TaskId, 1, ct));
         Assert.Equal("task_deadline_passed", expired.Code);
@@ -321,6 +329,9 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         task.EnforceDeadline = false;
         await Db.SaveChangesAsync(ct);
         Assert.True(await IsDoingAsync());
+        Assert.NotNull(await ReviewService.GetNextAsync(ReviewerUserId, task.TaskId, null, false, ct));
+        Assert.NotNull(await ReviewService.GetNextAsync(ReviewerUserId, null, speaker.UserId, false, ct));
+        Assert.Equal(1, await CountAsync(true));
         Assert.Equal(1, (await DuyetAsync(id, ReviewerUserId, task.TaskId, 1, ct)).Round);
     }
 

@@ -398,23 +398,39 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         return query;
     }
 
+    private static IQueryable<TaskRecording> WithinDeadline(IQueryable<TaskRecording> items, DateTimeOffset now) =>
+        items.Where(tr => !tr.Task.EnforceDeadline || tr.Task.Deadline == null || tr.Task.Deadline >= now);
+
     public Task<Recording?> GetNextForReviewerAsync(
         long reviewerId, long? taskId, long? speakerId, bool random,
         int roundsRequired, DateTimeOffset? hideTiesNewerThan, CancellationToken ct = default)
     {
         var rejected = RejectedPairRecordings(reviewerId, taskId);
-        var query = ReviewableRecordings(db, (clock ?? TimeProvider.System).GetUtcNow(), roundsRequired, hideTiesNewerThan)
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var query = ReviewableRecordings(db, now, roundsRequired, hideTiesNewerThan)
             .Include(r => r.Script)
             .Where(r => !rejected.Contains(r.RecordingId) && r.SpeakerId != reviewerId &&
                 !r.Reviews.Any(v => v.ReviewerId == reviewerId));
 
         if (speakerId.HasValue) query = query.Where(r => r.SpeakerId == speakerId.Value);
 
+        var queued = db.TaskRecordings.Where(tr => tr.Status == TaskRecordingStatus.Queued);
         if (taskId.HasValue)
         {
             var scope = ReviewScope(taskId.Value, reviewerId);
-            query = query.Where(r => r.TaskRecordings.Any(tr =>
-                scope.Contains(tr.TaskId) && tr.Status == TaskRecordingStatus.Queued));
+            var available = WithinDeadline(queued, now).Where(tr => scope.Contains(tr.TaskId));
+            query = query.Where(r => available.Any(tr => tr.RecordingId == r.RecordingId));
+        }
+        else
+        {
+            // Without a task ID, submission resolves any open assignment before falling back to spot checks.
+            var mine = queued.Where(tr => tr.Task.TaskType == TaskType.Review &&
+                tr.Task.Status != WorkTaskStatus.Cancelled && tr.Task.ReportRootTaskId == null &&
+                tr.Task.Assignments.Any(a => a.UserId == reviewerId &&
+                    a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled));
+            var available = WithinDeadline(mine, now);
+            query = query.Where(r => !mine.Any(tr => tr.RecordingId == r.RecordingId) ||
+                available.Any(tr => tr.RecordingId == r.RecordingId));
         }
 
         // Không chọn ngẫu nhiên thì ưu tiên bản gần đủ vòng nhất rồi tới bản cũ nhất,
@@ -485,7 +501,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
 
         var rejected = RejectedPairRecordings(reviewerId, taskId);
         if (!onlyReviewable) return query;
-        query = query.Where(tr => !rejected.Contains(tr.RecordingId));
+        query = WithinDeadline(query, (clock ?? TimeProvider.System).GetUtcNow())
+            .Where(tr => !rejected.Contains(tr.RecordingId));
         var blocked = BlockedRecordingTasks();
         query = query.Where(tr => !tr.Recording.TaskId.HasValue || !blocked.Contains(tr.Recording.TaskId));
 
