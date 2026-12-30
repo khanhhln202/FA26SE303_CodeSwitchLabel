@@ -322,6 +322,33 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
     }
 
     [Fact]
+    public async Task ClosedQueueEntryRemainsInHistoryForNewReviewer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var first = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var second = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, first.RecordingId, [ReviewerUserId], 2, ct);
+        Db.TaskRecordings.Add(new TaskRecording { TaskId = task.TaskId, RecordingId = second.RecordingId,
+            Status = TaskRecordingStatus.Queued });
+        await Db.SaveChangesAsync(ct);
+        await DuyetAsync(first.RecordingId, ReviewerUserId, task.TaskId, 1, ct);
+        var other = await CreateUserAsync(NewUniqueEmail("later-reviewer"), RoleName.Reviewer);
+        Db.TaskAssignments.Add(new TaskAssignment { TaskId = task.TaskId, UserId = other.UserId, TargetQty = 1,
+            AssignedAt = DateTimeOffset.UtcNow, AssignmentStatus = AssignmentStatus.Active });
+        await Db.SaveChangesAsync(ct);
+
+        async Task<int> CountAsync(bool onlyReviewable) =>
+            (await ReviewService.GetTaskRecordingsAsync(task.TaskId, other.UserId,
+                new TaskReviewQuery { OnlyReviewable = onlyReviewable, GroupBy = TaskReviewGrouping.Recording }, ct)).Total;
+        Assert.Equal(2, await CountAsync(false));
+        Assert.Equal(1, await CountAsync(true));
+        Assert.Equal(second.RecordingId, (await ReviewService.GetNextAsync(other.UserId, task.TaskId, null, false, ct))?.RecordingId);
+    }
+
+    [Fact]
     public async Task Review_HardDeadlineAppliesEvenWhenTaskIdIsOmitted()
     {
         var ct = TestContext.Current.CancellationToken;

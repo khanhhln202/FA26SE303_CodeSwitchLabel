@@ -503,7 +503,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         var rejected = RejectedPairRecordings(reviewerId, taskId);
         if (!onlyReviewable) return query;
         query = WithinDeadline(query, (clock ?? TimeProvider.System).GetUtcNow())
-            .Where(tr => !rejected.Contains(tr.RecordingId));
+            .Where(tr => tr.Status == TaskRecordingStatus.Queued && !rejected.Contains(tr.RecordingId));
         var blocked = BlockedRecordingTasks();
         query = query.Where(tr => !tr.Recording.TaskId.HasValue || !blocked.Contains(tr.Recording.TaskId));
 
