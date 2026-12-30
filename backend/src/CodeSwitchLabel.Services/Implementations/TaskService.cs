@@ -2066,7 +2066,7 @@ public class TaskService(
     public async Task<IReadOnlyList<TaskPersonDto>> GetPeopleAsync(RoleName role, long actor, bool admin, CancellationToken ct)
     {
         var users = await tasks.GetAssignableUsersAsync(role, clock.GetUtcNow(), ct);
-        var duties = (await tasks.GetDutiesAsync(actor, admin, ct)).ToLookup(d => d.UserId);
+        var duties = (await GetDutiesAsync(actor, admin, ct)).ToLookup(d => d.UserId);
         return users.Where(u => !string.Equals(u.Email, "ai-reviewer@codeswitchlabel.local", StringComparison.OrdinalIgnoreCase))
             .Select(u =>
             {
@@ -2094,7 +2094,7 @@ public class TaskService(
         foreach (var assignableRole in roles)
             rows.AddRange(await tasks.GetAssignableUsersAsync(assignableRole, clock.GetUtcNow(), ct));
 
-        var duties = (await tasks.GetDutiesAsync(null, false, ct)).ToLookup(d => d.UserId);
+        var duties = (await GetDutiesAsync(null, false, ct)).ToLookup(d => d.UserId);
         return [.. rows.Select(r => new AssignableUserDto(
             r.UserId, r.FullName, r.Email, r.Phone, r.Role, r.ActiveTasks,
             r.TotalTarget, r.ApprovalRatePct, r.OverdueTasks, r.ActiveVideoCount, r.ReviewedCount, r.ApprovedCount,
@@ -2266,6 +2266,10 @@ public class TaskService(
 
         return message;
     }
+
+    private async Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct) =>
+        await tasks.GetDutiesAsync(actor, admin, ct, await RoundsRequiredAsync(ct),
+            await ReviewService.HideTiesNewerThanAsync(config, clock, ct));
 
     private Task<int> RoundsRequiredAsync(CancellationToken ct) =>
         config.GetIntAsync(ConfigKeys.ReviewRoundsRequired, ReviewRules.DefaultRoundsRequired, ct);

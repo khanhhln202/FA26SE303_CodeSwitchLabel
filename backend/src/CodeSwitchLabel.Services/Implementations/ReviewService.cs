@@ -918,7 +918,11 @@ public class ReviewService(
     /// Mốc để giấu thế hoà khỏi người duyệt, đọc từ công tắc của máy duyệt.
     /// Xem <see cref="ReviewRules.HideTiesNewerThan"/> cho lý do và cho cái van an toàn.
     /// </summary>
-    private async Task<DateTimeOffset?> HideTiesNewerThanAsync(CancellationToken ct)
+    private Task<DateTimeOffset?> HideTiesNewerThanAsync(CancellationToken ct) =>
+        HideTiesNewerThanAsync(config, clock, ct);
+
+    internal static async Task<DateTimeOffset?> HideTiesNewerThanAsync(
+        ISystemConfigService config, TimeProvider clock, CancellationToken ct)
     {
         // Một lần đọc cho cả hai nhóm cấu hình: GetAllAsync trả về trọn bảng system_config.
         var cauHinh = await config.GetAllAsync(ct);

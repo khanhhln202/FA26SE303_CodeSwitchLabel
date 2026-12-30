@@ -362,16 +362,11 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             .Where(a => a.UserId != speakerId)
             .AnyAsync(a => !db.Reviews.Any(v => v.RecordingId == recordingId && v.ReviewerId == a.UserId), ct);
 
-    public Task<Recording?> GetNextForReviewerAsync(
-        long reviewerId, long? taskId, long? speakerId, bool random,
-        int roundsRequired, DateTimeOffset? hideTiesNewerThan, CancellationToken ct = default)
+    internal static IQueryable<Recording> ReviewableRecordings(CodeSwitchLabelDbContext db,
+        DateTimeOffset now, int roundsRequired, DateTimeOffset? hideTiesNewerThan)
     {
-        var blocked = BlockedRecordingTasks();
-        var rejected = RejectedPairRecordings(reviewerId, taskId);
-        var query = db.Recordings
-            .Where(r => !rejected.Contains(r.RecordingId))
-            .AsNoTracking()
-            .Include(r => r.Script)
+        var blocked = BlockedRecordingTasks(db, now);
+        var query = db.Recordings.AsNoTracking()
             .Where(r => !r.TaskId.HasValue || !blocked.Contains(r.TaskId))
             .Where(r => r.Status == RecordingStatus.PendingReview)
             .Where(r =>
@@ -390,8 +385,6 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                     .ThenByDescending(sibling => sibling.RecordingId)
                     .Select(sibling => sibling.Status)
                     .FirstOrDefault() != RecordingStatus.QcFailed)
-            .Where(r => r.SpeakerId != reviewerId)                        // không tự duyệt bản của mình
-            .Where(r => !r.Reviews.Any(v => v.ReviewerId == reviewerId))  // mỗi người chỉ duyệt một lần
             .Where(r => r.Reviews.Count < roundsRequired);
 
         // Thế hoà còn tươi thuộc về máy duyệt. Điều kiện phải TRÙNG KHÍT với
@@ -404,6 +397,19 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 && r.Reviews.Count(v => v.Decision == ReviewDecision.Approved) == TieApprovedCount
                 && r.Reviews.Max(v => v.ReviewedAt) > mocNext));
         }
+
+        return query;
+    }
+
+    public Task<Recording?> GetNextForReviewerAsync(
+        long reviewerId, long? taskId, long? speakerId, bool random,
+        int roundsRequired, DateTimeOffset? hideTiesNewerThan, CancellationToken ct = default)
+    {
+        var rejected = RejectedPairRecordings(reviewerId, taskId);
+        var query = ReviewableRecordings(db, (clock ?? TimeProvider.System).GetUtcNow(), roundsRequired, hideTiesNewerThan)
+            .Include(r => r.Script)
+            .Where(r => !rejected.Contains(r.RecordingId) && r.SpeakerId != reviewerId &&
+                !r.Reviews.Any(v => v.ReviewerId == reviewerId));
 
         if (speakerId.HasValue) query = query.Where(r => r.SpeakerId == speakerId.Value);
 

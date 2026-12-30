@@ -62,6 +62,10 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         Assert.Equal(2, (await ReviewService.GetTaskAsync(key, id, ct)).Summary.Progress.TargetQty);
         root.CoordinationStage = "Retake";
         await Db.SaveChangesAsync(ct);
+        var duty = Assert.Single(await Tasks.GetDutiesAsync(manager.UserId, false, ct),
+            d => d.TaskId == root.TaskId && d.UserId == id);
+        Assert.True(duty.Doing);
+        Assert.Equal(2, duty.Target);
         var initial = Assert.Single((await ReviewService.GetProgressAsync(id, ct)).ActiveTasks);
         Assert.Equal((key, 0, 2), (initial.TaskId, initial.Done, initial.TargetQty));
         var detail = await ReviewService.GetTaskAsync(second.Review.TaskId, id, ct);
@@ -181,12 +185,22 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
         take.TaskId = task.TaskId;
         var review = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, take.RecordingId, [ReviewerUserId], 1, ct);
+        review.RecordingTaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
         var start = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         var plan = new RecordingSchedule(start.AddDays(1).AddTicks(7), start.AddDays(2), start.AddDays(3), start.AddDays(4));
         await TaskService.ScheduleAsync(task.TaskId, plan, manager.UserId, false, ct);
         Db.ChangeTracker.Clear();
         var clock = (ReviewClock)Services.GetRequiredService<TimeProvider>();
         clock.Now = start.AddDays(day).AddMicroseconds(microseconds);
+        var duty = Assert.Single(await Tasks.GetDutiesAsync(manager.UserId, false, ct),
+            d => d.TaskId == task.TaskId && d.UserId == ReviewerUserId);
+        Assert.Equal(allowed, duty.Doing);
+        if (day == 1 && microseconds == 0)
+        {
+            Assert.Equal(2, duty.Stage);
+            Assert.Equal(plan.ReviewUntil, duty.Deadline);
+        }
         if (day == 2 && microseconds == 0)
             await TaskService.ScheduleAsync(task.TaskId, plan with { FinalReviewUntil = start.AddDays(5) },
                 manager.UserId, false, ct);

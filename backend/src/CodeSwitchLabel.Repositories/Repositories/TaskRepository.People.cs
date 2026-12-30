@@ -9,17 +9,19 @@ public record PersonDuty(long UserId, long TaskId, string Name, TaskType Type, i
 public partial class TaskRepository
 {
     // Read open families in batches. A finished turn still belongs to the workflow until it closes.
-    public async Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct)
+    public async Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct,
+        int roundsRequired = 3, DateTimeOffset? hideTiesNewerThan = null)
     {
         var open = db.WorkTasks.AsNoTracking().Where(t => t.Status == WorkTaskStatus.InProgress &&
             t.ParentTaskId == null && t.RecordingTaskId == null && t.ContributionTaskId == null &&
             t.ReportRootTaskId == null && t.CoordinationStage != "Finished");
-        var blocked = ReviewRepository.BlockedRecordingTasks(db, clock.GetUtcNow());
+        var now = clock.GetUtcNow();
+        var today = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime);
         var roots = await open.Select(t => new
         {
             t.TaskId, t.TaskType, t.CoordinationStage, t.TargetQty, t.Deadline, t.RecordingUntil,
             t.WriteUntil, t.ReviewUntil, t.RetakeUntil, t.FinalReviewUntil, t.ReserveUntil,
-            ReviewOpen = t.TaskType == TaskType.Recording && t.CoordinationStage == null && !blocked.Contains(t.TaskId),
+            t.StartDate,
             Name = t.Description ?? t.Wave!.WaveName,
             Visible = admin || (actor != null && (t.WaveId != null
                 ? t.Wave!.AssignedTo == actor : t.CreatedBy == actor || t.AssignedManagerId == actor))
@@ -58,12 +60,20 @@ public partial class TaskRepository
         var submissions = await db.Scripts.Where(s => s.ContributionTaskId != null && ids.Contains(s.ContributionTaskId.Value))
             .GroupBy(s => s.ContributionTaskId!.Value).Select(g => new { Id = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.Id, x => x.Count, ct);
-        var pairs = await db.Recordings.AsNoTracking().Where(v => v.TaskId != null && members.Contains(v.TaskId.Value) &&
-                v.Status != RecordingStatus.QcFailed)
-            .GroupBy(v => new { v.TaskId, v.SpeakerId, v.ScriptId })
-            .Where(g => g.Select(v => v.SentenceVariant).Distinct().Count() >= 2)
-            .Select(g => new { Id = g.Key.TaskId!.Value, g.Key.SpeakerId }).ToListAsync(ct);
-        var submittedPairs = pairs.CountBy(x => x.Id).ToDictionary();
+        var eligible = ReviewRepository.ReviewableRecordings(db, now, roundsRequired, hideTiesNewerThan);
+        var remaining = await (from tr in db.TaskRecordings
+            join take in eligible on tr.RecordingId equals take.RecordingId
+            join a in db.TaskAssignments on tr.TaskId equals a.TaskId
+            where tr.Task.RecordingTaskId != null && members.Contains(tr.Task.RecordingTaskId.Value)
+                && tr.Status == TaskRecordingStatus.Queued && a.AssignmentStatus == AssignmentStatus.Active
+                && a.UserId != take.SpeakerId && !take.Reviews.Any(v => v.ReviewerId == a.UserId)
+                && !db.Reviews.Any(v => v.TaskId == tr.TaskId && v.ReviewerId == a.UserId &&
+                    v.Decision == ReviewDecision.Rejected && v.ReviewedAt >= take.RecordedAt &&
+                    v.Recording.ScriptId == take.ScriptId && v.Recording.SpeakerId == take.SpeakerId)
+            select new { tr.TaskId, a.UserId, take.SpeakerId, take.ScriptId })
+            .Distinct().GroupBy(p => new { p.TaskId, p.UserId })
+            .Select(g => new { g.Key.TaskId, g.Key.UserId, Count = g.Count() })
+            .ToDictionaryAsync(p => (p.TaskId, p.UserId), p => p.Count, ct);
         var recorded = await SubmittedByTaskAsync(db, members, TaskType.Recording, ct);
         var videos = await db.TaskVideos.AsNoTracking().Where(v => ids.Contains(v.TaskId) &&
                 v.Status != TaskVideoStatus.Cancelled && v.Status != TaskVideoStatus.Reassigned)
@@ -77,9 +87,13 @@ public partial class TaskRepository
         {
             var root = roots[group.Key.Root];
             if (root.TaskType == TaskType.Video && ownedVideoTasks.Contains(group.Key.Root)) continue;
-            var stage = root.CoordinationStage switch
+            var phase = root.CoordinationStage;
+            if (phase == null && root.RecordingUntil != null)
+                phase = now < root.RecordingUntil ? "Recording" : now < root.ReviewUntil ? "Review"
+                    : now < root.RetakeUntil ? "Retake" : now < root.FinalReviewUntil ? "FinalReview" : "Closed";
+            var stage = phase switch
             {
-                "Review" => 2, "Retake" => 3, "Reserve" => 4,
+                "Review" => 2, "Retake" or "FinalReview" or "Closed" => 3, "Reserve" => 4,
                 _ => root.TaskType == TaskType.Review ? 2 : 1
             };
             var turns = group.Select(a =>
@@ -90,20 +104,22 @@ public partial class TaskRepository
                     "Retake" => stage == 3,
                     "Reserve" => stage == 4,
                     "Supplement" => true,
-                    _ => a.Reviewer ? stage == 2 || root.ReviewOpen : stage == 1
+                    _ when root.TaskType == TaskType.Recording && root.CoordinationStage == null =>
+                        a.Reviewer ? phase is null or "Review" or "FinalReview" : phase is null or "Recording" or "Retake",
+                    _ => a.Reviewer ? stage == 2 : stage == 1
                 };
                 var done = a.TaskType == TaskType.Recording
                     ? recorded.GetValueOrDefault(a.TaskId)?.GetValueOrDefault(a.UserId) ?? 0 : a.Done;
                 var target = a.Target;
                 // A planned review quota does not make unsubmitted pairs actionable.
                 if (a.Reviewer && !a.Report && root.TaskType == TaskType.Recording && current)
-                    target = Math.Min(target, Math.Max(done, submittedPairs.GetValueOrDefault(a.Source)));
+                    target = Math.Min(target, done + remaining.GetValueOrDefault((a.TaskId, a.UserId)));
                 if (stage == 2 && root.TaskType == TaskType.Contribution && a.Reviewer && child == null)
                 {
                     var submitted = submissions.GetValueOrDefault(root.TaskId);
                     target = (int)Math.Round((decimal)submitted * target / Math.Max(1, root.TargetQty), MidpointRounding.AwayFromZero);
                 }
-                var doing = current && a.Status == WorkTaskStatus.InProgress &&
+                var doing = current && !(root.StartDate > today) && a.Status == WorkTaskStatus.InProgress &&
                     a.AssignmentStatus == AssignmentStatus.Active && done < target;
                 return new { a.Report, current, doing, done, target, a.Deadline, a.TaskId };
             }).OrderByDescending(x => x.doing).ThenByDescending(x => x.current)
@@ -113,7 +129,7 @@ public partial class TaskRepository
             var deadline = turn.Report ? turn.Deadline ?? root.Deadline : (stage switch
             {
                 2 => root.ReviewUntil,
-                3 => group.First().Reviewer ? root.FinalReviewUntil : root.RetakeUntil,
+                3 => group.First().Reviewer || phase is "FinalReview" or "Closed" ? root.FinalReviewUntil : root.RetakeUntil,
                 4 => root.ReserveUntil,
                 _ => root.WriteUntil ?? root.RecordingUntil
             }) ?? turn.Deadline ?? root.Deadline;

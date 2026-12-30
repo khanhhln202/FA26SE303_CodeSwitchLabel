@@ -65,7 +65,8 @@ public record AssignableUserRow(
 
 public interface ITaskRepository
 {
-    Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct);
+    Task<List<PersonDuty>> GetDutiesAsync(long? actor, bool admin, CancellationToken ct,
+        int roundsRequired = 3, DateTimeOffset? hideTiesNewerThan = null);
     Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken ct = default);
 
     void Add(WorkTask task);
