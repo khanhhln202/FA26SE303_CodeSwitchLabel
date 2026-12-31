@@ -180,7 +180,7 @@ public interface ITaskRepository
     /// ở chỗ nộp rồi vẫn có thể chưa được duyệt đạt.
     /// </summary>
     Task<bool> ReachedQuotaAsync(long taskId, Recording submitted, int quota, CancellationToken ct);
-    Task<(int Untouched, Dictionary<long, int> Started)> RecordingReviewPoolAsync(long taskId, CancellationToken ct);
+    Task<(int Untouched, Dictionary<long, int> Started, Dictionary<long, int> NeedsSecond)> RecordingReviewPoolAsync(long taskId, CancellationToken ct);
     Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(long taskId, TaskType type, CancellationToken ct = default);
     Task<(int Recording, int Reviews, int Overdue)> OverviewCountsAsync(DateTimeOffset now, CancellationToken ct);
     Task<List<AssigneeSummaryRow>> GetAssigneeSummaryAsync(DateTimeOffset now, CancellationToken ct = default);
@@ -661,7 +661,7 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
         throw new ArgumentOutOfRangeException(nameof(type));
     }
 
-    public async Task<(int Untouched, Dictionary<long, int> Started)> RecordingReviewPoolAsync(
+    public async Task<(int Untouched, Dictionary<long, int> Started, Dictionary<long, int> NeedsSecond)> RecordingReviewPoolAsync(
         long taskId, CancellationToken ct)
     {
         // Both audio variants and repeated takes represent one speaker/script pair.
@@ -677,11 +677,24 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
         var discarded = db.TaskRecordings.Where(q => q.TaskId == taskId &&
                 q.Status == TaskRecordingStatus.Reviewed && q.Recording.DiscardedBy != null)
             .Select(q => new { User = q.Recording.DiscardedBy, q.Recording.SpeakerId, q.Recording.ScriptId });
+        // Count a reviewer only once across both variants of a pending pair.
+        var pending = pairs.Where(g =>
+            g.Any(q => q.Status == TaskRecordingStatus.Queued && q.Recording.Status == RecordingStatus.PendingReview) &&
+            !g.Any(q => q.Recording.DiscardedBy != null || q.Recording.Status == RecordingStatus.Rejected))
+            .Select(g => new { g.Key.SpeakerId, g.Key.ScriptId });
+        var single = votes.GroupBy(v => new { v.SpeakerId, v.ScriptId })
+            .Where(g => g.Min(v => v.User) == g.Max(v => v.User))
+            .Select(g => new { g.Key.SpeakerId, g.Key.ScriptId, User = g.Min(v => v.User) });
+        var seconds = single.Join(pending, v => new { v.SpeakerId, v.ScriptId }, key => key,
+            (v, key) => new { v.User, Second = true });
         // Use one snapshot so a concurrent first vote cannot count a pair twice.
-        var counts = await votes.Union(discarded).Concat(untouched).GroupBy(p => p.User)
-            .Select(g => new { User = g.Key, Count = g.Count() }).ToListAsync(ct);
+        var counts = await votes.Union(discarded).Concat(untouched)
+            .Select(v => new { v.User, Second = false }).Concat(seconds)
+            .GroupBy(p => new { p.User, p.Second })
+            .Select(g => new { g.Key.User, g.Key.Second, Count = g.Count() }).ToListAsync(ct);
         return (counts.SingleOrDefault(x => x.User == null)?.Count ?? 0,
-            counts.Where(x => x.User.HasValue).ToDictionary(x => x.User!.Value, x => x.Count));
+            counts.Where(x => x.User.HasValue && !x.Second).ToDictionary(x => x.User!.Value, x => x.Count),
+            counts.Where(x => x.Second).ToDictionary(x => x.User!.Value, x => x.Count));
     }
 
     public async Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(

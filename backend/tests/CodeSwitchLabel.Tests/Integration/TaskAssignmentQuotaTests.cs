@@ -467,6 +467,31 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task ReorderedPanelPreservesUnevenQuotasBeforeVoting()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var source = await CreateTaskAsync(WaveId, TaskType.Recording, 10, ManagerUserId);
+        var review = await CreateTaskAsync(WaveId, TaskType.Review, 10, ManagerUserId);
+        review.RecordingTaskId = source.TaskId;
+        var users = new List<long>();
+        for (int i = 0; i < 3; i++)
+            users.Add((await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: $"Panel {i}")).UserId);
+        await Db.SaveChangesAsync(ct);
+        var original = await TaskService.AssignAsync(review.TaskId, users.ToArray(), ct, ManagerUserId);
+        Assert.Equal(new int?[] { 7, 7, 6 }, users.Select(id => QuotaOf(original, id)).ToArray());
+        users.Reverse();
+        foreach (var explicitTargets in new[] { true, false })
+        {
+            var saved = await TaskService.SetAssignmentsAsync(review.TaskId, new()
+            {
+                Assignments = users.Select(id => new AssignmentQuotaRequest
+                    { UserId = id, TargetQty = explicitTargets ? QuotaOf(original, id) : null }).ToList()
+            }, ct, ManagerUserId);
+            Assert.All(users, id => Assert.Equal(QuotaOf(original, id), QuotaOf(saved, id)));
+        }
+    }
+
+    [Fact]
     public async Task ConcurrentPanelChangesAndQuotaUpgradePreserveHistory()
     {
         var ct = TestContext.Current.CancellationToken;

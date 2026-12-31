@@ -468,7 +468,7 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task PanelChangeSplitsOnlyUntouchedPairs(bool replace)
+    public async Task PanelChangeIncludesOutstandingSecondReviews(bool replace)
     {
         var ct = TestContext.Current.CancellationToken;
         var (manager, wave) = await TaoDotAsync(Dau(), ct);
@@ -500,13 +500,14 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
             ? await TaskService.SetAssignmentsAsync(id, new SetTaskAssignmentsRequest
                 { Assignments = users.Select(u => new AssignmentQuotaRequest { UserId = u }).ToList() }, ct, manager.UserId)
             : await TaskService.AssignAsync(id, [users.Last()], ct, manager.UserId);
-        // One completed pair, one partial pair, two untouched pairs needing two reviews each.
+        // Both started pairs need another reviewer, even when both variants have a vote.
         Assert.Equal(3, detail.Assignments.Single(a => a.UserId == ReviewerUserId).TargetQty);
-        Assert.All(detail.Assignments.Where(a => a.UserId != ReviewerUserId), a => Assert.Equal(1, a.TargetQty));
+        Assert.Equal(new int?[] { 1, 2, 2 }, detail.Assignments.Where(a => a.UserId != ReviewerUserId)
+            .Select(a => a.TargetQty).Order().ToArray());
         Assert.Equal(3, await Db.Reviews.CountAsync(v => v.TaskId == id, ct));
         var retry = await TaskService.SetAssignmentsAsync(id, new()
             { Assignments = users.Select(u => new AssignmentQuotaRequest { UserId = u }).ToList() }, ct, manager.UserId);
-        Assert.Equal(6, retry.Assignments.Sum(a => a.TargetQty));
+        Assert.Equal(8, retry.Assignments.Sum(a => a.TargetQty));
     }
 
     [Theory]

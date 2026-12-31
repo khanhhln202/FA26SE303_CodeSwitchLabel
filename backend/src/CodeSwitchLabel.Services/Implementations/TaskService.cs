@@ -1695,28 +1695,36 @@ public class TaskService(
         int? newTarget = null, List<AssignmentQuotaRequest>? requested = null, List<TaskAssignment>? existing = null)
     {
         var target = newTarget ?? task.TargetQty;
-        var (untouched, started) = await tasks.RecordingReviewPoolAsync(task.TaskId, ct);
+        var (untouched, started, needsSecond) = await tasks.RecordingReviewPoolAsync(task.TaskId, ct);
         var source = await tasks.ScheduledRecordingAsync(task.RecordingTaskId!.Value, ct);
         var stageTwo = started.Count > 0 || (source != null && CurrentStage(source, clock.GetUtcNow()).Stage == "Review");
+        // Preserve quotas by reviewer even if the client sorts the roster.
+        int[]? initial = null;
+        if (existing != null && users.ToHashSet().SetEquals(existing.Select(a => a.UserId)))
+        {
+            var previous = existing.ToDictionary(a => a.UserId, a => a.TargetQty ?? target);
+            initial = users.Select(id => previous[id]).ToArray();
+        }
         if (!stageTwo)
         {
-            var initial = ReviewShares(target, users.Length);
+            initial ??= ReviewShares(target, users.Length);
             if (requested?.Where((a, index) => a.TargetQty.HasValue && a.TargetQty != target &&
                     a.TargetQty != initial[index]).Any() == true)
                 throw new UnprocessableException("recording_review_quota_must_match_target",
                     "Chỉ tiêu Reviewer phải khớp phần chia theo hai lượt duyệt mỗi cặp.");
             return initial;
         }
-
-        // Saving the same roster must not move quotas as reviews arrive.
-        if (existing != null && users.ToHashSet().SetEquals(existing.Select(a => a.UserId)))
-        {
-            var previous = existing.ToDictionary(a => a.UserId, a => a.TargetQty ?? target);
-            return users.Select(id => previous[id]).ToArray();
-        }
+        if (initial != null) return initial;
 
         // Budget the votes needed for a majority. Tie breaks stay in the shared queue.
         var shares = ReviewShares(untouched, users.Length);
+        foreach (var (first, count) in needsSecond.OrderBy(x => x.Key))
+        {
+            var eligible = Enumerable.Range(0, users.Length).Where(i => users[i] != first)
+                .OrderBy(i => shares[i]).ToArray();
+            var extra = SplitQuota(count, eligible.Length);
+            for (int i = 0; i < eligible.Length; i++) shares[eligible[i]] += extra[i];
+        }
         return users.Select((id, index) => started.GetValueOrDefault(id) + shares[index]).ToArray();
     }
 
