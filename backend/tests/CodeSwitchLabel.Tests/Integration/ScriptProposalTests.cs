@@ -397,6 +397,15 @@ public sealed class ScriptProposalTests : IntegrationTestBase
             Comment = "Sai chính tả"
         }, ct);
 
+        var incomplete = await ProposalService.SaveDraftAsync(tao.ProposalId, ReviewerUserId,
+            new SaveProposalDraftRequest
+            {
+                CsContent = "[vi]Em nên [en]scan [vi]tài liệu mới này.",
+                ViContent = "[vi]Em nên quét tài liệu mới này.",
+                Alignment = [new AlignmentItem { Source = "scan", Target = "" }]
+            }, ct);
+        Assert.Equal("", Assert.Single(incomplete.Alignment).Target);
+
         var nhap = await ProposalService.SaveDraftAsync(tao.ProposalId, ReviewerUserId,
             new SaveProposalDraftRequest
             {

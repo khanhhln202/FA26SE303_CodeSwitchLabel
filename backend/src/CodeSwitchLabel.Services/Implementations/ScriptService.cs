@@ -219,7 +219,7 @@ public class ScriptService(
         if (progress is not null) await progress(0, items.Count, ct);
 
         var domainCode = string.IsNullOrWhiteSpace(domain) ? null : await domains.ResolveActiveAsync(domain, ct);
-        return await ImportCoreAsync(domainCode, items, [], fileName, batchName, importedById, false, waveId, ct, progress, importJobId, bufferQty, claimId);
+        return await ImportCoreAsync(domainCode, items, [], fileName, batchName, importedById, waveId, ct, progress, importJobId, bufferQty, claimId);
     }
 
     public Task<ImportResultDto> ImportAsync(
@@ -243,9 +243,6 @@ public class ScriptService(
         var cap = await config.GetIntAsync(ConfigKeys.ImportMaxScriptsPerBatch, 100_000, ct);
         var pairs = await RawScriptTextParser.ParseAsync(textFile, ct, cap);
         if (progress is not null) await progress(0, pairs.Count, ct);
-
-        // Chỉ cho phép thiếu nghĩa trong luồng chờ duyệt. Import tự duyệt luôn cần đủ nghĩa.
-        const bool allowEmptyTargets = true;
 
         var items = new List<ImportScriptItem>(pairs.Count);
         var skipped = new List<ImportSkippedDto>();
@@ -281,7 +278,7 @@ public class ScriptService(
                 await progress(i + 1, pairs.Count, ct);
         }
 
-        return await ImportCoreAsync(domainCode, items, skipped, fileName, batchName, importedById, allowEmptyTargets, waveId, ct,
+        return await ImportCoreAsync(domainCode, items, skipped, fileName, batchName, importedById, waveId, ct,
             importJobId: importJobId, bufferQty: bufferQty, claimId: claimId);
     }
 
@@ -291,7 +288,7 @@ public class ScriptService(
 
     private async Task<ImportResultDto> ImportCoreAsync(
         string? batchDomain, List<ImportScriptItem> items, List<ImportSkippedDto> skipped,
-        string fileName, string? batchName, long importedById, bool allowEmptyTargets, long? waveId, CancellationToken ct,
+        string fileName, string? batchName, long importedById, long? waveId, CancellationToken ct,
         Func<int, int, CancellationToken, Task>? progress = null, long? importJobId = null, int? bufferQty = null, Guid? claimId = null)
     {
         // Only JSON without a batch override can have different domains per row.
@@ -366,7 +363,7 @@ public class ScriptService(
                 }
 
                 var domain = batchDomain ?? DomainService.ResolveActive(item.Domain ?? string.Empty, topics);
-                var words = ScriptPairRules.BuildWords(item.Alignment ?? [], cs, allowEmptyTargets && !validateOnImport);
+                var words = ScriptPairRules.BuildWords(item.Alignment ?? [], cs, !validateOnImport);
                 var now = clock.GetUtcNow();
 
                 var script = new Script
@@ -657,31 +654,7 @@ public class ScriptService(
             ?? throw new NotFoundException("batch_not_found", $"Không tìm thấy batch #{batchId}.");
 
         var query = _db.Scripts.AsNoTracking().Where(s => s.ImportBatchId == batchId);
-        var total = await query.CountAsync(ct);
-        var scripts = await query
-            .OrderBy(s => s.ScriptId)
-            .Skip((request.Page - 1) * request.PageSize)
-            .Take(request.PageSize)
-            .AsSplitQuery()
-            .Include(s => s.Creator)
-            .Include(s => s.Reviews).ThenInclude(r => r.User)
-            .Include(s => s.Reviews).ThenInclude(r => r.ErrorReason)
-            .Include(s => s.TaskScripts).ThenInclude(ts => ts.Task)
-            .Include(s => s.TaskScripts).ThenInclude(ts => ts.AssigneeUser)
-            .Include(s => s.Recordings).ThenInclude(r => r.Speaker)
-            .Include(s => s.Recordings).ThenInclude(r => r.Reviews).ThenInclude(r => r.Reviewer)
-            .Include(s => s.Recordings).ThenInclude(r => r.Reviews)
-                .ThenInclude(r => r.RejectionReasons).ThenInclude(r => r.Reason)
-            .Include(s => s.Proposals).ThenInclude(p => p.Proposer)
-            .Include(s => s.Proposals).ThenInclude(p => p.DecidedByUser)
-            .Include(s => s.Proposals).ThenInclude(p => p.ErrorReason)
-            .ToListAsync(ct);
-
-        return new PagedResult<ImportBatchScriptDto>(
-            [.. scripts.Select(script => MapBatchScript(script, "batch", batch.BatchName))],
-            request.Page,
-            request.PageSize,
-            total);
+        return await BatchPage(query, request, "batch", batch.BatchName, ct);
     }
 
     public async Task<PagedResult<ImportBatchScriptDto>> GetWaveScriptsAsync(
@@ -690,6 +663,28 @@ public class ScriptService(
         var wave = await _db.Waves.AsNoTracking().FirstOrDefaultAsync(w => w.WaveId == waveId, ct)
             ?? throw new NotFoundException("wave_not_found", $"Không tìm thấy chiến dịch #{waveId}.");
         var query = _db.Scripts.AsNoTracking().Where(s => s.WaveId == waveId);
+        return await BatchPage(query, request, "Wave", wave.WaveName, ct);
+    }
+
+    private static async Task<PagedResult<ImportBatchScriptDto>> BatchPage(
+        IQueryable<Script> query, PageRequest request, string source, string name, CancellationToken ct)
+    {
+        var filter = request as BatchScriptQuery;
+        if (filter?.Query?.Trim().ToLowerInvariant() is { Length: > 0 } q)
+            query = query.Where(s => s.ScriptId.ToLower().Contains(q) ||
+                s.CsContent.ToLower().Replace("[vi]", "").Replace("[en]", "").Contains(q) ||
+                s.ViContent.ToLower().Replace("[vi]", "").Replace("[en]", "").Contains(q) ||
+                s.TaskScripts.Any(t => (t.Task.Description != null && t.Task.Description.ToLower().Contains(q)) ||
+                    (t.AssigneeUser != null && t.AssigneeUser.FullName.ToLower().Contains(q))) ||
+                s.Recordings.Any(t => t.Speaker.FullName.ToLower().Contains(q)));
+
+        var group = filter?.Group?.ToLowerInvariant();
+        if (group is not (null or "all"))
+        {
+            string[] statuses = group == "intask" ? ["waiting", "pendingreview"] : [group];
+            var ids = query.Select(Inventory).Where(row => statuses.Contains(row.Status.ToLower())).Select(row => row.Id);
+            query = query.Where(s => ids.Contains(s.ScriptId));
+        }
         var total = await query.CountAsync(ct);
         var scripts = await query
             .OrderBy(s => s.ScriptId)
@@ -711,9 +706,35 @@ public class ScriptService(
             .ToListAsync(ct);
 
         return new PagedResult<ImportBatchScriptDto>(
-            [.. scripts.Select(script => MapBatchScript(script, "Wave", wave.WaveName))],
+            [.. scripts.Select(script => MapBatchScript(script, source, name))],
             request.Page, request.PageSize, total);
     }
+
+    private sealed record InventoryRow
+    {
+        public required string Id { get; init; }
+        public required string Status { get; init; }
+    }
+
+    // Use the same precedence in SQL before pagination and on the loaded entities.
+    private static readonly System.Linq.Expressions.Expression<Func<Script, InventoryRow>> Inventory =
+        s => new InventoryRow
+        {
+            Id = s.ScriptId,
+            Status = s.Status == ScriptStatus.PendingValidation ? "PendingReview" :
+            s.Status == ScriptStatus.Rejected || s.Status == ScriptStatus.Deactivated ||
+            s.TaskScripts.Any(t => t.Task.TaskType == TaskType.Recording && t.Task.Status != WorkTaskStatus.Cancelled &&
+                t.Status == TaskScriptStatus.Reported) ? "Locked" :
+            s.Recordings.Any(t => t.Status == RecordingStatus.PendingReview) ? "PendingReview" :
+            s.TaskScripts.Any(t => t.Task.TaskType == TaskType.Recording && t.Task.Status != WorkTaskStatus.Cancelled &&
+                t.Status == TaskScriptStatus.Completed) ||
+            s.Recordings.Any(t => t.Status == RecordingStatus.Approved) ? "Recorded" :
+            s.TaskScripts.Any(t => t.Task.TaskType == TaskType.Recording && t.Task.Status != WorkTaskStatus.Cancelled &&
+                (t.Status == TaskScriptStatus.Pending || t.Status == TaskScriptStatus.Buffer || t.Status == TaskScriptStatus.Skipped))
+                ? "Waiting" : "Available"
+        };
+
+    private static readonly Func<Script, InventoryRow> Classify = Inventory.Compile();
 
     private static ImportBatchScriptDto MapBatchScript(Script script, string sourceType, string sourceName)
     {
@@ -731,17 +752,7 @@ public class ScriptService(
         var latestScriptReview = script.Reviews.OrderByDescending(r => r.ReviewedAt).FirstOrDefault();
         var latestProposal = script.Proposals.OrderByDescending(p => p.CreatedAt).FirstOrDefault();
 
-        var inventoryStatus = script.Status switch
-        {
-            ScriptStatus.PendingValidation => "PendingReview",
-            ScriptStatus.Rejected or ScriptStatus.Deactivated => "Locked",
-            _ when activeTaskScripts.Any(ts => ts.Status == TaskScriptStatus.Reported) => "Locked",
-            _ when script.Recordings.Any(r => r.Status == RecordingStatus.PendingReview) => "PendingReview",
-            _ when activeTaskScripts.Any(ts => ts.Status == TaskScriptStatus.Completed) => "Recorded",
-            _ when script.Recordings.Any(r => r.Status == RecordingStatus.Approved) => "Recorded",
-            _ when activeTaskScripts.Any(ts => ts.Status is TaskScriptStatus.Pending or TaskScriptStatus.Buffer or TaskScriptStatus.Skipped) => "Waiting",
-            _ => "Available"
-        };
+        var inventoryStatus = Classify(script).Status;
 
         var history = new List<ImportBatchScriptEventDto>
         {
@@ -807,7 +818,12 @@ public class ScriptService(
             latestRecording?.Speaker.FullName ?? latestTaskScript?.AssigneeUser?.FullName,
             latestAudioReview?.Reviewer.FullName ?? latestScriptReview?.User.FullName ?? latestProposal?.DecidedByUser?.FullName,
             latestErrorReason,
-            [.. history.OrderBy(item => item.At)]);
+            [.. history.OrderBy(item => item.At)],
+            [.. script.Recordings.Where(r => r.DiscardedAt == null &&
+                    r.Status is RecordingStatus.Approved or RecordingStatus.PendingReview)
+                .OrderByDescending(r => r.RecordedAt).ThenBy(r => r.RecordingId)
+                .Select(r => new BatchAudioDto(r.RecordingId, r.SentenceVariant, r.Status,
+                    r.SpeakerId, r.TaskId, r.DurationSec, r.RecordedAt))]);
     }
 
     /// <summary>Accept pending scripts in an imported batch.</summary>
@@ -907,7 +923,11 @@ public class ScriptService(
         var cs = request.CsContent.Trim();
         var vi = request.ViContent.Trim();
 
-        var plan = await ScriptPairRules.ValidateEditContentAsync(repository, script, cs, vi, request.Alignment, ct);
+        var pending = script.Status == ScriptStatus.PendingValidation;
+        var plan = await ScriptPairRules.ValidateEditContentAsync(repository, script, cs, vi, request.Alignment, ct,
+            allowEmptyTargets: pending);
+        if (!pending)
+            ScriptPairRules.RequireTranslations(plan.Cs, ScriptPairRules.ToAlignment(plan.Words ?? script.Words), scriptId);
         ScriptPairRules.ApplyEdit(repository, script, plan);
 
         await repository.SaveChangesAsync(ct);
@@ -999,6 +1019,10 @@ public class ScriptService(
                 script.Status = ScriptStatus.Rejected;
                 break;
         }
+
+        if (action is ScriptReviewAction.Accepted or ScriptReviewAction.Edited)
+            ScriptPairRules.RequireTranslations(edit?.Cs ?? script.CsContent,
+                ScriptPairRules.ToAlignment(edit?.Words ?? script.Words), scriptId);
 
         repository.AddReview(review);
 
@@ -1186,7 +1210,6 @@ public class ScriptService(
         string cs;
         string ve;
         List<AlignmentItem> alignment;
-        var allowEmptyTargets = false;
         string? semanticWarning = null;
 
         if (hasRaw)
@@ -1207,11 +1230,6 @@ public class ScriptService(
             ve = CodeSwitchText.ViTag + viRaw;
             alignment = labeled.Alignment;
             semanticWarning = labeled.SemanticWarning;
-
-            // Luật có thể để trống nghĩa tiếng Việt; câu chờ duyệt cho qua như luồng
-            // import .txt để người duyệt điền sau. Admin tạo câu vào thẳng Validated
-            // nên vẫn bắt buộc đủ nghĩa, không có bước duyệt nào điền hộ.
-            allowEmptyTargets = status == ScriptStatus.PendingValidation;
         }
         else
         {
@@ -1241,7 +1259,7 @@ public class ScriptService(
 
         // Mỗi từ tiếng Anh phải có ĐÚNG một dòng script_word, nếu không trigger defer
         // trg_script_word_consistency sẽ chặn lúc COMMIT — nên alignment phải phủ đủ số từ.
-        var words = ScriptPairRules.BuildWords(alignment, cs, allowEmptyTargets);
+        var words = ScriptPairRules.BuildWords(alignment, cs, status == ScriptStatus.PendingValidation);
 
         // Chữ số thứ ba của mã lấy từ chính các dòng script_word, không tin giá trị client gửi:
         // mã và bảng script_word phải luôn khớp nhau.

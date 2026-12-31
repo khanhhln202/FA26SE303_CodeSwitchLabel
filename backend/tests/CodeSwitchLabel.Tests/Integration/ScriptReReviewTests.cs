@@ -30,15 +30,19 @@ public sealed class ScriptReReviewTests : IntegrationTestBase
     {
     }
 
-    private Task<Script> CreatePendingScriptAsync()
+    private async Task<Script> CreatePendingScriptAsync()
     {
         var token = Guid.NewGuid().ToString("N")[..8];
 
-        return CreateScriptAsync(
+        var script = await CreateScriptAsync(
             $"[vi]Em nên [en]scan [vi]tài liệu mã {token} này.",
             $"[vi]Em nên quét tài liệu mã {token} này.",
             "ItTechnology",
             SpeakerUserId);
+        script.Words.Add(new ScriptWord { EnWord = "scan", ViWord = "quét", WordPosition = 1,
+            Relation = ScriptWordRelation.SemanticEquivalent });
+        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        return script;
     }
 
     private async Task AddAcceptedReviewAsync(string scriptId, DateTimeOffset reviewedAt)

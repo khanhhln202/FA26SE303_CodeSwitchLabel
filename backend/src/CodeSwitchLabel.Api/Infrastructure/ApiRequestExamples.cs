@@ -64,6 +64,10 @@ internal static class ApiRequestExamples
         "AssignTextBatchRequest" => new { userId = 101, count = 10 },
         "SetTaskVideosRequest" => new { videos = new[] { new { sourceVideoId = 101, reviewerUserId = 102 } } },
         "AttachTaskRequest" => new { waveId = 101 },
+        "CloseShortRequest" => new { expectedStage = "Reserve", version = 4, requestId = "close-101", reason = "Hết thời gian ghi bổ sung" },
+        "SplitChildrenRequest" => new { version = 4, requestId = "split-101", splits = new[] {
+            new { kind = "Reserve", taskScriptIds = new[] { 81 }, fromUserId = 101,
+                assignment = new { userId = 102, targetQty = 1 }, deadline = End } } },
         "AdvanceRequest" => new { expectedStage="Review", version=2, requestId="advance-101-2" },
         "ReserveRequest" => new { scriptIds=new[]{Script},requestId="reserve-101-1" },
         "ChildRequest" => new { kind="Reserve", taskScriptIds=new[]{81,82},fromUserId=101,

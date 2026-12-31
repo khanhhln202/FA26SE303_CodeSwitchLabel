@@ -134,7 +134,7 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
     }
 
     [Fact]
-    public async Task RetakeGroup_CapsAssigneeDoneAtMemberTarget()
+    public async Task RetakeGroupShowsOverTargetHumanWork()
     {
         var ct = TestContext.Current.CancellationToken;
         var (manager, wave) = await TaoDotAsync(Dau(), ct);
@@ -161,8 +161,9 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         var row = (await Tasks.GetRowAsync(review.TaskId, ct))!;
         Assert.Equal(2, Assert.Single(row.Assignees).Done);
         var detail = await ReviewService.GetTaskAsync(review.TaskId, id, ct);
-        Assert.Equal(1, detail.Summary.Progress.Done);
-        Assert.Equal(1, Assert.Single(detail.Summary.Assignees, a => a.UserId == id).Done);
+        Assert.Equal(2, detail.Summary.Progress.Done);
+        Assert.Equal(200, detail.Summary.Progress.Percent);
+        Assert.Equal(2, Assert.Single(detail.Summary.Assignees, a => a.UserId == id).Done);
         Assert.Equal(2, Assert.Single(detail.Summary.Assignees, a => a.UserId == id).CompletedReviews);
     }
 
@@ -462,6 +463,50 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         review.RecordingTaskId = child.TaskId;
         await Db.SaveChangesAsync(ct);
         return (child, review, take);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PanelChangeSplitsOnlyUntouchedPairs(bool replace)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 10, manager.UserId);
+        var users = new List<long> { ReviewerUserId };
+        for (var n = 0; n < 3; n++)
+            users.Add((await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: $"Panel {n}")).UserId);
+        WorkTask? review = null;
+        for (var n = 0; n < 4; n++)
+        {
+            var script = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+                "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+            var cs = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+            var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+            cs.TaskId = vi.TaskId = source.TaskId;
+            if (review == null)
+            {
+                review = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, cs.RecordingId, users.Take(3).ToArray(), 10, ct);
+                review.RecordingTaskId = source.TaskId;
+            }
+            else Db.TaskRecordings.Add(new TaskRecording { TaskId = review.TaskId, RecordingId = cs.RecordingId });
+            Db.TaskRecordings.Add(new TaskRecording { TaskId = review.TaskId, RecordingId = vi.RecordingId });
+            await Db.SaveChangesAsync(ct);
+            if (n < 2) await DuyetAsync(cs.RecordingId, ReviewerUserId, review.TaskId, 1, ct);
+            if (n == 0) await DuyetAsync(vi.RecordingId, ReviewerUserId, review.TaskId, 1, ct);
+        }
+        var id = review!.TaskId;
+        var detail = replace
+            ? await TaskService.SetAssignmentsAsync(id, new SetTaskAssignmentsRequest
+                { Assignments = users.Select(u => new AssignmentQuotaRequest { UserId = u }).ToList() }, ct, manager.UserId)
+            : await TaskService.AssignAsync(id, [users.Last()], ct, manager.UserId);
+        // One completed pair, one partial pair, two untouched pairs needing two reviews each.
+        Assert.Equal(3, detail.Assignments.Single(a => a.UserId == ReviewerUserId).TargetQty);
+        Assert.All(detail.Assignments.Where(a => a.UserId != ReviewerUserId), a => Assert.Equal(1, a.TargetQty));
+        Assert.Equal(3, await Db.Reviews.CountAsync(v => v.TaskId == id, ct));
+        var retry = await TaskService.SetAssignmentsAsync(id, new()
+            { Assignments = users.Select(u => new AssignmentQuotaRequest { UserId = u }).ToList() }, ct, manager.UserId);
+        Assert.Equal(6, retry.Assignments.Sum(a => a.TargetQty));
     }
 
     [Theory]

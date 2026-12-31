@@ -26,6 +26,35 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task BatchExportUsesFiltersAcrossPagesAndRequiresManagementRole()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var batch = new ImportBatch { ImportedBy = AdminUserId, FileName = "csv.json", BatchName = "CSV",
+            ScriptCount = 2, CreatedAt = DateTimeOffset.UtcNow };
+        Db.ImportBatches.Add(batch);
+        await Db.SaveChangesAsync(ct);
+        foreach (var word in new[] { "export", "other" })
+        {
+            var script = await CreateValidatedScriptAsync($"[vi]Câu, [en]{word} {Guid.NewGuid():N}.",
+                $"[vi]Câu tiếng Việt {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+            script.ImportBatchId = batch.BatchId;
+            Db.ScriptWords.Add(new ScriptWord { ScriptId = script.ScriptId, WordPosition = 1, EnWord = word, ViWord = "từ" });
+            await Db.SaveChangesAsync(ct);
+        }
+        await CommitTestTransactionAsync();
+        using var manager = fixture.CreateClientWithAuth(await fixture.GetManagerTokenAsync());
+        using var speaker = fixture.CreateClientWithAuth(await fixture.GetSpeakerTokenAsync());
+        var path = $"/api/scripts/import/batches/{batch.BatchId}/scripts.csv?group=available&query=export&page=2&pageSize=1";
+        Assert.Equal(HttpStatusCode.Forbidden, (await speaker.GetAsync(path, ct)).StatusCode);
+        var result = await manager.GetAsync(path, ct);
+        result.EnsureSuccessStatusCode();
+        Assert.Equal("text/csv", result.Content.Headers.ContentType?.MediaType);
+        var csv = await result.Content.ReadAsStringAsync(ct);
+        Assert.Contains("\"[vi]Câu, [en]export", csv);
+        Assert.DoesNotContain("[en]other", csv);
+    }
+
+    [Fact]
     public async Task AdminWarehouse_VideoAssignmentSetsBothStagesAndRemovesVideoFromPicker()
     {
         var ct = TestContext.Current.CancellationToken;

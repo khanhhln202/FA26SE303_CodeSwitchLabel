@@ -85,7 +85,7 @@ internal static class RuleBasedLabeler
     }
 
     /// <summary>
-    /// Trả câu đã chèn nhãn và một alignment cho mỗi từ tiếng Anh. Nghĩa tiếng Việt là đoạn
+    /// Trả câu đã chèn nhãn và một alignment cho mỗi từ tiếng Anh khác nhau. Nghĩa tiếng Việt là đoạn
     /// giữa hai từ chung của hai câu; hết chữ Việt tương ứng thì nghĩa để trống.
     /// <paramref name="learned"/> là vai trò từ LLM đã xác nhận ở các video trước.
     /// </summary>
@@ -110,7 +110,7 @@ internal static class RuleBasedLabeler
         var anchorVi = anchors.ToDictionary(a => a.Cs, a => a.Vi);
         var alignment = new List<AlignmentItem>(englishWords.Count);
 
-        foreach (var (index, word) in englishWords)
+        foreach (var (index, word) in englishWords.DistinctBy(x => x.Word, StringComparer.OrdinalIgnoreCase))
         {
             alignment.Add(new AlignmentItem
             {

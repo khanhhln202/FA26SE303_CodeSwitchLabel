@@ -105,6 +105,18 @@ public record ImportBatchDetailDto(
     DateTimeOffset CreatedAt,
     IReadOnlyList<string> ScriptIds);
 
+public record BatchScriptQuery : PageRequest
+{
+    [StringLength(200)]
+    public string? Query { get; init; }
+
+    [RegularExpression("(?i)^(all|available|inTask|recorded|locked|waiting|pendingReview)$")]
+    public string? Group { get; init; }
+}
+
+public record BatchAudioDto(string RecordingId, SentenceVariant Variant, RecordingStatus Status,
+    long SpeakerId, long? TaskId, decimal DurationSec, DateTimeOffset RecordedAt);
+
 public record ImportBatchScriptDto(
     string ScriptId,
     string CsContent,
@@ -118,7 +130,7 @@ public record ImportBatchScriptDto(
     string? SpeakerName,
     string? ReviewerName,
     string? ErrorReason,
-    IReadOnlyList<ImportBatchScriptEventDto> History);
+    IReadOnlyList<ImportBatchScriptEventDto> History, IReadOnlyList<BatchAudioDto> Recordings);
 
 public record ImportBatchScriptEventDto(
     DateTimeOffset At,

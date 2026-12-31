@@ -169,6 +169,14 @@ public class WavesController(CodeSwitchLabelDbContext db,
         long id, [FromBody] FillWaveScriptsRequest request, CancellationToken ct)
         => Ok(await waveService.FillAvailableScriptsFromFreeBatchesAsync(id, request, ct));
 
+    /// <summary>Xuất CSV tất cả câu trong đợt khớp bộ lọc, không giới hạn theo trang.</summary>
+    /// <remarks>Truyền mã đợt và các bộ lọc query, group giống danh sách câu. Tệp CSV UTF-8 chứa tất cả kết quả phù hợp, không phụ thuộc page và pageSize.</remarks>
+    [HttpGet("/api/admin/recording-batches/{id:long}/scripts.csv")]
+    [HttpGet("{id:long}/scripts.csv")]
+    [Produces("text/csv")]
+    public Task ExportWaveScripts(long id, [FromQuery] BatchScriptQuery filter, CancellationToken ct)
+        => BatchCsv.WriteAsync(Response, $"wave-{id}", filter, page => scriptService.GetWaveScriptsAsync(id, page, ct), ct);
+
     /// <summary>Danh sách script thuộc Wave, có trạng thái và lịch sử.</summary>
     /// <remarks>
     /// Admin và Task Manager truyền mã đợt để tra cứu các cặp câu và lịch sử xử lý theo trang, kể cả câu hiện chưa sẵn sàng giao.
@@ -182,7 +190,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> RecordingBatchScripts(
-        long id, [FromQuery] PageRequest request, CancellationToken ct)
+        long id, [FromQuery] BatchScriptQuery request, CancellationToken ct)
         => Ok(await scriptService.GetWaveScriptsAsync(id, request, ct));
 
     /// <summary>Tạo đợt mới cho Task Manager hiện tại hoặc giao một đợt cho Manager (Admin).</summary>
@@ -325,7 +333,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     [HttpGet("{id:long}/scripts")]
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> WaveScripts(
-        long id, [FromQuery] PageRequest page, CancellationToken ct)
+        long id, [FromQuery] BatchScriptQuery page, CancellationToken ct)
         => Ok(await scriptService.GetWaveScriptsAsync(id, page, ct));
 
     /// <summary>Dashboard chiến dịch: quy mô câu, thời lượng audio và nhân khẩu Speaker.</summary>

@@ -21,7 +21,10 @@ public record AsrWord(decimal StartSec, decimal EndSec, string Text);
 /// </summary>
 public record AsrTranscript(
     string Text, string Model, IReadOnlyList<AsrSegment> Segments,
-    IReadOnlyList<AsrWord>? Words = null);
+    IReadOnlyList<AsrWord>? Words = null)
+{
+    public IReadOnlyList<decimal> UncertainCuts { get; init; } = [];
+}
 
 /// <summary>
 /// Chuyển một file âm thanh thành chữ. Tầng nghiệp vụ chỉ biết interface này, nên đổi

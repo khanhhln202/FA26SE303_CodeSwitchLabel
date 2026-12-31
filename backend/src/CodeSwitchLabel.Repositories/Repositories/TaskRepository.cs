@@ -90,6 +90,7 @@ public interface ITaskRepository
     Task<bool> HasSubmittedWorkAsync(long taskId, CancellationToken ct = default);
 
     Task<WorkTask?> GetForUpdateAsync(long taskId, CancellationToken ct = default);
+    Task<WorkTask?> GetSnapshotAsync(long taskId, CancellationToken ct);
     Task<WorkTask?> ScheduledRecordingAsync(long taskId, CancellationToken ct);
 
     /// <summary>
@@ -179,6 +180,7 @@ public interface ITaskRepository
     /// ở chỗ nộp rồi vẫn có thể chưa được duyệt đạt.
     /// </summary>
     Task<bool> ReachedQuotaAsync(long taskId, Recording submitted, int quota, CancellationToken ct);
+    Task<(int Untouched, Dictionary<long, int> Started)> RecordingReviewPoolAsync(long taskId, CancellationToken ct);
     Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(long taskId, TaskType type, CancellationToken ct = default);
     Task<(int Recording, int Reviews, int Overdue)> OverviewCountsAsync(DateTimeOffset now, CancellationToken ct);
     Task<List<AssigneeSummaryRow>> GetAssigneeSummaryAsync(DateTimeOffset now, CancellationToken ct = default);
@@ -355,6 +357,11 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
     /// chính nên nhiều nhất một dòng. EF không đọc được mệnh đề WHERE nằm trong SQL thô, nên với
     /// <c>First</c> nó tưởng đây là "lấy một dòng bất kỳ trong bảng" và cảnh báo kết quả không đoán được.
     /// </remarks>
+    public Task<WorkTask?> GetSnapshotAsync(long taskId, CancellationToken ct) =>
+        reads != null && InteractiveReads.OutsideTransaction(db)
+            ? reads.TaskSnapshotAsync(taskId, ct)
+            : db.WorkTasks.AsNoTracking().SingleOrDefaultAsync(t => t.TaskId == taskId, ct);
+
     public Task<WorkTask?> ScheduledRecordingAsync(long taskId, CancellationToken ct) =>
         db.WorkTasks.AsNoTracking().SingleOrDefaultAsync(t => t.TaskId == taskId && t.RecordingUntil != null, ct);
 
@@ -375,7 +382,7 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
             .Where(a => a.TaskId == taskId &&
                         (a.AssignmentStatus == AssignmentStatus.Active ||
                          a.AssignmentStatus == AssignmentStatus.Completed))
-            .OrderBy(a => a.AssignedAt)
+            .OrderBy(a => a.AssignedAt).ThenBy(a => a.AssignmentId)
             .ToListAsync(ct);
 
     public Task<List<TaskAssignment>> GetAssignmentHistoryAsync(long taskId, CancellationToken ct = default) =>
@@ -652,6 +659,29 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                 g => g.ToDictionary(x => x.UserId, x => x.Submitted));
         }
         throw new ArgumentOutOfRangeException(nameof(type));
+    }
+
+    public async Task<(int Untouched, Dictionary<long, int> Started)> RecordingReviewPoolAsync(
+        long taskId, CancellationToken ct)
+    {
+        // Both audio variants and repeated takes represent one speaker/script pair.
+        var pairs = db.TaskRecordings.Where(q => q.TaskId == taskId)
+            .GroupBy(q => new { q.Recording.SpeakerId, q.Recording.ScriptId });
+        var untouched = pairs.Where(g =>
+            g.Any(q => q.Status == TaskRecordingStatus.Queued && q.Recording.Status == RecordingStatus.PendingReview) &&
+            !g.Any(q => q.Recording.Reviews.Any() || q.Recording.DiscardedBy != null ||
+                q.Status == TaskRecordingStatus.Reviewed || q.Recording.Status == RecordingStatus.Rejected))
+            .Select(g => new { User = (long?)null, g.Key.SpeakerId, g.Key.ScriptId });
+        var votes = db.Reviews.Where(v => v.TaskId == taskId)
+            .Select(v => new { User = (long?)v.ReviewerId, v.Recording.SpeakerId, v.Recording.ScriptId });
+        var discarded = db.TaskRecordings.Where(q => q.TaskId == taskId &&
+                q.Status == TaskRecordingStatus.Reviewed && q.Recording.DiscardedBy != null)
+            .Select(q => new { User = q.Recording.DiscardedBy, q.Recording.SpeakerId, q.Recording.ScriptId });
+        // Use one snapshot so a concurrent first vote cannot count a pair twice.
+        var counts = await votes.Union(discarded).Concat(untouched).GroupBy(p => p.User)
+            .Select(g => new { User = g.Key, Count = g.Count() }).ToListAsync(ct);
+        return (counts.SingleOrDefault(x => x.User == null)?.Count ?? 0,
+            counts.Where(x => x.User.HasValue).ToDictionary(x => x.User!.Value, x => x.Count));
     }
 
     public async Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(
@@ -1098,7 +1128,7 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
         // Sort ranked-first (approval DESC, overdue ASC, load ASC); name last for stability.
         // Speakers with no recordings have NULL rate and sort after rated speakers.
         var users = await db.AppUsers.AsNoTracking()
-            .Where(u => u.Status == UserStatus.Active && u.Role.RoleName == role)
+            .Where(u => u.Status == UserStatus.Active && u.Role.RoleName == role && u.Email != AiReviewer.Email)
             .LeftJoin(db.SpeakerPerformance, u => u.UserId, perf => perf.UserId, (u, perf) => new { u, perf })
             .Select(x => new
             {
@@ -1498,8 +1528,9 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
     /// </summary>
     public Task<List<TaskRow>> GetFamilyAsync(long[] ids,CancellationToken ct) =>
         reads != null && InteractiveReads.OutsideTransaction(db) && ids.Length <= 32 ? reads.FamilyAsync(ids, ct) :
-        ProjectRows(db.WorkTasks.AsNoTracking().Where(t=>ids.Contains(t.TaskId) ||
-            ids.Contains(t.RecordingTaskId??-1) || ids.Contains(t.ContributionTaskId??-1))).ToListAsync(ct);
+        ProjectRows(db.WorkTasks.AsNoTracking().Where(t => ids.Contains(t.TaskId) ||
+            (t.TaskType == TaskType.Review && t.RecordingTaskId.HasValue && ids.Contains(t.RecordingTaskId.Value)) ||
+            (t.ContributionTaskId.HasValue && ids.Contains(t.ContributionTaskId.Value)))).ToListAsync(ct);
 
     private IQueryable<TaskRow> ProjectRows(IQueryable<WorkTask> source, bool speakerView = false)
     {

@@ -12,13 +12,25 @@ public sealed class InteractiveReads(IServiceScopeFactory scopes, NpgsqlDataSour
 {
     private readonly ReadBatch<long, UserAuthState?> accounts = new(async (ids, ct) =>
     {
-        await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
-        var states = await db.AppUsers.AsNoTracking().Where(u => ids.Contains(u.UserId))
-            .Select(u => new { u.UserId, u.Status, u.Role.RoleName, u.PasswordHash })
-            .ToDictionaryAsync(u => u.UserId, u => new UserAuthState(u.Status, u.RoleName, u.PasswordHash), ct);
-        return ids.Select(id => states.GetValueOrDefault(id)).ToArray();
-    });
+        // One current database snapshot per batch, including duplicate and missing users.
+        // Preserve the input ordinal so auth state cannot be attributed to a different caller.
+        await using var cmd = source.CreateCommand("""
+            SELECT input.ord, u.status, r.role_name, u.password_hash
+            FROM unnest($1::bigint[]) WITH ORDINALITY AS input(id,ord)
+            JOIN app_user u ON u.user_id = input.id
+            JOIN role r ON r.role_id = u.role_id
+            """);
+        cmd.Parameters.Add(new NpgsqlParameter { Value = ids });
+        var states = new UserAuthState?[ids.Length];
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var index = checked((int)reader.GetInt64(0) - 1);
+            states[index] = new UserAuthState(reader.GetFieldValue<UserStatus>(1),
+                CodeSwitchLabelDbContext.ParseRole(reader.GetString(2)), reader.GetString(3));
+        }
+        return states;
+    }, capacity: 128);
 
     public Task<UserAuthState?> AccountAsync(long id, CancellationToken ct) => accounts.Read(id, ct);
 
@@ -85,6 +97,17 @@ public sealed class InteractiveReads(IServiceScopeFactory scopes, NpgsqlDataSour
 
     public Task<(int Submitted, int Approved, int Rejected, int Pending, int Failed)> TotalsAsync(
         long id, CancellationToken ct) => totals.Read(id, ct);
+
+    private readonly ReadBatch<long, WorkTask?> snapshots = new(async (ids, ct) =>
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+        var rows = await db.WorkTasks.AsNoTracking().Where(t => ids.Contains(t.TaskId))
+            .ToDictionaryAsync(t => t.TaskId, ct);
+        return ids.Select(id => rows.GetValueOrDefault(id)).ToArray();
+    }, uniqueKeys: true);
+
+    public Task<WorkTask?> TaskSnapshotAsync(long id, CancellationToken ct) => snapshots.Read(id, ct);
 
     private readonly ReadBatch<long, TaskRow?> taskDetails = new(async (ids, ct) =>
     {
@@ -250,7 +273,7 @@ public sealed class InteractiveReads(IServiceScopeFactory scopes, NpgsqlDataSour
 
     // Detach a batch before issuing SQL. A later request always starts a new snapshot.
     // Cancellation of one HTTP request must not abort other users' reads.
-    private sealed class ReadBatch<TKey, TValue>(Func<TKey[], CancellationToken, Task<TValue[]>> load, bool uniqueKeys = false)
+    private sealed class ReadBatch<TKey, TValue>(Func<TKey[], CancellationToken, Task<TValue[]>> load, bool uniqueKeys = false, int capacity = 32)
     {
         private sealed record Entry(TKey Key, TaskCompletionSource<TValue> Reply);
         private readonly object gate = new();
@@ -287,7 +310,7 @@ public sealed class InteractiveReads(IServiceScopeFactory scopes, NpgsqlDataSour
                 }
                 var batch = pending ?? start!;
                 batch.Entries.Add(entry);
-                if (batch.Entries.Count == 32)
+                if (batch.Entries.Count == capacity)
                 {
                     pending = null;
                     batch.Full.TrySetResult();

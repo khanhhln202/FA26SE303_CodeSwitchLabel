@@ -395,6 +395,15 @@ public class ScriptsController(
     public async Task<ActionResult<ImportBatchDetailDto>> GetBatch(long batchId, CancellationToken ct)
         => Ok(await scriptService.GetBatchAsync(batchId, ct));
 
+    /// <summary>Xuất CSV tất cả câu trong lô nhập khớp bộ lọc.</summary>
+    /// <remarks>Truyền mã lô nhập và các bộ lọc query, group giống danh sách câu. Tệp CSV UTF-8 chứa tất cả kết quả phù hợp, không phụ thuộc page và pageSize.</remarks>
+    [HttpGet("import/batches/{batchId:long}/scripts.csv")]
+    [Authorize(Roles = "Admin,TaskManager")]
+    [Produces("text/csv")]
+    public Task ExportImportScripts(long batchId, [FromQuery] BatchScriptQuery filter, CancellationToken ct)
+        => BatchCsv.WriteAsync(Response, $"import-{batchId}", filter,
+            page => scriptService.GetBatchScriptsAsync(batchId, page, ct), ct);
+
     /// <summary>Danh sách câu trong một batch, kèm trạng thái kho và lịch sử xử lý.</summary>
     /// <remarks>
     /// Truyền mã batch nhập để tra cứu các cặp câu theo trang. Trả 404 nếu batch không tồn tại.
@@ -408,7 +417,7 @@ public class ScriptsController(
     [ProducesResponseType(typeof(PagedResult<ImportBatchScriptDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<PagedResult<ImportBatchScriptDto>>> GetBatchScripts(
-        long batchId, [FromQuery] PageRequest request, CancellationToken ct)
+        long batchId, [FromQuery] BatchScriptQuery request, CancellationToken ct)
         => Ok(await scriptService.GetBatchScriptsAsync(batchId, request, ct));
 
     /// <summary>Gộp câu sẵn sàng của nhiều đợt nhập cùng chủ đề thành một đợt mới.</summary>

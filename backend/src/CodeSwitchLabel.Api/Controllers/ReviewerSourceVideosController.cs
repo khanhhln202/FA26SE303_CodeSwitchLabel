@@ -86,6 +86,12 @@ public class ReviewerSourceVideosController(
         => await sourceVideos.SetSegmentProgressAsync(
             id, segmentId, User.GetUserId(), request, ct);
 
+    /// <summary>Chốt video sau khi đã xác nhận cả hai bước trên từng câu. Checklist đã lưu phải đạt.</summary>
+    /// <remarks>Chỉ Reviewer đang giữ video ở chế độ Combined được chốt. Xác nhận transcript và nhãn của từng câu, điền nghĩa của từng cụm tiếng Anh trước khi gọi. Không gửi thân yêu cầu.</remarks>
+    [HttpPost("{id:long}/approve-segments")]
+    public Task<SourceVideoDto> ApproveSegments(long id, CancellationToken ct)
+        => sourceVideos.ApproveSegmentsAsync(id, User.GetUserId(), ct);
+
     /// <summary>Hoàn tất transcript, tự gợi ý nhãn và chuyển video sang chờ duyệt nhãn.</summary>
     /// <remarks>
     /// Chỉ Reviewer đang giữ video đó mới gọi được. Nếu dịch vụ AI không khả dụng hoặc trả kết quả

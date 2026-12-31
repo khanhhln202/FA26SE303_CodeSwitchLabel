@@ -11,6 +11,8 @@ public record RecordingStage(long RecordingTaskId, string Stage, RecordingSchedu
 
 public record CreateTaskRequest
 {
+    public const int MaxVideos = 1000;
+
     /// <summary>Để trống (null) = tạo task độc lập, gắn vào chiến dịch sau. Có giá trị thì kiểm tra quota/hạn như cũ.</summary>
     [Range(1, long.MaxValue, ErrorMessage = "Chiến dịch không hợp lệ.")]
     public long? WaveId { get; init; }
@@ -68,9 +70,10 @@ public record CreateTaskRequest
     public long? SourceContributionTaskId { get; init; }
 
     /// <summary>Task Video: danh sách mã video ưu tiên đưa vào task.</summary>
+    [MaxLength(MaxVideos)]
     public List<long>? VideoIds { get; init; }
 
-    [MaxLength(3)]
+    [MaxLength(MaxVideos)]
     public List<CreateVideoAssignmentRequest>? VideoAssignments { get; init; }
 
     /// <summary>Task Video: video không được tự động chọn để lấp chỉ tiêu.</summary>
@@ -195,7 +198,7 @@ public record AutoFillCriteria
 
 /// <summary>
 /// giao cho NHIỀU người cùng lúc. Task ghi âm chia tổng chỉ tiêu giữa Speakers;
-/// task Review ghép với recording cho mỗi Reviewer cùng chỉ tiêu vì họ duyệt chung pool.
+/// task Review ghép với recording chia hai lượt mỗi cặp giữa các Reviewer dùng chung hàng chờ.
 /// </summary>
 public record AssignTaskRequest
 {
@@ -214,7 +217,8 @@ public record AssignmentQuotaRequest
     [Range(1, long.MaxValue, ErrorMessage = "Người nhận không hợp lệ.")]
     public long UserId { get; init; }
 
-    [Range(1, 100_000, ErrorMessage = "Chỉ tiêu mỗi người phải từ 1 đến 100000.")]
+    // A recording reviewer can have no untouched pairs left. Other quotas are checked in the service.
+    [Range(0, 100_000, ErrorMessage = "Chỉ tiêu mỗi người phải từ 0 đến 100000.")]
     public int? TargetQty { get; init; }
 }
 
@@ -359,6 +363,7 @@ public record AddTaskItemsResult(int Added, IReadOnlyList<SkippedItemDto> Skippe
 
 public record TaskSearchRequest : PageRequest
 {
+    protected override int MaxPageSize => 500;
     public TaskType? TaskType { get; init; }
     public WorkTaskStatus? Status { get; init; }
     public long? AssigneeId { get; init; }
@@ -446,6 +451,7 @@ public record AssignTaskVideoRequest
 public record SetTaskVideosRequest
 {
     [Required]
+    [MaxLength(CreateTaskRequest.MaxVideos)]
     public List<AssignTaskVideoRequest> Videos { get; init; } = [];
 }
 

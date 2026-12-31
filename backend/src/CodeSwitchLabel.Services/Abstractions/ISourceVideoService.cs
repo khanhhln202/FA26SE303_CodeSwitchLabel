@@ -57,6 +57,8 @@ public interface ISourceVideoService
     Task<SourceVideoDto> ApproveAsync(
         long sourceVideoId, long reviewerId, CancellationToken ct = default);
 
+    Task<SourceVideoDto> ApproveSegmentsAsync(long sourceVideoId, long reviewerId, CancellationToken ct = default);
+
     Task<SourceVideoDto> ApproveCombinedAsync(
         long sourceVideoId, long reviewerId, ApproveCombinedSourceVideoReviewRequest request,
         CancellationToken ct = default);

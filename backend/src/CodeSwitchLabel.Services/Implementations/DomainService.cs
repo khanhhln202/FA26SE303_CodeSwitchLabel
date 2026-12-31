@@ -37,7 +37,11 @@ public class DomainService(CodeSwitchLabelDbContext db,
     public async Task<TopicDto> CreateAsync(string name, CancellationToken ct = default)
     {
         var cleanName = DomainCodeGenerator.CleanName(name);
-        var all = await GetAllAsync(ct);
+        await using var transaction = await db.BeginTransactionIfNeededAsync(ct);
+        // Serialize digit allocation across API instances. Read the catalog in a separate
+        // statement after the lock so READ COMMITTED sees the previous writer's digit.
+        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(431511, 0)", ct);
+        var all = await db.Domains.AsNoTracking().ToListAsync(ct);
 
         if (all.Any(d => d.IsActive && string.Equals(d.Name, cleanName, StringComparison.OrdinalIgnoreCase)))
         {
@@ -95,6 +99,7 @@ public class DomainService(CodeSwitchLabelDbContext db,
             throw;
         }
 
+        if (transaction != null) await transaction.CommitAsync(ct);
         return ToDto(domain);
     }
 

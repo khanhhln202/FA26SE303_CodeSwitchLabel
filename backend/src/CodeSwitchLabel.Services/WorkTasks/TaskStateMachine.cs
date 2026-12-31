@@ -48,6 +48,9 @@ public static class TaskStateMachine
     /// Ghim AwayFromZero vì Math.Round mặc định làm tròn kiểu ngân hàng: 12.5 ra 12 chứ không ra 13,
     /// lệch với Math.round bên JavaScript.
     /// </summary>
+    public static int ReviewerPercent(int done, int target) =>
+        target <= 0 ? 0 : (int)Math.Min(int.MaxValue, Math.Round(100.0 * done / target, MidpointRounding.AwayFromZero));
+
     public static int Percent(int done, int target) =>
         target <= 0 ? 0 : (int)Math.Min(100, Math.Round(100.0 * done / target, MidpointRounding.AwayFromZero));
 }

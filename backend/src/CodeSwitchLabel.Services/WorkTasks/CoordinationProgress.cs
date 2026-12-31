@@ -92,6 +92,7 @@ public sealed partial class CoordinationService
 
     public async Task<CoordinationTotals> Refresh(WorkTask root, CancellationToken ct)
     {
+        if (await ShortClosure(root, ct) is { } closedShort) return closedShort.Progress;
         var state = await Read(root, ct);
         var p = state.Progress;
         root.CoordinatedSubmitted = p.Submitted;
@@ -136,8 +137,7 @@ public sealed partial class CoordinationService
         }
         if (closed.Count > 0)
         {
-            var reviews = await db.WorkTasks.Where(t => t.Status == WorkTaskStatus.InProgress &&
-                (closed.Contains(t.RecordingTaskId ?? -1) || closed.Contains(t.ContributionTaskId ?? -1))).ToListAsync(ct);
+            var reviews = await LinkedReviews([.. closed]).Where(t => t.Status == WorkTaskStatus.InProgress).ToListAsync(ct);
             foreach (var review in reviews) review.Status = WorkTaskStatus.Completed;
         }
         foreach (var work in activeWork)
@@ -151,7 +151,7 @@ public sealed partial class CoordinationService
         }
         if (changed)
         {
-            var review = await db.WorkTasks.SingleOrDefaultAsync(t => t.RecordingTaskId == root.TaskId || t.ContributionTaskId == root.TaskId, ct);
+            var review = await LinkedReviews([root.TaskId]).SingleOrDefaultAsync(ct);
             if (review != null && review.Status != WorkTaskStatus.Cancelled) review.Status = root.Status;
         }
         await db.SaveChangesAsync(ct);
@@ -183,14 +183,17 @@ public sealed partial class CoordinationService
         string? stage, int page, int pageSize, CancellationToken ct)
     {
         if (page < 1 || pageSize is < 1 or > 200 || page > 1000000) throw Invalid("Trang không hợp lệ.");
-        var root = await Load(id, actor, admin, ct);
+        var root = await Load(id, actor, admin, ct, forUpdate: false);
         var state = await Read(root, ct);
         var now = clock.GetUtcNow();
         var family = await Family(state.Children.Select(c => c.TaskId).Append(id).ToArray(), ct);
         var summary = family[id];
         var childDtos = state.Children.Select(c => family[c.TaskId]).ToList();
         var kinds = childDtos.ToDictionary(c => c.TaskId, c => c.ChildKind);
-        var filtered = state.Items.Where(i => (userId == null || i.UserId == userId) &&
+        var closure = await ShortClosure(root, ct);
+        var items = closure == null ? state.Items : state.Items.Select(i => i.Status == "NeedsReplacement"
+            ? i with { Status = "Released", Reason = null } : i);
+        var filtered = items.Where(i => (userId == null || i.UserId == userId) &&
             (status == null || i.Status == status) && (stage == null || stage ==
             (i.TaskId == id ? root.CoordinationStage : kinds[i.TaskId]))).ToList();
         var reviewers = root.TaskType == TaskType.Recording
@@ -209,10 +212,24 @@ public sealed partial class CoordinationService
                     MidpointRounding.AwayFromZero)
             });
         }
+        var rows = filtered.Skip((page - 1) * pageSize).Take(pageSize).ToArray();
+        var scripts = rows.Select(i => i.ScriptId).Distinct().ToArray();
+        var previews = scripts.Length == 0 ? [] : await db.Scripts.Where(s => scripts.Contains(s.ScriptId))
+            .ToDictionaryAsync(s => s.ScriptId, s => s.CsContent, ct);
+        var rejected = rows.Where(i => i.Status == "Rejected" && i.UserId.HasValue).ToArray();
+        var feedback = root.TaskType != TaskType.Recording || rejected.Length == 0 ? [] :
+            await RetakeFeedbackQuery.LoadPageAsync(db, rejected.Select(i => i.TaskId).Distinct().ToArray(),
+                rejected.Select(i => i.UserId!.Value).Distinct().ToArray(),
+                rejected.Select(i => i.ScriptId).Distinct().ToArray(), ct);
+        var details = rows.Select(i => i with
+        {
+            Preview = previews.GetValueOrDefault(i.ScriptId),
+            RetakeReasons = feedback.GetValueOrDefault((i.TaskId, i.UserId ?? 0, i.ScriptId))
+        }).ToArray();
         return new(id, root.CoordinationStage, root.Version, root.Deadline <= now && root.Status == WorkTaskStatus.InProgress,
             root.RecordingUntil is { } end ? new(end, root.ReviewUntil!.Value, root.RetakeUntil!.Value, root.FinalReviewUntil!.Value, root.ReserveUntil, root.Version) : null,
             root.WriteUntil is { } write ? new(write, root.ReviewUntil!.Value, root.Version) : null,
-            state.Progress, childDtos, summary.Assignees, reviewers.Count > 0 ? reviewers : summary.Reviewers ?? [],
-            filtered.Count, filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList(), await ReportSummary(id, ct));
+            closure?.Progress ?? state.Progress, childDtos, summary.Assignees, reviewers.Count > 0 ? reviewers : summary.Reviewers ?? [],
+            filtered.Count, details, await ReportSummary(id, ct), closure?.CloseReason);
     }
 }

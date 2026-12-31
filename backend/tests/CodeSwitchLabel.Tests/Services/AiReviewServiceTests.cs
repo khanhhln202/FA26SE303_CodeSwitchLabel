@@ -293,6 +293,26 @@ public sealed class AiReviewServiceTests
     }
 
     [Fact]
+    public async Task WorkerResumesAfterProviderQuotaReturns()
+    {
+        var harness = new Harness();
+        harness.Repo.TiedIds = [RecordingId];
+        harness.Asr.RateLimited = true;
+        using var provider = new ServiceCollection()
+            .AddSingleton<ISystemConfigService>(new StubConfig(true))
+            .AddScoped<IAiReviewService>(_ => harness.Service)
+            .BuildServiceProvider();
+        var worker = new AiReviewWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<AiReviewWorker>.Instance);
+        var ct = TestContext.Current.CancellationToken;
+        for (var tick = 0; tick < 5; tick++) await worker.TickAsync(ct);
+        Assert.Empty(harness.Reviews.SubmittedFor);
+        harness.Asr.RateLimited = false;
+        await worker.TickAsync(ct);
+        Assert.Equal([RecordingId], harness.Reviews.SubmittedFor);
+    }
+
+    [Fact]
     public async Task Worker_ReachesHealthyRecordingAfterTwelveExhaustedRetries()
     {
         var harness = new Harness();
@@ -360,6 +380,7 @@ public sealed class AiReviewServiceTests
         public List<string> Heard { get; } = [];
 
         /// <summary>Gài lỗi hạ tầng (không phải AppException) cho đúng một bản ghi.</summary>
+        public bool RateLimited { get; set; }
         public HashSet<string> FailFor { get; } = [];
 
         public bool IsConfigured => Configured;
@@ -369,6 +390,7 @@ public sealed class AiReviewServiceTests
             Calls++;
             var recordingId = Path.GetFileNameWithoutExtension(fileName);
 
+            if (RateLimited) throw new UnprocessableException("asr_rate_limited", "wait");
             if (FailFor.Contains(recordingId))
                 throw new HttpRequestException($"ASR sập khi nghe {recordingId}.");
 

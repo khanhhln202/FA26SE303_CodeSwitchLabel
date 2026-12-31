@@ -1,6 +1,7 @@
 using CodeSwitchLabel.Repositories.Enums;
 using Microsoft.EntityFrameworkCore;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using CodeSwitchLabel.Tests.Infrastructure;
 
@@ -10,6 +11,18 @@ namespace CodeSwitchLabel.Tests.Integration;
 [Trait("Category", "Integration")]
 public class CoordinationApiTests(DatabaseFixture fixture) : ApiTestBase(fixture)
 {
+    [Theory]
+    [InlineData(200, 200)]
+    [InlineData(500, 500)]
+    [InlineData(501, 500)]
+    public async Task TaskListAllowsSamplePageSizes(int requested, int expected)
+    {
+        var result = await GetAsync($"/api/tasks?pageSize={requested}", await GetManagerTokenAsync());
+        result.EnsureSuccessStatusCode();
+        var page = await result.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+        Assert.Equal(expected, page.GetProperty("pageSize").GetInt32());
+    }
+
     [Theory]
     [InlineData("Recording", "recording-review", 28)]
     [InlineData("Contribution", "contribution-review", 11)]
@@ -93,6 +106,43 @@ public class StageVisibilityApiTests : IntegrationTestBase
     private readonly DatabaseFixture fixture;
 
     public StageVisibilityApiTests(DatabaseFixture fixture) : base(fixture) => this.fixture = fixture;
+
+    [Fact]
+    public async Task SupplementSplitRollsBackAndShortCloseIsGuardedAndReplayable()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = await CreateUserAsync(NewUniqueEmail("split-manager"), RoleName.TaskManager);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var wave = await CreateWaveAsync($"Split {Guid.NewGuid():N}", 10, today.AddDays(-1), today.AddDays(10), manager.UserId);
+        wave.AssignedTo = manager.UserId;
+        await Db.SaveChangesAsync(ct);
+        var root = await CreateTaskAsync(wave.WaveId, TaskType.Contribution, 1, manager.UserId);
+        root.CoordinationStage = "Review";
+        root.WriteUntil = DateTimeOffset.UtcNow.AddHours(-1);
+        root.ReviewUntil = root.Deadline = DateTimeOffset.UtcNow.AddDays(2);
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+        using var client = fixture.CreateClientWithAuth(await fixture.GetAccessTokenAsync(manager.Email));
+        var url = $"/api/tasks/{root.TaskId}";
+        var part = new { kind = "Supplement", assignment = new { userId = SpeakerUserId, targetQty = 1 },
+            deadline = DateTimeOffset.UtcNow.AddDays(1) };
+        var split = new { splits = new[] { part, part }, requestId = "overflow", root.Version };
+        var rejected = await client.PostAsJsonAsync(url + "/children/split", split, ct);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        Assert.False(await Db.WorkTasks.AnyAsync(t => t.ParentTaskId == root.TaskId, ct));
+        var close = new { expectedStage = "Review", root.Version, requestId = "finish", reason = "Deadline" };
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(url + "/close-short",
+            close with { Version = root.Version + 1 }, ct)).StatusCode);
+        for (var i = 0; i < 2; i++)
+        {
+            var response = await client.PostAsJsonAsync(url + "/close-short", close, ct);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var result = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+            Assert.Equal(1, result.GetProperty("progress").GetProperty("missingQty").GetInt32());
+            Assert.Equal("Finished", result.GetProperty("stage").GetString());
+        }
+        Assert.Equal(1, await Db.CoordinationEvents.CountAsync(e => e.TaskId == root.TaskId, ct));
+    }
 
     [Theory]
     [InlineData(TaskType.Recording)]

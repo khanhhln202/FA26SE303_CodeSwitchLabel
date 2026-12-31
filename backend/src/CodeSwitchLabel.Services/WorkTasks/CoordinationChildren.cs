@@ -217,14 +217,16 @@ public sealed partial class CoordinationService
             CreatedAt = child.CreatedAt,
             Status = WorkTaskStatus.InProgress
         };
+        var shares = recording ? Implementations.TaskService.ReviewShares(review.TargetQty, reviewers.Length) : [];
+        int index = 0;
         var total = reviewers.Sum(a => (long)Math.Max(1, a.TargetQty ?? 1));
         long weight = 0;
         foreach (var a in reviewers)
         {
             var previous = weight;
             weight += Math.Max(1, a.TargetQty ?? 1);
-            var quota = recording ? review.TargetQty : (int)(weight * review.TargetQty / total - previous * review.TargetQty / total);
-            if (quota > 0) review.Assignments.Add(NewAssignment(a.UserId, quota, child.CreatedAt));
+            var quota = recording ? shares[index++] : (int)(weight * review.TargetQty / total - previous * review.TargetQty / total);
+            if (recording || quota > 0) review.Assignments.Add(NewAssignment(a.UserId, quota, child.CreatedAt));
         }
         db.WorkTasks.Add(review);
     }

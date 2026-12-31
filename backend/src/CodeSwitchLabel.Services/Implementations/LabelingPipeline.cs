@@ -167,9 +167,10 @@ public sealed class LabelingPipeline(
             if (disputedTokens.Contains(index)) disputedWords.UnionWith(Enumerable.Range(wordIndex, count));
             wordIndex += count;
         }
+        var checkedAlignment = answer.Alignment.DistinctBy(a => a.Source.Trim(), StringComparer.OrdinalIgnoreCase).ToArray();
         return new ScriptCheck(Render(segment.Tokens.Zip(answer.Labels)), disputedWords,
-            alignment.SequenceEqual(answer.Alignment) &&
-            alignment.All(HasValidScriptTarget), answer.Alignment);
+            alignment.DistinctBy(a => a.Source.Trim(), StringComparer.OrdinalIgnoreCase).SequenceEqual(checkedAlignment) &&
+            alignment.All(HasValidScriptTarget), checkedAlignment);
     }
 
     private static string Render(IEnumerable<(string Token, string Label)> words)
@@ -556,7 +557,9 @@ public sealed class LabelingPipeline(
                         {
                             var sources = segment.Tokens.Where((_, i) => labels[i] == "en")
                                 .SelectMany(token => CodeSwitchText.Tokenize(token));
-                            if (!sources.SequenceEqual(answer.Alignment.Select(a => a.Source), StringComparer.OrdinalIgnoreCase) ||
+                            var actual = answer.Alignment.Select(a => a.Source);
+                            if ((!sources.SequenceEqual(actual, StringComparer.OrdinalIgnoreCase) &&
+                                 !sources.Distinct(StringComparer.OrdinalIgnoreCase).SequenceEqual(actual, StringComparer.OrdinalIgnoreCase)) ||
                                 !answer.Alignment.All(HasValidScriptTarget))
                             {
                                 if (!agrees) partialChecks.TryAdd(id, result);

@@ -1058,7 +1058,7 @@ public partial class SourceVideoService(
 
             segment.Language = result.Language;
             segment.TaggedText = result.TaggedText;
-            segment.Alignment = result.Alignment.Count == 0 ? null : JsonSerializer.Serialize(result.Alignment);
+            segment.Alignment = result.Alignment.Count == 0 ? null : JsonSerializer.Serialize(UniqueLabels(result.Alignment));
             segment.LabelSuggestionSource = result.Source;
             segment.LabelModels = result.LabelModels;
             segment.LabelNeedsReview = result.NeedsReview;
@@ -1185,14 +1185,25 @@ public partial class SourceVideoService(
         return await ToDtoAsync(video, ct);
     }
 
-    public async Task<SourceVideoDto> ApproveCombinedAsync(
+    public Task<SourceVideoDto> ApproveSegmentsAsync(long sourceVideoId, long reviewerId, CancellationToken ct = default)
+        => FinishCombinedAsync(sourceVideoId, reviewerId, null, ct);
+
+    public Task<SourceVideoDto> ApproveCombinedAsync(
         long sourceVideoId, long reviewerId, ApproveCombinedSourceVideoReviewRequest request,
         CancellationToken ct = default)
+        => FinishCombinedAsync(sourceVideoId, reviewerId, request, ct);
+
+    private async Task<SourceVideoDto> FinishCombinedAsync(
+        long sourceVideoId, long reviewerId, ApproveCombinedSourceVideoReviewRequest? request,
+        CancellationToken ct)
     {
         var version = await ReadReviewVersionAsync(sourceVideoId, ct);
         var video = await LoadClaimedAsync(
             sourceVideoId, reviewerId, SourceVideoReviewStage.Combined, ct);
-        SourceVideoQualityChecklist.ValidateForApproval(request.ChecklistVersion, request.ChecklistResults);
+        if (request != null)
+            SourceVideoQualityChecklist.ValidateForApproval(request.ChecklistVersion, request.ChecklistResults);
+        else if (video.QualityChecklistVersion != null || video.QualityChecklistResults != null)
+            SourceVideoQualityChecklist.ValidateForApproval(video.QualityChecklistVersion, DeserializeChecklist(video.QualityChecklistResults));
 
         var segments = await db.SourceSegments
             .Where(segment => segment.SourceVideoId == sourceVideoId)
@@ -1218,6 +1229,12 @@ public partial class SourceVideoService(
                 throw new UnprocessableException(
                     "source_segment_tagged_text_required", $"Câu {segment.Position} chưa có taggedText.");
 
+            if (request == null)
+            {
+                if (segment.TranscriptReviewedBy == null || segment.LabelsReviewedBy == null)
+                    throw new ConflictException("source_segments_incomplete", $"Câu {segment.Position} chưa được duyệt đủ hai bước.");
+
+            }
             var taggedLanguage = ValidateTaggedSegment(segment.Text, segment.TaggedText, segment.Position);
             if (taggedLanguage != segment.Language)
                 throw new UnprocessableException(
@@ -1232,8 +1249,11 @@ public partial class SourceVideoService(
         video.Transcript = string.Join(" ", segments.Select(segment => segment.Text.Trim()));
         video.TranscriptReviewedBy = reviewerId;
         video.TranscriptReviewedAt = now;
-        video.QualityChecklistVersion = request.ChecklistVersion;
-        video.QualityChecklistResults = JsonSerializer.Serialize(request.ChecklistResults);
+        if (request != null)
+        {
+            video.QualityChecklistVersion = request.ChecklistVersion;
+            video.QualityChecklistResults = JsonSerializer.Serialize(request.ChecklistResults);
+        }
 
         await PublishApprovalAsync(video, segments, audioKey, reviewerId, version, ct);
         await RecordLearnedVotesAsync(segments, sourceVideoId, ct);
@@ -1244,6 +1264,13 @@ public partial class SourceVideoService(
         SourceVideo video, IReadOnlyList<SourceSegment> segments, string audioKey, long reviewerId, string? version,
         CancellationToken ct)
     {
+        foreach (var segment in segments)
+        {
+            var tagged = string.IsNullOrWhiteSpace(segment.TaggedText)
+                ? $"[{segment.Language}]{segment.Text}" : segment.TaggedText;
+            ScriptPairRules.RequireTranslations(tagged, AlignmentItem.Deserialize(segment.Alignment) ?? [],
+                $"Câu {segment.Position}", "source_alignment_incomplete");
+        }
         var tempDir = Directory.CreateTempSubdirectory("csl-clips-");
         var keys = new List<string>(segments.Count);
         var attempt = Guid.NewGuid().ToString("N");
@@ -1667,7 +1694,9 @@ public partial class SourceVideoService(
             video.Status = SourceVideoStatus.ReadyForTranscriptReview;
             video.ProcessingToken = null;
             video.HeartbeatAt = null;
-            video.ErrorMessage = null;
+            video.ErrorMessage = !hasExistingSegments && transcript.UncertainCuts.Count > 0
+                ? Truncate($"Kiểm tra chỗ nối âm thanh (giây): {string.Join(", ", transcript.UncertainCuts)}", 2000)
+                : null;
             video.UpdatedAt = clock.GetUtcNow();
             await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
@@ -1972,6 +2001,9 @@ public partial class SourceVideoService(
         var completeWords = true;
         var model = "";
         duration = Math.Round(duration, 3);
+        var cuts = new List<(int Index, decimal Time)>();
+        var uncertain = new List<decimal>();
+        AsrSegment? replay = null;
         decimal next = 0;
         while (next < duration)
         {
@@ -1981,12 +2013,21 @@ public partial class SourceVideoService(
             await audio.CutAsync(wavPath, clip, start, end, ct);
             var part = await asr.TranscribeFileAsync(clip, ct);
             model = part.Model;
-            if (!part.Segments.Any(s => !string.IsNullOrWhiteSpace(s.Text)))
-            {
-                if (string.IsNullOrWhiteSpace(part.Text)) continue;
+            var hasSpeech = part.Segments.Any(s => !string.IsNullOrWhiteSpace(s.Text));
+            if (!hasSpeech && !string.IsNullOrWhiteSpace(part.Text))
                 throw new UnprocessableException("source_timed_transcript_missing",
                     $"ASR không trả mốc thời gian cho đoạn {start}–{end} giây.");
+            if (replay != null)
+            {
+                // Only discard the original tail after the next window confirms it.
+                if (RestoreReplay(replay, start, ref part))
+                {
+                    uncertain.Add(start);
+                    completeWords = false;
+                }
+                replay = null;
             }
+            if (!hasSpeech && string.IsNullOrWhiteSpace(part.Text)) continue;
 
             // Re-decode the tail from the last sentence boundary or pause. Only
             // commit the prefix once, using the same boundary for words and segments.
@@ -2004,6 +2045,8 @@ public partial class SourceVideoService(
                         !previous.Text.TrimEnd().EndsWith('!')) continue;
                     // Bound replay even across long silences and malformed timestamps.
                     next = start + Math.Max(window - 25, (previous.EndSec + following.StartSec) / 2);
+                    replay = new(start + following.StartSec, end,
+                        string.Join(" ", part.Segments.Skip(n).Select(s => s.Text.Trim())));
                     break;
                 }
             }
@@ -2027,12 +2070,18 @@ public partial class SourceVideoService(
                     if (string.Join(" ", reconstructed) == original && original == part.Text.Trim())
                     {
                         next = start + resume.StartSec;
+                        replay = new(next, end, string.Join(" ", timed.Where(w => w.StartSec >= resume.StartSec)
+                            .Select(w => w.Text.Trim())));
                         part = part with { Segments = cues };
                     }
                     else completeWords = false;
                 }
             }
             var kept = part.Segments.Where(s => start + s.StartSec < next).ToArray();
+            if (next == end && end < duration && kept.LastOrDefault() is { } last &&
+                last.EndSec >= end - start - 0.35m && !last.Text.TrimEnd().EndsWith('.') &&
+                !last.Text.TrimEnd().EndsWith('?') && !last.Text.TrimEnd().EndsWith('!'))
+                cuts.Add((segments.Count + kept.Length, end));
             texts.Add(next == end ? part.Text.Trim() : string.Join(" ", kept.Select(s => s.Text.Trim())));
             decimal Offset(decimal time) => Math.Clamp(start + time, start, next);
             foreach (var s in kept)
@@ -2044,7 +2093,125 @@ public partial class SourceVideoService(
                 foreach (var w in part.Words.Where(w => start + w.StartSec < next))
                     words.Add(new AsrWord(Offset(w.StartSec), Offset(w.EndSec), w.Text));
         }
-        return new AsrTranscript(string.Join(" ", texts), model, segments, completeWords ? words : null);
+        // Re-decode each difficult join once. Work backwards to keep the original indices valid.
+        var text = string.Join(" ", texts);
+        var changed = false;
+        foreach (var (index, time) in cuts.AsEnumerable().Reverse())
+        {
+            if (index >= segments.Count || segments[index].StartSec - time > 0.35m) continue;
+            var left = segments[index - 1];
+            var right = segments[index];
+            if (right.EndSec <= time || left.StartSec >= time) continue;
+            var from = Math.Max(left.StartSec, time - 10);
+            var to = Math.Min(right.EndSec, time + 10);
+            try
+            {
+                await audio.CutAsync(wavPath, clip, from, to, ct);
+                var retry = await asr.TranscribeFileAsync(clip, ct);
+                if (retry != null && (changed || string.Join(" ", segments.Select(x => x.Text.Trim())) == text) &&
+                    TryJoin(left.Text, right.Text, retry.Text, out var joined))
+                {
+                    if (joined != left.Text.Trim() + " " + right.Text.Trim())
+                    {
+                        segments[index - 1] = new(left.StartSec, right.EndSec, joined);
+                        segments.RemoveAt(index);
+                        changed = true;
+                        completeWords = false;
+                    }
+                    continue;
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested &&
+                ex is AppException or HttpRequestException or IOException or TimeoutException or TaskCanceledException)
+            {
+                // A failed optional retry must not discard the original recognition.
+            }
+            uncertain.Add(time);
+        }
+        if (changed) text = string.Join(" ", segments.Select(x => x.Text.Trim()));
+        return new AsrTranscript(text, model, segments, completeWords ? words : null)
+            { UncertainCuts = uncertain.Order().ToArray() };
+    }
+
+    private static bool RestoreReplay(AsrSegment tail, decimal start, ref AsrTranscript part)
+    {
+        static string[] Tokens(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        static string Key(string token) => token.TrimEnd('.', ',', '?', '!', ':', ';');
+
+        var original = Tokens(tail.Text);
+        var cues = part.Segments.ToList();
+        var restored = false;
+        var index = 0;
+        for (var i = 0; i < cues.Count && index < original.Length; i++)
+        {
+            var cue = cues[i];
+            if (start + cue.StartSec >= tail.EndSec) break;
+            var heard = Tokens(cue.Text);
+            var repaired = new List<string>();
+            var j = 0;
+            while (j < heard.Length && index < original.Length)
+            {
+                if (StringComparer.OrdinalIgnoreCase.Equals(Key(original[index]), Key(heard[j])))
+                    repaired.Add(heard[j++]);
+                else
+                {
+                    repaired.Add(original[index]);
+                    restored = true;
+                }
+                index++;
+            }
+            if (restored)
+                cues[i] = cue with
+                {
+                    StartSec = i == 0 ? Math.Min(tail.StartSec - start, cue.StartSec) : cue.StartSec,
+                    Text = string.Join(" ", repaired.Concat(heard.Skip(j)))
+                };
+        }
+        if (index < original.Length)
+        {
+            // No more replayed speech. Preserve the remaining text even after a silent response.
+            var offset = tail.EndSec - start;
+            var position = cues.TakeWhile(c => c.StartSec < offset).Count();
+            var missing = string.Join(" ", original.Skip(index));
+            if (position > 0)
+            {
+                var last = cues[position - 1];
+                cues[position - 1] = last with { Text = (last.Text + " " + missing).Trim(), EndSec = Math.Max(last.EndSec, offset) };
+            }
+            else
+                cues.Insert(0, new(tail.StartSec - start, offset, missing));
+            restored = true;
+        }
+        if (restored)
+            part = part with { Segments = cues, Words = null, Text = string.Join(" ", cues.Select(c => c.Text.Trim())) };
+        return restored;
+    }
+
+    internal static bool TryJoin(string left, string right, string bridge, out string joined)
+    {
+        joined = "";
+        static string[] Tokens(string value) => value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var a = Tokens(left);
+        var b = Tokens(right);
+        var heard = Tokens(bridge);
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        // Match both sides to the same continuous audio. Never delete a repeated word
+        // merely because it appears on both sides of a cut.
+        if (heard.Length < 2 || a.Length == 0 || b.Length == 0) return false;
+        for (var n = Math.Min(a.Length, heard.Length); n >= 1; n--)
+        {
+            if (!a.TakeLast(n).SequenceEqual(heard.Take(n), comparer)) continue;
+            for (var m = Math.Min(b.Length, heard.Length); m >= 1; m--)
+            {
+                if (!b.Take(m).SequenceEqual(heard.TakeLast(m), comparer)) continue;
+                var overlap = n + m - heard.Length;
+                if (overlap > 0 && (overlap >= n || overlap >= m)) continue;
+                if (overlap < 0 && (overlap < -3 || n < 2 || m < 2)) continue;
+                joined = string.Join(" ", a.Take(a.Length - n).Concat(heard).Concat(b.Skip(m)));
+                return true;
+            }
+        }
+        return false;
     }
 
     private async Task SetTaskVideoStatusAsync(
@@ -2209,11 +2376,11 @@ public partial class SourceVideoService(
         if (alignment is null || alignment.Count == 0) return null;
         if (alignment.Any(a => string.IsNullOrWhiteSpace(a?.Source)))
             throw new UnprocessableException("source_alignment_invalid", "Mỗi mục căn chỉnh phải có từ nguồn.");
-        return JsonSerializer.Serialize(alignment);
+        return JsonSerializer.Serialize(UniqueLabels(alignment));
     }
 
     private static bool SameAlignment(string? stored, IReadOnlyList<AlignmentItem> requested) =>
-        (UniqueLabels(AlignmentItem.Deserialize(stored)) ?? []).SequenceEqual(requested);
+        (UniqueLabels(AlignmentItem.Deserialize(stored)) ?? []).SequenceEqual(UniqueLabels(requested)!);
 
     private static IReadOnlyDictionary<string, bool?>? DeserializeChecklist(string? value)
     {

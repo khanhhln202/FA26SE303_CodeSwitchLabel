@@ -97,4 +97,16 @@ public class CoordinationController(CoordinationService service) : ControllerBas
         var result = await service.Execute(id, request, Actor, Admin, ct);
         return Created($"/api/tasks/{result.ChildTaskIds.Single()}", result);
     }
+
+    /// <summary>Giao nhiều phần độc lập trong một giao dịch. Mã nhiệm vụ con theo thứ tự gửi.</summary>
+    /// <remarks>Mỗi phần giao cho một Speaker và tạo một nhiệm vụ con riêng. Dùng version từ GET coordination và gửi lại đúng requestId khi thử lại. Nếu một phần lỗi, máy chủ hủy toàn bộ lần giao. Thu hồi từng phần chưa nộp bằng POST /api/tasks/{childId}/cancel.</remarks>
+    [HttpPost("children/split")]
+    public Task<CoordinationResult> Split(long id, SplitChildrenRequest request, CancellationToken ct)
+        => service.Execute(id, request, Actor, Admin, ct);
+
+    /// <summary>Chốt thiếu chỉ tiêu ở bước cuối sau khi duyệt hết bài đã nộp.</summary>
+    /// <remarks>Chỉ dùng ở Reserve của nhiệm vụ ghi âm hoặc Review của nhiệm vụ đóng góp. Gửi lý do, giai đoạn, version và requestId. Cần xử lý hết bài chờ duyệt và thu hồi phần giao còn mở trước khi chốt.</remarks>
+    [HttpPost("close-short")]
+    public Task<CoordinationResult> CloseShort(long id, CloseShortRequest request, CancellationToken ct)
+        => service.Execute(id, request, Actor, Admin, ct);
 }

@@ -14,9 +14,12 @@ namespace CodeSwitchLabel.Services.WorkTasks;
 public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITaskRepository tasks,
     TimeProvider clock, IWaveRepository waves)
 {
-    async Task<WorkTask> Load(long id, long? actor, bool admin, CancellationToken ct)
+    async Task<WorkTask> Load(long id, long? actor, bool admin, CancellationToken ct, bool forUpdate = true)
     {
-        var t = await tasks.GetForUpdateAsync(id, ct) ?? throw new NotFoundException("task_not_found", "Không tìm thấy nhiệm vụ.");
+        var t = forUpdate
+            ? await tasks.GetForUpdateAsync(id, ct)
+            : await tasks.GetSnapshotAsync(id, ct);
+        if (t == null) throw new NotFoundException("task_not_found", "Không tìm thấy nhiệm vụ.");
         if (!admin && (actor == null || (t.WaveId is { } wave
             ? !await db.Waves.AnyAsync(w => w.WaveId == wave && w.AssignedTo == actor, ct)
             : t.CreatedBy != actor && t.AssignedManagerId != actor)))
@@ -28,8 +31,8 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
 
     public async Task<ContributionSchedule> Schedule(long id, ContributionSchedule? request, long actor, bool admin, CancellationToken ct)
     {
-        await using var tx = await tasks.BeginTransactionAsync(ct);
-        var t = await Load(id, actor, admin, ct);
+        await using var tx = request == null ? null : await tasks.BeginTransactionAsync(ct);
+        var t = await Load(id, actor, admin, ct, forUpdate: request != null);
         if (request != null)
         {
             var oldReview = t.ReviewUntil;
@@ -42,6 +45,12 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         if (tx != null) await tx.CommitAsync(ct);
         return new(t.WriteUntil.Value, t.ReviewUntil!.Value, t.Version);
     }
+
+    // Match the partial review indexes without wrapping foreign keys in COALESCE.
+    IQueryable<WorkTask> LinkedReviews(long[] sourceIds) =>
+        db.WorkTasks.Where(t => t.TaskType == TaskType.Review &&
+            ((t.RecordingTaskId.HasValue && sourceIds.Contains(t.RecordingTaskId.Value)) ||
+             (t.ContributionTaskId.HasValue && sourceIds.Contains(t.ContributionTaskId.Value))));
 
     internal async Task ExtendChildren(WorkTask root, DateTimeOffset? oldRetake,
         DateTimeOffset? oldFinalReview, DateTimeOffset? oldEnd, CancellationToken ct)
@@ -56,8 +65,7 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
             t.Status == WorkTaskStatus.InProgress).ToDictionaryAsync(t => t.TaskId, ct);
         if (children.Count == 0) return;
         var ids = children.Keys.ToArray();
-        var reviews = await db.WorkTasks.Where(t => t.Status == WorkTaskStatus.InProgress &&
-            (ids.Contains(t.RecordingTaskId ?? -1) || ids.Contains(t.ContributionTaskId ?? -1))).ToListAsync(ct);
+        var reviews = await LinkedReviews(ids).Where(t => t.Status == WorkTaskStatus.InProgress).ToListAsync(ct);
         // Preserve shorter deadlines set explicitly for individual assignments.
         foreach (var child in children.Values)
         {
@@ -76,7 +84,7 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
 
     public async Task AllowLateReview(long id, CancellationToken ct)
     {
-        var paired = await db.WorkTasks.SingleOrDefaultAsync(t => t.RecordingTaskId == id || t.ContributionTaskId == id, ct);
+        var paired = await LinkedReviews([id]).SingleOrDefaultAsync(ct);
         if (paired != null) paired.EnforceDeadline = false;
     }
 
@@ -90,6 +98,8 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
             AdvanceRequest a => a.RequestId,
             ReserveRequest r => r.RequestId,
             ChildRequest c => c.RequestId,
+            SplitChildrenRequest split => split.RequestId,
+            CloseShortRequest close => close.RequestId,
             _ => throw Invalid("Thao tác không hợp lệ.")
         };
         if (string.IsNullOrWhiteSpace(key) || key.Length > 128) throw Invalid("Cần requestId tối đa 128 ký tự.");
@@ -132,15 +142,34 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
             case ReserveRequest r:
                 assigned = await AddReserve(root, r.ScriptIds, ct);
                 break;
+            case CloseShortRequest close:
+                await CloseShort(root, state, close, now, ct);
+                break;
+            case SplitChildrenRequest split:
+                if (split.Version != root.Version)
+                    throw new ConflictException("stale_stage", "Phiên bản đã thay đổi.");
+                if (split.Splits is not { Count: >= 1 and <= 100 } || split.Splits.Any(s => s?.Assignment == null))
+                    throw Invalid("Danh sách phân công không hợp lệ.");
+                foreach (var part in split.Splits)
+                {
+                    var request = new ChildRequest(part.Kind, [part.Assignment], part.Deadline, key,
+                        part.TaskScriptIds, part.FromUserId);
+                    // Re-evaluate eligibility after each split within the same root lock and transaction.
+                    children.Add(await Assign(root, request, children.Count == 0 ? state : await Read(root, ct), ct));
+                }
+                break;
             case ChildRequest c:
                 children.Add(await Assign(root, c, state, ct));
                 break;
         }
         root.Version++;
         await db.SaveChangesAsync(ct);
-        var current = ordinaryReserve ? (await Read(root, ct)).Progress : await Refresh(root, ct);
+        var current = command is CloseShortRequest
+            ? state.Progress with { ReserveRemaining = 0, UnassignedQty = 0 }
+            : ordinaryReserve ? (await Read(root, ct)).Progress : await Refresh(root, ct);
         var child = children.Count == 1 ? (await Family([children[0]], ct))[children[0]] : null;
-        var result = new CoordinationResult(id, root.CoordinationStage, root.Version, now, current, children.ToArray(), assigned, child);
+        var result = new CoordinationResult(id, root.CoordinationStage, root.Version, now, current, children.ToArray(), assigned, child,
+            (command as CloseShortRequest)?.Reason.Trim());
         db.CoordinationEvents.Add(new CoordinationEvent
         {
             TaskId = id,
@@ -154,6 +183,48 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         await db.SaveChangesAsync(ct);
         if (tx != null) await tx.CommitAsync(ct);
         return result;
+    }
+
+    async Task<CoordinationResult?> ShortClosure(WorkTask root, CancellationToken ct)
+    {
+        if (root.CoordinationStage != "Finished" || root.Status != WorkTaskStatus.Completed) return null;
+        var json = await db.CoordinationEvents.Where(e => e.TaskId == root.TaskId && e.Action == nameof(CloseShortRequest))
+            .Select(e => e.Result).SingleOrDefaultAsync(ct);
+        return json == null ? null : JsonSerializer.Deserialize<CoordinationResult>(json);
+    }
+
+    async Task CloseShort(WorkTask root, Snapshot state, CloseShortRequest close, DateTimeOffset now, CancellationToken ct)
+    {
+        if (root.Version != close.Version || root.CoordinationStage != close.ExpectedStage)
+            throw new ConflictException("stale_stage", "Giai đoạn hoặc phiên bản đã thay đổi.");
+        if (string.IsNullOrWhiteSpace(close.Reason) || close.Reason.Length > 500 ||
+            root.CoordinationStage != (root.TaskType == TaskType.Recording ? "Reserve" : "Review") ||
+            state.Progress.MissingQty == 0)
+            throw Invalid("Chỉ chốt thiếu ở bước cuối và phải ghi lý do.");
+        if (state.Progress.PendingReview > 0 || state.PartialTakes.Count > 0 ||
+            (await ReportSummary(root.TaskId, ct))?.Waiting > 0 ||
+            state.Children.Any(c => c.Status == WorkTaskStatus.InProgress && c.Deadline > now))
+            throw new ConflictException("stage_incomplete", "Còn nhiệm vụ con, bản ghi chưa đủ cặp hoặc bài chờ duyệt.");
+
+        var ids = state.Children.Select(c => c.TaskId).Append(root.TaskId).ToArray();
+        await ReleaseExpired(root, now, ct);
+        // Retain task_script keys for rework history while freeing the warehouse reservations.
+        var reservations = await db.TaskScripts.Where(s => ids.Contains(s.TaskId) &&
+            (s.Status == TaskScriptStatus.Pending || s.Status == TaskScriptStatus.Buffer ||
+             s.Status == TaskScriptStatus.Skipped || s.Status == TaskScriptStatus.Reported)).ToListAsync(ct);
+        foreach (var row in reservations)
+            if (row.Status == TaskScriptStatus.Buffer) db.TaskScripts.Remove(row);
+            else row.Status = TaskScriptStatus.Rejected;
+
+        root.CoordinatedSubmitted = state.Progress.Submitted;
+        root.CoordinatedDone = root.TaskType == TaskType.Recording ? state.Progress.Approved : state.Progress.Submitted;
+        root.CoordinationStage = "Finished";
+        root.Status = WorkTaskStatus.Completed;
+        foreach (var child in state.Children) child.Status = WorkTaskStatus.Completed;
+        var reviews = await LinkedReviews(ids).Where(t => t.Status == WorkTaskStatus.InProgress).ToListAsync(ct);
+        foreach (var review in reviews) review.Status = WorkTaskStatus.Completed;
+        await db.SaveChangesAsync(ct);
+        if (root.WaveId.HasValue) await waves.RefreshStatusAsync(root.WaveId.Value, ct);
     }
 
     public async Task Tick(long id, CancellationToken ct)
