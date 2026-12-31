@@ -141,7 +141,6 @@ public class LabelingService(
         }
 
         var vi = CodeSwitchText.ViTag + viRaw.Trim();
-        int enWordCount;
         string[] enTokens;
 
         try
@@ -150,7 +149,6 @@ public class LabelingService(
                 .Where(s => s.IsEnglish)
                 .SelectMany(s => CodeSwitchText.Tokenize(s.Text))
                 .ToArray();
-            enWordCount = enTokens.Length;
         }
         catch (FormatException ex)
         {
@@ -162,7 +160,9 @@ public class LabelingService(
             .ToArray();
 
         // Đúng một mục cho mỗi từ, cùng thứ tự — sai thì không thể dựng script_word.
-        if (alignment.Count != enWordCount || !alignmentTokens.SequenceEqual(enTokens))
+        if (alignment.Count != alignmentTokens.Length ||
+            (!alignmentTokens.SequenceEqual(enTokens, StringComparer.OrdinalIgnoreCase) &&
+             !alignmentTokens.SequenceEqual(enTokens.Distinct(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)))
         {
             throw ParseError("Alignment không khớp đúng các từ tiếng Anh trong câu.");
         }
@@ -195,7 +195,7 @@ public class LabelingService(
         if (string.IsNullOrEmpty(warning)) warning = null;
         else if (warning.Length > 500) warning = warning[..500];
 
-        return new LabeledPair(cs, [.. alignment.Select(a => new AlignmentItem
+        return new LabeledPair(cs, [.. alignment.DistinctBy(a => a.Source.Trim(), StringComparer.OrdinalIgnoreCase).Select(a => new AlignmentItem
         {
             Source = a.Source.Trim(),
             Target = a.Target.Trim(),

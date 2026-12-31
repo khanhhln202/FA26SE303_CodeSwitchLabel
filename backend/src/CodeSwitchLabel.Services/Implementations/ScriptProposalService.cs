@@ -325,7 +325,7 @@ public class ScriptProposalService(
         // chốt "đã có bản ghi âm" — chốt đó chỉ dành cho đề xuất Sửa.
         var plan = await ScriptPairRules.ValidateEditContentAsync(
             repository, proposal.Script, cs, ve, alignment, ct,
-            allowRecorded: proposal.Kind == ProposalKind.Report);
+            allowRecorded: proposal.Kind == ProposalKind.Report, allowEmptyTargets: true);
 
         var now = clock.GetUtcNow();
 
@@ -454,6 +454,7 @@ public class ScriptProposalService(
                 ReviewedAt = now
             };
 
+            ScriptPairRules.RequireTranslations(plan.Cs, ScriptPairRules.ToAlignment(plan.Words ?? script.Words), script.ScriptId);
             repository.AddReview(review);
             ScriptPairRules.ApplyEdit(repository, script, plan);
 

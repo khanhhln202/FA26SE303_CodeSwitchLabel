@@ -267,7 +267,8 @@ public class SystemConfigService(ISystemConfigRepository repository, Interactive
 {
     public async Task<int> GetIntAsync(string key, int fallback, CancellationToken ct = default) =>
         int.TryParse(await GetRawAsync(key, ct), NumberStyles.Integer,
-            CultureInfo.InvariantCulture, out var value) ? value : fallback;
+            CultureInfo.InvariantCulture, out var value) &&
+        (key != ConfigKeys.ReviewRoundsRequired || value >= 2) ? value : fallback;
 
     public async Task<bool> GetBoolAsync(string key, bool fallback, CancellationToken ct = default)
     {
@@ -311,6 +312,10 @@ public class SystemConfigService(ISystemConfigRepository repository, Interactive
 
     public async Task UpdateAsync(string key, string value, long updatedById, CancellationToken ct = default)
     {
+        if (key == ConfigKeys.ReviewRoundsRequired &&
+            (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rounds) || rounds < 2))
+            throw new BadRequestException("invalid_config_value", "Cần ít nhất hai người duyệt bản ghi.");
+
         if (key == ConfigKeys.ScriptMaxEnglishWords &&
             (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var maxEnglishWords) ||
              maxEnglishWords is < 1 or > 9))

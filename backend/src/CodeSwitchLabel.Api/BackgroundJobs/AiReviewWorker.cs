@@ -105,6 +105,12 @@ public sealed class AiReviewWorker(
                     "Máy duyệt tự động: {RecordingId} -> {Verdict}, WER {Wer}.",
                     result.RecordingId, result.Verdict, result.EffectiveWer);
             }
+            catch (AppException ex) when (ex.Code == "asr_rate_limited")
+            {
+                // A provider-wide pause says nothing about the recording. Leave it queued.
+                logger.LogWarning("ASR rate limited. Pausing automatic reviews until the next scan.");
+                break;
+            }
             // Bắt MỌI lỗi của một bản, không riêng AppException.
             //
             // Trước đây chỉ bắt AppException, nên một DbUpdateException thoát ra ngoài vòng lặp:

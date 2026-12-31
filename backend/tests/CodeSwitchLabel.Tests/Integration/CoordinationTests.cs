@@ -19,6 +19,49 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
     readonly string connectionString = fixture.ConnectionString;
     CoordinationService Service => Scope.ServiceProvider.GetRequiredService<CoordinationService>();
 
+    [Fact]
+    public async Task SplitReservesCanBeCancelledIndependentlyAndClosedShort()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = await CreateTaskAsync(WaveId, TaskType.Recording, 2, ManagerUserId);
+        root.CoordinationStage = "Reserve";
+        root.ReserveUntil = root.Deadline = DateTimeOffset.UtcNow.AddDays(2);
+        var users = new[] { await CreateUserAsync(NewUniqueEmail(), RoleName.Speaker),
+            await CreateUserAsync(NewUniqueEmail(), RoleName.Speaker) };
+        var splits = new List<ReworkSplit>();
+        foreach (var user in users)
+        {
+            var script = await CreateValidatedScriptAsync($"[vi]Em [en]test {Guid.NewGuid():N} [vi]câu.",
+                $"[vi]Em câu {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+            var item = new TaskScript { TaskId = root.TaskId, ScriptId = script.ScriptId, AssigneeUserId = SpeakerUserId,
+                Status = TaskScriptStatus.Pending, IncludedAt = DateTimeOffset.UtcNow };
+            Db.TaskScripts.Add(item);
+            await Db.SaveChangesAsync(ct);
+            splits.Add(new("Reserve", new() { UserId = user.UserId, TargetQty = 1 },
+                DateTimeOffset.UtcNow.AddHours(3), [item.TaskScriptId], SpeakerUserId));
+        }
+        var command = new SplitChildrenRequest(splits, "split", root.Version);
+        var result = await Service.Execute(root.TaskId, command, ManagerUserId, false, ct);
+        Assert.Equal(2, result.ChildTaskIds.Length);
+        Assert.Equal(result.ChildTaskIds, (await Service.Execute(root.TaskId, command, ManagerUserId, false, ct)).ChildTaskIds);
+        await TaskService.CancelAsync(result.ChildTaskIds[0], ct, ManagerUserId, false);
+        var close = new CloseShortRequest("Reserve", root.Version, "close", "Out of time");
+        await Assert.ThrowsAsync<ConflictException>(() => Service.Execute(root.TaskId, close, ManagerUserId, false, ct));
+        await TaskService.CancelAsync(result.ChildTaskIds[1], ct, ManagerUserId, false);
+        close = close with { Version = root.Version };
+        var finished = await Service.Execute(root.TaskId, close, ManagerUserId, false, ct);
+        Assert.Equal("Finished", finished.Stage);
+        Assert.Equal(2, finished.Progress.MissingQty);
+        Assert.Equal(0, finished.Progress.Approved);
+        Assert.Equal(finished.Version, (await Service.Execute(root.TaskId, close, ManagerUserId, false, ct)).Version);
+        await Service.Refresh(root, ct);
+        Assert.Equal(WorkTaskStatus.Completed, root.Status);
+        Assert.False(await Db.TaskScripts.AnyAsync(s => s.TaskId == root.TaskId && s.Status == TaskScriptStatus.Pending, ct));
+        var page = await Service.Page(root.TaskId, ManagerUserId, false, null, null, null, 1, 10, ct);
+        Assert.Equal(close.Reason, page.CloseReason);
+        Assert.All(page.Items, row => Assert.Equal("Released", row.Status));
+    }
+
     [Theory]
     [InlineData(TaskType.Recording)]
     [InlineData(TaskType.Contribution)]
@@ -220,6 +263,10 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         sibling.Status = RecordingStatus.Rejected;
         sibling.DiscardNote = $"Loại theo cặp: bản {recording.RecordingId} bị từ chối nên thu lại cả cặp.";
         await Db.SaveChangesAsync(ct);
+        var page = await Service.Page(root.TaskId, ManagerUserId, false, null, null, null, 1, 10, ct);
+        var rejected = Assert.Single(page.Items);
+        Assert.Equal(script.CsContent, rejected.Preview);
+        Assert.Equal("noise", Assert.Single(rejected.RetakeReasons!).Code);
         var result = await Service.Execute(root.TaskId, new AdvanceRequest("Review", root.Version, "retake"), ManagerUserId, false, ct);
         var child = Assert.Single(result.ChildTaskIds);
         var package = await ScriptAssignmentService.GetPackageAsync(SpeakerUserId, child, ct);
@@ -227,8 +274,8 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             Assert.Single(Assert.Single(package.Items).RetakeReasons!));
         var childReview = await Db.WorkTasks.SingleAsync(t => t.RecordingTaskId == child, ct);
         Assert.Equal(1, childReview.TargetQty);
-        Assert.All(await Db.TaskAssignments.Where(a => a.TaskId == childReview.TaskId).ToListAsync(ct),
-            a => Assert.Equal(1, a.TargetQty));
+        Assert.Equal(new int?[] { 0, 1, 1 }, await Db.TaskAssignments.Where(a => a.TaskId == childReview.TaskId)
+            .OrderBy(a => a.TargetQty).Select(a => a.TargetQty).ToArrayAsync(ct));
         var reviewers = await Db.TaskAssignments.Where(a => a.Task.RecordingTaskId == child)
             .Select(a => a.UserId).ToListAsync(ct);
         Assert.Equal(3, reviewers.Count);

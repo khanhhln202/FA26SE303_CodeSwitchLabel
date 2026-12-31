@@ -47,6 +47,9 @@ public sealed record AiReviewSettings(bool Enabled, decimal WerDecisionThreshold
     /// </summary>
     public const decimal DefaultThreshold = 0.0001m;
 
+    public static bool SupportsTieBreak(IEnumerable<SystemConfigDto> config) =>
+        config.FirstOrDefault(c => c.Key == ConfigKeys.ReviewRoundsRequired)?.Value is null or "3";
+
     public static AiReviewSettings From(IEnumerable<SystemConfigDto> config)
     {
         var values = config.ToDictionary(c => c.Key, c => c.Value, StringComparer.Ordinal);

@@ -69,11 +69,8 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
     public async Task<ActionResult<IReadOnlyList<TaskVideoDto>>> Set(
         long id, [FromBody] SetTaskVideosRequest request, CancellationToken ct)
     {
-        var task = await db.WorkTasks.SingleOrDefaultAsync(t => t.TaskId == id, ct);
-        if (task is null) return NotFound();
-        if (task.TaskType != TaskType.Video)
-            throw new UnprocessableException("task_not_video", "Task này không phải task Video.");
-
+        if (request.Videos.Any(v => v == null))
+            throw new UnprocessableException("video_invalid", "Danh sách video có phần tử trống.");
         var duplicate = request.Videos.GroupBy(v => v.SourceVideoId).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null)
             throw new UnprocessableException("video_duplicate", $"Video #{duplicate.Key} bị chọn nhiều lần.");
@@ -81,9 +78,12 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
         await using var transaction = db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
-        task = await db.WorkTasks
+        var task = await db.WorkTasks
             .FromSqlInterpolated($"SELECT * FROM task WHERE task_id = {id} FOR UPDATE")
-            .SingleAsync(ct);
+            .AsNoTracking().SingleOrDefaultAsync(ct);
+        if (task is null) return NotFound();
+        if (task.TaskType != TaskType.Video)
+            throw new UnprocessableException("task_not_video", "Task này không phải task Video.");
         var managerId = User.IsInRole("TaskManager") ? User.GetUserId() : (long?)null;
         if (managerId.HasValue && !await ManagerOwnsTask(id, ct))
             throw new ForbiddenException("task_not_owned", "Bạn không phụ trách nhiệm vụ video này.");
@@ -94,7 +94,32 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
                 tv.Status != TaskVideoStatus.Cancelled)
             .ToListAsync(ct);
         var currentById = current.ToDictionary(tv => tv.SourceVideoId);
-        var reviewers = new Dictionary<long, AppUser>();
+        var completedNotIncluded = current.Count(tv =>
+            tv.Status == TaskVideoStatus.Reviewed && !requested.ContainsKey(tv.SourceVideoId));
+        var targetQty = request.Videos.Count + completedNotIncluded;
+        if (targetQty is < 1 or > CreateTaskRequest.MaxVideos)
+            throw new UnprocessableException(
+                "video_task_size_invalid", "Nhiệm vụ duyệt video phải gồm từ 1 đến 1000 video.");
+
+        // Lock in ID order even when two managers submit overlapping selections in different orders.
+        var videoIds = requested.Keys.Union(currentById.Keys).ToArray();
+        var locked = await db.SourceVideos.FromSqlInterpolated(
+            $"SELECT * FROM source_video WHERE source_video_id = ANY({videoIds}) ORDER BY source_video_id FOR UPDATE")
+            .ToDictionaryAsync(v => v.SourceVideoId, ct);
+        var busy = await db.TaskVideos.Where(tv => videoIds.Contains(tv.SourceVideoId) &&
+                tv.TaskId != id && tv.Status != TaskVideoStatus.Reviewed &&
+                tv.Status != TaskVideoStatus.Reassigned && tv.Status != TaskVideoStatus.Cancelled)
+            .Select(tv => tv.SourceVideoId).ToHashSetAsync(ct);
+        var available = managerId.HasValue
+            ? await TaskRepository.AssignableWarehouseVideos(db, managerId)
+                .Where(v => videoIds.Contains(v.SourceVideoId)).Select(v => v.SourceVideoId).ToHashSetAsync(ct)
+            : null;
+        var selectedReviewers = request.Videos
+            .SelectMany(v => new[] { v.ReviewerUserId, v.TranscriptReviewerUserId, v.LabelsReviewerUserId })
+            .OfType<long>().Distinct().ToArray();
+        var reviewers = await db.AppUsers.Where(u => selectedReviewers.Contains(u.UserId) &&
+            u.Email != AiReviewer.Email && u.Status == UserStatus.Active && u.Role.RoleName == RoleName.Reviewer)
+            .Select(u => u.UserId).ToHashSetAsync(ct);
 
         foreach (var item in request.Videos)
         {
@@ -110,32 +135,17 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
 
             var reviewerId = reviewerIds.FirstOrDefault();
             var hasReviewer = reviewerIds.Length > 0;
-            if (hasReviewer && !reviewers.ContainsKey(reviewerId))
-            {
-                var reviewer = await db.AppUsers.Include(u => u.Role)
-                    .SingleOrDefaultAsync(u => u.UserId == reviewerId, ct);
-                if (reviewer is null || reviewer.Status != UserStatus.Active ||
-                    reviewer.Role.RoleName != RoleName.Reviewer)
-                    throw new UnprocessableException("reviewer_invalid", "Reviewer không tồn tại, không hoạt động hoặc sai vai.");
-                reviewers.Add(reviewerId, reviewer);
-            }
+            if (hasReviewer && !reviewers.Contains(reviewerId))
+                throw new UnprocessableException("reviewer_invalid", "Reviewer không tồn tại, không hoạt động hoặc sai vai.");
 
-            var lockedVideos = await db.SourceVideos
-                .FromSqlInterpolated(
-                    $"SELECT * FROM source_video WHERE source_video_id = {item.SourceVideoId} FOR UPDATE")
-                .ToListAsync(ct);
-            var video = lockedVideos.FirstOrDefault();
-            if (video is null)
+            if (!locked.TryGetValue(item.SourceVideoId, out var video))
                 throw new UnprocessableException("video_not_found", $"Không tìm thấy video #{item.SourceVideoId}.");
-            if (await db.TaskVideos.AnyAsync(tv => tv.SourceVideoId == item.SourceVideoId &&
-                tv.TaskId != id && tv.Status != TaskVideoStatus.Reviewed &&
-                tv.Status != TaskVideoStatus.Reassigned && tv.Status != TaskVideoStatus.Cancelled, ct))
+            if (busy.Contains(item.SourceVideoId))
                 throw new UnprocessableException("video_already_assigned", $"Video #{item.SourceVideoId} đã thuộc task Video đang hoạt động.");
 
             var existing = currentById.GetValueOrDefault(item.SourceVideoId);
             if (existing is null && (video.Status != SourceVideoStatus.ReadyForTranscriptReview ||
-                (managerId.HasValue && !await TaskRepository.AssignableWarehouseVideos(db, managerId)
-                    .AnyAsync(v => v.SourceVideoId == item.SourceVideoId, ct))))
+                (available != null && !available.Contains(item.SourceVideoId))))
                 throw new UnprocessableException("video_stage_unavailable", $"Video #{item.SourceVideoId} không khả dụng cho nhiệm vụ này.");
             if (video.ClaimedBy is not null &&
                 (video.TranscriptAssignedTo != (hasReviewer ? reviewerId : null) ||
@@ -178,10 +188,7 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
         foreach (var row in current.Where(tv => !requested.ContainsKey(tv.SourceVideoId) &&
                      tv.Status != TaskVideoStatus.Reviewed))
         {
-            var video = await db.SourceVideos
-                .FromSqlInterpolated(
-                    $"SELECT * FROM source_video WHERE source_video_id = {row.SourceVideoId} FOR UPDATE")
-                .SingleAsync(ct);
+            var video = locked[row.SourceVideoId];
             if (video.ClaimedBy is not null)
                 throw new ConflictException("source_video_claim_active", $"Video #{row.SourceVideoId} đang được Reviewer giữ.");
 
@@ -190,17 +197,12 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
             if (video.LabelsAssignedTo == row.LabelsReviewerUserId) video.LabelsAssignedTo = null;
         }
 
-        var completedNotIncluded = current.Count(tv =>
-            tv.Status == TaskVideoStatus.Reviewed && !requested.ContainsKey(tv.SourceVideoId));
-        var targetQty = request.Videos.Count + completedNotIncluded;
-        if (targetQty > 3)
-            throw new UnprocessableException(
-                "video_task_size_invalid", "Nhiệm vụ duyệt video không được vượt quá 3 video.");
-        if (targetQty > 0) task.TargetQty = targetQty;
-        task.Status = current.Count(tv => tv.Status == TaskVideoStatus.Reviewed) >= task.TargetQty
+        var status = current.Count(tv => tv.Status == TaskVideoStatus.Reviewed) >= targetQty
             ? WorkTaskStatus.Completed
             : WorkTaskStatus.InProgress;
         await db.SaveChangesAsync(ct);
+        await db.WorkTasks.Where(t => t.TaskId == id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(t => t.TargetQty, targetQty).SetProperty(t => t.Status, status), ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Ok(await LoadTaskVideosAsync(id, null, ct));
     }

@@ -93,10 +93,10 @@ public sealed partial class CoordinationService
 
     async Task<ReportProgress?> ReportSummary(long rootId, CancellationToken ct)
     {
-        var id = await db.WorkTasks.Where(t => t.ReportRootTaskId == rootId).Select(t => (long?)t.TaskId).SingleOrDefaultAsync(ct);
         var items = await db.ScriptProposals.Where(p => p.Reports.Any(r => r.RootTaskId == rootId))
             .Select(p => new { p.AssignedReviewerId, p.Status }).ToListAsync(ct);
         if (items.Count == 0) return null;
+        var id = await db.WorkTasks.Where(t => t.ReportRootTaskId == rootId).Select(t => (long?)t.TaskId).SingleOrDefaultAsync(ct);
         int waiting = items.Count(p => p.Status == ProposalStatus.Pending);
         return new(id, items.Count, items.Count - waiting, waiting,
             items.GroupBy(p => p.AssignedReviewerId).Select(g => new ReportLoad(g.Key, g.Count(),

@@ -161,7 +161,7 @@ public sealed partial class CoordinationService
         }
         if (await tasks.HasSubmittedWorkAsync(child.TaskId, ct))
             throw new ConflictException("child_started", "Không thể thu hồi khi đã có bài nộp.");
-        var paired = await db.WorkTasks.Where(t => t.RecordingTaskId == child.TaskId || t.ContributionTaskId == child.TaskId).ToListAsync(ct);
+        var paired = await LinkedReviews([child.TaskId]).ToListAsync(ct);
         foreach (var review in paired) review.Status = WorkTaskStatus.Cancelled;
         foreach (var r in await db.Rework.Where(r => r.ChildTaskId == child.TaskId && r.State == "Assigned").ToListAsync(ct))
         {

@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Services.Dtos;
@@ -36,11 +37,18 @@ public sealed class ScriptEditReviewTests : IntegrationTestBase
             SpeakerUserId,
             enWordCount: 2);
 
+        var missing = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            ScriptService.ReviewAsync(script.ScriptId, ReviewerUserId,
+                new ReviewScriptRequest { Action = ScriptReviewAction.Accepted }, TestContext.Current.CancellationToken));
+        Assert.Contains("scan", missing.Message);
+        Assert.Contains("email", missing.Message);
         var ketQua = await ScriptService.ReviewAsync(script.ScriptId, ReviewerUserId, new ReviewScriptRequest
         {
             Action = ScriptReviewAction.Edited,
             EditedCsContent = "[vi]Em nên [en]scan [vi]tài liệu mới rồi gửi qua [en]email [vi]cho tôi.",
             EditedViContent = "[vi]Em nên quét tài liệu mới rồi gửi qua thư điện tử cho tôi.",
+            EditedAlignment = [new() { Source = "scan", Target = "quét" },
+                new() { Source = "email", Target = "thư điện tử" }],
             Comment = "Thêm 'mới' cho rõ"
         }, TestContext.Current.CancellationToken);
 

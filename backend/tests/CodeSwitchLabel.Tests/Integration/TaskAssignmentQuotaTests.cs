@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Repositories.Repositories;
@@ -463,6 +464,71 @@ public sealed class TaskAssignmentQuotaTests : IntegrationTestBase
 
         Assert.All(speakers, speaker => Assert.Equal(250, QuotaOf(contributionDetail, speaker.UserId)));
         Assert.Equal(1000, QuotaOf(reviewDetail, reviewer.UserId));
+    }
+
+    [Fact]
+    public async Task ReorderedPanelPreservesUnevenQuotasBeforeVoting()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var source = await CreateTaskAsync(WaveId, TaskType.Recording, 10, ManagerUserId);
+        var review = await CreateTaskAsync(WaveId, TaskType.Review, 10, ManagerUserId);
+        review.RecordingTaskId = source.TaskId;
+        var users = new List<long>();
+        for (int i = 0; i < 3; i++)
+            users.Add((await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: $"Panel {i}")).UserId);
+        await Db.SaveChangesAsync(ct);
+        var original = await TaskService.AssignAsync(review.TaskId, users.ToArray(), ct, ManagerUserId);
+        Assert.Equal(new int?[] { 7, 7, 6 }, users.Select(id => QuotaOf(original, id)).ToArray());
+        users.Reverse();
+        foreach (var explicitTargets in new[] { true, false })
+        {
+            var saved = await TaskService.SetAssignmentsAsync(review.TaskId, new()
+            {
+                Assignments = users.Select(id => new AssignmentQuotaRequest
+                    { UserId = id, TargetQty = explicitTargets ? QuotaOf(original, id) : null }).ToList()
+            }, ct, ManagerUserId);
+            Assert.All(users, id => Assert.Equal(QuotaOf(original, id), QuotaOf(saved, id)));
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentPanelChangesAndQuotaUpgradePreserveHistory()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var source = await CreateTaskAsync(WaveId, TaskType.Recording, 10, ManagerUserId);
+        var review = await CreateTaskAsync(WaveId, TaskType.Review, 10, ManagerUserId);
+        review.RecordingTaskId = source.TaskId;
+        var users = new List<long>();
+        for (int j = 0; j < 4; j++)
+            users.Add((await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: $"Roster {j}")).UserId);
+        await Db.SaveChangesAsync(ct);
+        var id = review.TaskId;
+        await TaskService.AssignAsync(id, users.Take(2).ToArray(), ct, ManagerUserId);
+        await CommitTestTransactionAsync();
+        try
+        {
+            async Task Add(long user)
+            {
+                await using var scope = Services.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<ITaskService>()
+                    .AssignAsync(id, [user], ct, ManagerUserId);
+            }
+            await Task.WhenAll(Add(users[2]), Add(users[3]));
+            Db.ChangeTracker.Clear();
+            var rows = Db.TaskAssignments.Where(a => a.TaskId == id);
+            Assert.Equal(new int?[] { 5, 5, 5, 5 }, await rows.Select(a => a.TargetQty).ToArrayAsync(ct));
+            await rows.ExecuteUpdateAsync(q => q.SetProperty(a => a.TargetQty, 10), ct);
+            Assert.Equal(4, (await TaskService.RecalculateRecordingQuotasAsync(id, false, ct)).Count);
+            Assert.Equal(40, await rows.SumAsync(a => a.TargetQty, ct));
+            Assert.Equal(4, (await TaskService.RecalculateRecordingQuotasAsync(id, true, ct)).Count);
+            Assert.Empty(await TaskService.RecalculateRecordingQuotasAsync(id, true, ct));
+            Assert.Equal(20, await rows.SumAsync(a => a.TargetQty, ct));
+        }
+        finally
+        {
+            await Db.WorkTasks.Where(w => w.TaskId == id).ExecuteDeleteAsync(ct);
+            await Db.WorkTasks.Where(w => w.TaskId == source.TaskId).ExecuteDeleteAsync(ct);
+        }
     }
 
     [Fact]

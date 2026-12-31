@@ -87,21 +87,116 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task VideoTask_RejectsMoreThanThreeVideos()
+    public async Task VideoTaskAllowsFourVideosWithOneAssignedReviewer()
     {
         var ct = TestContext.Current.CancellationToken;
         var videos = new List<SourceVideo>();
         for (var i = 0; i < 4; i++)
             videos.Add(await SeedReadyVideoAsync($"vdo{i:D8}", ct));
 
-        await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video, Deadline = DateTimeOffset.UtcNow.AddDays(1),
+            VideoIds = [.. videos.Select(video => video.SourceVideoId)]
+        }, ManagerUserId, false, ct);
+        var controller = TaskVideosControllerFor(AdminUserId, "Admin");
+        await controller.Set(task.Summary.TaskId, new SetTaskVideosRequest
+        {
+            Videos = videos.Select(v => new AssignTaskVideoRequest
+                { SourceVideoId = v.SourceVideoId, ReviewerUserId = ReviewerUserId }).ToList()
+        }, ct);
+        Assert.Equal(4, await Db.TaskVideos.CountAsync(v => v.TaskId == task.Summary.TaskId &&
+            v.TranscriptReviewerUserId == ReviewerUserId && v.LabelsReviewerUserId == ReviewerUserId, ct));
+    }
+
+    [Fact]
+    public async Task VideoUpdateRejectsMachineAndEmptyTaskButRetainsCompletedVideos()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("videorules1", ct);
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video, Deadline = DateTimeOffset.UtcNow.AddDays(1), VideoIds = [video.SourceVideoId]
+        }, ManagerUserId, false, ct);
+        var id = task.Summary.TaskId;
+        var controller = TaskVideosControllerFor(AdminUserId, "Admin");
+        var ai = await Db.AppUsers.SingleAsync(u => u.Email == AiReviewer.Email, ct);
+        var invalid = await Assert.ThrowsAsync<UnprocessableException>(() => controller.Set(id, new()
+        {
+            Videos = [new() { SourceVideoId = video.SourceVideoId, ReviewerUserId = ai.UserId }]
+        }, ct));
+        Assert.Equal("reviewer_invalid", invalid.Code);
+        var empty = await Assert.ThrowsAsync<UnprocessableException>(() => controller.Set(id, new(), ct));
+        Assert.Equal("video_task_size_invalid", empty.Code);
+        var row = await Db.TaskVideos.SingleAsync(v => v.TaskId == id, ct);
+        Assert.Equal(TaskVideoStatus.Queued, row.Status);
+        row.Status = TaskVideoStatus.Reviewed;
+        await Db.SaveChangesAsync(ct);
+        await controller.Set(id, new(), ct);
+        var saved = await Db.WorkTasks.AsNoTracking().SingleAsync(t => t.TaskId == id, ct);
+        Assert.Equal(1, saved.TargetQty);
+        Assert.Equal(WorkTaskStatus.Completed, saved.Status);
+    }
+
+    [Fact]
+    public async Task VideoUpdateWritesTargetEvenWhenTrackedTaskIsStale()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("videostale1", ct);
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video, Deadline = DateTimeOffset.UtcNow.AddDays(1), VideoIds = [video.SourceVideoId]
+        }, ManagerUserId, false, ct);
+        var rows = Db.WorkTasks.Where(t => t.TaskId == task.Summary.TaskId);
+        Assert.Equal(1, (await rows.SingleAsync(ct)).TargetQty);
+        // Simulate another writer changing the target after the original entity was loaded.
+        await rows.ExecuteUpdateAsync(set => set.SetProperty(t => t.TargetQty, 2), ct);
+        await TaskVideosControllerFor(AdminUserId, "Admin").Set(task.Summary.TaskId, new()
+        {
+            Videos = [new() { SourceVideoId = video.SourceVideoId, ReviewerUserId = ReviewerUserId }]
+        }, ct);
+        Assert.Equal(1, await rows.Select(t => t.TargetQty).SingleAsync(ct));
+    }
+
+    [Fact]
+    public async Task VideoTaskRejectsOversizedSelection()
+    {
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(
             new CreateTaskRequest
             {
-                TaskType = TaskType.Video,
-                Deadline = DateTimeOffset.UtcNow.AddDays(1),
-                VideoIds = [.. videos.Select(video => video.SourceVideoId)],
-                AssigneeUserIds = [ReviewerUserId]
-            }, ManagerUserId, false, ct));
+                TaskType = TaskType.Video, Deadline = DateTimeOffset.UtcNow.AddDays(1),
+                VideoIds = Enumerable.Range(1, 1001).Select(i => (long)i).ToList()
+            }, ManagerUserId, false, TestContext.Current.CancellationToken));
+        Assert.Equal("video_task_size_invalid", error.Code);
+    }
+
+    [Fact]
+    public async Task SegmentApprovalRequiresBothStepsAndPublishesWithoutInventingChecklistAnswers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("segmenttest", ct);
+        var task = await CreateVideoTaskAsync(video, ReviewerUserId, ct);
+        await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct, SourceVideoReviewStage.Combined);
+        var saved = await _corpus.SaveCombinedReviewAsync(video.SourceVideoId, ReviewerUserId,
+            new SaveCombinedSourceVideoReviewRequest
+            {
+                Segments = [new CombinedSourceSegmentInput
+                    { Position = 1, StartSec = 0, EndSec = 2, Text = "Xin chào", TaggedText = "[vi]Xin chào" }]
+            }, ct);
+        var error = await Assert.ThrowsAsync<ConflictException>(() =>
+            _corpus.ApproveSegmentsAsync(video.SourceVideoId, ReviewerUserId, ct));
+        Assert.Equal("source_segments_incomplete", error.Code);
+        await _corpus.SetSegmentProgressAsync(video.SourceVideoId, saved.Segments[0].SourceSegmentId, ReviewerUserId,
+            new SetSourceSegmentProgressRequest { Stage = SourceVideoReviewStage.Combined, Completed = true }, ct);
+        var audio = new Mock<IAudioProcessor>();
+        audio.Setup(x => x.CutAsync(It.IsAny<string>(), It.IsAny<string>(), 0, 2, ct))
+            .Returns((string _, string path, decimal _, decimal _, CancellationToken token) =>
+                File.WriteAllBytesAsync(path, [1], token));
+        var storage = new Mock<IObjectStorage>();
+        storage.Setup(x => x.OpenReadAsync(video.AudioKey!, ct)).ReturnsAsync(new MemoryStream([1]));
+        var approved = await CreateCorpus(audio.Object, storage.Object).ApproveSegmentsAsync(video.SourceVideoId, ReviewerUserId, ct);
+        Assert.NotNull(approved.ApprovedAt);
+        Assert.Null(approved.QualityChecklistResults);
     }
 
     [Fact]
@@ -648,16 +743,20 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         var labelsClaim = await _corpus.ClaimNextAsync(ReviewerUserId, task.TaskId, ct);
         Assert.NotNull(labelsClaim);
         Assert.Equal(video.SourceVideoId, labelsClaim.SourceVideoId);
-        await _corpus.SaveLabelsAsync(
-            video.SourceVideoId, ReviewerUserId,
-            new SaveSourceSegmentLabelsRequest
-            {
-                Segments =
-                [
-                    new SourceSegmentLabelInput { Position = 1, Language = "vi" },
-                    new SourceSegmentLabelInput { Position = 2, Language = "en" }
-                ]
-            }, ct);
+        SaveSourceSegmentLabelsRequest Labels(string target) => new()
+        {
+            Segments =
+            [
+                new SourceSegmentLabelInput { Position = 1, Language = "vi" },
+                new SourceSegmentLabelInput { Position = 2, Language = "en", Alignment = [new() { Source = "hello", Target = target }] }
+            ]
+        };
+        await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId, Labels(""), ct);
+        var missing = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct));
+        Assert.Equal("source_alignment_incomplete", missing.Code);
+        Assert.Contains("hello", missing.Message);
+        await _corpus.SaveLabelsAsync(video.SourceVideoId, ReviewerUserId, Labels("xin chào"), ct);
 
         var approved = await _corpus.ApproveAsync(video.SourceVideoId, ReviewerUserId, ct);
         Assert.Equal(SourceVideoStatus.Approved, approved.Status);
@@ -880,7 +979,8 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
                     {
                         Position = 1,
                         Language = "vi",
-                        TaggedText = "[vi]Mình [en]ko [vi]rảnh."
+                        TaggedText = "[vi]Mình [en]ko [vi]rảnh.",
+                        Alignment = [new() { Source = "ko", Target = "không" }]
                     }
                 ]
             }, ct);
@@ -1438,13 +1538,13 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
         return user.UserId;
     }
 
-    private TaskVideosController TaskVideosControllerFor(long reviewerId)
+    private TaskVideosController TaskVideosControllerFor(long reviewerId, string role = "Reviewer")
     {
         var controller = new TaskVideosController(Db, TimeProvider.System);
         var identity = new ClaimsIdentity(
         [
             new Claim(ClaimTypes.NameIdentifier, reviewerId.ToString()),
-            new Claim(ClaimTypes.Role, "Reviewer")
+            new Claim(ClaimTypes.Role, role)
         ], "test");
         controller.ControllerContext = new ControllerContext
         {

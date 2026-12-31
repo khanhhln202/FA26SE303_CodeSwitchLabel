@@ -246,7 +246,7 @@ public class ReviewService(
         var progress = first.Summary.Progress with
         {
             TargetQty = group.TargetQty, Done = group.Done,
-            Percent = TaskStateMachine.Percent(group.Done, group.TargetQty),
+            Percent = TaskStateMachine.ReviewerPercent(group.Done, group.TargetQty),
             Submitted = details.Sum(d => d.Summary.Progress.Submitted),
             UsableItems = details.Sum(d => d.Summary.Progress.UsableItems),
             TotalItems = details.Sum(d => d.Summary.Progress.TotalItems)
@@ -258,9 +258,7 @@ public class ReviewService(
                 Progress = progress,
                 Status = details.Any(d => d.Summary.Status == WorkTaskStatus.InProgress)
                     ? WorkTaskStatus.InProgress : first.Summary.Status,
-                Assignees = details.Zip(members)
-                    .SelectMany(p => p.First.Summary.Assignees.Select(a =>
-                        a with { Done = Math.Min(a.Done, p.Second.TargetQty) }))
+                Assignees = details.SelectMany(d => d.Summary.Assignees)
                     .GroupBy(a => a.UserId)
                     .Select(g => g.First() with { TargetQty = g.Key == reviewerId ? group.TargetQty : g.Sum(a => a.TargetQty ?? 0),
                         Done = g.Sum(a => a.Done), Failed = g.Sum(a => a.Failed) }).ToList()
@@ -410,6 +408,11 @@ public class ReviewService(
                 $"Bạn đã duyệt bản ghi {recordingId} rồi. Mỗi người chỉ được duyệt một lần.");
         }
 
+        // Recheck under the recording lock. AI may only cast the deciding third vote.
+        if (request.IsMachineVote && (roundsRequired != 3 || previous.Count != 2 ||
+            previous.Count(v => v.Decision == ReviewDecision.Approved) != 1))
+            throw new ConflictException("ai_review_not_tiebreak", "AI chỉ phân xử khi hai người duyệt bất đồng.");
+
         var round = ReviewRules.NextRound(previous.Count);
 
         if (round > roundsRequired)
@@ -428,14 +431,17 @@ public class ReviewService(
                 "Hãy lấy lại bản ghi.");
         }
 
-        var taskRecording = await ResolveTaskAsync(
-            request.TaskId, reviewerId, recordingId, request.IsMachineVote, ct);
+        // Settle the human queue item, but never attribute an AI vote to its panel.
+        var taskRecording = request.IsMachineVote
+            ? (await reviews.GetQueuedItemsAsync(recordingId, ct))
+                .FirstOrDefault(q => previous.Any(v => v.TaskId == q.TaskId))
+            : await ResolveTaskAsync(request.TaskId, reviewerId, recordingId, ct);
 
         var review = new Review
         {
             RecordingId = recordingId,
             ReviewerId = reviewerId,
-            TaskId = taskRecording?.TaskId,
+            TaskId = request.IsMachineVote ? null : taskRecording?.TaskId,
             ReviewRound = (short)round,
             Decision = decision,
             IsBlind = await config.GetBoolAsync(ConfigKeys.ReviewDefaultBlind, true, ct),
@@ -543,7 +549,7 @@ public class ReviewService(
         var reasons = await LoadActiveReasonsAsync(codes, ct);
 
         var taskRecording = await ResolveTaskAsync(
-            request.TaskId, reviewerId, recordingId, machineVote: false, ct);
+            request.TaskId, reviewerId, recordingId, ct);
 
         // Chỉ xoá AUDIO. Câu văn bản giữ nguyên status 'validated', và câu quay về
         // hàng đợi ghi âm. Bản 'rejected' không chặn ai: người cũ thu lại được, và
@@ -710,8 +716,7 @@ public class ReviewService(
         return first with
         {
             TargetQty = members.Sum(m => m.TargetQty),
-            // Extra reviews on one child cannot complete a different speaker's quota.
-            Done = members.Sum(m => Math.Min(m.Done, m.TargetQty))
+            Done = members.Sum(m => m.Done)
         };
     }
 
@@ -731,7 +736,7 @@ public class ReviewService(
                 t.Description,
                 t.TargetQty,
                 t.Done,
-                WorkTasks.TaskStateMachine.Percent(t.Done, t.TargetQty),
+                WorkTasks.TaskStateMachine.ReviewerPercent(t.Done, t.TargetQty),
                 t.Deadline,
                 t.Deadline.HasValue ? Math.Round((t.Deadline.Value - now).TotalHours, 1) : null,
                 t.Deadline.HasValue && t.Deadline.Value < now)
@@ -925,6 +930,7 @@ public class ReviewService(
         // Một lần đọc cho cả hai nhóm cấu hình: GetAllAsync trả về trọn bảng system_config.
         var cauHinh = await config.GetAllAsync(ct);
 
+        if (!AiReviewSettings.SupportsTieBreak(cauHinh)) return null;
         var mayDuyet = AiReviewSettings.From(cauHinh);
         var tuDong = AiReviewAutoSettings.From(cauHinh);
 
@@ -937,7 +943,7 @@ public class ReviewService(
     }
 
     private async Task<TaskRecording?> ResolveTaskAsync(
-        long? taskId, long reviewerId, string recordingId, bool machineVote, CancellationToken ct)
+        long? taskId, long reviewerId, string recordingId, CancellationToken ct)
     {
         bool IsExpired(TaskRecording item) =>
             item.Task.EnforceDeadline && item.Task.Deadline < clock.GetUtcNow();
@@ -970,11 +976,7 @@ public class ReviewService(
             }
         }
 
-        // Phiếu của MÁY không bao giờ thuộc task của ai. Máy chỉ vào để phá thế hoà giữa hai
-        // Reviewer người, nên theo luật nghiệp vụ nó không được giao task — và cũng không được
-        // gắn phiếu vào task của người khác, vì như vậy là cộng khống vào tiến độ Done của họ.
-        // Máy luôn ở chế độ spot-check, đúng như trước khi cửa chặn này được thêm vào.
-        if (!machineVote && queued.Any(q => q.Task?.RecordingTaskId != null))
+        if (queued.Any(q => q.Task?.RecordingTaskId != null))
             throw new ForbiddenException("task_not_reviewable", "Bạn không được phân công duyệt bản ghi này.");
         if (expired)
             throw new ConflictException("task_deadline_passed", "Nhiệm vụ duyệt đã quá hạn.");

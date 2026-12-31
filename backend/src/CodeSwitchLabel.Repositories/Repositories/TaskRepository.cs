@@ -45,6 +45,8 @@ public record TaskRow(
 
 /// <summary>một người đang nhận task. Trước đây TaskRow chỉ giữ một người đầu tiên.</summary>
 /// <param name="TargetQty">Quota riêng của người này; null = lượt giao cũ chưa có quota.</param>
+public record ReviewPairGroup(long[] Voters, int Pairs, bool Pending);
+
 public record TaskAssigneeRow(long UserId, string FullName, int? TargetQty = null, int Done = 0, int Failed = 0);
 
 public record AssigneeSummaryRow(
@@ -90,6 +92,7 @@ public interface ITaskRepository
     Task<bool> HasSubmittedWorkAsync(long taskId, CancellationToken ct = default);
 
     Task<WorkTask?> GetForUpdateAsync(long taskId, CancellationToken ct = default);
+    Task<WorkTask?> GetSnapshotAsync(long taskId, CancellationToken ct);
     Task<WorkTask?> ScheduledRecordingAsync(long taskId, CancellationToken ct);
 
     /// <summary>
@@ -179,6 +182,7 @@ public interface ITaskRepository
     /// ở chỗ nộp rồi vẫn có thể chưa được duyệt đạt.
     /// </summary>
     Task<bool> ReachedQuotaAsync(long taskId, Recording submitted, int quota, CancellationToken ct);
+    Task<(int Untouched, Dictionary<long, int> Started, List<ReviewPairGroup> Pending)> RecordingReviewPoolAsync(long taskId, CancellationToken ct);
     Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(long taskId, TaskType type, CancellationToken ct = default);
     Task<(int Recording, int Reviews, int Overdue)> OverviewCountsAsync(DateTimeOffset now, CancellationToken ct);
     Task<List<AssigneeSummaryRow>> GetAssigneeSummaryAsync(DateTimeOffset now, CancellationToken ct = default);
@@ -355,6 +359,11 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
     /// chính nên nhiều nhất một dòng. EF không đọc được mệnh đề WHERE nằm trong SQL thô, nên với
     /// <c>First</c> nó tưởng đây là "lấy một dòng bất kỳ trong bảng" và cảnh báo kết quả không đoán được.
     /// </remarks>
+    public Task<WorkTask?> GetSnapshotAsync(long taskId, CancellationToken ct) =>
+        reads != null && InteractiveReads.OutsideTransaction(db)
+            ? reads.TaskSnapshotAsync(taskId, ct)
+            : db.WorkTasks.AsNoTracking().SingleOrDefaultAsync(t => t.TaskId == taskId, ct);
+
     public Task<WorkTask?> ScheduledRecordingAsync(long taskId, CancellationToken ct) =>
         db.WorkTasks.AsNoTracking().SingleOrDefaultAsync(t => t.TaskId == taskId && t.RecordingUntil != null, ct);
 
@@ -375,7 +384,7 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
             .Where(a => a.TaskId == taskId &&
                         (a.AssignmentStatus == AssignmentStatus.Active ||
                          a.AssignmentStatus == AssignmentStatus.Completed))
-            .OrderBy(a => a.AssignedAt)
+            .OrderBy(a => a.AssignedAt).ThenBy(a => a.AssignmentId)
             .ToListAsync(ct);
 
     public Task<List<TaskAssignment>> GetAssignmentHistoryAsync(long taskId, CancellationToken ct = default) =>
@@ -652,6 +661,45 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                 g => g.ToDictionary(x => x.UserId, x => x.Submitted));
         }
         throw new ArgumentOutOfRangeException(nameof(type));
+    }
+
+    public async Task<(int Untouched, Dictionary<long, int> Started, List<ReviewPairGroup> Pending)> RecordingReviewPoolAsync(
+        long taskId, CancellationToken ct)
+    {
+        // Count each reviewer once per speaker/script, even across variants and repeated takes.
+        // Group identical panels in PostgreSQL so the result need not contain one row per pair.
+        var groups = await db.Database.SqlQuery<ReviewPairGroup>($"""
+            WITH credits AS (
+                SELECT r.speaker_id, r.script_id, v.reviewer_id
+                FROM review v JOIN recording r USING (recording_id)
+                WHERE v.task_id = {taskId}
+                UNION
+                SELECT r.speaker_id, r.script_id, r.discarded_by
+                FROM task_recording q JOIN recording r USING (recording_id)
+                WHERE q.task_id = {taskId} AND q.status = 'reviewed' AND r.discarded_by IS NOT NULL
+            ), pending AS (
+                SELECT r.speaker_id, r.script_id
+                FROM task_recording q JOIN recording r USING (recording_id)
+                WHERE q.task_id = {taskId}
+                GROUP BY r.speaker_id, r.script_id
+                HAVING bool_or(q.status = 'queued' AND r.status = 'pending_review')
+                   AND NOT bool_or(r.discarded_by IS NOT NULL OR r.status = 'rejected')
+            ), pairs AS (
+                SELECT coalesce(array_agg(c.reviewer_id ORDER BY c.reviewer_id)
+                           FILTER (WHERE c.reviewer_id IS NOT NULL), ARRAY[]::bigint[]) AS voters,
+                       p.speaker_id IS NOT NULL AS pending
+                FROM credits c FULL JOIN pending p USING (speaker_id, script_id)
+                GROUP BY speaker_id, script_id, p.speaker_id
+            )
+            SELECT voters AS "Voters", count(*)::int AS "Pairs", pending AS "Pending"
+            FROM pairs GROUP BY voters, pending ORDER BY voters
+            """).ToListAsync(ct);
+        var started = new Dictionary<long, int>();
+        foreach (var group in groups)
+            foreach (var voter in group.Voters)
+                started[voter] = started.GetValueOrDefault(voter) + group.Pairs;
+        return (groups.Where(g => g.Voters.Length == 0).Sum(g => g.Pairs), started,
+            groups.Where(g => g.Pending && g.Voters.Length > 0).ToList());
     }
 
     public async Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(
@@ -1098,7 +1146,7 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
         // Sort ranked-first (approval DESC, overdue ASC, load ASC); name last for stability.
         // Speakers with no recordings have NULL rate and sort after rated speakers.
         var users = await db.AppUsers.AsNoTracking()
-            .Where(u => u.Status == UserStatus.Active && u.Role.RoleName == role)
+            .Where(u => u.Status == UserStatus.Active && u.Role.RoleName == role && u.Email != AiReviewer.Email)
             .LeftJoin(db.SpeakerPerformance, u => u.UserId, perf => perf.UserId, (u, perf) => new { u, perf })
             .Select(x => new
             {
@@ -1498,8 +1546,9 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
     /// </summary>
     public Task<List<TaskRow>> GetFamilyAsync(long[] ids,CancellationToken ct) =>
         reads != null && InteractiveReads.OutsideTransaction(db) && ids.Length <= 32 ? reads.FamilyAsync(ids, ct) :
-        ProjectRows(db.WorkTasks.AsNoTracking().Where(t=>ids.Contains(t.TaskId) ||
-            ids.Contains(t.RecordingTaskId??-1) || ids.Contains(t.ContributionTaskId??-1))).ToListAsync(ct);
+        ProjectRows(db.WorkTasks.AsNoTracking().Where(t => ids.Contains(t.TaskId) ||
+            (t.TaskType == TaskType.Review && t.RecordingTaskId.HasValue && ids.Contains(t.RecordingTaskId.Value)) ||
+            (t.ContributionTaskId.HasValue && ids.Contains(t.ContributionTaskId.Value)))).ToListAsync(ct);
 
     private IQueryable<TaskRow> ProjectRows(IQueryable<WorkTask> source, bool speakerView = false)
     {

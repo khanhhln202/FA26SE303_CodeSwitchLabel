@@ -21,6 +21,36 @@ public sealed class DomainLifecycleTests(DatabaseFixture fixture) : IntegrationT
     private IDomainService Domains => Services.GetRequiredService<IDomainService>();
 
     [Fact]
+    public async Task ConcurrentCreatesAllocateDifferentDigits()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var prefix = $"Allocation {Guid.NewGuid():N}";
+        await CommitTestTransactionAsync();
+        try
+        {
+            await using var first = await Db.Database.BeginTransactionAsync(ct);
+            var one = await Domains.CreateAsync(prefix + " one", ct);
+            await using var scope = Services.CreateAsyncScope();
+            var pending = scope.ServiceProvider.GetRequiredService<IDomainService>().CreateAsync(prefix + " two", ct);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            while (!pending.IsCompleted && !await Db.Database.SqlQueryRaw<bool>(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS \"Value\"")
+                .SingleAsync(timeout.Token))
+                await Task.Delay(20, timeout.Token);
+            await first.CommitAsync(ct);
+            var two = await pending;
+            Assert.NotEqual(one.Code, two.Code);
+            Assert.Equal(2, await Db.Domains.Where(d => d.Name.StartsWith(prefix))
+                .Select(d => d.IdDigit).Distinct().CountAsync(ct));
+        }
+        finally
+        {
+            await Db.Domains.Where(d => d.Name.StartsWith(prefix)).ExecuteDeleteAsync(ct);
+        }
+    }
+
+    [Fact]
     public async Task ConcurrentDeletesLeaveOneActiveDomain()
     {
         var ct = TestContext.Current.CancellationToken;

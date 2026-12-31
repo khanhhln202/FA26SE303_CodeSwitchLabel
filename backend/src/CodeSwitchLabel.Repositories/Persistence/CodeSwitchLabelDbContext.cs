@@ -753,6 +753,6 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
         modelBuilder.Entity<WaveProgress>().HasNoKey().ToView("v_wave_progress");
     }
 
-    private static RoleName ParseRole(string value) =>
+    internal static RoleName ParseRole(string value) =>
         Enum.Parse<RoleName>(value.Replace("_", string.Empty), ignoreCase: true);
 }

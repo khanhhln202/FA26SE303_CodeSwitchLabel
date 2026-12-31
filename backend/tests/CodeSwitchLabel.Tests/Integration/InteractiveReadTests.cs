@@ -12,6 +12,32 @@ namespace CodeSwitchLabel.Tests.Integration;
 public sealed class InteractiveReadTests(DatabaseFixture fixture)
 {
     [Fact]
+    public async Task AuthBatchesPreserveAccountOrderDuplicatesAndMissingUsers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scope = fixture.ApiServices.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+        var reads = scope.ServiceProvider.GetRequiredService<InteractiveReads>();
+        var users = await db.AppUsers.AsNoTracking().Include(u => u.Role)
+            .Where(u => u.Email.EndsWith("@codeswitchlabel.local")).OrderBy(u => u.UserId).ToArrayAsync(ct);
+        Assert.Contains(users, u => u.Role.RoleName == RoleName.TaskManager);
+        var ids = users.Select(u => u.UserId).Append(-1L).ToArray();
+        var results = await Task.WhenAll(Enumerable.Range(0, 500).Select(i => reads.AccountAsync(ids[i % ids.Length], ct)));
+        for (var i = 0; i < results.Length; i++)
+        {
+            var index = i % ids.Length;
+            if (index == users.Length) Assert.Null(results[i]);
+            else
+            {
+                var user = users[index];
+                Assert.Equal(user.Role.RoleName, results[i]!.Role);
+                Assert.Equal(user.Status, results[i]!.Status);
+                Assert.True(user.PasswordHash == results[i]!.PasswordHash);
+            }
+        }
+    }
+
+    [Fact]
     public async Task ConcurrentLoginLookupsRespectNormalizedEmailAndLoadRoles()
     {
         var ct = TestContext.Current.CancellationToken;

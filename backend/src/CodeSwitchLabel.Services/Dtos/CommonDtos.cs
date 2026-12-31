@@ -26,7 +26,7 @@ public record PagedResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, int
 /// </summary>
 public record PageRequest
 {
-    private const int MaxPageSize = 100;
+    protected virtual int MaxPageSize => 100;
     private const int MaxPage = 100_000;
     private int _pageSize = 20;
     private int _page = 1;
@@ -48,7 +48,7 @@ public record PageRequest
         set => _pageSize = value switch
         {
             < 1 => 20,
-            > MaxPageSize => MaxPageSize,
+            _ when value > MaxPageSize => MaxPageSize,
             _ => value
         };
     }

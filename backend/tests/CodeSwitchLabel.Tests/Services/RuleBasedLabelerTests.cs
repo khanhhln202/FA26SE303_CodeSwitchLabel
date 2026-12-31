@@ -232,6 +232,21 @@ public sealed class RuleBasedLabelerTests
         Assert.Equal("invalid_text_format", ex.Code);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RepeatedEnglishWordUsesFirstMeaningAndOriginalPosition(bool expanded)
+    {
+        List<AlignmentItem> input = [new() { Source = "scan", Target = "quét" }];
+        if (expanded) input.Add(new() { Source = "SCAN", Target = "khác" });
+        input.Add(new() { Source = "file", Target = "tệp" });
+        var words = ScriptPairRules.BuildWords(input, "[en]scan [vi]rồi [en]SCAN file");
+        Assert.Equal(new short[] { 1, 2, 3 }, words.Select(w => w.WordPosition));
+        Assert.Equal("quét", words[0].ViWord);
+        Assert.Equal(words[0].ViWord, words[1].ViWord);
+        Assert.Equal(2, ScriptPairRules.ToAlignment(words).Count);
+    }
+
     [Fact]
     public void BuildWords_NghiaTrong_BiTuChoiMacDinh()
     {

@@ -40,6 +40,18 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
     {
     }
 
+    [Fact]
+    public async Task ConfigAndDatabaseRejectSingleVote()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var config = new SystemConfigService(new SystemConfigRepository(Db));
+        await Assert.ThrowsAsync<BadRequestException>(() =>
+            config.UpdateAsync(ConfigKeys.ReviewRoundsRequired, "1", AdminUserId, ct));
+        var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+            Db.Database.ExecuteSqlRawAsync("UPDATE system_config SET config_value = '1' WHERE config_key = 'review.rounds_required'", ct));
+        Assert.Equal("ck_review_rounds_minimum", error.ConstraintName);
+    }
+
     // ---------------------------------------------------------------- giàn
 
     private StubAsr _asr = new("");
@@ -85,11 +97,12 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
 
     /// <summary>Ghi thẳng phiếu của người vào database — trigger vẫn chạy như thật.</summary>
     private async Task AddHumanVoteAsync(
-        Recording recording, long reviewerId, short round, ReviewDecision decision, CancellationToken ct)
+        Recording recording, long reviewerId, short round, ReviewDecision decision, CancellationToken ct, long? taskId = null)
     {
         Db.Reviews.Add(new TestDataBuilders.ReviewBuilder()
             .WithRecordingId(recording.RecordingId)
             .WithReviewerId(reviewerId)
+            .WithTaskId(taskId)
             .WithRound(round)
             .WithDecision(decision)
             .Build());
@@ -102,6 +115,35 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
         (await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: "Người duyệt phá thế")).UserId;
 
     // ---------------------------------------------------------------- bài test
+
+    [Fact]
+    public async Task DatabaseRejectsAiBeforeHumanTie()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var recording = await PendingRecordingAsync();
+        var ai = await Db.AppUsers.SingleAsync(u => u.Email == AiReviewer.Email, ct);
+        var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => Db.Database.ExecuteSqlInterpolatedAsync(
+            $"INSERT INTO review(recording_id, reviewer_id, review_round, decision) VALUES ({recording.RecordingId}, {ai.UserId}, 1, 'approved')", ct));
+        Assert.Equal(Npgsql.PostgresErrorCodes.CheckViolation, error.SqlState);
+        Assert.Contains("two opposing human votes", error.MessageText);
+    }
+
+    [Fact]
+    public async Task AiCannotFillAHumanReviewSlot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await EnableAsync(ct);
+        var minimum = await TaskService.GetMinimumRecordingReviewersAsync(ct);
+        Assert.Equal(2, minimum);
+        var ai = await Db.AppUsers.SingleAsync(u => u.Email == AiReviewer.Email, ct);
+        var review = await CreateTaskAsync(WaveId, TaskType.Review, 4, ManagerUserId);
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() =>
+            TaskService.SetAssignmentsAsync(review.TaskId, new()
+            {
+                Assignments = [new() { UserId = ai.UserId }]
+            }, ct, ManagerUserId));
+        Assert.Equal("machine_not_assignable", error.Code);
+    }
 
     [Fact]
     public async Task HaiNguoiLechNhau_DocDung_MayDuyetDat_VaTriggerChotBanGhi()
@@ -387,8 +429,10 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
     /// Các bài test phía trên không bắt được lỗi này vì bản ghi của chúng không nằm trong
     /// task nào, nên cửa chặn không bao giờ chạm tới.
     /// </summary>
-    [Fact]
-    public async Task BanGhiNamTrongTaskDuyetCuaNguoiKhac_MayVanPhaTheDuoc()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TieBreakSettlesHumanWorkWithoutTakingCredit(bool linkedVotes)
     {
         var ct = TestContext.Current.CancellationToken;
         await EnableAsync(ct);
@@ -414,8 +458,8 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
 
         await Db.SaveChangesAsync(ct);
 
-        await AddHumanVoteAsync(recording, ReviewerUserId, 1, ReviewDecision.Approved, ct);
-        await AddHumanVoteAsync(recording, other, 2, ReviewDecision.Rejected, ct);
+        await AddHumanVoteAsync(recording, ReviewerUserId, 1, ReviewDecision.Approved, ct, linkedVotes ? reviewTaskId : null);
+        await AddHumanVoteAsync(recording, other, 2, ReviewDecision.Rejected, ct, linkedVotes ? reviewTaskId : null);
 
         var result = await ServiceWith(_transcriptDung).AnalyzeAsync(recording.RecordingId, ct);
 
@@ -434,6 +478,9 @@ public sealed class AiReviewFlowTests : IntegrationTestBase
         // Phiếu của máy phải ở chế độ spot-check: KHÔNG gắn vào task của người. Gắn vào là
         // cộng khống cho họ một lượt Done mà họ không làm.
         Assert.Null(votes[2].TaskId);
+        var queue = await Db.TaskRecordings.AsNoTracking().SingleAsync(q =>
+            q.TaskId == reviewTaskId && q.RecordingId == recording.RecordingId, ct);
+        Assert.Equal(linkedVotes ? TaskRecordingStatus.Reviewed : TaskRecordingStatus.Skipped, queue.Status);
     }
 
     private sealed class StubAsr(string text) : IAsrClient

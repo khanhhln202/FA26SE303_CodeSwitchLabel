@@ -9,16 +9,23 @@ public record AdvanceRequest([Required] string ExpectedStage, long Version, [Req
 public record ReserveRequest([Required] List<string> ScriptIds, [Required] string RequestId);
 public record ChildRequest([Required] string Kind, [Required] List<AssignmentQuotaRequest> Assignments,
     DateTimeOffset Deadline, [Required] string RequestId, List<long>? TaskScriptIds = null, long? FromUserId = null);
+public record SplitChildrenRequest([Required, MinLength(1), MaxLength(100)] List<ReworkSplit> Splits,
+    [Required] string RequestId, long Version);
+public record ReworkSplit([Required] string Kind, [Required] AssignmentQuotaRequest Assignment,
+    DateTimeOffset Deadline, List<long>? TaskScriptIds = null, long? FromUserId = null);
+public record CloseShortRequest([Required] string ExpectedStage, long Version,
+    [Required] string RequestId, [Required, StringLength(500)] string Reason);
 public record CoordinationItem(long? TaskScriptId, string ScriptId, long TaskId, long? UserId,
-    string Status, string? Reason, DateTimeOffset? Deadline);
+    string Status, string? Reason, DateTimeOffset? Deadline, string? Preview = null,
+    IReadOnlyList<RetakeFeedback>? RetakeReasons = null);
 public record CoordinationTotals(int TargetQty, int Submitted, int Reviewed, int Approved, int Rejected,
     int PendingReview, int MissingQty, int UnassignedQty, int ReserveRemaining);
 public record CoordinationResult(long TaskId, string? Stage, long Version, DateTimeOffset ChangedAt,
-    CoordinationTotals Progress, long[] ChildTaskIds, int AssignedQty = 0, TaskListItemDto? Child = null);
+    CoordinationTotals Progress, long[] ChildTaskIds, int AssignedQty = 0, TaskListItemDto? Child = null, string? CloseReason = null);
 public record CoordinationPage(long TaskId, string? Stage, long Version, bool Overdue,
     RecordingSchedule? RecordingSchedule, ContributionSchedule? ContributionSchedule, CoordinationTotals Progress,
     IReadOnlyList<TaskListItemDto> Children, IReadOnlyList<TaskAssigneeDto> Speakers,
     IReadOnlyList<TaskAssigneeDto> Reviewers, int TotalItems, IReadOnlyList<CoordinationItem> Items,
-    ReportProgress? ReportReview = null);
+    ReportProgress? ReportReview = null, string? CloseReason = null);
 public record ReportProgress(long? ReportReviewTaskId, int Total, int Done, int Waiting, IReadOnlyList<ReportLoad> Loads);
 public record ReportLoad(long? ReviewerId, int Total, int Waiting);

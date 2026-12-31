@@ -1,3 +1,6 @@
+using CodeSwitchLabel.Services.Abstractions;
+using CodeSwitchLabel.Repositories.Enums;
+using Microsoft.EntityFrameworkCore;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -266,6 +269,27 @@ builder.Services.AddRateLimiter(options =>
 // ---------------------------------------------------------------- pipeline
 
 var app = builder.Build();
+
+// Explicit maintenance command. Exit before schema setup, seeding or background workers.
+if (args.Any(arg => arg.StartsWith("--review-quotas", StringComparison.Ordinal)))
+{
+    var mode = builder.Configuration["review-quotas"];
+    if (mode is not ("preview" or "apply"))
+        throw new ArgumentException("Use --review-quotas=preview or --review-quotas=apply");
+    await using var scan = app.Services.CreateAsyncScope();
+    var ids = await scan.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>().WorkTasks
+        .Where(t => t.TaskType == TaskType.Review && t.RecordingTaskId != null &&
+            t.Status == WorkTaskStatus.InProgress)
+        .OrderBy(t => t.TaskId).Select(t => t.TaskId).ToListAsync();
+    foreach (var id in ids)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<ITaskService>();
+        var changes = await service.RecalculateRecordingQuotasAsync(id, mode == "apply");
+        foreach (var change in changes) Console.WriteLine(JsonSerializer.Serialize(change));
+    }
+    return;
+}
 
 app.UseForwardedHeaders();
 

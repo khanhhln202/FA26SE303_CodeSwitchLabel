@@ -241,9 +241,17 @@ Lỗi 429 dùng Retry-After hoặc 5 phút. Lỗi 403 và 404 chờ 30 phút, l�
   bỏ qua bộ lọc Speaker. Chỉ tiêu cá nhân không chặn lượt duyệt tiếp theo. Mức gợi ý bằng
   60% trung bình của nhóm người trong khoảng thời gian từ khi từng Reviewer được giao việc.
   Xem [quy tắc đếm và ví dụ](../docs/task-coordination-api.md#theo-dõi-đóng-góp).
-  Mặc định cần ít nhất `review.rounds_required` Reviewer người. Với cấu hình mặc định 3 lượt,
-  ngưỡng giảm còn 2 khi máy duyệt được bật, ASR đã cấu hình và tài khoản AI Reviewer tồn tại; AI xử lý
-  lượt thứ ba nếu hai phiếu người bất đồng. Tiến độ task đếm kết quả đã chốt; đóng góp đếm cặp câu.
+  Với cấu hình 3 lượt, cần ít nhất hai người khác nhau. Nếu AI không thể phân xử,
+  quản lý có thể bổ sung người thứ ba. Lấy mức tối thiểu qua
+  `GET /api/tasks/recording-review/minimum-reviewers`. Khi giao việc, có thể bỏ qua
+  `targetQty` của từng người. Ví dụ 1.000 cặp cần 2.000 lượt, chia cho ba người
+  thành 667, 667, 666. Tiến độ cá nhân có thể vượt 100%. Tiến độ task đếm cặp đã chốt.
+  Khi ASR bị giới hạn tần suất, worker ngừng xử lý lô hiện tại và thử lại ở lần quét tiếp theo
+  theo thời gian chờ của nhà cung cấp. Lỗi này không trừ số lần thử của bản ghi.
+  Với cấu hình 3 lượt, AI chỉ phân xử khi hai người duyệt bất đồng. Phiếu AI không được
+  tính vào đóng góp cá nhân hay chỉ tiêu của nhóm người duyệt.
+  Khi đổi nhóm trong giai đoạn duyệt, mỗi người giữ các cặp đã bắt đầu.
+  Chỉ các cặp chưa ai duyệt được chia lại theo số phiếu cần để đạt đa số.
 - **Từ chối bắt buộc ít nhất một lý do**; duyệt đạt thì không được kèm lý do.
 - **Lý do thuộc nhóm `content`** là lỗi của bản ghi — người đọc đọc lệch văn bản.
   Từ V18, từ chối bản ghi vì nhóm này **không** đưa cặp câu về `pending_validation` nữa;
@@ -331,11 +339,39 @@ POST /api/reviewer/proposals/12/resolve             (Reviewer)
 mặc định 600 giây, giới hạn 30–600. Có thể giảm về 120 trên máy ít RAM. Video ngắn
 được nhận dạng một lần. Với video dài, dịch vụ ưu tiên khoảng lặng hoặc cuối câu trong
 25 giây cuối mỗi đoạn. Khi lời nói liên tục, dịch vụ thử mốc từ để nhận dạng lại phần
-giao nhau. Nếu mô hình không trả mốc phù hợp, dịch vụ dùng hết đoạn hiện tại.
+giao nhau. Nếu vẫn phải cắt giữa lời nói, dịch vụ nhận dạng lại một lần với tối đa
+10 giây mỗi bên. Nếu không đủ căn cứ để ghép, giữ nguyên kết quả và ghi mốc cần
+kiểm tra trong `errorMessage`.
 
 Kết quả `alignment` của từng đoạn video giữ lần xuất hiện đầu tiên của mỗi từ, bỏ khoảng
 trắng hai đầu khi so sánh và không phân biệt hoa thường. Câu gốc vẫn giữ các lần lặp.
+Có thể lưu nháp khi còn thiếu nghĩa. Trước khi duyệt, mỗi từ tiếng Anh khác nhau
+phải có nghĩa riêng, trừ tên riêng giữ nguyên. Một dòng dịch cho cả cụm không thay thế các từ. Khi thiếu nghĩa, API trả 422 kèm từ cần sửa
+(`alignment_incomplete` hoặc `source_alignment_incomplete`).
 Không chạy cập nhật hàng loạt trên nhãn đã duyệt.
+
+### Cập nhật chỉ tiêu duyệt ghi âm đang thực hiện
+
+Cơ sở dữ liệu mới dùng [lược đồ đầy đủ](../docs/FA26SE303_CodeSwitchLabel.sql).
+Với bản cũ, sao lưu rồi áp dụng [V91](../migrations/V91__reviewer_remaining_quota.sql)
+để cho phép chỉ tiêu bằng 0. Tiếp theo áp dụng [V92](../migrations/V92__minimum_human_reviews.sql)
+trước khi khởi động API mới. V92 đặt cấu hình cũ dưới 2 lượt về mặc định 3,
+chặn mức dưới 2 và chỉ cho AI bỏ phiếu sau hai phiếu khác nhau của người duyệt.
+Các bản ghi đã chốt giữ nguyên kết quả. Tạm dừng giao việc và duyệt, kiểm tra chuỗi kết nối
+rồi chạy từ thư mục API đã publish. Lưu kết quả xem trước trước khi áp dụng.
+
+```sh
+dotnet CodeSwitchLabel.Api.dll --review-quotas=preview > preview.log
+dotnet CodeSwitchLabel.Api.dll --review-quotas=apply > apply.log
+dotnet CodeSwitchLabel.Api.dll --review-quotas=preview
+```
+
+Mỗi dòng thay đổi ghi `TaskId`, `AssignmentId`, `Previous`, `Target`. Mỗi task có
+giao dịch riêng. Khi dữ liệu không đổi, lần xem cuối không còn dòng thay đổi.
+Task đã đóng và lịch sử giao lại vẫn giữ nguyên. Nếu cần hoàn tác trước khi mở lại,
+khôi phục `task_assignment.target_qty` từ bản sao lưu cho đúng các lượt giao đã đổi,
+đối chiếu cả hai mã và chỉ khôi phục nếu giá trị hiện tại còn bằng `Target`.
+Chỉ khôi phục ràng buộc cũ khi không còn chỉ tiêu bằng 0.
 
 Khi gặp HTTP 429, các tác vụ trong cùng tiến trình dùng chung thời gian chờ theo
 endpoint và model. Sau thời gian chờ chỉ một yêu cầu thăm dò được chạy. Kiểm duyệt

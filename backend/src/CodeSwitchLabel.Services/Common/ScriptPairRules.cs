@@ -136,25 +136,48 @@ internal static class ScriptPairRules
             ? ScriptRelation.ProperNoun
             : ScriptRelation.DirectTranslation;
 
-    /// <summary>
-    /// Đổi alignment thành các dòng script_word — đúng một dòng cho mỗi từ tiếng Anh.
-    /// Thiếu hay thừa dòng đều bị từ chối vì trigger defer của database buộc số dòng khớp en_word_count.
-    /// </summary>
+    private static bool IsProperNoun(string? relation) =>
+        relation?.Trim().ToLowerInvariant() is "proper_noun" or "propernoun" or "proper";
+
+    internal static void RequireTranslations(string tagged, IEnumerable<AlignmentItem> entries,
+        string item, string code = "alignment_incomplete")
+    {
+        var translated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var spans = CodeSwitchText.Parse(tagged).Where(span => span.IsEnglish)
+            .Select(span => CodeSwitchText.Tokenize(span.Text)).ToArray();
+        foreach (var entry in entries.Where(e => !string.IsNullOrWhiteSpace(e?.Source))
+                     .DistinctBy(e => e.Source.Trim(), StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(entry.Target) &&
+                !IsProperNoun(entry.Relation)) continue;
+            if (CodeSwitchText.Tokenize(entry.Source) is [var word])
+                translated.Add(word);
+        }
+        var missing = spans.SelectMany(span => span).Except(translated, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (missing.Length > 0)
+            throw new UnprocessableException(code, $"{item} còn thiếu nghĩa cho {string.Join(", ", missing)}.");
+    }
+
+    /// <summary>Lưu một dòng cho mỗi lần xuất hiện, dùng nghĩa đầu tiên nếu từ lặp lại.</summary>
     public static List<ScriptWord> BuildWords(
         List<AlignmentItem> alignment, string cs, bool allowEmptyTargets = false)
     {
         var english = CodeSwitchText.Parse(cs).Where(span => span.IsEnglish)
             .SelectMany(span => CodeSwitchText.Tokenize(span.Text)).ToArray();
-        var enWordCount = english.Length;
+        // Accept older clients that send one entry per occurrence, but persist the first.
+        var unique = english.Select((word, index) => (word, index))
+            .DistinctBy(x => x.word, StringComparer.OrdinalIgnoreCase).ToArray();
+        var expanded = alignment.Count == english.Length;
+        var enWordCount = expanded ? english.Length : unique.Length;
         if (alignment.Count != enWordCount)
         {
             throw new UnprocessableException(
                 "alignment_incomplete",
                 $"Câu có {enWordCount} từ tiếng Anh nhưng alignment có {alignment.Count} mục. " +
-                "Mỗi từ tiếng Anh phải có đúng một mục alignment từ [en] sang nghĩa tiếng Việt.");
+                "Mỗi từ tiếng Anh khác nhau cần một mục alignment từ [en] sang nghĩa tiếng Việt.");
         }
 
-        var words = new List<ScriptWord>(alignment.Count);
+        var meanings = new Dictionary<string, (string Source, string Target, ScriptWordRelation Relation)>(StringComparer.OrdinalIgnoreCase);
 
         for (var i = 0; i < alignment.Count; i++)
         {
@@ -168,7 +191,7 @@ internal static class ScriptPairRules
                     "alignment_word_missing", $"Mục alignment thứ {i + 1} thiếu từ tiếng Anh.");
             }
 
-            var isProper = (item.Relation ?? string.Empty).Contains("proper", StringComparison.OrdinalIgnoreCase);
+            var isProper = IsProperNoun(item.Relation);
 
             // Danh từ riêng giữ nguyên, không dịch: lược đồ bắt buộc vi_word = en_word.
             var vi = isProper ? en : (item.Target ?? string.Empty).Trim();
@@ -176,33 +199,39 @@ internal static class ScriptPairRules
             if (vi.Length == 0 && !allowEmptyTargets)
             {
                 throw new UnprocessableException(
-                    "alignment_word_missing", $"Mục alignment thứ {i + 1} thiếu nghĩa tiếng Việt.");
+                    "alignment_word_missing", $"Mục alignment thứ {i + 1} thiếu nghĩa tiếng Việt cho {en}.");
             }
 
             if (en.EnumerateRunes().Count() > 100 || vi.EnumerateRunes().Count() > 100)
                 throw new UnprocessableException("alignment_word_too_long",
                     $"Từ trong mục alignment thứ {i + 1} không được vượt quá 100 ký tự.");
 
-            if (CodeSwitchText.Tokenize(en) is not [var token] || token != english[i])
+            if (CodeSwitchText.Tokenize(en) is not [var token] || !StringComparer.OrdinalIgnoreCase.Equals(token, expanded ? english[i] : unique[i].word))
                 throw new UnprocessableException("alignment_source_mismatch",
                     $"Từ tiếng Anh trong mục alignment thứ {i + 1} không khớp với câu.");
 
-            words.Add(new ScriptWord
-            {
-                WordPosition = (short)(i + 1),
-                EnWord = en,
-                ViWord = vi,
-                Relation = isProper ? ScriptWordRelation.ProperNoun : ScriptWordRelation.SemanticEquivalent
-            });
+            meanings.TryAdd(token, (en, vi, isProper ? ScriptWordRelation.ProperNoun : ScriptWordRelation.SemanticEquivalent));
         }
 
-        return words;
+        // The deferred consistency trigger requires a row per occurrence, including repeats.
+        return english.Select((token, index) =>
+        {
+            var meaning = meanings[token];
+            return new ScriptWord
+            {
+                WordPosition = (short)(index + 1),
+                EnWord = meaning.Source,
+                ViWord = meaning.Target,
+                Relation = meaning.Relation
+            };
+        }).ToList();
     }
 
     /// <summary>Đổi các dòng script_word thành alignment trả cho client, đúng thứ tự vị trí.</summary>
     public static IReadOnlyList<AlignmentItem> ToAlignment(IEnumerable<ScriptWord> words) =>
         [.. words
             .OrderBy(w => w.WordPosition)
+            .DistinctBy(w => w.EnWord, StringComparer.OrdinalIgnoreCase)
             .Select(w => new AlignmentItem
             {
                 Source = w.EnWord,
@@ -225,7 +254,8 @@ internal static class ScriptPairRules
     /// </summary>
     public static async Task<EditPlan> ValidateEditContentAsync(
         IScriptRepository repository, Script script, string cs, string ve,
-        List<AlignmentItem>? alignment, CancellationToken ct, bool allowRecorded = false)
+        List<AlignmentItem>? alignment, CancellationToken ct, bool allowRecorded = false,
+        bool allowEmptyTargets = false)
     {
         if (!allowRecorded && await repository.HasRecordingsAsync(script.ScriptId, ct))
         {
@@ -255,7 +285,7 @@ internal static class ScriptPairRules
 
         if (alignment is { Count: > 0 } edited)
         {
-            words = BuildWords(edited, cs);
+            words = BuildWords(edited, cs, allowEmptyTargets);
 
             if (RelationOf(words) != RelationDigitOf(script.ScriptId))
             {

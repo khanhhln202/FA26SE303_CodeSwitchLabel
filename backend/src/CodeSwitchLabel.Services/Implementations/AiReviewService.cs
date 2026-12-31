@@ -49,6 +49,7 @@ public class AiReviewService(
 
     public async Task<List<string>> GetAutomaticIdsAsync(int limit, AiReviewRetryBudget budget, CancellationToken ct)
     {
+        if (!AiReviewSettings.SupportsTieBreak(await config.GetAllAsync(ct))) return [];
         var reviewer = await RequireAiReviewerAsync(ct);
         var tracked = budget.Tracked;
         if (tracked.Length > 0)
@@ -323,7 +324,10 @@ public class AiReviewService(
 
     private async Task<AiReviewSettings> LoadSettingsAsync(CancellationToken ct)
     {
-        var settings = AiReviewSettings.From(await config.GetAllAsync(ct));
+        var values = await config.GetAllAsync(ct);
+        if (!AiReviewSettings.SupportsTieBreak(values))
+            throw new ConflictException("ai_review_not_tiebreak", "AI chỉ phân xử khi cấu hình ba lượt duyệt.");
+        var settings = AiReviewSettings.From(values);
 
         if (!settings.Enabled)
         {
@@ -346,6 +350,7 @@ public class AiReviewService(
         int limit, CancellationToken ct = default)
     {
         var aiReviewerId = await RequireAiReviewerAsync(ct);
+        if (!AiReviewSettings.SupportsTieBreak(await config.GetAllAsync(ct))) return [];
         var rows = await repo.GetPendingAsync(limit, aiReviewerId, ct);
 
         return rows

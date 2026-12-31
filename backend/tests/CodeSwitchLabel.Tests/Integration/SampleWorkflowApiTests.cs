@@ -347,6 +347,11 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
         Assert.Equal(task.TaskId, item.TaskId);
         Assert.Equal("Test Speaker", item.SpeakerName);
         Assert.Equal("PendingReview", item.InventoryStatus);
+        Assert.Equal(recording.RecordingId, Assert.Single(item.Recordings).RecordingId);
+        var query = new BatchScriptQuery { Query = "test speaker", Group = "inTask", PageSize = 1 };
+        Assert.Equal(1, (await ScriptService.GetBatchScriptsAsync(batch.BatchId, query, ct)).Total);
+        Assert.Equal(0, (await ScriptService.GetBatchScriptsAsync(batch.BatchId, query with { Group = "available" }, ct)).Total);
+        Assert.Equal(1, (await ScriptService.GetBatchScriptsAsync(batch.BatchId, query with { Query = "Câu detail" }, ct)).Total);
         Assert.Contains(item.History, e => e.Type == "Imported");
         Assert.Contains(item.History, e => e.Type == "Task");
         Assert.Contains(item.History, e => e.Type == "Recording");
@@ -418,6 +423,13 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
             UpdatedAt = DateTimeOffset.UtcNow
         };
         Db.SourceVideos.Add(v2);
+        var extra = Enumerable.Range(0, 2).Select(_ => new SourceVideo
+        {
+            YoutubeUrl = $"https://youtu.be/{Guid.NewGuid():N}",
+            Status = SourceVideoStatus.ReadyForTranscriptReview,
+            SubmittedBy = AdminUserId, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+        }).ToArray();
+        Db.SourceVideos.AddRange(extra);
         await Db.SaveChangesAsync(ct);
 
         var created = await TaskService.CreateAsync(new CreateTaskRequest
@@ -425,13 +437,13 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
             TaskType = TaskType.Video,
             ManagerId = ManagerUserId,
             Description = "Duyệt video mẫu",
-            VideoIds = [v1.SourceVideoId, v2.SourceVideoId],
+            VideoIds = [v1.SourceVideoId, v2.SourceVideoId, .. extra.Select(v => v.SourceVideoId)],
             Deadline = DateTimeOffset.UtcNow.AddDays(5)
         }, AdminUserId, true, ct);
 
         Assert.Equal(TaskType.Video, created.Summary.TaskType);
-        Assert.Equal(2, created.Summary.Progress.TargetQty);
-        Assert.Equal(2, await Db.TaskVideos.CountAsync(tv => tv.TaskId == created.Summary.TaskId, ct));
+        Assert.Equal(4, created.Summary.Progress.TargetQty);
+        Assert.Equal(4, await Db.TaskVideos.CountAsync(tv => tv.TaskId == created.Summary.TaskId, ct));
     }
 
     [Fact]

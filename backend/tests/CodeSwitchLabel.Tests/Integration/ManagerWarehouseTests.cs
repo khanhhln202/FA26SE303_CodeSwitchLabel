@@ -1,3 +1,6 @@
+using CodeSwitchLabel.Api.Infrastructure;
+using CodeSwitchLabel.Repositories.Persistence;
+using Microsoft.AspNetCore.Http;
 using System.Net;
 using System.Net.Http.Json;
 using CodeSwitchLabel.Api.Controllers;
@@ -23,6 +26,67 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
     public ManagerWarehouseTests(DatabaseFixture fixture) : base(fixture)
     {
         this.fixture = fixture;
+    }
+
+    [Fact]
+    public async Task CsvPagesKeepTheSameSnapshotWhenAnotherWriterChangesTheFilter()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var batch = new ImportBatch { ImportedBy = AdminUserId, FileName = "snapshot.json", BatchName = "before",
+            ScriptCount = 101, CreatedAt = DateTimeOffset.UtcNow };
+        Db.ImportBatches.Add(batch);
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+        var response = new DefaultHttpContext().Response;
+        using var output = new MemoryStream();
+        response.Body = output;
+        await BatchCsv.WriteAsync(Db, response, "test", new(), async page =>
+        {
+            var rows = Db.ImportBatches.Where(b => b.BatchId == batch.BatchId);
+            var name = await rows.Select(b => b.BatchName).SingleAsync(ct);
+            if (page.Page == 1)
+            {
+                await using var scope = Services.CreateAsyncScope();
+                var writer = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+                await writer.ImportBatches.Where(b => b.BatchId == batch.BatchId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(b => b.BatchName, "after"), ct);
+            }
+            var items = Enumerable.Range(1, 101).Where(i => i > 1 || name == "before")
+                .Skip((page.Page - 1) * page.PageSize).Take(page.PageSize)
+                .Select(i => new ImportBatchScriptDto($"row-{i}", "", "", ScriptStatus.Validated, "Available",
+                    "", default, null, null, null, null, null, [], [])).ToList();
+            return new PagedResult<ImportBatchScriptDto>(items, page.Page, page.PageSize, name == "before" ? 101 : 100);
+        }, ct);
+        Assert.Contains("row-101", System.Text.Encoding.UTF8.GetString(output.ToArray()));
+    }
+
+    [Fact]
+    public async Task BatchExportUsesFiltersAcrossPagesAndRequiresManagementRole()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var batch = new ImportBatch { ImportedBy = AdminUserId, FileName = "csv.json", BatchName = "CSV",
+            ScriptCount = 2, CreatedAt = DateTimeOffset.UtcNow };
+        Db.ImportBatches.Add(batch);
+        await Db.SaveChangesAsync(ct);
+        foreach (var word in new[] { "export", "other" })
+        {
+            var script = await CreateValidatedScriptAsync($"[vi]Câu, [en]{word} {Guid.NewGuid():N}.",
+                $"[vi]Câu tiếng Việt {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+            script.ImportBatchId = batch.BatchId;
+            Db.ScriptWords.Add(new ScriptWord { ScriptId = script.ScriptId, WordPosition = 1, EnWord = word, ViWord = "từ" });
+            await Db.SaveChangesAsync(ct);
+        }
+        await CommitTestTransactionAsync();
+        using var manager = fixture.CreateClientWithAuth(await fixture.GetManagerTokenAsync());
+        using var speaker = fixture.CreateClientWithAuth(await fixture.GetSpeakerTokenAsync());
+        var path = $"/api/scripts/import/batches/{batch.BatchId}/scripts.csv?group=available&query=export&page=2&pageSize=1";
+        Assert.Equal(HttpStatusCode.Forbidden, (await speaker.GetAsync(path, ct)).StatusCode);
+        var result = await manager.GetAsync(path, ct);
+        result.EnsureSuccessStatusCode();
+        Assert.Equal("text/csv", result.Content.Headers.ContentType?.MediaType);
+        var csv = await result.Content.ReadAsStringAsync(ct);
+        Assert.Contains("\"[vi]Câu, [en]export", csv);
+        Assert.DoesNotContain("[en]other", csv);
     }
 
     [Fact]

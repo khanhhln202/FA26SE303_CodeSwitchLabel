@@ -8,7 +8,7 @@
 -- schema_migration khi database vừa sinh ra từ file này, nhờ vậy lần deploy đầu
 -- không áp lại những migration đã nằm sẵn trong lược đồ. Gộp thêm migration vào
 -- file này thì PHẢI sửa số ở dòng đó.
--- BASELINE: V90
+-- BASELINE: V91
 -- ============================================================
 
 BEGIN;
@@ -218,6 +218,8 @@ CREATE TABLE system_config (
     config_id    SMALLINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     config_key   VARCHAR(100) NOT NULL UNIQUE,
     config_value TEXT NOT NULL,
+    CONSTRAINT ck_review_rounds_minimum CHECK (
+        CASE WHEN config_key = 'review.rounds_required' THEN config_value::integer >= 2 ELSE TRUE END),
     value_type   config_value_type NOT NULL DEFAULT 'string',
     description  TEXT,
     updated_by   BIGINT REFERENCES app_user(user_id) ON DELETE SET NULL,  -- NULL = system
@@ -516,10 +518,10 @@ CREATE TABLE task_assignment (
     assignment_status assignment_status NOT NULL DEFAULT 'active',
     -- Chỉ tiêu riêng của người nhận. NULL = lượt giao cũ trước V12, đọc lên thì
     -- chia đều task.target_qty cho số người nhận. Tổng quota do service bảo đảm
-    -- không vượt target_qty; database chỉ chặn số 0/âm.
+    -- không vượt target_qty; Reviewer có thể không còn cặp câu chưa duyệt.
     target_qty        INT,
     CONSTRAINT ck_task_assignment_target_qty
-        CHECK (target_qty IS NULL OR target_qty > 0)
+        CHECK (target_qty IS NULL OR target_qty >= 0)
 );
 
 -- Một task giao được cho NHIỀU người cùng lúc. Chỉ tiêu target_qty là của
@@ -1622,6 +1624,7 @@ CREATE TRIGGER trg_dataset_recording_immutable
 CREATE OR REPLACE FUNCTION fn_review_majority_status() RETURNS trigger AS $$ DECLARE
     v_rounds_required INT;
     v_majority        INT;
+    v_ai_id           BIGINT;
     v_total           INT;
     v_approved        INT;
     v_rejected        INT;
@@ -1632,8 +1635,16 @@ BEGIN
       FROM system_config
      WHERE config_key = 'review.rounds_required';
 
-    IF v_rounds_required IS NULL OR v_rounds_required < 1 THEN
+    IF v_rounds_required IS NULL OR v_rounds_required < 2 THEN
         v_rounds_required := 3;
+    END IF;
+
+    SELECT user_id INTO v_ai_id FROM app_user WHERE email = 'ai-reviewer@codeswitchlabel.local';
+    IF NEW.reviewer_id = v_ai_id AND (v_rounds_required <> 3 OR NOT (
+        SELECT count(*) = 2 AND count(*) FILTER (WHERE decision = 'approved') = 1
+          FROM review WHERE recording_id = NEW.recording_id AND reviewer_id <> v_ai_id
+    )) THEN
+        RAISE EXCEPTION 'AI requires two opposing human votes' USING ERRCODE = '23514';
     END IF;
 
     v_majority := (v_rounds_required / 2) + 1;
@@ -2522,4 +2533,4 @@ CREATE TABLE llm_key_daily_usage (
 COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V86';
 
 ALTER TABLE source_segment ADD COLUMN label_models text[];
-COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V90';
+COMMENT ON TABLE background_job IS 'CodeSwitchLabel baseline V91';

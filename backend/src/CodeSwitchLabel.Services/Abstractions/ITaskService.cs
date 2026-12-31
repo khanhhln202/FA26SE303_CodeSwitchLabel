@@ -5,6 +5,9 @@ namespace CodeSwitchLabel.Services.Abstractions;
 
 public interface ITaskService
 {
+    Task<IReadOnlyList<ReviewerQuotaChange>> RecalculateRecordingQuotasAsync(
+        long taskId, bool apply, CancellationToken ct = default);
+
     Task<RecordingStage> ScheduleAsync(long id, RecordingSchedule? schedule, long callerId, bool isAdmin, CancellationToken ct);
     Task<TaskDetailDto> CreateAsync(CreateTaskRequest request, long createdById, bool isAdmin = false, CancellationToken ct = default, bool includeItems = true);
 
@@ -85,10 +88,12 @@ public interface ITaskService
     Task<IReadOnlyList<TaskPersonDto>> GetPeopleAsync(RoleName role, long actor, bool admin, CancellationToken ct);
     Task<IReadOnlyList<AssignableUserDto>> GetAssignableUsersAsync(TaskType taskType, CancellationToken ct = default);
 
-    /// <summary>Minimum human Reviewers for recording review, accounting for an available AI tiebreaker.</summary>
+    /// <summary>Minimum human reviewers before any tie-break.</summary>
     Task<int> GetMinimumRecordingReviewersAsync(CancellationToken ct = default);
 
     /// <summary>Tổng quan trang chủ Task Manager: chiến dịch phụ trách + tải từng người nhận.</summary>
     Task<TaskManagerOverviewDto> GetManagerOverviewAsync(
         long managerId, bool isAdmin, CancellationToken ct = default);
 }
+
+public record ReviewerQuotaChange(long TaskId, long AssignmentId, int? Previous, int Target);
