@@ -1,3 +1,6 @@
+using System.Data;
+using CodeSwitchLabel.Repositories.Persistence;
+using Microsoft.EntityFrameworkCore;
 using System.Text;
 using CodeSwitchLabel.Services.Dtos;
 
@@ -13,9 +16,11 @@ internal static class BatchCsv
         return "\"" + value.Replace("\"", "\"\"") + "\"";
     }
 
-    public static async Task WriteAsync(HttpResponse response, string filename, BatchScriptQuery filter,
+    public static async Task WriteAsync(CodeSwitchLabelDbContext db, HttpResponse response, string filename, BatchScriptQuery filter,
         Func<BatchScriptQuery, Task<PagedResult<ImportBatchScriptDto>>> load, CancellationToken ct)
     {
+        // Every offset must refer to the same filtered set throughout the download.
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var query = filter with { Page = 1, PageSize = 100 };
         var page = await load(query);
         response.ContentType = "text/csv; charset=utf-8";
@@ -36,5 +41,6 @@ internal static class BatchCsv
             query.Page++;
             page = await load(query);
         }
+        await snapshot.CommitAsync(ct);
     }
 }

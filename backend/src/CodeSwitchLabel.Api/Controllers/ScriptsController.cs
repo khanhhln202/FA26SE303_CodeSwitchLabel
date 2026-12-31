@@ -1,3 +1,4 @@
+using CodeSwitchLabel.Repositories.Persistence;
 using CodeSwitchLabel.Repositories.Enums;
 using CodeSwitchLabel.Services.Implementations;
 using System.ComponentModel.DataAnnotations;
@@ -21,7 +22,7 @@ namespace CodeSwitchLabel.Api.Controllers;
 [Authorize]
 public class ScriptsController(
     IScriptService scriptService, IScriptImportJobService importJobs,
-    ILabelingService labelingService, IWaveRepository waves) : ControllerBase
+    ILabelingService labelingService, IWaveRepository waves, CodeSwitchLabelDbContext db) : ControllerBase
 {
     /// <summary>Tìm kiếm, lọc theo trạng thái và chủ đề, có phân trang.</summary>
     /// <remarks>
@@ -401,7 +402,7 @@ public class ScriptsController(
     [Authorize(Roles = "Admin,TaskManager")]
     [Produces("text/csv")]
     public Task ExportImportScripts(long batchId, [FromQuery] BatchScriptQuery filter, CancellationToken ct)
-        => BatchCsv.WriteAsync(Response, $"import-{batchId}", filter,
+        => BatchCsv.WriteAsync(db, Response, $"import-{batchId}", filter,
             page => scriptService.GetBatchScriptsAsync(batchId, page, ct), ct);
 
     /// <summary>Danh sách câu trong một batch, kèm trạng thái kho và lịch sử xử lý.</summary>

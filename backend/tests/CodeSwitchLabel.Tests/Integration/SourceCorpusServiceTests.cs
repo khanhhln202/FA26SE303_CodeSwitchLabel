@@ -110,6 +110,55 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task VideoUpdateRejectsMachineAndEmptyTaskButRetainsCompletedVideos()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("videorules1", ct);
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video, Deadline = DateTimeOffset.UtcNow.AddDays(1), VideoIds = [video.SourceVideoId]
+        }, ManagerUserId, false, ct);
+        var id = task.Summary.TaskId;
+        var controller = TaskVideosControllerFor(AdminUserId, "Admin");
+        var ai = await Db.AppUsers.SingleAsync(u => u.Email == AiReviewer.Email, ct);
+        var invalid = await Assert.ThrowsAsync<UnprocessableException>(() => controller.Set(id, new()
+        {
+            Videos = [new() { SourceVideoId = video.SourceVideoId, ReviewerUserId = ai.UserId }]
+        }, ct));
+        Assert.Equal("reviewer_invalid", invalid.Code);
+        var empty = await Assert.ThrowsAsync<UnprocessableException>(() => controller.Set(id, new(), ct));
+        Assert.Equal("video_task_size_invalid", empty.Code);
+        var row = await Db.TaskVideos.SingleAsync(v => v.TaskId == id, ct);
+        Assert.Equal(TaskVideoStatus.Queued, row.Status);
+        row.Status = TaskVideoStatus.Reviewed;
+        await Db.SaveChangesAsync(ct);
+        await controller.Set(id, new(), ct);
+        var saved = await Db.WorkTasks.AsNoTracking().SingleAsync(t => t.TaskId == id, ct);
+        Assert.Equal(1, saved.TargetQty);
+        Assert.Equal(WorkTaskStatus.Completed, saved.Status);
+    }
+
+    [Fact]
+    public async Task VideoUpdateWritesTargetEvenWhenTrackedTaskIsStale()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("videostale1", ct);
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            TaskType = TaskType.Video, Deadline = DateTimeOffset.UtcNow.AddDays(1), VideoIds = [video.SourceVideoId]
+        }, ManagerUserId, false, ct);
+        var rows = Db.WorkTasks.Where(t => t.TaskId == task.Summary.TaskId);
+        Assert.Equal(1, (await rows.SingleAsync(ct)).TargetQty);
+        // Simulate another writer changing the target after the original entity was loaded.
+        await rows.ExecuteUpdateAsync(set => set.SetProperty(t => t.TargetQty, 2), ct);
+        await TaskVideosControllerFor(AdminUserId, "Admin").Set(task.Summary.TaskId, new()
+        {
+            Videos = [new() { SourceVideoId = video.SourceVideoId, ReviewerUserId = ReviewerUserId }]
+        }, ct);
+        Assert.Equal(1, await rows.Select(t => t.TargetQty).SingleAsync(ct));
+    }
+
+    [Fact]
     public async Task VideoTaskRejectsOversizedSelection()
     {
         var error = await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(

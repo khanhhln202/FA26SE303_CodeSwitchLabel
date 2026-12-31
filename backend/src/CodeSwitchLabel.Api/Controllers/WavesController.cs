@@ -175,7 +175,7 @@ public class WavesController(CodeSwitchLabelDbContext db,
     [HttpGet("{id:long}/scripts.csv")]
     [Produces("text/csv")]
     public Task ExportWaveScripts(long id, [FromQuery] BatchScriptQuery filter, CancellationToken ct)
-        => BatchCsv.WriteAsync(Response, $"wave-{id}", filter, page => scriptService.GetWaveScriptsAsync(id, page, ct), ct);
+        => BatchCsv.WriteAsync(db, Response, $"wave-{id}", filter, page => scriptService.GetWaveScriptsAsync(id, page, ct), ct);
 
     /// <summary>Danh sách script thuộc Wave, có trạng thái và lịch sử.</summary>
     /// <remarks>

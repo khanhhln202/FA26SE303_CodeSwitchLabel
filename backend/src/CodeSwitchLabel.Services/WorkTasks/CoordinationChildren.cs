@@ -176,6 +176,9 @@ public sealed partial class CoordinationService
             (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed))
             .OrderByDescending(a => a.TaskId == root.TaskId).ThenBy(a => a.UserId).ToListAsync(ct);
         var paired = source.Where(a => a.TaskId != root.TaskId).ToArray();
+        var majority = root.TaskType == TaskType.Recording
+            ? Reviews.ReviewRules.MajorityOf(await config.GetIntAsync(ConfigKeys.ReviewRoundsRequired,
+                Reviews.ReviewRules.DefaultRoundsRequired, ct)) : 0;
         var reviewers = (paired.Length > 0 ? paired : source.ToArray()).DistinctBy(a => a.UserId).ToArray();
         foreach (var child in children)
         {
@@ -191,12 +194,12 @@ public sealed partial class CoordinationService
                     State = "Assigned",
                     CreatedAt = child.CreatedAt
                 });
-            InheritReviewers(root, child, reviewers);
+            InheritReviewers(root, child, reviewers, majority);
         }
         await db.SaveChangesAsync(ct);
     }
 
-    void InheritReviewers(WorkTask root, WorkTask child, TaskAssignment[] reviewers)
+    void InheritReviewers(WorkTask root, WorkTask child, TaskAssignment[] reviewers, int majority)
     {
         var recording = root.TaskType == TaskType.Recording;
         var review = new WorkTask
@@ -217,7 +220,7 @@ public sealed partial class CoordinationService
             CreatedAt = child.CreatedAt,
             Status = WorkTaskStatus.InProgress
         };
-        var shares = recording ? Implementations.TaskService.ReviewShares(review.TargetQty, reviewers.Length) : [];
+        var shares = recording ? Implementations.TaskService.ReviewShares(review.TargetQty, reviewers.Length, majority) : [];
         int index = 0;
         var total = reviewers.Sum(a => (long)Math.Max(1, a.TargetQty ?? 1));
         long weight = 0;

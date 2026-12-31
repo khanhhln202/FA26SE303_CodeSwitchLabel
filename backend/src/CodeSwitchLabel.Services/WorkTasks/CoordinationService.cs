@@ -12,7 +12,7 @@ using Microsoft.EntityFrameworkCore;
 namespace CodeSwitchLabel.Services.WorkTasks;
 
 public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITaskRepository tasks,
-    TimeProvider clock, IWaveRepository waves)
+    TimeProvider clock, IWaveRepository waves, Abstractions.ISystemConfigService config)
 {
     async Task<WorkTask> Load(long id, long? actor, bool admin, CancellationToken ct, bool forUpdate = true)
     {

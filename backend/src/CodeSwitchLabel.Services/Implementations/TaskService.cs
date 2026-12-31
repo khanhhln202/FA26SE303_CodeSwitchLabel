@@ -223,7 +223,8 @@ public class TaskService(
             }
 
             var perReviewerRecordingQuota = request.RecordingTaskId.HasValue;
-            var minimumReviewers = perReviewerRecordingQuota ? await GetMinimumRecordingReviewersAsync(ct) : 0;
+            var rounds = perReviewerRecordingQuota ? await RoundsRequiredAsync(ct) : 0;
+            var minimumReviewers = MinimumRecordingReviewers(rounds);
             if (perReviewerRecordingQuota && assigneeUserIds.Count < minimumReviewers)
                 throw new UnprocessableException(
                     "recording_review_requires_reviewers_for_each_round",
@@ -236,7 +237,7 @@ public class TaskService(
             }
 
             assignmentQuotas = perReviewerRecordingQuota
-                ? ReviewShares(targetQty, assigneeUserIds.Count)
+                ? ReviewShares(targetQty, assigneeUserIds.Count, ReviewRules.MajorityOf(rounds))
                 : reviewerByVideo is not null
                     ? assigneeUserIds.Select(id => reviewerByVideo.Values.Count(reviewerId => reviewerId == id)).ToArray()
                     : SplitQuota(targetQty, assigneeUserIds.Count);
@@ -1688,14 +1689,15 @@ public class TaskService(
         return changes;
     }
 
-    internal static int[] ReviewShares(int pairs, int people) =>
-        SplitQuota(checked(pairs * Math.Min(2, people)), people);
+    internal static int[] ReviewShares(int pairs, int people, int majority) =>
+        SplitQuota(checked(pairs * Math.Min(majority, people)), people);
 
     private async Task<int[]> RecordingQuotasAsync(WorkTask task, long[] users, CancellationToken ct,
         int? newTarget = null, List<AssignmentQuotaRequest>? requested = null, List<TaskAssignment>? existing = null)
     {
         var target = newTarget ?? task.TargetQty;
-        var (untouched, started, needsSecond) = await tasks.RecordingReviewPoolAsync(task.TaskId, ct);
+        var majority = ReviewRules.MajorityOf(await RoundsRequiredAsync(ct));
+        var (untouched, started, pending) = await tasks.RecordingReviewPoolAsync(task.TaskId, ct);
         var source = await tasks.ScheduledRecordingAsync(task.RecordingTaskId!.Value, ct);
         var stageTwo = started.Count > 0 || (source != null && CurrentStage(source, clock.GetUtcNow()).Stage == "Review");
         // Preserve quotas by reviewer even if the client sorts the roster.
@@ -1707,22 +1709,24 @@ public class TaskService(
         }
         if (!stageTwo)
         {
-            initial ??= ReviewShares(target, users.Length);
+            initial ??= ReviewShares(target, users.Length, majority);
             if (requested?.Where((a, index) => a.TargetQty.HasValue && a.TargetQty != target &&
                     a.TargetQty != initial[index]).Any() == true)
                 throw new UnprocessableException("recording_review_quota_must_match_target",
-                    "Chỉ tiêu Reviewer phải khớp phần chia theo hai lượt duyệt mỗi cặp.");
+                    "Chỉ tiêu Reviewer phải khớp phần chia theo số lượt duyệt mỗi cặp.");
             return initial;
         }
         if (initial != null) return initial;
 
         // Budget the votes needed for a majority. Tie breaks stay in the shared queue.
-        var shares = ReviewShares(untouched, users.Length);
-        foreach (var (first, count) in needsSecond.OrderBy(x => x.Key))
+        var shares = ReviewShares(untouched, users.Length, majority);
+        foreach (var group in pending)
         {
-            var eligible = Enumerable.Range(0, users.Length).Where(i => users[i] != first)
+            var remaining = majority - group.Voters.Length;
+            if (remaining <= 0) continue;
+            var eligible = Enumerable.Range(0, users.Length).Where(i => !group.Voters.Contains(users[i]))
                 .OrderBy(i => shares[i]).ToArray();
-            var extra = SplitQuota(count, eligible.Length);
+            var extra = ReviewShares(group.Pairs, eligible.Length, remaining);
             for (int i = 0; i < eligible.Length; i++) shares[eligible[i]] += extra[i];
         }
         return users.Select((id, index) => started.GetValueOrDefault(id) + shares[index]).ToArray();
@@ -2156,10 +2160,10 @@ public class TaskService(
     }
 
     public async Task<int> GetMinimumRecordingReviewersAsync(CancellationToken ct = default)
-    {
-        var rounds = await RoundsRequiredAsync(ct);
-        return rounds == ReviewRules.DefaultRoundsRequired ? 2 : Math.Max(2, rounds);
-    }
+        => MinimumRecordingReviewers(await RoundsRequiredAsync(ct));
+
+    private static int MinimumRecordingReviewers(int rounds) =>
+        rounds == ReviewRules.DefaultRoundsRequired ? 2 : Math.Max(2, rounds);
 
     public async Task<TaskManagerOverviewDto> GetManagerOverviewAsync(
         long managerId, bool isAdmin, CancellationToken ct = default)

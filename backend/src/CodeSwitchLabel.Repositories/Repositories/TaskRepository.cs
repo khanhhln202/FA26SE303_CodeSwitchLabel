@@ -45,6 +45,8 @@ public record TaskRow(
 
 /// <summary>một người đang nhận task. Trước đây TaskRow chỉ giữ một người đầu tiên.</summary>
 /// <param name="TargetQty">Quota riêng của người này; null = lượt giao cũ chưa có quota.</param>
+public record ReviewPairGroup(long[] Voters, int Pairs, bool Pending);
+
 public record TaskAssigneeRow(long UserId, string FullName, int? TargetQty = null, int Done = 0, int Failed = 0);
 
 public record AssigneeSummaryRow(
@@ -180,7 +182,7 @@ public interface ITaskRepository
     /// ở chỗ nộp rồi vẫn có thể chưa được duyệt đạt.
     /// </summary>
     Task<bool> ReachedQuotaAsync(long taskId, Recording submitted, int quota, CancellationToken ct);
-    Task<(int Untouched, Dictionary<long, int> Started, Dictionary<long, int> NeedsSecond)> RecordingReviewPoolAsync(long taskId, CancellationToken ct);
+    Task<(int Untouched, Dictionary<long, int> Started, List<ReviewPairGroup> Pending)> RecordingReviewPoolAsync(long taskId, CancellationToken ct);
     Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(long taskId, TaskType type, CancellationToken ct = default);
     Task<(int Recording, int Reviews, int Overdue)> OverviewCountsAsync(DateTimeOffset now, CancellationToken ct);
     Task<List<AssigneeSummaryRow>> GetAssigneeSummaryAsync(DateTimeOffset now, CancellationToken ct = default);
@@ -661,40 +663,43 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
         throw new ArgumentOutOfRangeException(nameof(type));
     }
 
-    public async Task<(int Untouched, Dictionary<long, int> Started, Dictionary<long, int> NeedsSecond)> RecordingReviewPoolAsync(
+    public async Task<(int Untouched, Dictionary<long, int> Started, List<ReviewPairGroup> Pending)> RecordingReviewPoolAsync(
         long taskId, CancellationToken ct)
     {
-        // Both audio variants and repeated takes represent one speaker/script pair.
-        var pairs = db.TaskRecordings.Where(q => q.TaskId == taskId)
-            .GroupBy(q => new { q.Recording.SpeakerId, q.Recording.ScriptId });
-        var untouched = pairs.Where(g =>
-            g.Any(q => q.Status == TaskRecordingStatus.Queued && q.Recording.Status == RecordingStatus.PendingReview) &&
-            !g.Any(q => q.Recording.Reviews.Any() || q.Recording.DiscardedBy != null ||
-                q.Status == TaskRecordingStatus.Reviewed || q.Recording.Status == RecordingStatus.Rejected))
-            .Select(g => new { User = (long?)null, g.Key.SpeakerId, g.Key.ScriptId });
-        var votes = db.Reviews.Where(v => v.TaskId == taskId)
-            .Select(v => new { User = (long?)v.ReviewerId, v.Recording.SpeakerId, v.Recording.ScriptId });
-        var discarded = db.TaskRecordings.Where(q => q.TaskId == taskId &&
-                q.Status == TaskRecordingStatus.Reviewed && q.Recording.DiscardedBy != null)
-            .Select(q => new { User = q.Recording.DiscardedBy, q.Recording.SpeakerId, q.Recording.ScriptId });
-        // Count a reviewer only once across both variants of a pending pair.
-        var pending = pairs.Where(g =>
-            g.Any(q => q.Status == TaskRecordingStatus.Queued && q.Recording.Status == RecordingStatus.PendingReview) &&
-            !g.Any(q => q.Recording.DiscardedBy != null || q.Recording.Status == RecordingStatus.Rejected))
-            .Select(g => new { g.Key.SpeakerId, g.Key.ScriptId });
-        var single = votes.GroupBy(v => new { v.SpeakerId, v.ScriptId })
-            .Where(g => g.Min(v => v.User) == g.Max(v => v.User))
-            .Select(g => new { g.Key.SpeakerId, g.Key.ScriptId, User = g.Min(v => v.User) });
-        var seconds = single.Join(pending, v => new { v.SpeakerId, v.ScriptId }, key => key,
-            (v, key) => new { v.User, Second = true });
-        // Use one snapshot so a concurrent first vote cannot count a pair twice.
-        var counts = await votes.Union(discarded).Concat(untouched)
-            .Select(v => new { v.User, Second = false }).Concat(seconds)
-            .GroupBy(p => new { p.User, p.Second })
-            .Select(g => new { g.Key.User, g.Key.Second, Count = g.Count() }).ToListAsync(ct);
-        return (counts.SingleOrDefault(x => x.User == null)?.Count ?? 0,
-            counts.Where(x => x.User.HasValue && !x.Second).ToDictionary(x => x.User!.Value, x => x.Count),
-            counts.Where(x => x.Second).ToDictionary(x => x.User!.Value, x => x.Count));
+        // Count each reviewer once per speaker/script, even across variants and repeated takes.
+        // Group identical panels in PostgreSQL so the result need not contain one row per pair.
+        var groups = await db.Database.SqlQuery<ReviewPairGroup>($"""
+            WITH credits AS (
+                SELECT r.speaker_id, r.script_id, v.reviewer_id
+                FROM review v JOIN recording r USING (recording_id)
+                WHERE v.task_id = {taskId}
+                UNION
+                SELECT r.speaker_id, r.script_id, r.discarded_by
+                FROM task_recording q JOIN recording r USING (recording_id)
+                WHERE q.task_id = {taskId} AND q.status = 'reviewed' AND r.discarded_by IS NOT NULL
+            ), pending AS (
+                SELECT r.speaker_id, r.script_id
+                FROM task_recording q JOIN recording r USING (recording_id)
+                WHERE q.task_id = {taskId}
+                GROUP BY r.speaker_id, r.script_id
+                HAVING bool_or(q.status = 'queued' AND r.status = 'pending_review')
+                   AND NOT bool_or(r.discarded_by IS NOT NULL OR r.status = 'rejected')
+            ), pairs AS (
+                SELECT coalesce(array_agg(c.reviewer_id ORDER BY c.reviewer_id)
+                           FILTER (WHERE c.reviewer_id IS NOT NULL), ARRAY[]::bigint[]) AS voters,
+                       p.speaker_id IS NOT NULL AS pending
+                FROM credits c FULL JOIN pending p USING (speaker_id, script_id)
+                GROUP BY speaker_id, script_id, p.speaker_id
+            )
+            SELECT voters AS "Voters", count(*)::int AS "Pairs", pending AS "Pending"
+            FROM pairs GROUP BY voters, pending ORDER BY voters
+            """).ToListAsync(ct);
+        var started = new Dictionary<long, int>();
+        foreach (var group in groups)
+            foreach (var voter in group.Voters)
+                started[voter] = started.GetValueOrDefault(voter) + group.Pairs;
+        return (groups.Where(g => g.Voters.Length == 0).Sum(g => g.Pairs), started,
+            groups.Where(g => g.Pending && g.Voters.Length > 0).ToList());
     }
 
     public async Task<Dictionary<long, int>> GetAssigneeSubmittedAsync(

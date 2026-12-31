@@ -13,10 +13,11 @@ public sealed class MeetingRegressionTests
     [Fact]
     public void HumanQuotasAndProgress()
     {
-        Assert.Equal([1000, 1000], TaskService.ReviewShares(1000, 2));
-        Assert.Equal([667, 667, 666], TaskService.ReviewShares(1000, 3));
-        Assert.Equal([500, 500, 500, 500], TaskService.ReviewShares(1000, 4));
-        Assert.Equal([1, 1, 0], TaskService.ReviewShares(1, 3));
+        Assert.Equal([1000, 1000], TaskService.ReviewShares(1000, 2, 2));
+        Assert.Equal([667, 667, 666], TaskService.ReviewShares(1000, 3, 2));
+        Assert.Equal([500, 500, 500, 500], TaskService.ReviewShares(1000, 4, 2));
+        Assert.Equal([1, 1, 0], TaskService.ReviewShares(1, 3, 2));
+        Assert.Equal([8, 8, 7, 7], TaskService.ReviewShares(10, 4, 3));
         var idle = new AssignmentQuotaRequest { UserId = 3, TargetQty = 0 };
         Validator.ValidateObject(idle, new ValidationContext(idle), validateAllProperties: true);
         Assert.Equal(150, TaskStateMachine.ReviewerPercent(300, 200));

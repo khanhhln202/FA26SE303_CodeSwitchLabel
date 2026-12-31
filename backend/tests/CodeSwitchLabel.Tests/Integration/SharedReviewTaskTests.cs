@@ -465,6 +465,37 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         return (child, review, take);
     }
 
+    [Fact]
+    public async Task FourRoundsBudgetThreeReviewersAndExcludePriorVoters()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await SystemConfigService.UpdateAsync(ConfigKeys.ReviewRoundsRequired, "4", AdminUserId, ct);
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 10, manager.UserId);
+        var users = new List<long> { ReviewerUserId };
+        for (int i = 0; i < 4; i++)
+            users.Add((await CreateUserWithBuilderAsync(RoleName.Reviewer, fullName: $"Four rounds {i}")).UserId);
+        var task = await TaskService.CreateAsync(new CreateTaskRequest
+        {
+            WaveId = wave.WaveId, TaskType = TaskType.Review, RecordingTaskId = source.TaskId,
+            TargetQty = 10, Deadline = DateTimeOffset.UtcNow.AddDays(7), AssigneeUserIds = users.Take(4).ToList()
+        }, manager.UserId, false, ct);
+        Assert.Equal(30, task.Assignments.Sum(a => a.TargetQty));
+        var id = task.Summary.TaskId;
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+            "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", SpeakerUserId);
+        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        take.TaskId = source.TaskId;
+        Db.TaskRecordings.Add(new TaskRecording { TaskId = id, RecordingId = take.RecordingId });
+        await Db.SaveChangesAsync(ct);
+        await DuyetAsync(take.RecordingId, users[0], id, 1, ct);
+        await DuyetAsync(take.RecordingId, users[1], id, 2, ct);
+        var updated = await TaskService.AssignAsync(id, [users.Last()], ct, manager.UserId);
+        Assert.Equal(3, updated.Assignments.Sum(a => a.TargetQty));
+        Assert.All(updated.Assignments, a => Assert.InRange(a.TargetQty!.Value, 0, 1));
+        Assert.All(users.Take(2), user => Assert.Equal(1, updated.Assignments.Single(a => a.UserId == user).TargetQty));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -69,11 +69,6 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
     public async Task<ActionResult<IReadOnlyList<TaskVideoDto>>> Set(
         long id, [FromBody] SetTaskVideosRequest request, CancellationToken ct)
     {
-        var task = await db.WorkTasks.SingleOrDefaultAsync(t => t.TaskId == id, ct);
-        if (task is null) return NotFound();
-        if (task.TaskType != TaskType.Video)
-            throw new UnprocessableException("task_not_video", "Task này không phải task Video.");
-
         if (request.Videos.Any(v => v == null))
             throw new UnprocessableException("video_invalid", "Danh sách video có phần tử trống.");
         var duplicate = request.Videos.GroupBy(v => v.SourceVideoId).FirstOrDefault(g => g.Count() > 1);
@@ -83,9 +78,12 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
         await using var transaction = db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
-        task = await db.WorkTasks
+        var task = await db.WorkTasks
             .FromSqlInterpolated($"SELECT * FROM task WHERE task_id = {id} FOR UPDATE")
-            .SingleAsync(ct);
+            .AsNoTracking().SingleOrDefaultAsync(ct);
+        if (task is null) return NotFound();
+        if (task.TaskType != TaskType.Video)
+            throw new UnprocessableException("task_not_video", "Task này không phải task Video.");
         var managerId = User.IsInRole("TaskManager") ? User.GetUserId() : (long?)null;
         if (managerId.HasValue && !await ManagerOwnsTask(id, ct))
             throw new ForbiddenException("task_not_owned", "Bạn không phụ trách nhiệm vụ video này.");
@@ -99,9 +97,9 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
         var completedNotIncluded = current.Count(tv =>
             tv.Status == TaskVideoStatus.Reviewed && !requested.ContainsKey(tv.SourceVideoId));
         var targetQty = request.Videos.Count + completedNotIncluded;
-        if (targetQty > CreateTaskRequest.MaxVideos)
+        if (targetQty is < 1 or > CreateTaskRequest.MaxVideos)
             throw new UnprocessableException(
-                "video_task_size_invalid", "Nhiệm vụ duyệt video không được vượt quá 1000 video.");
+                "video_task_size_invalid", "Nhiệm vụ duyệt video phải gồm từ 1 đến 1000 video.");
 
         // Lock in ID order even when two managers submit overlapping selections in different orders.
         var videoIds = requested.Keys.Union(currentById.Keys).ToArray();
@@ -120,7 +118,7 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
             .SelectMany(v => new[] { v.ReviewerUserId, v.TranscriptReviewerUserId, v.LabelsReviewerUserId })
             .OfType<long>().Distinct().ToArray();
         var reviewers = await db.AppUsers.Where(u => selectedReviewers.Contains(u.UserId) &&
-            u.Status == UserStatus.Active && u.Role.RoleName == RoleName.Reviewer)
+            u.Email != AiReviewer.Email && u.Status == UserStatus.Active && u.Role.RoleName == RoleName.Reviewer)
             .Select(u => u.UserId).ToHashSetAsync(ct);
 
         foreach (var item in request.Videos)
@@ -199,11 +197,12 @@ public class TaskVideosController(CodeSwitchLabelDbContext db, TimeProvider cloc
             if (video.LabelsAssignedTo == row.LabelsReviewerUserId) video.LabelsAssignedTo = null;
         }
 
-        if (targetQty > 0) task.TargetQty = targetQty;
-        task.Status = current.Count(tv => tv.Status == TaskVideoStatus.Reviewed) >= task.TargetQty
+        var status = current.Count(tv => tv.Status == TaskVideoStatus.Reviewed) >= targetQty
             ? WorkTaskStatus.Completed
             : WorkTaskStatus.InProgress;
         await db.SaveChangesAsync(ct);
+        await db.WorkTasks.Where(t => t.TaskId == id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(t => t.TargetQty, targetQty).SetProperty(t => t.Status, status), ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Ok(await LoadTaskVideosAsync(id, null, ct));
     }
