@@ -353,6 +353,22 @@ public sealed class LabelingPipelineTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreviewRequiresExplicitPhraseAgreement(bool fits)
+    {
+        using var http = new HttpClient(new ModelHandler((_, _, _) =>
+            Task.FromResult(JsonSerializer.Serialize(new[] { new { id = 62, labels = new[] { "en", "en" },
+                verdicts = new[] { new { source = "summer camp", fits } } } }))));
+        var draft = new LabelingPipeline.SavedDraft("[en]summer camp",
+            [new() { Source = "summer camp", Target = "trại hè" }]);
+        var result = await Create(http).AuditSegmentAsync(145, 62, "summer camp", draft,
+            TestContext.Current.CancellationToken, phrasePreview: true);
+        Assert.Equal(fits, result.Confirmed);
+        Assert.Equal(!fits, result.DisputedSources.Contains("SUMMER CAMP"));
+    }
+
+    [Theory]
     [InlineData("tệp", true)]
     [InlineData("hồ sơ", false)]
     public async Task AuditChecksEachRepeatedIndexAndKeepsTranslationDisagreements(string translation, bool confirmed)

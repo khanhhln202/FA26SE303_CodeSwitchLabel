@@ -78,6 +78,7 @@ internal static class VideoTranslations
                 "cano" when context.Contains(" đi cano ", StringComparison.Ordinal) => "ca nô",
                 "Hijab" when context.Contains(" đội hijab ", StringComparison.Ordinal) => "khăn trùm đầu",
                 "light" when context.Contains(" travel light ", StringComparison.Ordinal) => "gọn nhẹ",
+                "planning" when context.Contains(" một planning trong đầu ", StringComparison.Ordinal) => "kế hoạch",
                 "planning" when context.Contains(" quy hoạch ", StringComparison.Ordinal) => "quy hoạch",
                 "review" when context.Contains(" đọc review ", StringComparison.Ordinal) => "bài đánh giá",
                 _ => Glossary.GetValueOrDefault(source)
