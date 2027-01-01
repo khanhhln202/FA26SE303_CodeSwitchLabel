@@ -4,11 +4,12 @@ using CodeSwitchLabel.Repositories.Enums;
 namespace CodeSwitchLabel.Services.Dtos;
 
 public record TranslationSuggestion(string Source, string Target, string? TranscriptSpan = null, string? Replacement = null);
+public record TranslationCheck(string Source, string Target, bool? FitsContext, string? Alternative);
 
 public record SegmentLabelAuditDto(long SourceSegmentId, int Position, int EnglishOccurrences,
     int DistinctEnglishWords, bool SavedAlignmentComplete, bool CheckedAlignmentComplete,
     bool AlignmentAgrees, int[] DisputedTokenIndices, string[] DisputedSources, bool Confirmed,
-    bool IsPreview = false);
+    bool IsPreview = false, IReadOnlyList<TranslationCheck>? TranslationChecks = null);
 
 public record SubmitSourceVideoRequest
 {

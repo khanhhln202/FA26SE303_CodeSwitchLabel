@@ -52,9 +52,9 @@ public partial class SourceVideoService(
         var text = segment.Text;
         var tagged = segment.TaggedText;
         var alignment = AlignmentItem.Deserialize(segment.Alignment) ?? [];
-        if (preview)
+        var hints = preview ? TranslationHints(segment, alignment) : [];
+        if (hints.Length > 0)
         {
-            var hints = TranslationHints(segment, alignment);
             foreach (var hint in hints.Where(h => h.Replacement is not null))
             {
                 var span = hint.TranscriptSpan!;
@@ -68,7 +68,11 @@ public partial class SourceVideoService(
         }
         var result = await labeling.AuditSegmentAsync(segmentId, segment.Position, text,
             new LabelingPipeline.SavedDraft(tagged, alignment, segment.LabelModels), ct);
-        return result with { IsPreview = preview };
+        return result with
+        {
+            IsPreview = preview,
+            TranslationChecks = hints.Length == 0 ? null : await labeling.CheckTranslationsAsync(text, hints, ct)
+        };
     }
 
     public async Task<SourceVideoDto> SubmitAsync(

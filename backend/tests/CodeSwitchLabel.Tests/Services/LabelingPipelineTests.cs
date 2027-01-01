@@ -256,6 +256,30 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public async Task PreviewTranslationChecksSeparateSynonymsFromDisagreementsAndMissingEvidence()
+    {
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
+        {
+            Assert.Equal("cross", model);
+            Assert.Equal(2, batch[0].GetProperty("contexts").GetArrayLength());
+            Assert.Equal("agenda", batch[1].GetProperty("source").GetString());
+            return Task.FromResult("""
+                [{"id":0,"fits":true},{"id":1,"fits":false,"alternative":"lịch trình"},
+                 {"id":2,"fits":true},{"id":2,"fits":false}]
+                """);
+        }));
+        var pipeline = Create(http);
+        await pipeline.LoadAsync(TestContext.Current.CancellationToken);
+        var result = await pipeline.CheckTranslationsAsync("travel light và travel theo agenda",
+            [new("travel", "du lịch"), new("gender", "giới tính", "ở gender", "agenda"), new("light", "gọn nhẹ")],
+            TestContext.Current.CancellationToken);
+        Assert.True(result[0].FitsContext);
+        Assert.False(result[1].FitsContext);
+        Assert.Equal("lịch trình", result[1].Alternative);
+        Assert.Null(result[2].FitsContext);
+    }
+
+    [Fact]
     public async Task CopiedEnglishTermsAreNotVerifiedAsNamesEvenWhenTheTwoModelsAgree()
     {
         using var http = new HttpClient(new ModelHandler((_, _, _) => Task.FromResult("""
