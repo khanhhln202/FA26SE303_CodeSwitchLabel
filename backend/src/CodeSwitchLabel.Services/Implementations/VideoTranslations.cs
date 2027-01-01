@@ -13,7 +13,7 @@ internal static class VideoTranslations
         ["travel"] = "đi du lịch", ["planning"] = "lập kế hoạch", ["gender"] = "giới tính",
         ["agenda"] = "lịch trình", ["tour"] = "chuyến tham quan", ["summer"] = "mùa hè",
         ["camp"] = "trại", ["summer camp"] = "trại hè", ["travel light"] = "đi du lịch gọn nhẹ",
-        ["zip line"] = "đu dây cáp", ["check in"] = "làm thủ tục",
+        ["zip line"] = "trượt dây cáp mạo hiểm", ["check in"] = "làm thủ tục",
         ["upload"] = "tải lên", ["download"] = "tải xuống", ["deadline"] = "hạn chót",
         ["email"] = "thư điện tử", ["file"] = "tệp", ["software"] = "phần mềm",
         ["website"] = "trang web", ["feedback"] = "phản hồi", ["meeting"] = "cuộc họp"
@@ -78,7 +78,8 @@ internal static class VideoTranslations
                 "cano" when context.Contains(" đi cano ", StringComparison.Ordinal) => "ca nô",
                 "Hijab" when context.Contains(" đội hijab ", StringComparison.Ordinal) => "khăn trùm đầu",
                 "light" when context.Contains(" travel light ", StringComparison.Ordinal) => "gọn nhẹ",
-                "planning" when context.Contains(" một planning trong đầu ", StringComparison.Ordinal) => "kế hoạch",
+                "planning" when context.Contains(" một planning trong đầu ", StringComparison.Ordinal) &&
+                    context.Contains(" phát triển thành phố ", StringComparison.Ordinal) => "kế hoạch quy hoạch đô thị",
                 "planning" when context.Contains(" quy hoạch ", StringComparison.Ordinal) => "quy hoạch",
                 "review" when context.Contains(" đọc review ", StringComparison.Ordinal) => "bài đánh giá",
                 _ => Glossary.GetValueOrDefault(source)
