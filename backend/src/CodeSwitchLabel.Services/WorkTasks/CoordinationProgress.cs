@@ -201,7 +201,9 @@ public sealed partial class CoordinationService
             : await db.TaskAssignments.Where(a => a.Task.ContributionTaskId == id &&
             (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed))
             .Select(a => new TaskAssigneeDto(a.UserId, a.User.FullName, a.TargetQty,
-                db.ScriptReviews.Count(r => r.Script.ContributionTaskId == id && r.UserId == a.UserId), 0)).ToListAsync(ct);
+                db.ScriptReviews.Count(r => r.Script.ContributionTaskId == id && r.UserId == a.UserId),
+                db.ScriptReviews.Count(r => r.Script.ContributionTaskId == id && r.UserId == a.UserId &&
+                    r.Action == ScriptReviewAction.Rejected))).ToListAsync(ct);
         if (root.TaskType == TaskType.Contribution && root.CoordinationStage is "Review" or "Finished")
         {
             // Supplement tasks have their own reviewers. Scale only the original panel's workload.

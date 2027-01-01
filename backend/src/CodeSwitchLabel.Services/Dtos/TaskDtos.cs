@@ -258,6 +258,9 @@ public record TaskProgressDto(
     double? HoursRemaining,
     bool IsOverdue)
 {
+    /// <summary>Số cặp đã nộp đủ hai biến thể cho task ghi âm. Dùng cùng Done để tính số cặp chờ duyệt.</summary>
+    public int? SubmittedPairs { get; init; }
+
     /// <summary>
     /// <see cref="Done"/> nhưng không vượt quá chỉ tiêu — dùng để vẽ thanh tiến độ.
     ///

@@ -14,7 +14,8 @@ public record WaveDto(
     DateTimeOffset CreatedAt,
     int BufferQty,
     int ImportedQty,
-    long? MergedIntoWaveId = null);
+    long? MergedIntoWaveId = null,
+    WaveScriptCountsDto? Counts = null);
 
 public record AvailableScriptsDto(string Domain, string TopicName, int ValidatedTotal, int RecordedPairs, int AvailablePairs);
 
@@ -121,6 +122,7 @@ public record UpdateWaveRequest
 
 public record WaveSearchRequest : PageRequest
 {
+    protected override int MaxPageSize => 200;
     public WaveStatus? Status { get; init; }
 }
 

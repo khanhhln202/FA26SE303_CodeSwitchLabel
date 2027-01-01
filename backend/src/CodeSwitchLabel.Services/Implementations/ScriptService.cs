@@ -644,7 +644,11 @@ public class ScriptService(
 
         var scriptIds = await repository.GetScriptIdsByBatchAsync(batchId, ct);
 
-        return new ImportBatchDetailDto(batch.BatchId, batch.BatchName, batch.FileName, batch.ScriptCount, batch.ImportedBy, batch.CreatedAt, scriptIds);
+        var inventory = await repository.GetBatchInventoryAsync([batchId], ct);
+        inventory.TryGetValue(batchId, out var stats);
+        return new ImportBatchDetailDto(batch.BatchId, batch.BatchName, batch.FileName, batch.ScriptCount,
+            batch.ImportedBy, batch.CreatedAt, scriptIds, stats.Domain, batch.MergedIntoBatch?.BatchName,
+            new ImportBatchCountsDto(stats.Available, stats.InTask, stats.Recorded, stats.Locked));
     }
 
     public async Task<PagedResult<ImportBatchScriptDto>> GetBatchScriptsAsync(

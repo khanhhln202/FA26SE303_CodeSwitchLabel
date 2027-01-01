@@ -103,7 +103,8 @@ public record ImportBatchDetailDto(
     int ScriptCount,
     long ImportedBy,
     DateTimeOffset CreatedAt,
-    IReadOnlyList<string> ScriptIds);
+    IReadOnlyList<string> ScriptIds,
+    string? Domain, string? MergedInto, ImportBatchCountsDto Counts);
 
 public record BatchScriptQuery : PageRequest
 {

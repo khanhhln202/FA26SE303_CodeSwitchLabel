@@ -199,7 +199,7 @@ public class RecordingService(
             speakerId, request.ScriptId, request.Status,
             request.From, request.To, request.Domain?.Trim(),
             request.Page, request.PageSize,
-            request.ToSort<RecordingSortField>(), ct);
+            request.ToSort<RecordingSortField>(), ct, request.WaveId, request.TaskId);
 
         return new PagedResult<RecordingDto>(
             [.. items.Select(r => r.ToDto())], request.Page, request.PageSize, total);

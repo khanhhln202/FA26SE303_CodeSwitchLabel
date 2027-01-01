@@ -284,7 +284,7 @@ public class ScriptRepository(CodeSwitchLabelDbContext db) : IScriptRepository
             .Select(user => (RoleName?)user.Role.RoleName).SingleOrDefaultAsync(ct);
 
     public Task<ImportBatch?> GetBatchAsync(long batchId, CancellationToken ct = default) =>
-        db.ImportBatches.AsNoTracking().FirstOrDefaultAsync(b => b.BatchId == batchId, ct);
+        db.ImportBatches.AsNoTracking().Include(b => b.MergedIntoBatch).FirstOrDefaultAsync(b => b.BatchId == batchId, ct);
 
     public async Task<(IReadOnlyList<ImportBatch> Items, int Total)> ListBatchesAsync(
         int page, int pageSize, SortSpec<ImportBatchSortField> sort, CancellationToken ct = default)
