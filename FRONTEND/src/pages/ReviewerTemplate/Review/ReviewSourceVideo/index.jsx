@@ -136,6 +136,7 @@ const mapServerSegment = (s) => {
     tokens,
     meanings,
     extraPairs,
+    translationSuggestions: s.translationSuggestions ?? [],
     labelNeedsReview: Boolean(s.labelNeedsReview),
     transcriptApproved: Boolean(s.transcriptCompleted),
     labelApproved: Boolean(s.labelsCompleted),
@@ -265,6 +266,7 @@ function TranscriptCell({ segment, isPlaying, hasAudio, busy, onTogglePlay, onCh
             taggedText: "",
             meanings: {},
             extraPairs: [],
+            translationSuggestions: [],
             transcriptApproved: false,
             labelApproved: false,
           });
@@ -279,8 +281,24 @@ function TranscriptCell({ segment, isPlaying, hasAudio, busy, onTogglePlay, onCh
 function LabelCell({ segment, suggestions, busy, onChange, onApprove }) {
   if (!segment.transcriptApproved) {
     return (
-      <div className="p-4 h-full">
-        <div className="h-full min-h-[110px] rounded-xl border border-dashed border-[#E5E2D8] dark:border-gray-700 bg-[#FAF9F5] dark:bg-[#25272E]/40 flex flex-col items-center justify-center gap-1.5 text-center px-4">
+      <div className="p-4 h-full flex flex-col gap-3">
+        {segment.translationSuggestions.length > 0 && (
+          <aside className="p-3 rounded-xl bg-[#FAF9F5] dark:bg-[#25272E]">
+            <p className="type-label mb-2">Gợi ý đối chiếu · chưa áp dụng</p>
+            <ul className="type-meta space-y-1">
+              {segment.translationSuggestions.map((hint) => (
+                <li key={hint.source}>
+                  {hint.replacement ? (
+                    <span className="text-[#A16207] dark:text-amber-300">
+                      Nghe lại “{hint.transcriptSpan}”. Có thể là “{hint.replacement}” ({hint.target}).
+                    </span>
+                  ) : <><strong>{hint.source}</strong> → {hint.target}</>}
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
+        <div className="flex-1 min-h-[110px] rounded-xl border border-dashed border-[#E5E2D8] dark:border-gray-700 bg-[#FAF9F5] dark:bg-[#25272E]/40 flex flex-col items-center justify-center gap-1.5 text-center px-4">
           <Lock className="w-4 h-4 text-[#9A9CA3]" aria-hidden="true" />
           <p className="type-meta text-[#6E7078]">Duyệt câu transcript trước để gán nhãn và thêm nghĩa</p>
         </div>
@@ -398,6 +416,9 @@ function LabelEditor({ segment, approved, suggestions, busy, onChange, onApprove
           <ul className={`grid ${twoColumns ? "lg:grid-cols-2" : ""} gap-px bg-[#F0EEE6] dark:bg-gray-800`}>
             {items.map((it, idx) => {
               const hint = suggestionFor(it);
+              const correction = !approved && it.target.trim() === it.source.trim()
+                ? segment.translationSuggestions.find((entry) => entry.source === it.source)
+                : null;
               const empty = it.source.trim() && !it.target.trim();
               return (
                 <li
@@ -442,6 +463,14 @@ function LabelEditor({ segment, approved, suggestions, busy, onChange, onApprove
                       </button>
                     )}
                   </div>
+                  {correction && (correction.replacement ? (
+                    <span className="type-caption text-[#A16207]">Nghe lại “{correction.transcriptSpan}” · có thể là “{correction.replacement}” ({correction.target}).</span>
+                  ) : (
+                    <button type="button" disabled={busy} onClick={() => setTarget(it, correction.target)}
+                      className="self-end type-caption text-[#15803D] hover:underline cursor-pointer">
+                      Dùng nghĩa “{correction.target}”
+                    </button>
+                  ))}
                   {hint && (
                     <button
                       type="button"
@@ -731,11 +760,14 @@ function VideoReviewWorkspace({ task, initialVideo, onBack, onLost, onApproved }
   const suggestions = useMemo(() => {
     const map = new Map();
     segments.forEach((s) => {
+      const copied = new Set(s.translationSuggestions.map((entry) => alignmentKey(entry.source)));
       Object.entries(s.meanings).forEach(([k, pair]) => {
+        if (copied.has(k) && pair.source.trim() === pair.target.trim()) return;
         if (pair.target.trim() && !map.has(k)) map.set(k, { target: pair.target.trim(), segmentId: s.id });
       });
       s.extraPairs.forEach((x) => {
         const k = alignmentKey(x.source);
+        if (copied.has(k) && x.source.trim() === x.target.trim()) return;
         if (k && x.target.trim() && !map.has(k)) map.set(k, { target: x.target.trim(), segmentId: s.id });
       });
     });

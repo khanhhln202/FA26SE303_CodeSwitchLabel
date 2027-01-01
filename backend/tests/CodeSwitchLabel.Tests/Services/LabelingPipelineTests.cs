@@ -256,6 +256,44 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public async Task CopiedEnglishTermsAreNotVerifiedAsNamesEvenWhenTheTwoModelsAgree()
+    {
+        using var http = new HttpClient(new ModelHandler((_, _, _) => Task.FromResult("""
+            [{"id":1,"labels":["vi","en","en"],"alignment":[
+              {"source":"review","target":"review","relation":"proper_noun"},
+              {"source":"Paris","target":"Paris","relation":"proper_noun"}]}]
+            """)));
+        var result = await Create(http).SuggestAsync([(1, "đọc review Paris")], EmptyDictionary,
+            TestContext.Current.CancellationToken);
+        var suggestion = result[1];
+        Assert.Equal("bài đánh giá", suggestion.Alignment[0].Target);
+        Assert.Equal("semantic_equivalent", suggestion.Alignment[0].Relation);
+        Assert.Equal("proper_noun", suggestion.Alignment[1].Relation);
+        Assert.True(suggestion.NeedsReview);
+        Assert.NotEqual(LabelingPipeline.Verified, suggestion.Source);
+    }
+
+    [Fact]
+    public void ContextHintsProtectNamesAndTranslationsAndSeparateTranscriptCorrections()
+    {
+        string[] words = ["relax", "review", "travel", "light", "gender", "chill", "planning", "Mary", "New York"];
+        var draft = words.Select(x => new CodeSwitchLabel.Services.Dtos.AlignmentItem
+            { Source = x, Target = x, Relation = "proper_noun" }).ToArray();
+        var hints = VideoTranslations.Suggest(
+            "relax đọc review travel light hành trình ở gender chill quy hoạch planning Mary New York", draft);
+        Assert.Equal(["thư giãn", "bài đánh giá", "đi du lịch", "gọn nhẹ", "lịch trình", "thư thái", "quy hoạch"],
+            hints.Select(h => h.Target));
+        Assert.Equal("agenda", Assert.Single(hints, h => h.Replacement != null).Replacement);
+        var preview = VideoTranslations.Apply(draft, hints);
+        Assert.Equal("gender", draft[4].Source);
+        Assert.Equal("agenda", preview[4].Source);
+        Assert.All(preview.Take(7), x => Assert.Equal("semantic_equivalent", x.Relation));
+        Assert.All(preview.Skip(7), x => Assert.Equal("proper_noun", x.Relation));
+        Assert.Empty(VideoTranslations.Suggest("đèn light", [draft[3], draft[1] with { Target = "nhận xét" }]));
+        Assert.Equal("giới tính", Assert.Single(VideoTranslations.Suggest("gender", [draft[4]])).Target);
+    }
+
+    [Fact]
     public async Task CrossCheckAcceptsDistinctEntriesForRepeatedSpansInSavedDraft()
     {
         using var http = new HttpClient(new ModelHandler((model, _, _) =>

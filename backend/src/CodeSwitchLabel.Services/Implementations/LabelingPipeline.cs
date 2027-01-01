@@ -161,7 +161,10 @@ public sealed class LabelingPipeline(
         var sources = CanonicalEntries(proposed).ToHashSet();
         sources.SymmetricExceptWith(CanonicalEntries(reviewed));
         var english = words.Where(w => w.Label == "en").Select(w => w.Token).ToArray();
-        var agrees = ConfirmsAlignment(segment, labels, draft.Alignment, check);
+        var copied = VideoTranslations.Suggest(text, draft.Alignment);
+        foreach (var hint in copied)
+            sources.Add(new AlignmentItem { Source = hint.Source.ToUpperInvariant() });
+        var agrees = copied.Length == 0 && ConfirmsAlignment(segment, labels, draft.Alignment, check);
         return new(segmentId, position, english.Length, english.Distinct(StringComparer.OrdinalIgnoreCase).Count(),
             complete, checkedAll, agrees, disputed, sources.Select(a => a.Source).Distinct().Order().ToArray(),
             disputed.Length == 0 && agrees);
@@ -407,8 +410,21 @@ public sealed class LabelingPipeline(
     }
 
     private static Suggestion CreateSuggestion(Segment segment, string[] labels, string source, bool needsReview,
-        IReadOnlyList<AlignmentItem> alignment) => new(Render(segment.Tokens.Zip(labels)),
-        labels.Count(label => label == "en") > labels.Length / 2 ? "en" : "vi", source, needsReview, alignment);
+        IReadOnlyList<AlignmentItem> alignment)
+    {
+        var hints = VideoTranslations.Suggest(string.Join(' ', segment.Tokens), alignment);
+        if (hints.Length > 0)
+        {
+            // A glossary fallback is not independent model agreement. A possible
+            // ASR error must remain a suggestion until a human edits the text.
+            alignment = VideoTranslations.Apply(alignment, hints.Where(h => h.Replacement is null).ToArray());
+            needsReview = true;
+            if (source == Verified) source = InitialOnly;
+            if (source == RulesComplete) source = RulesUnchecked;
+        }
+        return new(Render(segment.Tokens.Zip(labels)),
+            labels.Count(label => label == "en") > labels.Length / 2 ? "en" : "vi", source, needsReview, alignment);
+    }
 
     private static bool HasLetters(string token) => token.EnumerateRunes().Any(Rune.IsLetter);
 
@@ -566,7 +582,7 @@ public sealed class LabelingPipeline(
             Return one object per segment, and exactly one lowercase vi/en label per input token in the same order.
             Supply alignment for every English word or natural phrase, using contiguous input tokens verbatim as
             source, and its Vietnamese translation in context as target with relation "semantic_equivalent".
-            For proper names and terms with no Vietnamese translation, use the same text for source and target
+            For genuine proper names only, use the same text for source and target
             and relation "proper_noun". Do not overlap alignment entries.
             Return an empty alignment array when there are no applicable words. Never change or skip input tokens.
             """;
@@ -578,7 +594,7 @@ public sealed class LabelingPipeline(
             Output "english":[] explicitly for Vietnamese-only segments. Use context for unaccented Vietnamese.
             Translate ordinary English words into Vietnamese with relation semantic_equivalent.
             Provide one entry per distinct source. Copy source words without index prefixes.
-            Never treat ordinary words such as review, planning or relax as names.
+            Never treat ordinary actions, adjectives or common nouns as names.
             Use relation proper_noun with identical source and target for names. Do not overlap phrases.
             Return one object per input id. Do not repeat the input tokens or output a dense labels array.
             """;
@@ -591,7 +607,10 @@ public sealed class LabelingPipeline(
         if (vietnameseReference is not null)
             prompt += "\nFor scripts return exactly one alignment per English token in order, without grouping phrases. Exclude all vi tokens, including names.";
         else
-            prompt += "\nInclude proper names even if the tokens are labeled vi.";
+            prompt += "\nInclude proper names even if the tokens are labeled vi. Translate common words into Vietnamese in context, " +
+                "even when borrowed into Vietnamese. Never copy the English word as its translation. Treat repeated terms consistently. " +
+                "In travel light, light means gọn nhẹ. In urban planning, planning means quy hoạch. " +
+                "Check the meaning independently; keep accurate proposed translations verbatim.";
         if (disagreement is not null)
             prompt += "\nCorrect both labels and alignment from the original tokens. Compare the proposed and cross-check results. Preserve correct entries.";
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget);

@@ -36,16 +36,39 @@ public partial class SourceVideoService(
 
     private SourceCorpusOptions Options => options.Value;
 
-    public async Task<SegmentLabelAuditDto> AuditSegmentAsync(long videoId, long segmentId, CancellationToken ct)
+    private static TranslationSuggestion[] TranslationHints(SourceSegment segment, IReadOnlyList<AlignmentItem>? alignment) =>
+        segment.LabelsReviewedBy is null && segment.LabelSuggestionSource?.StartsWith("llm", StringComparison.Ordinal) == true
+            ? VideoTranslations.Suggest(segment.Text, alignment)
+            : [];
+
+    public async Task<SegmentLabelAuditDto> AuditSegmentAsync(long videoId, long segmentId, CancellationToken ct,
+        bool preview = false)
     {
         var segment = await db.SourceSegments.AsNoTracking().SingleOrDefaultAsync(
             s => s.SourceVideoId == videoId && s.SourceSegmentId == segmentId, ct)
             ?? throw new NotFoundException("source_segment_not_found", "Không tìm thấy câu trong video.");
         if (string.IsNullOrWhiteSpace(segment.TaggedText))
             throw new UnprocessableException("segment_not_labeled", "Câu chưa có nhãn để đối chiếu.");
-        return await labeling.AuditSegmentAsync(segmentId, segment.Position, segment.Text,
-            new LabelingPipeline.SavedDraft(segment.TaggedText, AlignmentItem.Deserialize(segment.Alignment) ?? [],
-                segment.LabelModels), ct);
+        var text = segment.Text;
+        var tagged = segment.TaggedText;
+        var alignment = AlignmentItem.Deserialize(segment.Alignment) ?? [];
+        if (preview)
+        {
+            var hints = TranslationHints(segment, alignment);
+            foreach (var hint in hints.Where(h => h.Replacement is not null))
+            {
+                var span = hint.TranscriptSpan!;
+                var taggedSpan = span[..^hint.Source.Length] + "[en]" + hint.Source;
+                if (!text.Contains(span, StringComparison.Ordinal) || !tagged.Contains(taggedSpan, StringComparison.Ordinal))
+                    throw new UnprocessableException("preview_span_mismatch", "Đoạn gợi ý không còn khớp với câu gốc.");
+                text = text.Replace(span, hint.Replacement, StringComparison.Ordinal);
+                tagged = tagged.Replace(taggedSpan, "[en]" + hint.Replacement, StringComparison.Ordinal);
+            }
+            alignment = VideoTranslations.Apply(alignment, hints);
+        }
+        var result = await labeling.AuditSegmentAsync(segmentId, segment.Position, text,
+            new LabelingPipeline.SavedDraft(tagged, alignment, segment.LabelModels), ct);
+        return result with { IsPreview = preview };
     }
 
     public async Task<SourceVideoDto> SubmitAsync(
@@ -2329,10 +2352,14 @@ public partial class SourceVideoService(
             .ToListAsync(ct);
 
         var segments = rawSegments
-            .Select(s => new SourceSegmentDto(
-                s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
-                s.TranscriptReviewedBy, s.LabelsReviewedBy, s.LabelSuggestionSource, s.LabelNeedsReview,
-                UniqueLabels(AlignmentItem.Deserialize(s.Alignment))))
+            .Select(s =>
+            {
+                var alignment = UniqueLabels(AlignmentItem.Deserialize(s.Alignment));
+                return new SourceSegmentDto(
+                    s.SourceSegmentId, s.Position, s.StartSec, s.EndSec, s.Text, s.Language, s.TaggedText,
+                    s.TranscriptReviewedBy, s.LabelsReviewedBy, s.LabelSuggestionSource, s.LabelNeedsReview, alignment)
+                    { TranslationSuggestions = TranslationHints(s, alignment) };
+            })
             .ToList();
 
         string? audioUrl = null;

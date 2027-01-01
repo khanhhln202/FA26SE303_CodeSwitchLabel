@@ -3,9 +3,12 @@ using CodeSwitchLabel.Repositories.Enums;
 
 namespace CodeSwitchLabel.Services.Dtos;
 
+public record TranslationSuggestion(string Source, string Target, string? TranscriptSpan = null, string? Replacement = null);
+
 public record SegmentLabelAuditDto(long SourceSegmentId, int Position, int EnglishOccurrences,
     int DistinctEnglishWords, bool SavedAlignmentComplete, bool CheckedAlignmentComplete,
-    bool AlignmentAgrees, int[] DisputedTokenIndices, string[] DisputedSources, bool Confirmed);
+    bool AlignmentAgrees, int[] DisputedTokenIndices, string[] DisputedSources, bool Confirmed,
+    bool IsPreview = false);
 
 public record SubmitSourceVideoRequest
 {
@@ -140,6 +143,8 @@ public record SourceSegmentDto(
     bool LabelNeedsReview = true,
     IReadOnlyList<AlignmentItem>? Alignment = null)
 {
+    public IReadOnlyList<TranslationSuggestion> TranslationSuggestions { get; init; } = [];
+
     /// <summary>Segment đã được đánh dấu hoàn tất ở bước transcript bởi reviewer được phân công.</summary>
     public bool TranscriptCompleted => TranscriptReviewedBy is not null;
 

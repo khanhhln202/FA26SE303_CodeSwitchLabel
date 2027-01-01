@@ -32,13 +32,15 @@ public class AdminSourceCorpusController(
     /// <remarks>
     /// Dùng sourceSegmentId của câu trong video, không dùng số thứ tự. Chỉ số từ bắt đầu từ 0
     /// sau chuẩn hóa. Thao tác gọi mô hình đối chiếu, không nhận việc hay thay đổi kết quả của Reviewer.
+    /// Đặt preview=true để đối chiếu bản gợi ý trong bộ nhớ, không ghi vào câu gốc.
     /// </remarks>
     [HttpPost("source-videos/{id:long}/segments/{segmentId:long}/audit")]
     [ProducesResponseType(typeof(SegmentLabelAuditDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
-    public Task<SegmentLabelAuditDto> AuditSegment(long id, long segmentId, CancellationToken ct)
-        => sourceVideos.AuditSegmentAsync(id, segmentId, ct);
+    public Task<SegmentLabelAuditDto> AuditSegment(long id, long segmentId, CancellationToken ct,
+        [FromQuery] bool preview = false)
+        => sourceVideos.AuditSegmentAsync(id, segmentId, ct, preview);
 
     /// <summary>So sánh nhãn LLM và luật với tập chuẩn do hai Reviewer gán độc lập.</summary>
     /// <remarks>
