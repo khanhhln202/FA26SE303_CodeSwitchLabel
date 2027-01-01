@@ -46,6 +46,12 @@ SELECT 'https://www.youtube.com/watch?v=upgrade0001', 'upgrade0001', user_id, 'r
 FROM app_user WHERE email = 'upgrade-speaker@test.local';
 SQL
 
+# The last V91 snapshot already included the V92 check. Reconstruct the
+# pre-migration fixture in this disposable database so V92 still runs in full.
+if [[ "$baseline" == V91 ]] && grep -q 'CONSTRAINT ck_review_rounds_minimum' "$scratch/schema.sql"; then
+  psql_q -c 'ALTER TABLE system_config DROP CONSTRAINT ck_review_rounds_minimum;'
+fi
+
 # Simulate a V71 ledger entry on a database missing the warehouse columns.
 if [[ "$baseline" == V71 ]]; then
   psql_q -c 'ALTER TABLE wave DROP COLUMN IF EXISTS merged_into_wave_id; ALTER TABLE task DROP COLUMN IF EXISTS warehouse_wave_only;'
