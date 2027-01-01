@@ -140,6 +140,8 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
             Assert.Equal(sourceWave.WaveId, await Db.Scripts.Where(s => s.ScriptId == recordedScript.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
             Assert.Equal(merged.WaveId, await Db.Scripts.Where(s => s.ScriptId == batchScript.ScriptId).Select(s => s.WaveId).SingleAsync(ct));
             Assert.Equal(1, merged.ImportedQty);
+            var detail = await WaveService.GetAsync(merged.WaveId, ct: ct);
+            Assert.Equal(2, detail.Counts?.Available);
         }
         finally
         {
@@ -292,6 +294,12 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
         var old1 = Assert.Single(page.Items, x => x.BatchId == b1.BatchId);
         Assert.Equal("Đợt gộp", old1.MergedInto);
         Assert.Equal(0, old1.Counts?.Available);
+        var sourceDetail = await ScriptService.GetBatchAsync(b1.BatchId, ct);
+        Assert.Equal(old1.MergedInto, sourceDetail.MergedInto);
+        Assert.Equal(old1.Counts, sourceDetail.Counts);
+        var mergedDetail = await ScriptService.GetBatchAsync(merged.BatchId, ct);
+        Assert.Equal(merged.Domain, mergedDetail.Domain);
+        Assert.Equal(merged.Counts, mergedDetail.Counts);
     }
 
     private void AddEnglishWord(Script script, string word) => Db.ScriptWords.Add(new ScriptWord
@@ -302,6 +310,57 @@ public sealed class SampleWorkflowApiTests(DatabaseFixture fixture) : Integratio
         ViWord = word,
         Relation = ScriptWordRelation.SemanticEquivalent
     });
+
+    [Fact]
+    public async Task PairedContributionReviewCountsDecisionsOnlyForItsOwnSource()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = await CreateTaskAsync(WaveId, TaskType.Contribution, 3, ManagerUserId);
+        var reviewId = await CreateAssignedReviewTaskAsync(targetQty: 3);
+        var review = await Db.WorkTasks.SingleAsync(t => t.TaskId == reviewId, ct);
+        review.ContributionTaskId = root.TaskId;
+        var accepted = await CreateValidatedScriptAsync($"[vi]Câu [en]test {Guid.NewGuid():N}.",
+            $"[vi]Câu đóng góp {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        accepted.ContributionTaskId = root.TaskId;
+        await CreateValidatedScriptAsync($"[vi]Câu [en]other {Guid.NewGuid():N}.",
+            $"[vi]Câu ngoài {Guid.NewGuid():N}.", "ItTechnology", SpeakerUserId);
+        await Db.SaveChangesAsync(ct);
+        var summary = (await TaskService.GetAsync(reviewId, AdminUserId, true, ct)).Summary;
+        Assert.Equal(1, summary.Progress.Done);
+        Assert.Equal(1, summary.Progress.TotalItems);
+        Assert.Equal("cặp câu", summary.Progress.Unit);
+        var reviewer = Assert.Single(summary.Assignees);
+        Assert.Equal(1, reviewer.Done);
+        Assert.Equal(0, reviewer.Failed);
+    }
+
+    [Fact]
+    public async Task RecordingFiltersRespectTaskWaveAndSpeakerBeforePaging()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var task = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
+        var script = await CreateValidatedScriptAsync($"[vi]Câu [en]test {Guid.NewGuid():N}.",
+            $"[vi]Câu kiểm thử {Guid.NewGuid():N}.", "ItTechnology", AdminUserId);
+        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        take.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+        var query = new RecordingSearchRequest { TaskId = task.TaskId, WaveId = WaveId, PageSize = 1 };
+        var page = await RecordingService.SearchAsync(query, SpeakerUserId, ct);
+        Assert.Equal(take.RecordingId, Assert.Single(page.Items).RecordingId);
+        Assert.Equal(0, (await RecordingService.SearchAsync(query with { WaveId = WaveId + 1 }, SpeakerUserId, ct)).Total);
+        Assert.Equal(0, (await RecordingService.SearchAsync(query with { TaskId = task.TaskId + 1 }, null, ct)).Total);
+        Assert.Equal(0, (await RecordingService.SearchAsync(query with { SpeakerId = SpeakerUserId }, ReviewerUserId, ct)).Total);
+
+        Db.TaskScripts.Add(new TaskScript { TaskId = task.TaskId, ScriptId = script.ScriptId,
+            AssigneeUserId = SpeakerUserId, Status = TaskScriptStatus.Pending, IncludedAt = DateTimeOffset.UtcNow });
+        var vi = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        Assert.Equal(0, (await TaskService.GetAsync(task.TaskId, AdminUserId, true, ct)).Summary.Progress.SubmittedPairs);
+        vi.TaskId = task.TaskId;
+        await Db.SaveChangesAsync(ct);
+        var progress = (await TaskService.GetAsync(task.TaskId, AdminUserId, true, ct)).Summary.Progress;
+        Assert.Equal(2, progress.Submitted);
+        Assert.Equal(1, progress.SubmittedPairs);
+    }
 
     [Fact]
     public async Task GetBatchScripts_ReturnsPagedProcessingHistory()

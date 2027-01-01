@@ -35,6 +35,10 @@ public record AudioUrlDto(string Url, DateTimeOffset ExpiresAt);
 
 public record RecordingSearchRequest : PageRequest
 {
+    /// <summary>Đợt của nhiệm vụ ghi âm, không phải đợt nhập câu.</summary>
+    public long? WaveId { get; init; }
+    public long? TaskId { get; init; }
+
     public RecordingStatus? Status { get; init; }
     public string? ScriptId { get; init; }
 

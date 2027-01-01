@@ -90,6 +90,33 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task VideoGroupsCountVisibleSourcesBeforeFilteringAndPaging()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var warehouse = new ManagerWarehouseController(Db);
+        var before = await warehouse.Videos(new PageRequest(), false, ct, WarehouseVideoGroup.InReview);
+        void AddClaimed(long submitter, SourceVideoStatus status)
+        {
+            var video = AddVideo(submitter);
+            video.Status = status;
+            video.ClaimedBy = ReviewerUserId;
+        }
+        AddClaimed(AdminUserId, SourceVideoStatus.TranscriptInReview);
+        AddClaimed(AdminUserId, SourceVideoStatus.LabelInReview);
+        AddClaimed(SpeakerUserId, SourceVideoStatus.CombinedInReview);
+        AddVideo(AdminUserId).Status = SourceVideoStatus.ReadyForLabelReview;
+        await Db.SaveChangesAsync(ct);
+
+        var page = await warehouse.Videos(new PageRequest { PageSize = 1 }, false, ct, WarehouseVideoGroup.InReview);
+        Assert.Equal(before.Total + 2, page.Total);
+        Assert.Equal(page.Total, page.StatusCounts[WarehouseVideoGroup.InReview]);
+        Assert.Equal(before.StatusCounts.GetValueOrDefault(WarehouseVideoGroup.ReadyForTranscriptReview) + 1,
+            page.StatusCounts[WarehouseVideoGroup.ReadyForTranscriptReview]);
+        Assert.Single(page.Items);
+        Assert.True(page.HasNext);
+    }
+
+    [Fact]
     public async Task AdminWarehouse_VideoAssignmentSetsBothStagesAndRemovesVideoFromPicker()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -139,12 +166,31 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
         Assert.Equal(ReviewerUserId, assigned.TranscriptReviewerUserId);
         Assert.Equal(ReviewerUserId, assigned.LabelsReviewerUserId);
         Assert.Equal(ReviewerUserId, adminVideo.TranscriptAssignedTo);
+        var otherManager = new ManagerWarehouseController(Db)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        [new("sub", (ManagerUserId + 100).ToString()), new(System.Security.Claims.ClaimTypes.Role, "TaskManager")], "test"))
+                }
+            }
+        };
+        var hidden = (await otherManager.Videos(new PageRequest(), false, ct)).Items
+            .Single(v => v.SourceVideoId == adminVideo.SourceVideoId);
+        Assert.False(hidden.IsAssignable);
+        Assert.Null(hidden.AssignedTaskId);
+        var assignedPage = await warehouse.Videos(new PageRequest(), false, ct);
+        Assert.Equal(task.Summary.TaskId, assignedPage.Items.Single(v => v.SourceVideoId == adminVideo.SourceVideoId).AssignedTaskId);
         Assert.DoesNotContain((await warehouse.Videos(new PageRequest(), true, ct)).Items,
             v => v.SourceVideoId == adminVideo.SourceVideoId);
         await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.CreateAsync(request, ManagerUserId, false, ct));
 
         await TaskService.CancelAsync(task.Summary.TaskId, ct, ManagerUserId);
         Assert.Equal(TaskVideoStatus.Cancelled, assigned.Status);
+        Assert.Null((await warehouse.Videos(new PageRequest(), true, ct)).Items
+            .Single(v => v.SourceVideoId == adminVideo.SourceVideoId).AssignedTaskId);
         Assert.Null(adminVideo.TranscriptAssignedTo);
         Assert.Null(adminVideo.LabelsAssignedTo);
         Assert.Contains((await warehouse.Videos(new PageRequest(), true, ct)).Items,
@@ -231,6 +277,12 @@ public sealed class ManagerWarehouseTests : IntegrationTestBase
         Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.Created);
         Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.UnprocessableEntity);
         Assert.Equal(1, await Db.TaskVideos.CountAsync(v => v.SourceVideoId == video.SourceVideoId, ct));
+        var detail = await manager.GetFromJsonAsync<WarehouseVideoDetailDto>(videoPath, ApiJson, ct);
+        Assert.NotNull(detail!.Video.AssignedTaskId);
+        Assert.False(detail.Video.IsAssignable);
+        var list = await manager.GetFromJsonAsync<WarehouseVideoPage>(
+            "/api/task-manager/source-videos?statusGroup=ReadyForTranscriptReview&pageSize=1", ApiJson, ct);
+        Assert.Equal(list!.Total, list.StatusCounts[WarehouseVideoGroup.ReadyForTranscriptReview]);
     }
 
     [Fact]

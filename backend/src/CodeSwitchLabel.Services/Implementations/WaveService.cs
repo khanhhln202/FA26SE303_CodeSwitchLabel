@@ -90,7 +90,13 @@ public class WaveService(
         var progress = (await waves.GetProgressAsync([waveId], ct)).FirstOrDefault();
         var status = WaveStateMachine.Evaluate(
             (int)(progress?.TaskCount ?? 0), (int)(progress?.CompletedTaskCount ?? 0));
-        return ToDto(wave) with { Status = status };
+        var inventory = await scripts.GetWaveInventoryAsync([waveId], ct);
+        inventory.TryGetValue(waveId, out var counts);
+        return ToDto(wave) with
+        {
+            Status = status,
+            Counts = new WaveScriptCountsDto(counts.Available, counts.InTask, counts.Recorded, counts.Locked)
+        };
     }
 
     public async Task<WaveDashboardDto> GetDashboardAsync(

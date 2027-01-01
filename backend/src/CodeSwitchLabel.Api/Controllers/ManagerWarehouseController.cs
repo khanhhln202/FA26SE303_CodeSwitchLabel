@@ -18,26 +18,38 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
 {
     /// <summary>Liệt kê video nguồn trong kho của Task Manager.</summary>
     /// <remarks>
-    /// Task Manager thấy video do Admin hoặc chính mình nộp. Admin thấy video do Admin nộp. Danh sách có phân trang và cờ sẵn sàng giao. Dùng `assignableOnly=true` để chỉ lấy video có thể đưa vào task Video.
+    /// Task Manager thấy video do Admin hoặc chính mình nộp. Admin thấy video do Admin nộp. Danh sách có phân trang và cờ sẵn sàng giao. `statusGroup` lọc theo nhóm hiển thị. `statusCounts` tính trước khi lọc nhóm và phân trang. `assignedTaskId` chỉ hiện với task có quyền xem. Dùng `assignableOnly=true` để chỉ lấy video có thể đưa vào task Video.
     ///
     /// Chọn `sourceVideoId` từ danh sách thuộc phạm vi quản lý. Mở chi tiết để kiểm tra phân đoạn trước khi
     /// đưa video vào nhiệm vụ.
     /// </remarks>
     [HttpGet("source-videos")]
-    public async Task<PagedResult<WarehouseVideoDto>> Videos(
-        [FromQuery] PageRequest page, [FromQuery] bool assignableOnly, CancellationToken ct)
+    public async Task<WarehouseVideoPage> Videos(
+        [FromQuery] PageRequest page, [FromQuery] bool assignableOnly, CancellationToken ct,
+        [FromQuery] WarehouseVideoGroup? statusGroup = null)
     {
         var query = from video in VisibleVideos()
                     select new { Video = video, IsAssignable = AssignableVideos().Any(v => v.SourceVideoId == video.SourceVideoId) };
         if (assignableOnly) query = query.Where(v => v.IsAssignable);
 
-        var total = await query.CountAsync(ct);
+        var counts = await query.GroupBy(v => v.Video.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() }).ToListAsync(ct);
+        var groups = counts.GroupBy(x => GroupOf(x.Status)).ToDictionary(g => g.Key, g => g.Sum(x => x.Count));
+        if (statusGroup.HasValue)
+        {
+            var statuses = Enum.GetValues<SourceVideoStatus>().Where(s => GroupOf(s) == statusGroup).ToArray();
+            query = query.Where(v => statuses.Contains(v.Video.Status));
+        }
+
+        var assignments = VisibleAssignments();
         var items = await query.OrderByDescending(v => v.Video.CreatedAt).ThenByDescending(v => v.Video.SourceVideoId)
             .Skip((page.Page - 1) * page.PageSize).Take(page.PageSize)
             .Select(v => new WarehouseVideoDto(v.Video.SourceVideoId, v.Video.YoutubeUrl, v.Video.Title,
-                v.Video.Status, v.Video.Segments.Count, v.Video.CreatedAt, v.IsAssignable, v.Video.DurationSec))
+                v.Video.Status, v.Video.Segments.Count, v.Video.CreatedAt, v.IsAssignable, v.Video.DurationSec,
+                assignments.Where(a => a.SourceVideoId == v.Video.SourceVideoId).Max(a => (long?)a.TaskId)))
             .ToListAsync(ct);
-        return new(items, page.Page, page.PageSize, total);
+        var total = statusGroup.HasValue ? groups.GetValueOrDefault(statusGroup.Value) : groups.Values.Sum();
+        return new(items, page.Page, page.PageSize, total, groups);
     }
 
     /// <summary>Xem chi tiết video nguồn và các đoạn transcript.</summary>
@@ -50,9 +62,11 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
     [HttpGet("source-videos/{id:long}")]
     public async Task<ActionResult<WarehouseVideoDetailDto>> Video(long id, CancellationToken ct)
     {
+        var assignments = VisibleAssignments();
         var video = await VisibleVideos().Where(v => v.SourceVideoId == id)
             .Select(v => new WarehouseVideoDto(v.SourceVideoId, v.YoutubeUrl, v.Title, v.Status,
-                0, v.CreatedAt, AssignableVideos().Any(p => p.SourceVideoId == id), v.DurationSec))
+                0, v.CreatedAt, AssignableVideos().Any(p => p.SourceVideoId == id), v.DurationSec,
+                assignments.Where(a => a.SourceVideoId == id).Max(a => (long?)a.TaskId)))
             .SingleOrDefaultAsync(ct);
         if (video is null) return NotFound();
 
@@ -88,6 +102,28 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
         return Ok(new PagedResult<WarehouseScriptDto>(items, page.Page, page.PageSize, total));
     }
 
+    private static WarehouseVideoGroup GroupOf(SourceVideoStatus status) => status switch
+    {
+        SourceVideoStatus.ReadyForTranscriptReview or SourceVideoStatus.ReadyForLabelReview
+            => WarehouseVideoGroup.ReadyForTranscriptReview,
+        SourceVideoStatus.TranscriptInReview or SourceVideoStatus.LabelInReview or SourceVideoStatus.CombinedInReview
+            => WarehouseVideoGroup.InReview,
+        SourceVideoStatus.Queued => WarehouseVideoGroup.Queued,
+        SourceVideoStatus.Processing => WarehouseVideoGroup.Processing,
+        SourceVideoStatus.Approved => WarehouseVideoGroup.Approved,
+        SourceVideoStatus.Failed => WarehouseVideoGroup.Failed,
+        _ => throw new ArgumentOutOfRangeException(nameof(status))
+    };
+
+    private IQueryable<TaskVideo> VisibleAssignments()
+    {
+        var active = db.TaskVideos.Where(a => a.Status == TaskVideoStatus.Queued || a.Status == TaskVideoStatus.InReview);
+        if (ManagerId is not long id) return active;
+        return active.Where(a => a.Task.WaveId.HasValue
+            ? a.Task.Wave!.AssignedTo == id
+            : a.Task.CreatedBy == id || a.Task.AssignedManagerId == id);
+    }
+
     private long? ManagerId => User?.IsInRole("TaskManager") == true ? User.GetUserId() : null;
 
     private IQueryable<SourceVideo> VisibleVideos()
@@ -100,8 +136,13 @@ public class ManagerWarehouseController(CodeSwitchLabelDbContext db) : Controlle
     private IQueryable<SourceVideo> AssignableVideos() => TaskRepository.AssignableWarehouseVideos(db, ManagerId);
 }
 
+public enum WarehouseVideoGroup { Queued, Processing, ReadyForTranscriptReview, InReview, Approved, Failed }
+
+public record WarehouseVideoPage(IReadOnlyList<WarehouseVideoDto> Items, int Page, int PageSize, int Total,
+    IReadOnlyDictionary<WarehouseVideoGroup, int> StatusCounts) : PagedResult<WarehouseVideoDto>(Items, Page, PageSize, Total);
+
 public record WarehouseVideoDto(long SourceVideoId, string YoutubeUrl, string? Title, SourceVideoStatus Status,
-    int SegmentCount, DateTimeOffset CreatedAt, bool IsAssignable, decimal? DurationSec);
+    int SegmentCount, DateTimeOffset CreatedAt, bool IsAssignable, decimal? DurationSec, long? AssignedTaskId = null);
 
 public record WarehouseVideoDetailDto(WarehouseVideoDto Video, IReadOnlyList<WarehouseVideoSegmentDto> Segments);
 

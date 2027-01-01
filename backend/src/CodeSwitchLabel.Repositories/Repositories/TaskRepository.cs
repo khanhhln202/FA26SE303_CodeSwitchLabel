@@ -832,6 +832,8 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : t.TaskType == TaskType.Video
                         ? t.TaskVideos.Count(tv => tv.Status == TaskVideoStatus.Reviewed)
+                        : t.ContributionTaskId.HasValue
+                            ? db.Scripts.Count(s => s.ContributionTaskId == t.ContributionTaskId && s.Reviews.Any())
                         : t.RecordingTaskId != null ? settled.Count(pair => pair.TaskId == t.TaskId)
                         : t.TaskRecordings.Count(tr => tr.Status == TaskRecordingStatus.Reviewed) +
                           db.ScriptProposals.Count(p =>
@@ -1596,10 +1598,16 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                                 ? t.TaskVideos.Count(tv =>
                                     tv.Status == TaskVideoStatus.Reviewed &&
                                     (tv.TranscriptReviewerUserId == a.UserId || tv.LabelsReviewerUserId == a.UserId))
+                                : t.ContributionTaskId.HasValue
+                                    ? db.ScriptReviews.Count(sr => sr.UserId == a.UserId &&
+                                        sr.Script.ContributionTaskId == t.ContributionTaskId)
                                 : completed.Count(rv => rv.TaskId == t.TaskId && rv.ReviewerId == a.UserId) +
                                   db.ScriptProposals.Count(p => p.Kind == ProposalKind.Report &&
                                       p.ReviewTaskId == t.TaskId && p.DecidedBy == a.UserId),
-                    t.TaskType == TaskType.Review
+                    t.TaskType == TaskType.Review && t.ContributionTaskId.HasValue
+                        ? db.ScriptReviews.Count(sr => sr.UserId == a.UserId &&
+                            sr.Script.ContributionTaskId == t.ContributionTaskId && sr.Action == ScriptReviewAction.Rejected)
+                        : t.TaskType == TaskType.Review
                         ? completed.Count(rv => rv.TaskId == t.TaskId && rv.ReviewerId == a.UserId && rv.Rejected) +
                           db.ScriptProposals.Count(p => p.Kind == ProposalKind.Report &&
                               p.ReviewTaskId == t.TaskId && p.DecidedBy == a.UserId &&
@@ -1612,6 +1620,8 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : t.TaskType == TaskType.Video
                         ? t.TaskVideos.Count(tv => tv.Status == TaskVideoStatus.InReview || tv.Status == TaskVideoStatus.Reviewed)
+                        : t.ContributionTaskId.HasValue
+                            ? db.Scripts.Count(s => s.ContributionTaskId == t.ContributionTaskId && s.Reviews.Any())
                         : t.RecordingTaskId != null ? t.TaskRecordings
                             .Where(tr => tr.Recording.Reviews.Any(v => v.TaskId == t.TaskId) ||
                                 (tr.Status == TaskRecordingStatus.Reviewed && tr.Recording.DiscardedBy != null))
@@ -1626,6 +1636,8 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : t.TaskType == TaskType.Video
                         ? t.TaskVideos.Count(tv => tv.Status == TaskVideoStatus.Reviewed)
+                        : t.ContributionTaskId.HasValue
+                            ? db.Scripts.Count(s => s.ContributionTaskId == t.ContributionTaskId && s.Reviews.Any())
                         : t.RecordingTaskId != null ? settled.Count(pair => pair.TaskId == t.TaskId)
                         : t.TaskRecordings.Count(tr => tr.Status == TaskRecordingStatus.Reviewed) +
                           db.ScriptProposals.Count(p =>
@@ -1634,10 +1646,11 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                 ? t.TaskScripts.Count(ts =>
                     ts.Status != TaskScriptStatus.Rejected && ts.Status != TaskScriptStatus.Reported &&
                     ts.Status != TaskScriptStatus.Buffer &&
-                    ts.Script.Recordings.Any(r =>
-                        r.SentenceVariant == SentenceVariant.CodeSwitching && r.Status != RecordingStatus.QcFailed) &&
-                    ts.Script.Recordings.Any(r =>
-                        r.SentenceVariant == SentenceVariant.PureVietnamese && r.Status != RecordingStatus.QcFailed))
+                    ts.Script.Recordings.Any(cs => cs.TaskId == t.TaskId &&
+                        (ts.AssigneeUserId == null || cs.SpeakerId == ts.AssigneeUserId) &&
+                        cs.SentenceVariant == SentenceVariant.CodeSwitching && cs.Status != RecordingStatus.QcFailed &&
+                        ts.Script.Recordings.Any(vi => vi.TaskId == t.TaskId && vi.SpeakerId == cs.SpeakerId &&
+                            vi.SentenceVariant == SentenceVariant.PureVietnamese && vi.Status != RecordingStatus.QcFailed)))
                 : t.TaskType == TaskType.Contribution
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId && s.Status != ScriptStatus.Rejected)
                     : t.TaskType == TaskType.Video
@@ -1650,7 +1663,9 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId && s.Status != ScriptStatus.Rejected)
                     : t.TaskType == TaskType.Video
                         ? t.TaskVideos.Count(tv => tv.Status != TaskVideoStatus.Reassigned && tv.Status != TaskVideoStatus.Cancelled)
-                        : t.TaskRecordings.Count(tr => tr.Status != TaskRecordingStatus.Skipped),
+                        : t.ContributionTaskId.HasValue
+                            ? db.Scripts.Count(s => s.ContributionTaskId == t.ContributionTaskId && s.Status != ScriptStatus.Rejected)
+                            : t.TaskRecordings.Count(tr => tr.Status != TaskRecordingStatus.Skipped),
             t.TaskType == TaskType.Recording
                 ? speakerView
                     ? t.TaskScripts.Where(ts => ts.Status != TaskScriptStatus.Buffer)
@@ -1660,7 +1675,9 @@ public partial class TaskRepository(CodeSwitchLabelDbContext db, TimeProvider cl
                     ? db.Scripts.Count(s => s.ContributionTaskId == t.TaskId)
                     : t.TaskType == TaskType.Video
                         ? t.TaskVideos.Count(tv => tv.Status != TaskVideoStatus.Reassigned && tv.Status != TaskVideoStatus.Cancelled)
-                        : t.TaskRecordings.Count,
+                        : t.ContributionTaskId.HasValue
+                            ? db.Scripts.Count(s => s.ContributionTaskId == t.ContributionTaskId)
+                            : t.TaskRecordings.Count,
             t.ImportedQty,
             t.StartDate,
             t.AssignedManagerId,

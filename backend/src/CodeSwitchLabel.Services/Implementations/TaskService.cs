@@ -27,7 +27,7 @@ internal static class TaskMapper
 
         return new(r.TaskType switch
             {
-                TaskType.Review when r.RecordingTaskId == null => "bản ghi",
+                TaskType.Review when r.RecordingTaskId == null && r.ContributionTaskId == null => "bản ghi",
                 TaskType.Video => "video",
                 _ => "cặp câu"
             },
@@ -38,7 +38,10 @@ internal static class TaskMapper
             r.TotalItems,
             TaskStateMachine.Percent(done, target),
             r.Deadline.HasValue ? Math.Round((r.Deadline.Value - now).TotalHours, 1) : null,
-            r.Deadline.HasValue && r.Deadline.Value < now && TaskStateMachine.AcceptsWork(r.Status));
+            r.Deadline.HasValue && r.Deadline.Value < now && TaskStateMachine.AcceptsWork(r.Status))
+        {
+            SubmittedPairs = r.TaskType == TaskType.Recording ? submittedOverride ?? r.SubmittedPairs : null
+        };
     }
 
     // Tính toán khả năng xoá của task (đã gỡ khỏi đợt + chưa có dữ liệu nộp thật)

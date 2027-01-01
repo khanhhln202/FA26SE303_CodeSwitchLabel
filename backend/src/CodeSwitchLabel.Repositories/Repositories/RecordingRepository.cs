@@ -42,7 +42,8 @@ public interface IRecordingRepository
     Task<(IReadOnlyList<Recording> Items, int Total)> SearchAsync(
         long? speakerId, string? scriptId, RecordingStatus? status,
         DateTimeOffset? from, DateTimeOffset? to, string? domain,
-        int page, int pageSize, SortSpec<RecordingSortField> sort, CancellationToken ct = default);
+        int page, int pageSize, SortSpec<RecordingSortField> sort, CancellationToken ct = default,
+        long? waveId = null, long? taskId = null);
 
     /// <summary>Đã có bản đang chờ duyệt hoặc đã đạt của CHÍNH Speaker này cho biến thể chưa.</summary>
     Task<bool> HasActiveRecordingAsync(
@@ -141,9 +142,10 @@ public class RecordingRepository(CodeSwitchLabelDbContext db, InteractiveReads? 
     public async Task<(IReadOnlyList<Recording> Items, int Total)> SearchAsync(
         long? speakerId, string? scriptId, RecordingStatus? status,
         DateTimeOffset? from, DateTimeOffset? to, string? domain,
-        int page, int pageSize, SortSpec<RecordingSortField> sort, CancellationToken ct = default)
+        int page, int pageSize, SortSpec<RecordingSortField> sort, CancellationToken ct = default,
+        long? waveId = null, long? taskId = null)
     {
-        if (reads != null && speakerId is long owner && db.Database.CurrentTransaction == null
+        if (waveId == null && taskId == null && reads != null && speakerId is long owner && db.Database.CurrentTransaction == null
             && System.Transactions.Transaction.Current == null && page > 0 && pageSize is > 0 and <= 100
             && string.IsNullOrWhiteSpace(scriptId) && string.IsNullOrWhiteSpace(domain)
             && status == null && from == null && to == null
@@ -152,6 +154,8 @@ public class RecordingRepository(CodeSwitchLabelDbContext db, InteractiveReads? 
 
         var query = db.Recordings.AsNoTracking();
 
+        if (waveId.HasValue) query = query.Where(r => r.Task != null && r.Task.WaveId == waveId.Value);
+        if (taskId.HasValue) query = query.Where(r => r.TaskId == taskId.Value);
         if (speakerId.HasValue) query = query.Where(r => r.SpeakerId == speakerId.Value);
         if (!string.IsNullOrWhiteSpace(scriptId)) query = query.Where(r => r.ScriptId == scriptId);
         if (status.HasValue) query = query.Where(r => r.Status == status.Value);

@@ -85,6 +85,7 @@ public record TaskPersonDto(long UserId, string FullName, RoleName Role, int Doi
 
 public record UserSearchRequest : PageRequest
 {
+    protected override int MaxPageSize => 200;
     public RoleName? Role { get; init; }
     public UserStatus? Status { get; init; }
 
