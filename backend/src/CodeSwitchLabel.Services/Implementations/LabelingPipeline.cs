@@ -141,6 +141,32 @@ public sealed class LabelingPipeline(
     public sealed record LabelDifference(int Position, string Token, string Current, string Suggested);
     public sealed record AuditResult(string ScriptId, string Text, bool Checked, LabelDifference[] Differences);
 
+    internal async Task<SegmentLabelAuditDto> AuditSegmentAsync(long segmentId, int position, string text,
+        SavedDraft draft, CancellationToken ct)
+    {
+        await configs.LoadAsync(ct);
+        var words = TaggedWords(draft.TaggedText).ToArray();
+        var segment = new Segment(position, Normalize(text).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (words.Length == 0 || !segment.Tokens.SequenceEqual(words.Select(w => w.Token)))
+            throw new UnprocessableException("segment_text_mismatch", "Nhãn không khớp nội dung câu.");
+        var labels = words.Select(w => w.Label).ToArray();
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var answers = await RequestAsync(CheckTargets, [segment], new() { [position] = labels }, ct, budget.Token,
+            alignments: new() { [position] = draft.Alignment }, labelModels: _ => draft.LabelModels);
+        if (!answers.TryGetValue(position, out var check))
+            throw new UnprocessableException("segment_check_unavailable", "Chưa nhận được kết quả đối chiếu hợp lệ.");
+        var disputed = DisputedPositions(segment, labels, check.Labels).Order().ToArray();
+        var proposed = ResolveAlignment(segment.Tokens, labels, draft.Alignment, out var complete);
+        var reviewed = ResolveAlignment(segment.Tokens, check.Labels, check.Alignment, out var checkedAll);
+        var sources = CanonicalEntries(proposed).ToHashSet();
+        sources.SymmetricExceptWith(CanonicalEntries(reviewed));
+        var english = words.Where(w => w.Label == "en").Select(w => w.Token).ToArray();
+        var agrees = ConfirmsAlignment(segment, labels, draft.Alignment, check);
+        return new(segmentId, position, english.Length, english.Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+            complete, checkedAll, agrees, disputed, sources.Select(a => a.Source).Distinct().Order().ToArray(),
+            disputed.Length == 0 && agrees);
+    }
+
     public async Task<AuditResult[]> AuditAsync(
         IReadOnlyList<(string Id, string Tagged, string Vietnamese)> scripts, CancellationToken ct)
     {
@@ -409,9 +435,15 @@ public sealed class LabelingPipeline(
         var draft = ResolveAlignment(segment.Tokens, labels, proposed, out var complete);
         var verified = ResolveAlignment(segment.Tokens, labels, check.Alignment, out var checkedAll);
         return complete && checkedAll && verified.Count == check.Alignment.Count &&
-            check.Alignment.All(HasValidTarget) &&
-            draft.SequenceEqual(verified);
+            draft.Count == proposed.Count && proposed.All(HasValidTarget) && check.Alignment.All(HasValidTarget) &&
+            CanonicalEntries(draft).SequenceEqual(CanonicalEntries(verified));
     }
+
+    // SourceVideoService stores one entry per source, even when a model emits
+    // one entry per occurrence. Conflicting meanings must never be collapsed.
+    private static IEnumerable<AlignmentItem> CanonicalEntries(IEnumerable<AlignmentItem> entries) =>
+        entries.Select(x => x with { Source = x.Source.ToUpperInvariant(),
+            Target = x.Relation == "proper_noun" ? x.Target.ToUpperInvariant() : x.Target }).Distinct();
 
     private static IReadOnlyList<AlignmentItem> ResolveAlignment(string[] tokens, string[] labels,
         IEnumerable<AlignmentItem> candidates, out bool complete)
@@ -425,7 +457,7 @@ public sealed class LabelingPipeline(
             var words = source.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var target = item.Target?.Trim();
             var relation = item.Relation?.Trim().ToLowerInvariant();
-            var proper = relation == "proper_noun" || string.Equals(source, target, StringComparison.OrdinalIgnoreCase);
+            var proper = relation == "proper_noun";
             if (words.Length == 0 ||
                 (!proper && (string.IsNullOrWhiteSpace(target) || relation != "semantic_equivalent"))) continue;
 
@@ -447,7 +479,28 @@ public sealed class LabelingPipeline(
                 break;
             }
         }
-        complete = tokens.Select((token, index) =>
+        // Reuse a dictionary entry for repeated, non-overlapping English spans.
+        // Keep matches at the supplied cardinality so extra model rows are still rejected.
+        var consistent = true;
+        foreach (var group in matches.GroupBy(m => m.Item.Source, StringComparer.OrdinalIgnoreCase))
+        {
+            if (CanonicalEntries(group.Select(m => m.Item)).Skip(1).Any())
+            {
+                consistent = false;
+                continue;
+            }
+            var words = group.Key.Split(' ');
+            for (int start = 0; start <= tokens.Length - words.Length; start++)
+            {
+                if (covered[start] || labels[start] != "en" ||
+                    !string.Equals(words[0], tokens[start], StringComparison.OrdinalIgnoreCase)) continue;
+                var range = start..(start + words.Length);
+                if (!covered[range].Any(c => c) && labels[range].All(l => l == "en") &&
+                    tokens[range].SequenceEqual(words, StringComparer.OrdinalIgnoreCase))
+                    Array.Fill(covered, true, start, words.Length);
+            }
+        }
+        complete = consistent && tokens.Select((token, index) =>
             labels[index] != "en" || covered[index] || !HasLetters(token)).All(value => value);
         return matches.OrderBy(match => match.Start).Select(match => match.Item).ToArray();
     }
@@ -523,20 +576,24 @@ public sealed class LabelingPipeline(
             For each segment return {"id":1,"english":[2,3],"alignment":[{"source":"machine learning","target":"học máy","relation":"semantic_equivalent"}]}.
             english must list every English token index exactly once. All other tokens are Vietnamese.
             Output "english":[] explicitly for Vietnamese-only segments. Use context for unaccented Vietnamese.
-            Provide alignment for English words and proper names. Copy source phrases without index prefixes.
+            Translate ordinary English words into Vietnamese with relation semantic_equivalent.
+            Provide one entry per distinct source. Copy source words without index prefixes.
+            Never treat ordinary words such as review, planning or relax as names.
             Use relation proper_noun with identical source and target for names. Do not overlap phrases.
             Return one object per input id. Do not repeat the input tokens or output a dense labels array.
             """;
         var format = sparse ? indexed : instructions;
         var prompt = proposed is null ? format : format +
-            "\nVerify proposedLabels and proposedAlignment together. Return complete labels and alignment, correcting mistakes. " +
+            (sparse ? "\nVerify proposedEnglish (zero-based English indices) and proposedAlignment together. " :
+                      "\nVerify proposedLabels and proposedAlignment together. ") +
+            "Return complete labels and alignment, correcting mistakes. " +
             "When provided, vietnameseReference is the equivalent Vietnamese sentence and may clarify ambiguous words.";
         if (vietnameseReference is not null)
             prompt += "\nFor scripts return exactly one alignment per English token in order, without grouping phrases. Exclude all vi tokens, including names.";
         else
             prompt += "\nInclude proper names even if the tokens are labeled vi.";
         if (disagreement is not null)
-            prompt += "\nCorrect both labels and alignment from the original tokens. Compare proposedLabels and proposedAlignment with crossCheckLabels and crossCheckAlignment. Preserve correct entries.";
+            prompt += "\nCorrect both labels and alignment from the original tokens. Compare the proposed and cross-check results. Preserve correct entries.";
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget);
         var accepted = new Dictionary<int, Answer>();
         var routedFallback = new Dictionary<int, Answer>();
@@ -569,9 +626,11 @@ public sealed class LabelingPipeline(
                             id = segment.Id, tokens = sparse
                                 ? segment.Tokens.Select((word, index) => $"{index}:{word}").ToArray()
                                 : segment.Tokens,
-                            proposedLabels = proposed?.GetValueOrDefault(segment.Id),
+                            proposedLabels = sparse ? null : proposed?.GetValueOrDefault(segment.Id),
+                            proposedEnglish = sparse ? EnglishIndices(proposed?.GetValueOrDefault(segment.Id)) : null,
                             proposedAlignment = alignments?.GetValueOrDefault(segment.Id),
-                            crossCheckLabels = disagreement?.GetValueOrDefault(segment.Id)?.Labels,
+                            crossCheckLabels = sparse ? null : disagreement?.GetValueOrDefault(segment.Id)?.Labels,
+                            crossCheckEnglish = sparse ? EnglishIndices(disagreement?.GetValueOrDefault(segment.Id)?.Labels) : null,
                             crossCheckAlignment = disagreement?.GetValueOrDefault(segment.Id)?.Alignment,
                             vietnameseReference = segment.Reference ?? vietnameseReference
                         })) }
@@ -644,6 +703,9 @@ public sealed class LabelingPipeline(
         foreach (var (id, answer) in partialChecks) accepted.TryAdd(id, answer);
         return accepted;
     }
+
+    private static int[]? EnglishIndices(string[]? labels) => labels is null ? null :
+        Enumerable.Range(0, labels.Length).Where(i => labels[i] == "en").ToArray();
 
     private static Dictionary<int, Answer> ParseAnswers(string content, Segment[] batch, bool verifying, bool sparse)
     {

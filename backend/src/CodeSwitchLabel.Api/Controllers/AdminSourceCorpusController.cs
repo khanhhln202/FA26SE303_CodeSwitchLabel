@@ -28,6 +28,18 @@ public class AdminSourceCorpusController(
     public Task<SourceVideoQualitySummaryDto> QualitySummary(CancellationToken ct)
         => quality.GetSummaryAsync(ct);
 
+    /// <summary>Đối chiếu nhãn và bản dịch của một câu, không lưu thay đổi.</summary>
+    /// <remarks>
+    /// Dùng sourceSegmentId của câu trong video, không dùng số thứ tự. Chỉ số từ bắt đầu từ 0
+    /// sau chuẩn hóa. Thao tác gọi mô hình đối chiếu, không nhận việc hay thay đổi kết quả của Reviewer.
+    /// </remarks>
+    [HttpPost("source-videos/{id:long}/segments/{segmentId:long}/audit")]
+    [ProducesResponseType(typeof(SegmentLabelAuditDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public Task<SegmentLabelAuditDto> AuditSegment(long id, long segmentId, CancellationToken ct)
+        => sourceVideos.AuditSegmentAsync(id, segmentId, ct);
+
     /// <summary>So sánh nhãn LLM và luật với tập chuẩn do hai Reviewer gán độc lập.</summary>
     /// <remarks>
     /// Gửi từ 1 đến 200 câu, mỗi câu có văn bản gốc và hai bản gán nhãn độc lập. Kết quả gồm chỉ số Cohen’s kappa giữa hai Reviewer và độ chính xác của hai phương pháp so với nhãn chuẩn.

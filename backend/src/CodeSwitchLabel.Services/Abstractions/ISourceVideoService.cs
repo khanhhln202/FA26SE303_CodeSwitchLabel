@@ -9,6 +9,8 @@ namespace CodeSwitchLabel.Services.Abstractions;
 /// </summary>
 public interface ISourceVideoService
 {
+    Task<SegmentLabelAuditDto> AuditSegmentAsync(long videoId, long segmentId, CancellationToken ct);
+
     Task<SourceVideoDto> UploadAsync(Stream input, string extension, long userId, CancellationToken ct = default);
 
     Task<SourceVideoDto> SubmitAsync(

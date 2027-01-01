@@ -87,6 +87,33 @@ public sealed class SourceCorpusServiceTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task SegmentAuditOnlyChecksRequestedRowAndDoesNotChangeReviewerWork()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var video = await SeedReadyVideoAsync("auditvideo1", ct);
+        var segment = new SourceSegment
+        {
+            SourceVideoId = video.SourceVideoId, Position = 62, StartSec = 0, EndSec = 3,
+            Text = "Xin chào", TaggedText = "[vi]Xin chào", Language = "vi",
+            TranscriptReviewedBy = ReviewerUserId, LabelsReviewedBy = ReviewerUserId,
+            LabelSuggestionSource = "reviewer", LabelNeedsReview = false
+        };
+        Db.SourceSegments.Add(segment);
+        await Db.SaveChangesAsync(ct);
+        var result = await _corpus.AuditSegmentAsync(video.SourceVideoId, segment.SourceSegmentId, ct);
+        Assert.True(result.Confirmed);
+        Assert.Empty(_labeling.InitialSegments);
+        Assert.Equal(["Xin chào"], _labeling.CrossCheckSegments);
+        Assert.False(Db.ChangeTracker.HasChanges());
+        var saved = await Db.SourceSegments.AsNoTracking().SingleAsync(s => s.SourceSegmentId == segment.SourceSegmentId, ct);
+        Assert.Equal("[vi]Xin chào", saved.TaggedText);
+        Assert.Equal("reviewer", saved.LabelSuggestionSource);
+        Assert.Equal(ReviewerUserId, saved.LabelsReviewedBy);
+        Assert.Equal(ReviewerUserId, saved.TranscriptReviewedBy);
+        Assert.False(saved.LabelNeedsReview);
+    }
+
+    [Fact]
     public async Task VideoTaskAllowsFourVideosWithOneAssignedReviewer()
     {
         var ct = TestContext.Current.CancellationToken;

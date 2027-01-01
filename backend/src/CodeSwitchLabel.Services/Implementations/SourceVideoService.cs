@@ -36,6 +36,18 @@ public partial class SourceVideoService(
 
     private SourceCorpusOptions Options => options.Value;
 
+    public async Task<SegmentLabelAuditDto> AuditSegmentAsync(long videoId, long segmentId, CancellationToken ct)
+    {
+        var segment = await db.SourceSegments.AsNoTracking().SingleOrDefaultAsync(
+            s => s.SourceVideoId == videoId && s.SourceSegmentId == segmentId, ct)
+            ?? throw new NotFoundException("source_segment_not_found", "Không tìm thấy câu trong video.");
+        if (string.IsNullOrWhiteSpace(segment.TaggedText))
+            throw new UnprocessableException("segment_not_labeled", "Câu chưa có nhãn để đối chiếu.");
+        return await labeling.AuditSegmentAsync(segmentId, segment.Position, segment.Text,
+            new LabelingPipeline.SavedDraft(segment.TaggedText, AlignmentItem.Deserialize(segment.Alignment) ?? [],
+                segment.LabelModels), ct);
+    }
+
     public async Task<SourceVideoDto> SubmitAsync(
         SubmitSourceVideoRequest request, long userId, CancellationToken ct = default)
     {

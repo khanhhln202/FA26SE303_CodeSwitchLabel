@@ -3,6 +3,10 @@ using CodeSwitchLabel.Repositories.Enums;
 
 namespace CodeSwitchLabel.Services.Dtos;
 
+public record SegmentLabelAuditDto(long SourceSegmentId, int Position, int EnglishOccurrences,
+    int DistinctEnglishWords, bool SavedAlignmentComplete, bool CheckedAlignmentComplete,
+    bool AlignmentAgrees, int[] DisputedTokenIndices, string[] DisputedSources, bool Confirmed);
+
 public record SubmitSourceVideoRequest
 {
     /// <summary>Một video YouTube, không phải playlist. Link dạng watch, youtu.be hoặc shorts đều nhận.</summary>

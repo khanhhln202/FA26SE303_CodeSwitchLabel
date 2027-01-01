@@ -194,6 +194,7 @@ public static class ApiTags
         "api/source-videos/{id}",
         "api/admin/source-videos",
         "api/admin/source-videos/{id}/retry",
+        "api/admin/source-videos/{id}/segments/{segmentId}/audit",
         "api/admin/source-videos/{id}/reviewer",
         "api/reviewer/source-videos/checklist",
         "api/reviewer/source-videos/next",

@@ -256,6 +256,50 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public async Task CrossCheckAcceptsDistinctEntriesForRepeatedSpansInSavedDraft()
+    {
+        using var http = new HttpClient(new ModelHandler((model, _, _) =>
+        {
+            Assert.Equal("cross", model);
+            return Task.FromResult("""[{"id":62,"labels":["en","en","vi","en","en"],"alignment":[{"source":"New York","relation":"proper_noun","target":"New York"},{"source":"New York","relation":"proper_noun","target":"New York"}]}]""");
+        }));
+        var result = await Create(http).SuggestAsync([(62, "New York rồi New York")], EmptyDictionary,
+            TestContext.Current.CancellationToken, savedDrafts: new Dictionary<int, LabelingPipeline.SavedDraft>
+            {
+                [62] = new("[en]New York [vi]rồi [en]New York",
+                    [new() { Source = "New York", Relation = "proper_noun", Target = "New York" }])
+            });
+        Assert.Equal(LabelingPipeline.Verified, result[62].Source);
+        Assert.False(result[62].NeedsReview);
+    }
+
+    [Theory]
+    [InlineData("tệp", true)]
+    [InlineData("hồ sơ", false)]
+    public async Task AuditChecksEachRepeatedIndexAndKeepsTranslationDisagreements(string translation, bool confirmed)
+    {
+        var prefix = string.Join(' ', Enumerable.Repeat("hôm", 1160));
+        using var http = new HttpClient(new ModelHandler((model, batch, _) =>
+        {
+            Assert.Equal("cross", model);
+            Assert.Equal([1160, 1162], batch[0].GetProperty("proposedEnglish").EnumerateArray().Select(x => x.GetInt32()));
+            return Task.FromResult(JsonSerializer.Serialize(new[] { new { id = 62, english = new[] { 1160, 1162 },
+                alignment = new[] { new { source = "file", target = translation } } } }));
+        }));
+        var draft = new LabelingPipeline.SavedDraft($"[vi]{prefix} [en]file [vi]và [en]file",
+            [new() { Source = "file", Target = "tệp" }]);
+        var result = await Create(http).AuditSegmentAsync(145, 62, $"{prefix} file và file", draft,
+            TestContext.Current.CancellationToken);
+        Assert.Equal(2, result.EnglishOccurrences);
+        Assert.Equal(1, result.DistinctEnglishWords);
+        Assert.True(result.SavedAlignmentComplete);
+        Assert.True(result.CheckedAlignmentComplete);
+        Assert.Equal(confirmed, result.Confirmed);
+        Assert.Equal(confirmed, result.DisputedSources.Length == 0);
+        Assert.Equal("tệp", Assert.Single(draft.Alignment).Target);
+    }
+
+    [Fact]
     public async Task ConflictingDuplicateTranslationRequiresReview()
     {
         using var http = new HttpClient(new ModelHandler((model, _, _) => Task.FromResult(model == "initial"
