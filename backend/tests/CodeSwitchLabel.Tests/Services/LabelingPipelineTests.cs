@@ -265,18 +265,19 @@ public sealed class LabelingPipelineTests
             Assert.Equal("agenda", batch[1].GetProperty("source").GetString());
             return Task.FromResult("""
                 [{"id":0,"fits":true},{"id":1,"fits":false,"alternative":"lịch trình"},
-                 {"id":2,"fits":true},{"id":2,"fits":false}]
+                 {"id":2,"fits":true},{"id":2,"fits":false},{"id":3,"fits":false,"alternative":"ca nô"}]
                 """);
         }));
         var pipeline = Create(http);
         await pipeline.LoadAsync(TestContext.Current.CancellationToken);
-        var result = await pipeline.CheckTranslationsAsync("travel light và travel theo agenda",
-            [new("travel", "du lịch"), new("gender", "giới tính", "ở gender", "agenda"), new("light", "gọn nhẹ")],
+        var result = await pipeline.CheckTranslationsAsync("travel light và travel theo agenda đi cano",
+            [new("travel", "du lịch"), new("gender", "giới tính", "ở gender", "agenda"), new("light", "gọn nhẹ"), new("cano", "ca nô")],
             TestContext.Current.CancellationToken);
         Assert.True(result[0].FitsContext);
         Assert.False(result[1].FitsContext);
         Assert.Equal("lịch trình", result[1].Alternative);
         Assert.Null(result[2].FitsContext);
+        Assert.Null(result[3].FitsContext);
     }
 
     [Fact]
