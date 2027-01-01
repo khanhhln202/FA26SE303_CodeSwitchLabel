@@ -142,7 +142,7 @@ public sealed class LabelingPipeline(
     public sealed record AuditResult(string ScriptId, string Text, bool Checked, LabelDifference[] Differences);
 
     internal async Task<SegmentLabelAuditDto> AuditSegmentAsync(long segmentId, int position, string text,
-        SavedDraft draft, CancellationToken ct)
+        SavedDraft draft, CancellationToken ct, bool phrasePreview = false)
     {
         await configs.LoadAsync(ct);
         var words = TaggedWords(draft.TaggedText).ToArray();
@@ -155,7 +155,7 @@ public sealed class LabelingPipeline(
         for (var attempt = 0; attempt < 2 && check is null && !budget.IsCancellationRequested; attempt++)
         {
             var answers = await RequestAsync(CheckTargets, [segment], new() { [position] = labels }, ct, budget.Token,
-                alignments: new() { [position] = draft.Alignment }, labelModels: _ => draft.LabelModels);
+                alignments: new() { [position] = draft.Alignment }, labelModels: _ => draft.LabelModels, phrasePreview: phrasePreview);
             answers.TryGetValue(position, out check);
         }
         if (check is null)
@@ -637,7 +637,7 @@ public sealed class LabelingPipeline(
         Dictionary<int, string[]>? proposed, CancellationToken ct, CancellationToken budget,
         string? vietnameseReference = null, Dictionary<int, Answer>? disagreement = null,
         Dictionary<int, IReadOnlyList<AlignmentItem>>? alignments = null,
-        Func<int, string[]?>? labelModels = null)
+        Func<int, string[]?>? labelModels = null, bool phrasePreview = false)
     {
         ct.ThrowIfCancellationRequested();
         if (budget.IsCancellationRequested || targets.Count == 0) return [];
@@ -676,7 +676,17 @@ public sealed class LabelingPipeline(
             "Return complete labels and alignment, correcting mistakes. Keep proposed source boundaries, " +
             "including separate words in multi-word names and phrases. Do not merge or split proposed entries. " +
             "When provided, vietnameseReference is the equivalent Vietnamese sentence and may clarify ambiguous words.";
-        if (vietnameseReference is not null)
+        if (phrasePreview)
+            prompt = format + """
+
+                Audit proposedEnglish (or proposedLabels) against every indexed token. Include English names and
+                borrowed terms in English spans. Return all English indices, including every repetition.
+                Verify each proposedAlignment entry independently in context. Return one entry per distinct
+                source using the proposed phrase boundaries. A word can also occur separately from a phrase.
+                Preserve accurate Vietnamese translations verbatim even if a synonym is possible. Correct wrong
+                meanings, relations, missing or extra terms. Include names from English spans only.
+                """;
+        else if (vietnameseReference is not null)
             prompt += "\nFor scripts return exactly one alignment per English token in order, without grouping phrases. Exclude all vi tokens, including names.";
         else
             prompt += "\nInclude proper names even if the tokens are labeled vi. Translate common words into Vietnamese in context, " +

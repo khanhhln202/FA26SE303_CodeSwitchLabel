@@ -412,6 +412,11 @@ function LabelEditor({ segment, approved, suggestions, busy, onChange, onApprove
           )}
         </div>
 
+        {!approved && segment.translationSuggestions.filter((entry) => entry.source.includes(" ")).map((entry) => (
+          <p key={entry.source} className="px-3 py-1 type-caption">
+            Gợi ý theo cụm từ: {entry.source} → {entry.target}
+          </p>
+        ))}
         {items.length > 0 && (
           <ul className={`grid ${twoColumns ? "lg:grid-cols-2" : ""} gap-px bg-[#F0EEE6] dark:bg-gray-800`}>
             {items.map((it, idx) => {
@@ -760,7 +765,7 @@ function VideoReviewWorkspace({ task, initialVideo, onBack, onLost, onApproved }
   const suggestions = useMemo(() => {
     const map = new Map();
     segments.forEach((s) => {
-      const copied = new Set(s.translationSuggestions.map((entry) => alignmentKey(entry.source)));
+      const copied = new Set(s.translationSuggestions.flatMap((entry) => [entry.source, ...entry.source.split(" ")].map((word) => alignmentKey(word))));
       Object.entries(s.meanings).forEach(([k, pair]) => {
         if (copied.has(k) && pair.source.trim() === pair.target.trim()) return;
         if (pair.target.trim() && !map.has(k)) map.set(k, { target: pair.target.trim(), segmentId: s.id });

@@ -38,7 +38,7 @@ public partial class SourceVideoService(
 
     private static TranslationSuggestion[] TranslationHints(SourceSegment segment, IReadOnlyList<AlignmentItem>? alignment) =>
         segment.LabelsReviewedBy is null && segment.LabelSuggestionSource?.StartsWith("llm", StringComparison.Ordinal) == true
-            ? VideoTranslations.Suggest(segment.Text, alignment)
+            ? VideoTranslations.Suggest(segment.Text, VideoTranslations.GroupCopied(segment.TaggedText, alignment))
             : [];
 
     public async Task<SegmentLabelAuditDto> AuditSegmentAsync(long videoId, long segmentId, CancellationToken ct,
@@ -64,14 +64,16 @@ public partial class SourceVideoService(
                 text = text.Replace(span, hint.Replacement, StringComparison.Ordinal);
                 tagged = tagged.Replace(taggedSpan, "[en]" + hint.Replacement, StringComparison.Ordinal);
             }
-            alignment = VideoTranslations.Apply(alignment, hints);
+            alignment = VideoTranslations.Apply(VideoTranslations.GroupCopied(tagged, alignment), hints);
         }
         var result = await labeling.AuditSegmentAsync(segmentId, segment.Position, text,
-            new LabelingPipeline.SavedDraft(tagged, alignment, segment.LabelModels), ct);
+            new LabelingPipeline.SavedDraft(tagged, alignment, segment.LabelModels), ct, phrasePreview: hints.Length > 0);
+        var checks = hints.Length == 0 ? null : await labeling.CheckTranslationsAsync(text, hints, ct);
         return result with
         {
             IsPreview = preview,
-            TranslationChecks = hints.Length == 0 ? null : await labeling.CheckTranslationsAsync(text, hints, ct)
+            TranslationChecks = checks,
+            Confirmed = result.Confirmed && (checks is null || checks.All(x => x.FitsContext == true))
         };
     }
 

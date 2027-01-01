@@ -298,6 +298,23 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public void PreviewGroupsCopiedPhrasesWithoutLosingStandaloneWordsOrChangingTranslations()
+    {
+        string[] words = ["summer", "camp", "travel", "light", "New", "York", "check", "in"];
+        var draft = words.Select(x => new CodeSwitchLabel.Services.Dtos.AlignmentItem
+            { Source = x, Target = x, Relation = "proper_noun" }).ToArray();
+        const string tagged = "[en]travel [vi]và [en]travel light [vi]đi [en]summer camp [vi]ở [en]New York [vi]và [en]check in";
+        var grouped = VideoTranslations.GroupCopied(tagged, draft);
+        var hints = VideoTranslations.Suggest("check in ở những địa điểm nổi tiếng", grouped);
+        Assert.Equal(["travel light", "summer camp", "New York", "check in", "travel"], grouped.Select(x => x.Source));
+        Assert.Equal(["đi du lịch gọn nhẹ", "trại hè", "chụp ảnh lưu niệm", "đi du lịch"], hints.Select(x => x.Target));
+        Assert.Equal(words, draft.Select(x => x.Source));
+        Assert.Equal(draft, VideoTranslations.GroupCopied("[en]summer [vi]và [en]camp", draft));
+        draft[1] = draft[1] with { Target = "trại", Relation = "semantic_equivalent" };
+        Assert.DoesNotContain(VideoTranslations.GroupCopied(tagged, draft), x => x.Source == "summer camp");
+    }
+
+    [Fact]
     public void ContextHintsProtectNamesAndTranslationsAndSeparateTranscriptCorrections()
     {
         string[] words = ["relax", "review", "travel", "light", "gender", "chill", "planning", "Mary", "New York"];
