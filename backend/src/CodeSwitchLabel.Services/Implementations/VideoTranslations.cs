@@ -74,7 +74,7 @@ internal static class VideoTranslations
             }
             var target = source switch
             {
-                "check in" when context.Contains(" check in ở những địa điểm ", StringComparison.Ordinal) => "chụp ảnh lưu niệm",
+                "check in" when context.Contains(" check in ở những địa điểm ", StringComparison.Ordinal) => "chụp ảnh đánh dấu sự có mặt",
                 "cano" when context.Contains(" đi cano ", StringComparison.Ordinal) => "ca nô",
                 "Hijab" when context.Contains(" đội hijab ", StringComparison.Ordinal) => "khăn trùm đầu",
                 "light" when context.Contains(" travel light ", StringComparison.Ordinal) => "gọn nhẹ",

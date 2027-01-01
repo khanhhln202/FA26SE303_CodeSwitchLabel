@@ -307,7 +307,7 @@ public sealed class LabelingPipelineTests
         var grouped = VideoTranslations.GroupCopied(tagged, draft);
         var hints = VideoTranslations.Suggest("check in ở những địa điểm nổi tiếng", grouped);
         Assert.Equal(["travel light", "summer camp", "New York", "check in", "travel"], grouped.Select(x => x.Source));
-        Assert.Equal(["đi du lịch gọn nhẹ", "trại hè", "chụp ảnh lưu niệm", "đi du lịch"], hints.Select(x => x.Target));
+        Assert.Equal(["đi du lịch gọn nhẹ", "trại hè", "chụp ảnh đánh dấu sự có mặt", "đi du lịch"], hints.Select(x => x.Target));
         Assert.Equal(words, draft.Select(x => x.Source));
         Assert.Equal(draft, VideoTranslations.GroupCopied("[en]summer [vi]và [en]camp", draft));
         draft[1] = draft[1] with { Target = "trại", Relation = "semantic_equivalent" };
