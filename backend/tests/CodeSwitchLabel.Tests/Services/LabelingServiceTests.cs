@@ -437,6 +437,34 @@ public sealed class LabelingServiceTests
     }
 
     [Fact]
+    public async Task TagVideoSegments_RepairsOnlyMissingEnglishWithoutChangingValidRows()
+    {
+        var handler = new StubHandler(
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[vi]Xin chào"}]}""")),
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[en]Please check your email"}]}""")));
+        var result = await CreateService(handler).TagVideoSegmentsAsync(
+            ["Xin chào", "Please check your email"], TestContext.Current.CancellationToken);
+        Assert.Equal(2, handler.Calls);
+        Assert.Equal("[vi]Xin chào", result[0].Tagged);
+        Assert.Equal("[en]Please check your email", result[1].Tagged);
+        using var payload = JsonDocument.Parse(handler.LastBody);
+        using var input = JsonDocument.Parse(payload.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+        Assert.Equal(1, input.RootElement.GetProperty("segments").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task TagVideoSegments_MalformedEnvelopeDoesNotBlockNextRequest()
+    {
+        var handler = new StubHandler(() => Ok("{}"), () => Ok(ChatResponse("broken")),
+            () => Ok(ChatResponse("""{"tagged_segments":[{"tagged":"[en]Hello everyone"}]}""")));
+        var service = CreateService(handler);
+        var ct = TestContext.Current.CancellationToken;
+        await Assert.ThrowsAsync<UnprocessableException>(() => service.TagVideoSegmentsAsync(["Hello everyone"], ct));
+        Assert.Equal("[en]Hello everyone", Assert.Single(await service.TagVideoSegmentsAsync(["Hello everyone"], ct)).Tagged);
+        Assert.Equal(3, handler.Calls);
+    }
+
+    [Fact]
     public async Task TagVideoSegments_RejectsChangedWords()
     {
         var service = CreateService(new StubHandler(

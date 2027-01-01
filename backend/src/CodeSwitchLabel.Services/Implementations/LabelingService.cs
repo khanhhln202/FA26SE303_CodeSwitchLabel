@@ -43,6 +43,7 @@ public class LabelingService(
         Xét ngôn ngữ từ đang được dùng trong ngữ cảnh; chỉ viết bằng chữ Latin không có nghĩa là tiếng Anh.
         Tên riêng, chữ viết tắt, mã định danh và từ Việt không dấu có thể mơ hồ; giữ theo ngôn ngữ của đoạn xung quanh, không tự gán [en] chỉ vì hình thức của từ.
         Đặt [vi] hoặc [en] ngay trước từ đầu tiên của mỗi đoạn liên tiếp cùng ngôn ngữ. Câu trộn phải có cả hai nhãn.
+        Câu hoàn toàn bằng tiếng Anh chỉ cần [en] ở đầu câu. Câu thuần Việt chỉ cần [vi].
         Trả JSON theo đúng thứ tự đầu vào:
         {"tagged_segments":[{"tagged":"[vi]Xin chào [en]team","alignment":[{"source":"team","target":"nhóm","relation":"semantic_equivalent"}]}]}
         Giữ nguyên toàn bộ từ, thứ tự và dấu câu; chỉ thêm nhãn.
@@ -88,6 +89,7 @@ public class LabelingService(
         UnprocessableException? error = null;
         foreach (var target in pipeline.InitialTargets)
         {
+            if (pipeline.IsInvalid(target)) continue;
             try
             {
                 var answer = await transport.CompleteAsync([target], Payload, ct, retryTransient: draft is null);
@@ -95,7 +97,7 @@ public class LabelingService(
             }
             catch (UnprocessableException ex)
             {
-                if (ex.Code == "llm_parse_error") await transport.InvalidResponseAsync(target, ct);
+                if (ex.Code == "llm_parse_error") pipeline.MarkInvalid(target);
                 error = ex;
             }
         }
@@ -346,18 +348,24 @@ public class LabelingService(
             throw new UnprocessableException("llm_not_configured", "Chưa cấu hình Llm:Endpoint và Llm:Model để gắn nhãn transcript video.");
 
         var tagged = new VideoTaggedSegment[segments.Count];
-        foreach (var indices in Enumerable.Range(0, segments.Count).Chunk(100))
+        foreach (var indices in Enumerable.Range(0, segments.Count).Chunk(16))
         {
             var pending = indices;
             UnprocessableException? error = null;
-            foreach (var target in pipeline.InitialTargets)
+            // Give only missing or malformed rows one repair pass. Never retry
+            // a provider error here: the transport owns rate limits and failover.
+            var attempts = new Queue<(CodeSwitchLabel.Services.Options.LlmTarget Target, bool Repair)>(
+                pipeline.InitialTargets.Select(target => (target, false)));
+            while (attempts.TryDequeue(out var attempt))
             {
+                var target = attempt.Target;
                 var batch = pending.Select(i => segments[i]).ToArray();
                 try
                 {
                     var answer = await transport.CompleteAsync([target], model => new
                     {
-                        model, temperature = 0, max_tokens = Math.Max(256, batch.Length * 96),
+                        model, temperature = 0,
+                        max_tokens = Math.Clamp(512 + batch.Sum(s => s.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length) * 48, 1024, 8192),
                         messages = new object[]
                         {
                             new { role = "system", content = VideoTaggingPrompt },
@@ -380,14 +388,14 @@ public class LabelingService(
                     }
                     pending = pending.Where(i => tagged[i] is null).ToArray();
                     if (pending.Length == 0) break;
-                    if (pending.Length == batch.Length) throw new JsonException();
                 }
-                catch (UnprocessableException ex) { error = ex; }
+                catch (UnprocessableException ex) { error ??= ex; continue; }
                 catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
                 {
-                    await transport.InvalidResponseAsync(target, ct);
-                    error = ParseError("Phản hồi LLM gắn nhãn transcript video không hợp lệ.");
+                    logger.LogWarning("Invalid video tagging response from {Model} ({ErrorType})", target.Model, ex.GetType().Name);
                 }
+                if (!attempt.Repair) attempts.Enqueue((target, true));
+                error = ParseError("Phản hồi LLM gắn nhãn transcript video không hợp lệ.");
             }
             if (pending.Length > 0) throw error ?? ParseError("Thiếu nhãn cho một số câu.");
         }
@@ -403,6 +411,11 @@ public class LabelingService(
             return false;
         }
 
+        // Unknown English words default to vi in the dictionary. That alone
+        // cannot establish that a sentence contains a Vietnamese span.
+        if (tagged.StartsWith("[en]", StringComparison.OrdinalIgnoreCase) &&
+            !tagged.Contains(CodeSwitchText.ViTag, StringComparison.OrdinalIgnoreCase) &&
+            !original.Any(c => c > 127 && char.IsLetter(c))) return true;
         var ruleTags = RuleBasedLabeler.Label(original, string.Empty).CsTagged;
         var expectsMixed = ruleTags.Contains(CodeSwitchText.ViTag, StringComparison.Ordinal)
             && ruleTags.Contains(CodeSwitchText.EnTag, StringComparison.Ordinal);

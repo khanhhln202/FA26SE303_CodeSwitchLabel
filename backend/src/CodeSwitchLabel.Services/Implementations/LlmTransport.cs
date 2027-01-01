@@ -18,9 +18,6 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
     internal Task<LlmModelHealthService.Block?> GetBlockAsync(LlmTarget target, CancellationToken ct) =>
         health.ReadAsync(target, ct);
 
-    internal Task InvalidResponseAsync(LlmTarget target, CancellationToken ct) =>
-        health.BlockAsync(target, -2, null, ct);
-
     private readonly MemoryCache cache = new(new MemoryCacheOptions { SizeLimit = 4096 });
     private readonly Lock gate = new();
 
@@ -84,6 +81,19 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
                     var responseBody = await response.Content.ReadAsStringAsync(timeout.Token);
                     var reportedModel = ReadResponse(responseBody, out tokens);
                     var retryAt = status == 429 ? GetRetryAt(response.Headers.RetryAfter, at) : null;
+                    if (IsOpenRouter(target) && reportProbeStatus is null)
+                    {
+                        var limitKey = ("openrouter-429", identity);
+                        if (response.IsSuccessStatusCode) cache.Remove(limitKey);
+                        if (status == 429)
+                        {
+                            var minutes = Math.Min(60, Math.Max(5, cache.Get<int>(limitKey) * 2));
+                            Remember(limitKey, minutes);
+                            var reset = RouterReset(response.Headers, responseBody);
+                            if (reset > at && !(retryAt > reset)) retryAt = reset;
+                            if (!(retryAt > at)) retryAt = at.AddMinutes(minutes);
+                        }
+                    }
                     var observation = new Observation(status, at,
                         response.IsSuccessStatusCode ? reportedModel : null,
                         ReadRateLimit(response.Headers, "requests", at),
@@ -281,6 +291,33 @@ public sealed partial class LlmTransport(HttpClient http, TimeProvider clock, IL
     {
         if (!string.IsNullOrWhiteSpace(apiKey))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+    }
+
+    private static DateTimeOffset? RouterReset(HttpResponseHeaders headers, string body)
+    {
+        var value = Header(headers, "X-RateLimit-Reset");
+        if (value is null)
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(body);
+                var limits = json.RootElement.GetProperty("error").GetProperty("metadata").GetProperty("headers");
+                foreach (var entry in limits.EnumerateObject())
+                    if (entry.Name.Equals("X-RateLimit-Reset", StringComparison.OrdinalIgnoreCase))
+                        value = entry.Value.ToString();
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                return null;
+            }
+        }
+        if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var epoch)) return null;
+        return epoch switch
+        {
+            > 0 and < 10_000_000_000 => DateTimeOffset.FromUnixTimeSeconds(epoch),
+            >= 1_000_000_000_000 and <= 253_402_300_799_999 => DateTimeOffset.FromUnixTimeMilliseconds(epoch),
+            _ => null
+        };
     }
 
     private static bool HasOpenRouterQuotaError(string body)

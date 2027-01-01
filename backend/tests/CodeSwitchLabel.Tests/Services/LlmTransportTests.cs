@@ -338,6 +338,30 @@ public class LlmTransportTests
     }
 
     [Fact]
+    public async Task OpenRouterUsesProviderResetThenBacksOffWithoutRetryingLimitedRequests()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new TestClock();
+        var reset = clock.Now.AddHours(2);
+        var target = new LlmTarget("initial", 1, "router", "https://openrouter.ai/api/v1", "openrouter/free", "", 10);
+        var calls = 0;
+        using var http = new HttpClient(new Handler((_, _) => Task.FromResult(
+            Response(HttpStatusCode.TooManyRequests, ++calls == 1
+                ? JsonSerializer.Serialize(new { error = new { metadata = new { headers = new Dictionary<string, long>
+                    { ["X-RateLimit-Reset"] = reset.ToUnixTimeMilliseconds() } } } }) : "{}"))));
+        var transport = new LlmTransport(http, clock, NullLogger<LlmTransport>.Instance);
+        Task<string> Run() => transport.CompleteAsync([target], model => new { model }, ct, true);
+        await Assert.ThrowsAsync<UnprocessableException>(Run);
+        Assert.Equal(reset, (await transport.GetBlockAsync(target, ct))?.Until);
+        await Assert.ThrowsAsync<UnprocessableException>(Run);
+        Assert.Equal(1, calls);
+        clock.Now = reset;
+        await Assert.ThrowsAsync<UnprocessableException>(Run);
+        Assert.Equal(2, calls);
+        Assert.Equal(reset.AddMinutes(10), (await transport.GetBlockAsync(target, ct))?.Until);
+    }
+
+    [Fact]
     public async Task PartialAnswersKeepOriginalIdsAndOnlySendMissingSegments()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -378,7 +402,8 @@ public class LlmTransportTests
         Assert.Null(result[1].PendingStage);
         Assert.Null(result[2].PendingStage);
         Assert.Equal("initial", result[3].PendingStage);
-        Assert.NotNull(await transport.GetBlockAsync(pipeline.InitialTargets[1], ct));
+        Assert.True(pipeline.IsInvalid(pipeline.InitialTargets[1]));
+        Assert.Null(await transport.GetBlockAsync(pipeline.InitialTargets[1], ct));
     }
 
     [Fact]

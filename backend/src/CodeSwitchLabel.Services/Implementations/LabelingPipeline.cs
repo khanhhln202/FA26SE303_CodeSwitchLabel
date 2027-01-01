@@ -25,6 +25,11 @@ public sealed class LabelingPipeline(
     internal const string Fallback = "rules_fallback";
 
     private const int BatchSize = 16;
+    // A malformed completion is specific to the input. Skip it within this scope
+    // without marking the provider unavailable to other requests or workers.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Stage, int Priority), byte> invalid = new();
+    internal bool IsInvalid(LlmTarget target) => invalid.ContainsKey((target.Stage, target.Priority));
+    internal void MarkInvalid(LlmTarget target) => invalid.TryAdd((target.Stage, target.Priority), 0);
     private static readonly Regex VietnameseLetters = new(
         "[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -511,7 +516,7 @@ public sealed class LabelingPipeline(
             var eligible = labelModels is null ? batch : batch.Where(segment =>
                 SameModel(labelModels(segment.Id), target.Model) == same &&
                 (!same || !routedFallback.ContainsKey(segment.Id))).ToArray();
-            if (eligible.Length == 0) continue;
+            if (eligible.Length == 0 || IsInvalid(target)) continue;
             var received = false;
             try
             {
@@ -593,7 +598,7 @@ public sealed class LabelingPipeline(
                 logger.LogWarning("Video labeling {Stage} failed ({ErrorType}).",
                     proposed is null ? "initial" : "cross-check", ex.GetType().Name);
                 if (received && !budget.IsCancellationRequested)
-                    await transport.InvalidResponseAsync(target, ct);
+                    MarkInvalid(target);
             }
         }
         foreach (var (id, answer) in routedFallback) accepted.TryAdd(id, answer);
