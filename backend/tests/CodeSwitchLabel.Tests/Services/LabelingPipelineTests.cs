@@ -718,6 +718,48 @@ public sealed class LabelingPipelineTests
     }
 
     [Fact]
+    public async Task LongTranscriptDoesNotTakeShortNeighboursDownOrLoseTokenPositions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var text = string.Join(' ', Enumerable.Repeat("hôm", 1274).Append("email"));
+        var calls = new List<int>();
+        using var http = new HttpClient(new ModelHandler((_, batch, _) =>
+        {
+            var row = Assert.Single(batch.EnumerateArray());
+            var id = row.GetProperty("id").GetInt32();
+            calls.Add(id);
+            if (id == 18)
+            {
+                Assert.Equal("1274:email", row.GetProperty("tokens")[1274].GetString());
+                return Task.FromResult("""[{"id":18,"english":[1274],"alignment":[{"source":"email","target":"thư","relation":"semantic_equivalent"}]}]""");
+            }
+            return Task.FromResult(JsonSerializer.Serialize(new[] { new { id, labels = new[] { "vi" } } }));
+        }));
+        var result = await Create(http).SuggestAsync([(17, "xin"), (18, text), (19, "xin")], EmptyDictionary, ct);
+        Assert.Equal([17, 17, 18, 18, 19, 19], calls);
+        Assert.Equal("[vi]" + text.Replace("email", "[en]email"), result[18].TaggedText);
+        Assert.Equal(LabelingPipeline.Verified, result[18].Source);
+        Assert.All(result.Values, row => Assert.Null(row.PendingStage));
+    }
+
+    [Theory]
+    [InlineData("[1,1]")]
+    [InlineData("[-1]")]
+    [InlineData("[100]")]
+    [InlineData("null")]
+    public async Task InvalidEnglishIndicesLeaveOnlyTheInvalidSegmentPending(string indices)
+    {
+        using var http = new HttpClient(new ModelHandler((_, _, _) =>
+            Task.FromResult($$"""[{"id":1,"english":{{indices}}},{"id":2,"english":[]}]""")));
+        var text = string.Join(' ', Enumerable.Repeat("hello", 100));
+        var result = await Create(http).SuggestAsync([(1, text), (2, "xin")], EmptyDictionary,
+            TestContext.Current.CancellationToken);
+        Assert.Equal("initial", result[1].PendingStage);
+        Assert.Equal("[vi]xin", result[2].TaggedText);
+        Assert.Null(result[2].PendingStage);
+    }
+
+    [Fact]
     public void CanonicalizesLegacyPunctuationSpansAndRepeatedTags()
     {
         Assert.Equal("[vi]Mình [en]machine learning [vi]đây",

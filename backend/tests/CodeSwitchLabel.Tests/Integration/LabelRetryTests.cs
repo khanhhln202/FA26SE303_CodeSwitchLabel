@@ -32,9 +32,10 @@ public sealed class LabelRetryTests(DatabaseFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ConcurrentWorkersOnlyRetryMissingUnreviewedRowsAfterRestart(bool editDuringLoad)
+    [InlineData(false, "reviewer")]
+    [InlineData(false, "llm_initial")]
+    [InlineData(true, "reviewer")]
+    public async Task ConcurrentWorkersOnlyRetryMissingUnreviewedRowsAfterRestart(bool editDuringLoad, string existingSource)
     {
         var ct = TestContext.Current.CancellationToken;
         using var scope = fixture.CreateScope();
@@ -71,7 +72,7 @@ public sealed class LabelRetryTests(DatabaseFixture fixture)
             rows[1].PendingRetry!.NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(-1);
             rows[2].PendingRetry!.NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(-1);
             rows[2].TaggedText = "[vi]alpha";
-            rows[2].LabelSuggestionSource = "reviewer";
+            rows[2].LabelSuggestionSource = existingSource;
             await db.SaveChangesAsync(ct);
             using var a = fixture.CreateScope();
             using var b = fixture.CreateScope();
@@ -106,6 +107,7 @@ public sealed class LabelRetryTests(DatabaseFixture fixture)
             Assert.Equal(LabelingPipeline.Verified, saved[1].LabelSuggestionSource);
             Assert.Equal("test", Assert.Single(saved[1].LabelModels!));
             Assert.Equal("[vi]alpha", saved[2].TaggedText);
+            Assert.Equal(existingSource, saved[2].LabelSuggestionSource);
         }
         finally
         {

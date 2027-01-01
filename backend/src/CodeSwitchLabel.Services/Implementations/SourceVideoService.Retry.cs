@@ -23,7 +23,8 @@ public partial class SourceVideoService
         {
             jobs = await db.Set<LabelRetry>().FromSqlInterpolated($"""
                 WITH first_due AS (
-                    SELECT s.source_video_id, r.stage FROM llm_label_retry r
+                    SELECT s.source_video_id, s.source_segment_id, length(s.text) > 1000 AS is_long, r.stage
+                    FROM llm_label_retry r
                     JOIN source_segment s USING(source_segment_id)
                     JOIN source_video v ON v.source_video_id=s.source_video_id
                     WHERE r.next_attempt_at <= {now} AND (r.lease_until IS NULL OR r.lease_until <= {now})
@@ -36,6 +37,7 @@ public partial class SourceVideoService
                 JOIN source_segment s USING(source_segment_id)
                 JOIN first_due f ON f.source_video_id=s.source_video_id AND f.stage=r.stage
                 WHERE r.next_attempt_at <= {now} AND (r.lease_until IS NULL OR r.lease_until <= {now})
+                  AND (s.source_segment_id=f.source_segment_id OR (NOT f.is_long AND length(s.text)<=1000))
                 ORDER BY r.next_attempt_at,r.source_segment_id LIMIT 16 FOR UPDATE OF r SKIP LOCKED
                 """).AsTracking().ToListAsync(ct);
             if (jobs.Count == 0) return false;
@@ -63,7 +65,11 @@ public partial class SourceVideoService
         foreach (var segment in segments)
         {
             var job = segment.PendingRetry!;
+            // An initial retry only fills a gap. A stale job must never replace a
+            // suggestion or an edit that arrived after the original model failure.
             if (segment.LabelsReviewedBy is not null || segment.LabelSuggestionSource == "reviewer" ||
+                (job.Stage == "initial" && (!string.IsNullOrWhiteSpace(segment.TaggedText) ||
+                 segment.Alignment is not null || segment.LabelSuggestionSource is not null)) ||
                 job.InputHash != InputHash(segment) || status is SourceVideoStatus.Approved or SourceVideoStatus.Failed)
             {
                 db.Remove(job);
