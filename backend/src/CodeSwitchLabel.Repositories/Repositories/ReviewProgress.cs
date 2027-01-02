@@ -14,7 +14,10 @@ internal sealed class ReviewProgress
     // Standalone queues use recordings. Linked tasks assign both variants to each reviewer.
     public static IQueryable<ReviewProgress> Completed(CodeSwitchLabelDbContext db)
     {
-        var votes = db.Reviews.Where(v => v.TaskId != null).Select(v => new
+        var rounds = db.SystemConfigs.Where(c => c.ConfigKey == "review.rounds_required")
+            .Select(c => (int?)Convert.ToInt32(c.ConfigValue));
+        var votes = db.Reviews.Where(v => v.TaskId != null &&
+            (v.Task!.RecordingTaskId == null || v.ReviewRound <= (rounds.FirstOrDefault() ?? 3) / 2 + 1)).Select(v => new
         {
             TaskId = v.TaskId!.Value, v.ReviewerId, v.Recording.SpeakerId, v.Recording.ScriptId,
             v.Recording.SentenceVariant, Rejected = v.Decision == ReviewDecision.Rejected,

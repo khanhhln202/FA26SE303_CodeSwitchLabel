@@ -29,6 +29,8 @@ public partial class TaskRepository
                 UNION
                 SELECT r.discarded_by, r.speaker_id, r.script_id FROM task_recording q JOIN recording r USING (recording_id)
                 WHERE q.task_id = {taskId} AND q.status = 'reviewed' AND r.discarded_by IS NOT NULL
+            ), owners AS (
+                SELECT reviewer_id FROM claimed WHERE speaker_id = {speakerId} AND script_id = {scriptId}
             ), loads AS (
                 SELECT reviewer_id, count(*) AS used FROM claimed GROUP BY reviewer_id
             )
@@ -37,10 +39,12 @@ public partial class TaskRepository
             FROM task_assignment a JOIN task t USING (task_id) LEFT JOIN loads l ON l.reviewer_id = a.user_id
             WHERE a.task_id = {taskId} AND t.recording_task_id IS NOT NULL AND a.user_id <> {speakerId}
                 AND a.assignment_status IN ('active','completed')
-                AND coalesce(a.target_qty,t.target_qty) > coalesce(l.used,0)
+                AND (a.user_id IN (SELECT reviewer_id FROM owners)
+                     OR coalesce(a.target_qty,t.target_qty) > coalesce(l.used,0))
                 AND NOT EXISTS (SELECT 1 FROM review_pair_slot s WHERE s.task_id = {taskId}
                     AND s.speaker_id = {speakerId} AND s.script_id = {scriptId})
-            ORDER BY coalesce(a.target_qty,t.target_qty) - coalesce(l.used,0) DESC, a.user_id
+            ORDER BY (a.user_id IN (SELECT reviewer_id FROM owners)) DESC,
+                coalesce(a.target_qty,t.target_qty) - coalesce(l.used,0) DESC, a.user_id
             LIMIT (SELECT majority FROM settings)
             ON CONFLICT DO NOTHING
             """, ct);

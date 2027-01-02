@@ -367,11 +367,45 @@ public sealed class SharedReviewTaskTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task LegacyVotesReserveSecondTakeWithoutUsingOtherReviewers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 2, manager.UserId);
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]screen{Dau()} [vi]đi.",
+            $"[vi]Mở màn hình {Dau()}.", "ItTechnology", SpeakerUserId);
+        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        take.TaskId = source.TaskId;
+        var users = new List<long>();
+        for (int i = 0; i < 4; i++)
+            users.Add((await CreateUserAsync(NewUniqueEmail("legacy"), RoleName.Reviewer)).UserId);
+        var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, take.RecordingId, [.. users], 2, ct);
+        task.RecordingTaskId = source.TaskId;
+        foreach (var a in await Db.TaskAssignments.Where(a => a.TaskId == task.TaskId).ToListAsync(ct))
+            a.TargetQty = 1;
+        await Db.SaveChangesAsync(ct);
+        for (int i = 0; i < 2; i++)
+            await DuyetAsync(take.RecordingId, users[i], task.TaskId, i + 1, ct);
+        Assert.False(await Db.Set<ReviewPairSlot>().AnyAsync(s => s.TaskId == task.TaskId, ct));
+        var sibling = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        sibling.TaskId = source.TaskId;
+        Db.TaskRecordings.Add(new() { TaskId = task.TaskId, RecordingId = sibling.RecordingId });
+        await Db.SaveChangesAsync(ct);
+        await Tasks.AllocateIncomingPairAsync(task.TaskId, SpeakerUserId, script.ScriptId, ct);
+        var other = await CreateValidatedScriptAsync($"[vi]Mở [en]file{Dau()} [vi]đi.",
+            $"[vi]Mở tệp {Dau()}.", "ItTechnology", SpeakerUserId);
+        await Tasks.AllocateIncomingPairAsync(task.TaskId, SpeakerUserId, other.ScriptId, ct);
+        var slots = await Db.Set<ReviewPairSlot>().Where(s => s.TaskId == task.TaskId).ToListAsync(ct);
+        Assert.Equal(users.Take(2), slots.Where(s => s.ScriptId == script.ScriptId).Select(s => s.ReviewerId).Order());
+        Assert.Equal(users.Skip(2), slots.Where(s => s.ScriptId == other.ScriptId).Select(s => s.ReviewerId).Order());
+    }
+
+    [Fact]
     public async Task ZeroQuotaAllowsOnlyAnActualTieBreak()
     {
         var ct = TestContext.Current.CancellationToken;
         var (manager, wave) = await TaoDotAsync(Dau(), ct);
-        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 2, manager.UserId);
         var script = await CreateValidatedScriptAsync($"[vi]Mở [en]screen{Dau()} [vi]đi.",
             $"[vi]Mở màn hình {Dau()}.", "ItTechnology", SpeakerUserId);
         var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
@@ -379,8 +413,11 @@ public sealed class SharedReviewTaskTests : IntegrationTestBase
         var first = (await CreateUserAsync(NewUniqueEmail("first"), RoleName.Reviewer)).UserId;
         var next = (await CreateUserAsync(NewUniqueEmail("second"), RoleName.Reviewer)).UserId;
         var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, take.RecordingId,
-            [first, next, ReviewerUserId], 1, ct);
+            [first, next, ReviewerUserId], 2, ct);
         task.RecordingTaskId = source.TaskId;
+        var sibling = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        sibling.TaskId = source.TaskId;
+        Db.TaskRecordings.Add(new() { TaskId = task.TaskId, RecordingId = sibling.RecordingId });
         var myAssignment = await Db.TaskAssignments.SingleAsync(a => a.TaskId == task.TaskId &&
             a.UserId == ReviewerUserId, ct);
         myAssignment.TargetQty = 0;
@@ -399,8 +436,16 @@ public sealed class SharedReviewTaskTests : IntegrationTestBase
         Assert.Null(await Reviews.GetQueuedTaskRecordingAsync(task.TaskId, ReviewerUserId, id, ct));
         await DuyetAsync(id, next, task.TaskId, 2, ct, ReviewDecision.Rejected);
         Assert.NotNull(await Reviews.GetQueuedTaskRecordingAsync(task.TaskId, ReviewerUserId, id, ct));
-        var result = await DuyetAsync(id, ReviewerUserId, task.TaskId, 3, ct);
-        Assert.Equal(RecordingStatus.Approved, result.RecordingStatus);
+        var result = await DuyetAsync(id, ReviewerUserId, task.TaskId, 3, ct, ReviewDecision.Rejected);
+        Assert.Equal(RecordingStatus.Rejected, result.RecordingStatus);
+        var credits = await Tasks.GetAssigneeSubmittedAsync(task.TaskId, TaskType.Review, ct);
+        Assert.Equal(0, credits.GetValueOrDefault(ReviewerUserId));
+        var replacement = await CreateUserAsync(NewUniqueEmail("replacement"), RoleName.Reviewer);
+        await TaskService.SetAssignmentsAsync(task.TaskId, new()
+        {
+            Assignments = [new() { UserId = first, TargetQty = 2 }, new() { UserId = next, TargetQty = 2 },
+                new() { UserId = replacement.UserId, TargetQty = 0 }]
+        }, ct, manager.UserId);
     }
 
     [Fact]

@@ -300,7 +300,7 @@ export default function TaskManagerTaskManagement() {
                                   onAssign={(picked) => handleAssign(t, picked)}
                                   onWithdraw={(childId) => run(() => api.cancelTask(childId), "Đã rút lại phần đã giao.", "Không rút lại được.")}
                                   onEditReviewers={() => openDialog("reviewers")}
-                                  onReportReviewers={(ids, n) => run(() => api.setAssignments(t.reports.reportReviewTaskId, { assignments: ids.map((userId) => ({ userId })) }), `Đã giao ${fmt(n)} câu báo lỗi.`, "Không giao được câu báo lỗi.")}
+                                  onReportReviewers={(ids, proposalIds) => run(() => api.assignReports(t.reports.reportReviewTaskId, ids, proposalIds), `Đã giao ${fmt(proposalIds.length)} câu báo lỗi.`, "Không giao được câu báo lỗi.")}
                                 />
                               ) : <SimpleDetail task={t} />}
                               {running && <RowActions task={t} unsplit={unsplit} busy={busy} peopleReady={people.isSuccess} onOpen={openDialog} />}
