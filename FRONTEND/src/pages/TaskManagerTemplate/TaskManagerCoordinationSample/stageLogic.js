@@ -4,6 +4,7 @@
 // 2 Kiểm duyệt reviewer chấm bản ghi và sửa câu speaker báo lỗi
 // 3 Ghi bù     manager giao lại câu sai cho đúng người đã ghi, gia hạn câu chưa ghi, rồi reviewer duyệt lại
 // 4 Dự phòng   câu vẫn thiếu (speaker bận, ghi mãi không đạt) chuyển cho người khác
+// Reviewer theo đúng luật của speaker: chưa duyệt xong thì chính người đó duyệt bù ở giai đoạn 3, vẫn chưa xong thì giai đoạn 4 giao người khác
 
 export const STAGES = [
   { key: 1, name: "Ghi âm", who: "Speaker" },
@@ -146,11 +147,112 @@ export const redoOpen = (t) => t.redos.reduce((n, r) => n + (r.items.length - r.
 export function reviewCounts(t) {
   const total = recordedOf(t);
   const fails = t.speakers.reduce((n, s) => n + countKind(s.issues, "audio"), 0);
-  const ratio = t.stage > 2 ? 1 : t.stage === 2 ? t.reviewRatio : 0;
+  const ratio = t.stage > 2 ? 1 - (t.unread || 0) / Math.max(1, total) : t.stage === 2 ? t.reviewRatio : 0;
   const reviewed = Math.round(total * ratio);
   const failed = Math.round(fails * ratio);
   return { total, reviewed, passed: reviewed - failed, failed, waiting: total - reviewed };
 }
+
+/* ---------- Phần duyệt của từng reviewer ---------- */
+// Hết Ghi âm là chốt số câu: Kiểm duyệt chỉ chia trên số câu speaker đã ghi, câu chưa ghi sang Ghi bù.
+// Mỗi câu 2 người duyệt. Hai người chấm khác nhau thì AI phân xử (không tính cho ai);
+// AI không chấm được mới giao người thứ 3, phần của người đó tăng thêm 1.
+export const VOTES = 2;
+// Chia đều, phần dư cho người đầu (200 lượt, 3 reviewer -> 67 / 67 / 66)
+const splitEven = (total, people) => Array.from({ length: people }, (_, i) => Math.floor(total / people) + (i < total % people ? 1 : 0));
+export const reviewShares = (recorded, people, ties = 0) => splitEven(recorded * Math.min(VOTES, people) + ties, people);
+// recorded = câu đã ghi, coming = câu speaker còn phải ghi (chỉ có ở Ghi bù, Dự phòng)
+// range = thời gian duyệt: mỗi người có trọn giai đoạn để duyệt hết phần của mình
+// ties = câu AI không chấm được nên giao người, done = số đã duyệt của từng người (bỏ trống thì chia đều theo reviewed), over = giai đoạn đã qua
+export function reviewerRows(t, { recorded, reviewed, coming = 0, range, ties = 0, done = reviewShares(reviewed, t.reviewers.length), over }) {
+  const today = todayISO();
+  const base = reviewShares(recorded, t.reviewers.length);
+  const shares = reviewShares(recorded, t.reviewers.length, ties);
+  const passed = Math.max(0, diffDays(today, range.from)) / (diffDays(range.to, range.from) + 1);
+  return t.reviewers.map((r, i) => {
+    const share = shares[i];
+    const n = done[i];
+    const left = Math.max(0, share - n);
+    const state =
+      !share ? (coming ? "idle" : "none")
+      : !left ? (!over && (reviewed < recorded || coming) ? "current" : "done")
+      : over ? "short"
+      : n >= base[i] ? "extra"
+      : n < base[i] * passed * 0.6 ? (n ? "slow" : "late") // dưới 60% tiến độ đều
+      : n ? "working" : "ready";
+    return { ...r, share, done: n, left, ties: Math.min(left, share - base[i]), urgent: diffDays(range.to, today) <= 1, state };
+  });
+}
+// Reviewer ở giai đoạn Kiểm duyệt. Qua giai đoạn rồi thì số đã duyệt = phần được giao trừ câu còn lại lúc hết hạn
+// t.reviewDemo = { done: [số đã duyệt từng người], split: câu hai người chấm khác nhau, ties: câu AI không chấm được }
+export function firstReviewRows(t) {
+  const { total, reviewed } = reviewCounts(t);
+  const over = t.stage > 2;
+  const ties = t.reviewDemo?.ties;
+  const left = new Map(debtsOf(t).map((d) => [d.userId, d.total]));
+  const done = over ? reviewShares(total, t.reviewers.length, ties).map((n, i) => n - (left.get(t.reviewers[i].userId) || 0)) : t.reviewDemo?.done;
+  return reviewerRows(t, { recorded: total, reviewed, range: stageRange(t.schedule, 2), ties, done, over });
+}
+
+/* ---------- Reviewer duyệt không kịp ---------- */
+// Hết Kiểm duyệt: câu chưa duyệt sang Ghi bù, vẫn do chính người đó duyệt (t.debts).
+// Hết Ghi bù vẫn còn: rút lại, manager giao reviewer khác ở Dự phòng (t.covers).
+// debts: [{ userId, total, done, ties }], ties = câu phân xử trong số đó; t.unread = số câu chưa đủ lượt duyệt lúc hết Kiểm duyệt
+// covers: [{ id, fromId, toId, total, done }]
+const sumOf = (rows, key) => rows.reduce((n, r) => n + r[key], 0);
+export const debtsOf = (t) => t.debts || [];
+export const coversOf = (t) => t.covers || [];
+// Câu tới giờ vẫn chưa đủ lượt duyệt. Hai người cùng còn một câu thì vẫn chỉ là một câu
+export const unreviewedOf = (t) => {
+  const all = sumOf(debtsOf(t), "total");
+  const left = all - sumOf(debtsOf(t), "done") - sumOf(coversOf(t), "done");
+  return all ? Math.ceil((t.unread * left) / all) : 0;
+};
+// Câu đã rút khỏi reviewer cũ mà chưa giao cho ai
+export const uncoveredOf = (t) =>
+  debtsOf(t)
+    .map((d) => ({ ...d, left: d.total - d.done - sumOf(coversOf(t).filter((c) => c.fromId === d.userId), "total") }))
+    .filter((d) => d.left > 0);
+// Bản mẫu không có thời gian trôi nên coi như người đúng tiến độ sẽ duyệt kịp, chỉ người chậm mới còn câu
+const owingOf = (t) => firstReviewRows(t).filter((p) => ["slow", "late", "extra"].includes(p.state));
+
+// Reviewer đang còn câu chưa duyệt xong: không nhận thêm câu của ai ở Dự phòng
+const owingIds = (t) => new Set(debtsOf(t).filter((d) => d.total > d.done).map((d) => d.userId));
+
+// Ai nhận được câu của reviewer khác: người ngoài nhiệm vụ đứng trước, để người đã làm xong không phải gánh thêm.
+// Người trong nhiệm vụ không duyệt lại câu mình đã chấm nên chỉ nhận được một phần (nhiệm vụ 3 reviewer: một nửa), câu phân xử thì không.
+export function coverPool(t, d, pool) {
+  const people = t.reviewers.length;
+  const inside = new Set(t.reviewers.map((r) => r.userId));
+  const owing = owingIds(t);
+  const own = people > 2 ? Math.floor((Math.max(0, d.total - d.done - d.ties) * (people - 2)) / (people - 1)) : 0;
+  const took = (id) => sumOf(coversOf(t).filter((c) => c.fromId === d.userId && c.toId === id), "total");
+  return [
+    ...pool.filter((p) => !inside.has(p.userId)).map((p) => ({ ...p, max: d.left, note: "ngoài nhiệm vụ" })),
+    ...pool
+      .filter((p) => inside.has(p.userId) && !owing.has(p.userId))
+      .map((p) => ({ ...p, max: Math.min(d.left, own - took(p.userId)) }))
+      .filter((p) => p.max > 0)
+      .map((p) => ({ ...p, note: `tối đa ${fmt(p.max)} câu` })),
+  ];
+}
+// Ai duyệt câu speaker ghi lại ở Dự phòng: trừ người đang bị rút câu; còn dưới 2 người thì người duyệt thay vào cùng
+export function reserveReviewers(t, pool) {
+  const owing = owingIds(t);
+  const rest = t.reviewers.filter((r) => !owing.has(r.userId));
+  if (rest.length >= VOTES) return rest;
+  const covers = new Set(coversOf(t).map((c) => c.toId));
+  const all = [...rest, ...pool.filter((p) => covers.has(p.userId) && !rest.some((r) => r.userId === p.userId))];
+  return all.length ? all : t.reviewers;
+}
+// choices: [{ fromId, splits: [{ toId, count }] }]
+export function assignCovers(t, choices) {
+  const added = choices.flatMap(({ fromId, splits }) =>
+    splits.map(({ toId, count }) => ({ id: `rv-${fromId}-${(redoSeq += 1)}`, fromId, toId, total: count, done: 0 }))
+  );
+  return { ...t, covers: [...coversOf(t), ...added] };
+}
+export const undoCover = (t, id) => ({ ...t, covers: coversOf(t).filter((c) => c.id !== id || c.done > 0) });
 
 /* ---------- Câu speaker báo lỗi ---------- */
 // Số câu báo lỗi ít nên mặc định giao hết cho reviewer đầu tiên; manager đổi hoặc thêm người thì câu chưa duyệt chia đều lại
@@ -187,7 +289,10 @@ export function progressOf(t) {
   }
   return { value: passedTotal(t), total: t.target, label: "câu đạt" };
 }
-export const passedTotal = (t) => t.speakers.reduce((n, s) => n + passedOf(s), 0) + redoDone(t);
+export const passedTotal = (t) => {
+  const reported = t.speakers.reduce((n, s) => n + s.issues.filter(isReported).length, 0);
+  return recordedOf(t) + reported - reviewCounts(t).failed - unreviewedOf(t) + redoDone(t);
+};
 
 // Việc manager phải làm ngay ở nhiệm vụ này; null = cứ để chạy
 export function actionOf(t) {
@@ -212,16 +317,23 @@ export function actionOf(t) {
   }
   if (t.stage === 2) {
     const waiting = reportsWaiting(t);
-    return waiting && diffDays(t.schedule.reviewEnd, todayISO()) <= 1 ? { label: `${fmt(waiting)} câu báo lỗi chờ duyệt`, level: "watch" } : null;
+    if (waiting && diffDays(t.schedule.reviewEnd, todayISO()) <= 1) return { label: `${fmt(waiting)} câu báo lỗi chờ duyệt`, level: "watch" };
+    const people = firstReviewRows(t);
+    const slow = people.filter((p) => p.state === "slow" || p.state === "late").length;
+    const extra = people.filter((p) => p.state === "extra" && p.urgent).reduce((n, p) => n + p.left, 0);
+    if (extra) return { label: `Còn ${fmt(extra)} câu phân xử`, level: "watch" };
+    return slow ? { label: `${slow} reviewer duyệt chậm`, level: "watch" } : null;
   }
   if (t.stage === 3) {
     const open = (r) => r.items.length > r.done;
     const late = t.redos.filter((r) => r.stage === 3 && open(r)).length;
     if (late && todayISO() > t.schedule.redoEnd) return { label: `${late} speaker quá hạn ghi lại`, level: "watch" };
+    if (unreviewedOf(t)) return { label: `Còn ${fmt(unreviewedOf(t))} câu duyệt bù`, level: "watch" };
   }
   const left = pendingCount(t);
   if (left) return { label: t.stage === 3 ? `Giao lại ${fmt(left)} câu` : `${fmt(left)} câu cần người ghi`, level: "must" };
-  if (redoOpen(t) === 0) return { label: t.stage === 4 || passedTotal(t) >= t.target ? "Chốt được rồi" : "Xem lại", level: "must" };
+  if (uncoveredOf(t).length) return { label: `Giao ${fmt(sumOf(uncoveredOf(t), "left"))} câu chưa duyệt`, level: "must" };
+  if (redoOpen(t) + unreviewedOf(t) === 0) return { label: t.stage === 4 || passedTotal(t) >= t.target ? "Chốt được rồi" : "Xem lại", level: "must" };
   return null;
 }
 
@@ -247,11 +359,13 @@ const newRedo = (t, stage, g, extra) => ({
 
 /* ---------- Chuyển giai đoạn ---------- */
 function collectPending(t, sentenceOf) {
+  let found = reviewCounts(t).failed; // câu chưa duyệt thì chưa biết có phải ghi lại không
   return t.speakers
     .map((s) => {
       const missed = Array.from({ length: missedOf(s) }, (_, i) => ({ id: `${s.userId}-m${i}`, kind: "missed", ...sentenceOf(s.userId * 7 + i) }));
       // Ghi bù chỉ gồm câu ghi sai và câu quá hạn chưa ghi; câu báo lỗi đã được kho thay ngay từ lúc báo
-      const issues = s.issues.filter((i) => !isReported(i));
+      const issues = s.issues.filter((i) => !isReported(i)).slice(0, found);
+      found -= issues.length;
       return { fromId: s.userId, items: [...issues, ...missed] };
     })
     .filter((g) => g.items.length);
@@ -297,20 +411,27 @@ export function advance(t, sentenceOf) {
   }
   if (t.stage === 1) return { ...t, stage: 2, reviewRatio: 0 };
   if (t.stage === 2) {
-    // Ghi bù: câu ghi sai, chưa ghi tự giao lại cho chính người đã ghi, hạn là hết phần ghi lại
-    const groups = collectPending(t, sentenceOf);
+    // Ghi bù: câu ghi sai, chưa ghi tự giao lại cho chính người đã ghi, hạn là hết phần ghi lại. Câu chưa duyệt cũng vẫn của reviewer cũ
+    const owing = owingOf(t);
+    const next = {
+      ...t, stage: 3, unread: Math.min(reviewCounts(t).waiting, sumOf(owing, "left")),
+      debts: owing.map((p) => ({ userId: p.userId, total: p.left, done: 0, ties: p.ties })),
+    };
+    const groups = collectPending(next, sentenceOf);
     const redos = groups.map((g, i) => newRedo({ ...t, redos: Array(i) }, 3, g, { deadline: t.schedule.redoEnd }));
     const swaps = groups.reduce((n, g) => n + countKind(g.items, "removed"), 0);
-    return { ...t, stage: 3, reviewRatio: 1, pending: [], redos, reserve: t.reserve - swaps };
+    return { ...next, pending: [], redos, reserve: t.reserve - swaps };
   }
   if (t.stage === 3) {
     const next = { ...t, ...reclaim(t), stage: 4 };
     // Đủ câu rồi thì khỏi cần tuần dự phòng
-    return pendingCount(next) === 0 ? { ...next, stage: FINISHED, closed: true, completedAt: today } : next;
+    return pendingCount(next) + unreviewedOf(next) === 0 ? { ...next, stage: FINISHED, closed: true, completedAt: today } : next;
   }
   return { ...t, ...reclaim(t), stage: FINISHED, closed: true, completedAt: today };
 }
 
+// "Lý Thu Trang còn 46 câu, Mai Đức Long còn 5 câu"
+export const namesLeft = (people) => people.map((p) => `${p.fullName} còn ${fmt(p.left)} câu`).join(", ");
 // Nói trước cho manager biết bấm chuyển thì câu dang dở đi đâu
 export function advanceNote(t) {
   const n = fmt;
@@ -325,20 +446,27 @@ export function advanceNote(t) {
   }
   if (t.stage === 1) {
     const left = t.speakers.reduce((sum, s) => sum + missedOf(s), 0);
-    return left ? `${n(left)} câu chưa ghi sẽ khoá lại, tới Ghi bù thì tự giao lại cho chính người đó.` : "Mọi speaker đã ghi xong phần của mình.";
+    const shares = reviewShares(recordedOf(t), t.reviewers.length);
+    const each = [...new Set([Math.min(...shares), Math.max(...shares)])].map(n).join("–");
+    const fixed = `Chốt ${n(recordedOf(t))} câu đã ghi để duyệt, chia cho ${t.reviewers.length} reviewer, mỗi người ${each} câu. `;
+    return fixed + (left ? `${n(left)} câu chưa ghi sẽ khoá lại, tới Ghi bù thì tự giao lại cho chính người đó.` : "Mọi speaker đã ghi xong phần của mình.");
   }
   if (t.stage === 2) {
-    const { waiting } = reviewCounts(t);
-    const reports = reportsWaiting(t);
-    const rest = [waiting && `${n(waiting)} bản ghi`, reports && `${n(reports)} câu báo lỗi`].filter(Boolean).join(" và ");
-    const head = rest ? `Còn ${rest} chưa duyệt, bản mẫu coi như đã duyệt hết. ` : "";
-    return `${head}Câu ghi sai và chưa ghi tự giao lại cho chính người đã ghi, ghi lại đến ${dm(t.schedule.redoEnd)}, reviewer cũ duyệt lại đến ${dm(t.schedule.redoReviewEnd)}.`;
+    const owing = owingOf(t);
+    const rest = reportsWaiting(t) || firstReviewRows(t).some((p) => p.left && !owing.some((o) => o.userId === p.userId));
+    const debt = owing.length ? `${namesLeft(owing)}, sang Ghi bù vẫn do chính người đó duyệt. ` : "";
+    return `${debt}${rest ? "Phần đang đúng tiến độ thì bản mẫu coi như đã duyệt hết. " : ""}Câu ghi sai và chưa ghi tự giao lại cho chính người đã ghi, ghi lại đến ${dm(t.schedule.redoEnd)}, reviewer duyệt lại đến ${dm(t.schedule.redoReviewEnd)}.`;
   }
-  const left = pendingCount(t) + redoOpen(t);
-  if (t.stage === 3) return left ? `${n(left)} câu chưa xong sẽ sang Dự phòng để chuyển người khác.` : "Đủ câu đạt. Nhiệm vụ hoàn thành sớm, không cần Dự phòng.";
+  const unread = unreviewedOf(t);
+  const toRecord = pendingCount(t) + redoOpen(t);
+  const left = toRecord + unread;
+  if (t.stage === 3) {
+    const moves = [toRecord && `${n(toRecord)} câu chưa ghi lại xong`, unread && `${n(unread)} câu chưa duyệt bù xong`].filter(Boolean).join(" và ");
+    return left ? `${moves} sẽ rút lại, sang Dự phòng để bạn giao người khác.` : "Đủ câu đạt. Nhiệm vụ hoàn thành sớm, không cần Dự phòng.";
+  }
   return left ? `Chốt thiếu ${n(left)} câu. Các câu này trả về kho, không giao nữa.` : "Đủ câu đạt. Chốt xong không sửa được nữa.";
 }
-export const nextLabel = (t) => (isContribution(t) ? (t.stage === 1 ? "Chuyển sang Kiểm duyệt" : "Chốt nhiệm vụ") : (t.stage === 4 || (t.stage === 3 && pendingCount(t) + redoOpen(t) === 0) ? "Chốt nhiệm vụ" : `Chuyển sang ${stageName(t.stage + 1)}`));
+export const nextLabel = (t) => (isContribution(t) ? (t.stage === 1 ? "Chuyển sang Kiểm duyệt" : "Chốt nhiệm vụ") : (t.stage === 4 || (t.stage === 3 && pendingCount(t) + redoOpen(t) + unreviewedOf(t) === 0) ? "Chốt nhiệm vụ" : `Chuyển sang ${stageName(t.stage + 1)}`));
 
 /* ---------- Giao lại ---------- */
 // choices: [{ fromId, deadline, splits: [{ toId, count }] }]; một nhóm câu có thể chia cho nhiều người

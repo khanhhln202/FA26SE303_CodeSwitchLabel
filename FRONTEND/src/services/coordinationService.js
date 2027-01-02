@@ -18,6 +18,7 @@ export const COORDINATION_KEYS = {
   people: ["manager-tasks", "people"],
   coordination: (id) => ["manager-tasks", "coordination", id],
   videos: (id) => ["manager-tasks", "videos", id],
+  recordings: (id) => ["manager-tasks", "recordings", id],
 };
 
 export const coordinationService = {
@@ -38,6 +39,8 @@ export const coordinationService = {
     }
     return { ...first, items };
   },
+
+  getRecordings: (taskId) => fetchAllPages((params) => get("/api/recordings", { ...params, taskId })),
 
   // Tối đa `count` câu còn sẵn sàng của 1 kho
   getAvailableScriptIds: async (waveId, count) => {

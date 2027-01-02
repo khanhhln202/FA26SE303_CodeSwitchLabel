@@ -17,7 +17,7 @@ import { AdvanceDialog, ContributionSplitDialog, CreateTaskDialog, Dialog, Exten
 import StagePanel from "./StagePanels";
 import StageTimeline, { StageMini } from "./StageTimeline";
 import {
-  STAGES, actionOf, advance, assignRedo, dmy, fmt, handledOf, hasStages, lastStage, nextLabel, progressOf, reportsWaiting, stageNameOf, undoRedo,
+  STAGES, actionOf, advance, assignCovers, assignRedo, coversOf, dmy, fmt, handledOf, hasStages, lastStage, nextLabel, progressOf, reportsWaiting, stageNameOf, undoCover, undoRedo,
 } from "./stageLogic";
 import { DANGER_BTN, GHOST_BTN, PRIMARY_BTN } from "./styles";
 
@@ -233,10 +233,11 @@ export default function TaskManagerCoordinationSample() {
               {pageRows.map((t) => {
                 const open = openId === t.taskId;
                 const { value, total, label } = progressOf(t);
-                const pct = total ? Math.min(100, Math.floor((value / total) * 100)) : 0;
+                const pct = total ? Math.min(100, Math.floor((value * 100) / total)) : 0;
                 const { Icon, cls } = TYPE_ICON[t.taskType];
                 const staged = isStaged(t);
                 const people = isRecording(t) ? t.speakers : t.assignees;
+                const reviewerCount = new Set([...t.reviewers.map((r) => r.userId), ...coversOf(t).map((c) => c.toId)]).size;
                 const stage = Math.min(staged ? lastStage(t) : 1, viewStage ?? t.stage);
                 const accent = open ? { boxShadow: `inset 3px 0 0 ${TASK_MANAGER_ACCENT}` } : undefined;
                 const openDialog = (kind, extra) => setDialog({ kind, taskId: t.taskId, ...extra });
@@ -254,7 +255,7 @@ export default function TaskManagerCoordinationSample() {
                           <div className="min-w-0">
                             <p className="font-bold text-[#16171C] dark:text-gray-100 truncate" title={t.taskName}>{t.taskName}</p>
                             <p className="type-caption text-[#6E7078] dark:text-gray-400 truncate">
-                              {t.reviewers.length || people.length ? `${t.taskType === "Video" ? "" : `${people.length} speaker · `}${t.reviewers.length} reviewer` : "Chưa có ai"}
+                              {reviewerCount || people.length ? `${t.taskType === "Video" ? "" : `${people.length} speaker · `}${reviewerCount} reviewer` : "Chưa có ai"}
                             </p>
                           </div>
                         </div>
@@ -304,6 +305,12 @@ export default function TaskManagerCoordinationSample() {
                                     const swaps = x.redos.find((r) => r.id === id)?.items.filter((i) => i.kind === "removed").length || 0;
                                     return { ...undoRedo(x, id), reserve: x.reserve + swaps };
                                   })}
+                                  onCover={(choices, n) => {
+                                    patch(t.taskId, (x) => assignCovers(x, choices));
+                                    const ids = [...new Set(choices.flatMap((c) => c.splits.map((p) => p.toId)))];
+                                    toast.success(`Đã giao ${fmt(n)} câu cho ${ids.map((id) => REVIEWERS.find((r) => r.userId === id)?.fullName).join(", ")}.`);
+                                  }}
+                                  onUndoCover={(id) => patch(t.taskId, (x) => undoCover(x, id))}
                                 />
                               </>
                             ) : (

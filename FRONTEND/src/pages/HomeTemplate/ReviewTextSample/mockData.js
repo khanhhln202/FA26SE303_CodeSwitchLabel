@@ -1,6 +1,5 @@
-// DỮ LIỆU MINH HOẠ cho trang "Câu chờ ghi âm (mẫu)". Tên trường theo đúng API của trang thật:
-// nhiệm vụ = activeTasks của GET speaker progress, câu = GET /api/speaker/scripts/next.
-// Riêng danh sách câu kèm status thì API hiện chưa trả: backend chỉ phát từng câu một.
+// DỮ LIỆU MINH HOẠ cho trang "Ghi âm (mẫu)". Tên trường theo đúng API của trang thật:
+// nhiệm vụ = activeTasks của GET /api/speaker/progress, câu = items của GET /api/speaker/tasks/{taskId}/scripts.
 
 // Hạn chót tính từ hôm nay để trang mẫu không bị quá hạn theo thời gian
 const daysFromNow = (days) => {
@@ -63,13 +62,13 @@ const DAILY_REDO = {
 };
 
 export const MOCK_TASKS = [
-  DAILY_REDO,
   {
     taskId: 10,
     description: "Ghi âm hàng ngày",
     deadline: daysFromNow(9),
-    scripts: buildScripts(401, [...LIFE, ...TECH], 20, upTo(9, [4]), [4]),
+    scripts: buildScripts(401, [...LIFE, ...TECH], 20, upTo(13, [4]), [4]),
   },
+  DAILY_REDO,
   {
     // Nhiệm vụ lớn: để xem bảng tất cả câu
     taskId: 4,

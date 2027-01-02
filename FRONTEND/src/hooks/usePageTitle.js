@@ -17,7 +17,7 @@ export const PAGE_TITLES = {
   '/speaker/guide-recording': 'Cách ghi âm',
   '/speaker/guide-contribution': 'Cách đóng góp câu',
   '/speaker/task': 'Nhiệm vụ',
-  '/speaker/review-text-sample': 'Câu chờ ghi âm (mẫu)',
+  '/speaker/review-text-sample': 'Ghi âm (mẫu)',
   '/speaker/leaderboard': 'Bảng xếp hạng',
   '/review-text': 'Duyệt văn bản',
   '/record-speech': 'Ghi âm',

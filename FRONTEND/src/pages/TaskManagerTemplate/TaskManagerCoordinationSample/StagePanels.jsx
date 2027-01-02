@@ -4,8 +4,8 @@ import { ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskLi
 import { DONE, REVIEW } from "../../AdminTemplate/AdminAssignTasks/taskShared";
 import { Count } from "./StageTimeline";
 import {
-  ISSUE, addDays, countIssues, defaultAssignee, diffDays, dm, fmt, handledOf, missedOf, paceOf, passedOf,
-  rankSpeakers, reportReviewerIds, reportsOf, reserveDays, reviewCounts, stageRange, timeLeft, todayISO, weekday,
+  ISSUE, addDays, countIssues, coverPool, coversOf, debtsOf, defaultAssignee, diffDays, dm, fmt, handledOf, missedOf, namesLeft, paceOf, passedOf,
+  rankSpeakers, reportReviewerIds, reportsOf, reserveDays, reserveReviewers, reviewCounts, reviewerRows, firstReviewRows, stageRange, timeLeft, todayISO, uncoveredOf, weekday,
 } from "./stageLogic";
 import { CANCEL_BTN, PANEL, PRIMARY_BTN, SELECT, TONE } from "./styles";
 
@@ -98,15 +98,57 @@ const PersonRow = ({ name, done, total, children }) => (
   </li>
 );
 
-// Mọi reviewer cùng duyệt mọi bản ghi; duyệt hết giai đoạn thì ai cũng đủ
-const reviewerRows = (task, total, reviewed) =>
-  task.reviewers.map((r, i) => ({ ...r, done: reviewed >= total ? total : Math.round(reviewed * (1 - (i * 0.12) / task.reviewers.length)) }));
-function ReviewerList({ people, total }) {
+// Trạng thái phần việc của reviewer: mỗi người có câu đứng tên mình nên không đổ được cho người khác làm hết
+const SLOW = { cls: PACE.slow.cls, color: REVIEW };
+const QUIET = { cls: PACE.ok.cls, color: REVIEW };
+const RV_STATE = {
+  done: { label: () => "Hoàn thành", cls: PACE.done.cls, color: DONE },
+  current: { label: () => "Xong phần hiện tại", cls: PACE.done.cls, color: DONE, hint: "Có thể được giao thêm câu phân xử đến hết giai đoạn" },
+  extra: { ...QUIET, label: (p) => `Còn ${fmt(p.left)} câu phân xử` },
+  working: { ...QUIET, label: () => "Đúng tiến độ" },
+  ready: { ...QUIET, label: () => "Chưa bắt đầu" },
+  idle: { ...QUIET, label: () => "Chờ speaker ghi" },
+  none: { ...QUIET, label: () => "Chưa có câu" },
+  slow: { ...SLOW, label: () => "Duyệt chậm" },
+  late: { ...SLOW, label: () => "Chưa duyệt câu nào" },
+  short: { ...SLOW, label: (p) => `Chưa xong ${fmt(p.left)} câu` },
+};
+const SPLIT_ALERT = 0.3; // hai người chấm khác nhau quá mức này thì nhắc manager xem lại
+function reviewNotes({ people, range, recorded, target, demo }) {
+  const notes = [];
+  const late = people.filter((p) => p.state === "slow" || p.state === "late");
+  if (demo?.ties) {
+    notes.push(`${fmt(demo.split)} / ${fmt(recorded)} câu hai người chấm khác nhau${demo.split / recorded > SPLIT_ALERT ? ", cao bất thường, nên xem lại cách chấm" : ""}.`);
+    notes.push(`AI không chấm được ${fmt(demo.ties)} câu nên giao thêm cho người thứ 3.`);
+  }
+  if (late.length) notes.push(`${namesLeft(late)}. Hết ${dm(range.to)} chưa xong thì sang Ghi bù, vẫn do chính người đó duyệt.`);
+  if (people.some((p) => p.state === "short")) notes.push("Câu chưa xong đã sang Ghi bù, vẫn do chính người đó duyệt.");
+  if (target > recorded) notes.push(`Speaker ghi được ${fmt(recorded)} / ${fmt(target)} câu, phần còn lại xử lý ở Ghi bù.`);
+  return notes;
+}
+// recorded = số câu dùng để chia; target chỉ truyền ở Kiểm duyệt để báo phần speaker chưa ghi
+function ReviewerList({ people, range, recorded, target, demo, word = "đã ghi" }) {
   if (!people.length) return <p className="py-1.5 text-[#6E7078] dark:text-gray-400">Chưa có reviewer nào.</p>;
   return (
-    <ul>
-      {people.map((p) => <PersonRow key={p.userId} name={p.fullName} done={p.done} total={total} />)}
-    </ul>
+    <>
+      <p className="pb-1 text-[#6E7078] dark:text-gray-400">
+        {recorded ? <>Chia trên <span className="font-label tabular-nums text-[#16171C] dark:text-gray-100">{fmt(recorded)}</span> câu {word}, hạn duyệt {dm(range.to)}</> : `Chưa có câu nào ${word} để chia`}
+      </p>
+      <ul>
+        {people.map((p) => {
+          const st = RV_STATE[p.state];
+          return (
+            <li key={p.userId} className="min-h-9 grid grid-cols-[minmax(96px,140px)_minmax(40px,1fr)_68px_136px] items-center gap-3">
+              <span className="truncate text-[#16171C] dark:text-gray-100" title={p.fullName}>{p.fullName}</span>
+              <ProgressBar done={p.done} target={p.share} color={st.color} />
+              <span className="text-right tabular-nums text-[#4A4C53] dark:text-gray-300">{p.share ? `${fmt(p.done)} / ${fmt(p.share)}` : "–"}</span>
+              <span className="whitespace-nowrap" title={st.hint}><span className={`${CHIP} ${p.state === "extra" && p.urgent ? SLOW.cls : st.cls}`}>{st.label(p)}</span></span>
+            </li>
+          );
+        })}
+      </ul>
+      {reviewNotes({ people, range, recorded, target, demo }).map((note) => <p key={note} className="mt-1.5 text-[#6E7078] dark:text-gray-400">{note}</p>)}
+    </>
   );
 }
 
@@ -295,7 +337,7 @@ function ReviewPanel({ task, reviewersPool, onReportReviewers }) {
             { label: "Chờ", value: waiting, color: BAR.wait },
           ]}
         >
-          <ReviewerList people={reviewerRows(task, total, reviewed)} total={total} />
+          <ReviewerList people={firstReviewRows(task)} range={stageRange(task.schedule, 2)} recorded={total} target={task.target} demo={task.stage === 2 ? task.reviewDemo : null} />
         </ReviewCard>
         {reports.length > 0 && <ReportCard task={task} pool={reviewersPool} open={open} onToggle={() => setOpen(!open)} onSave={onReportReviewers} />}
       </div>
@@ -343,47 +385,49 @@ const GRID = "grid grid-cols-[20px_minmax(140px,0.9fr)_minmax(110px,0.7fr)_minma
 // Chia đều n câu cho các người nhận, người đứng trước nhận phần dư
 const evenSplit = (ids, total) => ids.map((toId, i) => ({ toId, count: Math.floor(total / ids.length) + (i < total % ids.length ? 1 : 0) }));
 
-// Giao một nhóm câu cho một hoặc nhiều người: mỗi người một dòng (chọn người + số câu), thêm/bớt thì chia đều lại
-function SplitEditor({ row, others, disabled, onChange }) {
-  const total = row.items.length;
-  const used = new Set(row.splits.map((p) => p.toId));
+// Giao một nhóm câu cho một hoặc nhiều người: mỗi người một dòng (chọn người + số câu), thêm/bớt thì chia đều lại.
+// others: max = số câu nhiều nhất người đó nhận được (bỏ trống là không giới hạn), note = ghi chú cạnh tên
+function SplitEditor({ splits, total, others, who = "Người ghi", disabled, onChange }) {
+  const used = new Set(splits.map((p) => p.toId));
   const free = others.filter((p) => !used.has(p.userId));
-  const sum = row.splits.reduce((n, p) => n + (p.count || 0), 0);
-  const ids = row.splits.map((p) => p.toId);
-  const setAt = (i, patch) => onChange(row.splits.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const sum = splits.reduce((n, p) => n + (p.count || 0), 0);
+  const ids = splits.map((p) => p.toId);
+  const cap = (id, count) => Math.min(count, others.find((o) => o.userId === id)?.max ?? total);
+  const setAt = (i, patch) => onChange(splits.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const spread = (list) => onChange(evenSplit(list, total).map((p) => ({ ...p, count: cap(p.toId, p.count) })));
   return (
     <div className="min-w-0 space-y-1.5">
-      {row.splits.map((p, i) => (
+      {splits.map((p, i) => (
         <div key={p.toId} className="grid grid-cols-[minmax(0,1fr)_72px_24px] items-center gap-1.5">
-          <select value={p.toId} disabled={disabled} onChange={(e) => setAt(i, { toId: Number(e.target.value) })} aria-label={`Người ghi thứ ${i + 1}`} className={SELECT}>
+          <select value={p.toId} disabled={disabled} onChange={(e) => setAt(i, { toId: Number(e.target.value), count: cap(Number(e.target.value), splits.length === 1 ? total : p.count) })} aria-label={`${who} thứ ${i + 1}`} className={SELECT}>
             {others.filter((o) => o.userId === p.toId || !used.has(o.userId)).map((o) => (
-              <option key={o.userId} value={o.userId}>{o.fullName} · đạt {o.passRate}%</option>
+              <option key={o.userId} value={o.userId}>{o.fullName} · {o.note ?? `đạt ${o.passRate}%`}</option>
             ))}
           </select>
           <input
             inputMode="numeric"
             disabled={disabled}
             value={p.count || ""}
-            onChange={(e) => setAt(i, { count: Math.min(total, Number(e.target.value.replace(/\D/g, "")) || 0) })}
+            onChange={(e) => setAt(i, { count: cap(p.toId, Number(e.target.value.replace(/\D/g, "")) || 0) })}
             aria-label={`Số câu giao cho người thứ ${i + 1}`}
             className={`${SELECT} text-right tabular-nums cursor-text`}
           />
-          {row.splits.length > 1 ? (
-            <button type="button" disabled={disabled} onClick={() => onChange(evenSplit(ids.filter((_, j) => j !== i), total))} aria-label="Bỏ người này" title="Bỏ người này, chia đều lại" className="w-6 h-6 rounded inline-flex items-center justify-center text-[#6E7078] hover:text-[#B42318] cursor-pointer">
+          {splits.length > 1 ? (
+            <button type="button" disabled={disabled} onClick={() => spread(ids.filter((_, j) => j !== i))} aria-label="Bỏ người này" title="Bỏ người này, chia đều lại" className="w-6 h-6 rounded inline-flex items-center justify-center text-[#6E7078] hover:text-[#B42318] cursor-pointer">
               <X className="w-3.5 h-3.5" />
             </button>
           ) : <span />}
         </div>
       ))}
       <div className="flex items-center gap-3 type-caption">
-        {free.length > 0 && total > row.splits.length && (
-          <button type="button" disabled={disabled} onClick={() => onChange(evenSplit([...ids, free[0].userId], total))} className="inline-flex items-center gap-1 font-label text-[#15803D] dark:text-[#86EFAC] hover:underline cursor-pointer disabled:opacity-50">
+        {free.length > 0 && total > splits.length && (
+          <button type="button" disabled={disabled} onClick={() => spread([...ids, free[0].userId])} className="inline-flex items-center gap-1 font-label text-[#15803D] dark:text-[#86EFAC] hover:underline cursor-pointer disabled:opacity-50">
             <Plus className="w-3.5 h-3.5" /> Thêm người
           </button>
         )}
-        {(row.splits.length > 1 || sum !== total) && (
+        {(splits.length > 1 || sum !== total) && (
           <span className={`ml-auto tabular-nums ${sum === total ? "text-[#6E7078] dark:text-gray-400" : "text-[#B42318] font-label"}`}>
-            {sum === total ? `Chia ${row.splits.length} người, đủ ${fmt(total)} câu` : `Đã chia ${fmt(sum)} / ${fmt(total)} câu`}
+            {sum === total ? `Chia ${splits.length} người, đủ ${fmt(total)} câu` : `Đã chia ${fmt(sum)} / ${fmt(total)} câu`}
           </span>
         )}
       </div>
@@ -391,7 +435,37 @@ function SplitEditor({ row, others, disabled, onChange }) {
   );
 }
 
-function RedoPanel({ task, stage, pool, onAssign, onUndo }) {
+// Câu đã giao cho người khác: của ai, ai nhận, làm được bao nhiêu. Dùng chung cho speaker và reviewer
+function HandedList({ title, unit, rows, color, nameOf, onUndo }) {
+  return (
+    <div className={PANEL}>
+      <Head title={title}>
+        <Count value={rows.reduce((n, r) => n + r.done, 0)} label={`/ ${fmt(rows.reduce((n, r) => n + r.total, 0))} ${unit}`} color="#1E7A4F" />
+      </Head>
+      <ul className="border-t border-[#EFEDE6] dark:border-gray-800 divide-y divide-[#EFEDE6] dark:divide-gray-800">
+        {rows.map((r) => (
+          <li key={r.id} className="px-4 py-2 grid grid-cols-[minmax(170px,1.4fr)_minmax(80px,1fr)_70px_90px_92px] items-center gap-3 type-meta">
+            <span className="min-w-0 flex items-center gap-1.5 text-[#16171C] dark:text-gray-100">
+              <span className="truncate">{nameOf(r.fromId)}</span>
+              {r.toId !== r.fromId && <><ArrowRight className="w-3.5 h-3.5 shrink-0 text-[#6E7078]" aria-label="chuyển cho" /><span className="truncate font-label">{nameOf(r.toId)}</span></>}
+            </span>
+            <ProgressBar done={r.done} target={r.total} color={color} />
+            <span className="tabular-nums text-right text-[#4A4C53] dark:text-gray-300">{r.done} / {r.total}</span>
+            <span className="text-[#6E7078] dark:text-gray-400 tabular-nums whitespace-nowrap">hạn {dm(r.deadline)}</span>
+            <span className="text-right">
+              {onUndo && r.done === 0 && (
+                <button type="button" onClick={() => onUndo(r.id)} className="type-meta text-[#6E7078] dark:text-gray-400 hover:text-[#15803D] inline-flex items-center gap-1 cursor-pointer"><Undo2 className="w-3.5 h-3.5" /> Rút lại</button>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// children = phần của reviewer, nằm giữa phần speaker và kết quả duyệt
+function RedoPanel({ task, stage, pool, reviewersPool, onAssign, onUndo, children }) {
   const live = task.stage === stage && !task.closed;
   const [edits, setEdits] = useState({}); // fromId -> { off, splits, deadline }: chỉ giữ chỗ manager đã đổi
   const [openId, setOpenId] = useState(null);
@@ -416,6 +490,7 @@ function RedoPanel({ task, stage, pool, onAssign, onUndo }) {
   const swaps = picked.reduce((n, r) => n + r.items.filter((i) => i.kind === "removed").length, 0);
   const lackReserve = swaps > task.reserve;
   const redos = task.redos.filter((r) => r.stage === stage);
+  const judges = reserveReviewers(task, reviewersPool);
 
   return (
     <div className="space-y-3">
@@ -451,7 +526,7 @@ function RedoPanel({ task, stage, pool, onAssign, onUndo }) {
                       </span>
                     </span>
                     <IssueChips items={r.items} />
-                    <SplitEditor row={r} others={others} disabled={!r.on} onChange={(splits) => edit(r.fromId, { splits })} />
+                    <SplitEditor splits={r.splits} total={r.items.length} others={others} disabled={!r.on} onChange={(splits) => edit(r.fromId, { splits })} />
                     <select value={r.deadline} onChange={(e) => edit(r.fromId, { deadline: e.target.value })} disabled={!r.on} aria-label={`Hạn ghi lại của ${r.owner.fullName}`} className={`${SELECT} tabular-nums`}>
                       {dates.map((d) => <option key={d} value={d}>{weekday(d)}, {dm(d)}</option>)}
                     </select>
@@ -468,7 +543,7 @@ function RedoPanel({ task, stage, pool, onAssign, onUndo }) {
             <p className={`mr-auto type-meta inline-flex items-center gap-1.5 ${lackReserve ? "text-[#B42318]" : "text-[#6E7078] dark:text-gray-400"}`}>
               {swaps > 0 && <PackagePlus className="w-4 h-4" />}
               {swaps === 0
-                ? `Ghi xong, ${task.reviewers.length} reviewer duyệt đến ${dm(stageRange(task.schedule, stage).to)}.`
+                ? `Ghi xong, ${judges.length} reviewer duyệt đến ${dm(stageRange(task.schedule, stage).to)}.`
                 : lackReserve
                   ? `Cần ${swaps} câu thay mới nhưng kho dự trữ chỉ còn ${fmt(task.reserve)}.`
                   : `Tự lấy ${swaps} câu thay mới từ kho dự trữ (còn ${fmt(task.reserve)}).`}
@@ -481,46 +556,93 @@ function RedoPanel({ task, stage, pool, onAssign, onUndo }) {
       )}
 
       {redos.length > 0 && (
-        <div className={PANEL}>
-          <Head title="Đã giao lại">
-            <Count value={redos.reduce((n, r) => n + r.done, 0)} label={`/ ${fmt(redos.reduce((n, r) => n + r.items.length, 0))} câu đạt`} color="#1E7A4F" />
-          </Head>
-          <ul className="border-t border-[#EFEDE6] dark:border-gray-800 divide-y divide-[#EFEDE6] dark:divide-gray-800">
-            {redos.map((r) => (
-              <li key={r.id} className="px-4 py-2 grid grid-cols-[minmax(170px,1.4fr)_minmax(80px,1fr)_70px_90px_92px] items-center gap-3 type-meta">
-                <span className="min-w-0 flex items-center gap-1.5 text-[#16171C] dark:text-gray-100">
-                  <span className="truncate">{nameOf(r.fromId)}</span>
-                  {r.toId !== r.fromId && <><ArrowRight className="w-3.5 h-3.5 shrink-0 text-[#6E7078]" aria-label="chuyển cho" /><span className="truncate font-label">{nameOf(r.toId)}</span></>}
-                </span>
-                <ProgressBar done={r.done} target={r.items.length} color={DONE} />
-                <span className="tabular-nums text-right text-[#4A4C53] dark:text-gray-300">{r.done} / {r.items.length}</span>
-                <span className="text-[#6E7078] dark:text-gray-400 tabular-nums whitespace-nowrap">hạn {dm(r.deadline)}</span>
-                <span className="text-right">
-                  {live && r.done === 0 && (
-                    <button type="button" onClick={() => onUndo(r.id)} className="type-meta text-[#6E7078] dark:text-gray-400 hover:text-[#15803D] inline-flex items-center gap-1 cursor-pointer"><Undo2 className="w-3.5 h-3.5" /> Rút lại</button>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <HandedList title="Đã giao lại" unit="câu đạt" rows={redos.map((r) => ({ ...r, total: r.items.length }))} color={DONE} nameOf={nameOf} onUndo={live ? onUndo : null} />
       )}
 
-      {!rows.length && !redos.length && (
+      {children}
+      {!rows.length && !redos.length && !children && (
         <div className={PANEL}><Note>{stage === 3 ? "Không có câu nào phải ghi lại." : "Không cần dùng tuần dự phòng."}</Note></div>
       )}
 
       {stage === 4 && (rows.length > 0 || redos.length > 0) && (
         <ReviewBlock
-          task={task} title="Kết quả duyệt" from={stageRange(task.schedule, 4).from} to={task.schedule.reserveEnd}
+          task={{ ...task, reviewers: judges }} title="Kết quả duyệt" from={stageRange(task.schedule, 4).from} to={task.schedule.reserveEnd}
           total={(live ? task.pending : []).reduce((n, g) => n + g.items.length, 0) + redos.reduce((n, r) => n + r.items.length, 0)}
           done={redos.reduce((n, r) => n + r.done, 0)}
           reviewed={redos.reduce((n, r) => n + (r.reviewed ?? 0), 0)}
           passed={redos.reduce((n, r) => n + (r.passed ?? 0), 0)}
-          waitLabel="Chờ ghi"
+          waitLabel="Chờ ghi" over={task.closed}
         />
       )}
     </div>
+  );
+}
+
+// Dự phòng: reviewer duyệt bù vẫn chưa xong thì rút câu lại, manager giao người khác. Hạn là hết Dự phòng
+// Gợi ý sẵn: một người ngoài nhiệm vụ nhận hết; không còn ai ngoài nhiệm vụ thì chia đều cho những người nhận được
+function suggestCover(others, left, i) {
+  const outside = others.filter((o) => o.max >= left);
+  if (outside.length) return [{ toId: outside[i % outside.length].userId, count: left }];
+  return evenSplit(others.map((o) => o.userId), left).map((p, k) => ({ ...p, count: Math.min(p.count, others[k].max) })).filter((p) => p.count);
+}
+const CGRID = "grid grid-cols-[minmax(170px,0.9fr)_minmax(110px,0.5fr)_minmax(320px,1.6fr)] items-start gap-3";
+function CoverPanel({ task, pool, onCover, onUndo }) {
+  const live = task.stage === 4 && !task.closed;
+  const [edits, setEdits] = useState({}); // userId -> cách chia manager đã đổi
+  const nameOf = (id) => pool.find((p) => p.userId === id)?.fullName || "—";
+  const parts = new Map(firstReviewRows(task).map((p) => [p.userId, p.share]));
+  const rows = (live ? uncoveredOf(task) : []).map((d, i) => {
+    const others = coverPool(task, d, pool);
+    return { ...d, others, splits: edits[d.userId] ?? suggestCover(others, d.left, i) };
+  });
+  const covers = coversOf(task).map((c) => ({ ...c, deadline: task.schedule.reserveEnd }));
+  const hint = rows.some((r) => r.others.some((o) => o.max >= r.left))
+    ? "Gợi ý sẵn người ngoài nhiệm vụ, để người đã xong không phải gánh thêm."
+    : rows.some((r) => r.others.length) ? "Không còn ai ngoài nhiệm vụ nên chia đều cho người đã xong phần mình." : "";
+  const total = rows.reduce((n, r) => n + r.left, 0);
+  const bad = rows.some((r) => r.splits.some((p) => !p.count) || r.splits.reduce((n, p) => n + p.count, 0) !== r.left);
+  return (
+    <>
+      {rows.length > 0 && (
+        <div className={PANEL}>
+          <Head title="Câu chưa duyệt xong">
+            <span className="type-meta text-[#6E7078] dark:text-gray-400">{hint}</span>
+          </Head>
+          <div className={`${CGRID} px-4 py-1.5 border-y border-[#EFEDE6] dark:border-gray-800 bg-[#F7F5EF]/60 dark:bg-[#25272E]/60 type-caption text-[#6E7078] dark:text-gray-400`}>
+            <span>Reviewer</span><span>Còn lại</span><span>Giao cho ai duyệt</span>
+          </div>
+          <ul className="divide-y divide-[#EFEDE6] dark:divide-gray-800">
+            {rows.map((r) => (
+              <li key={r.userId} className={`${CGRID} px-4 py-2`}>
+                <span className="min-w-0">
+                  <span className="block truncate type-ui text-[#16171C] dark:text-gray-100">{nameOf(r.userId)}</span>
+                  <span className="block truncate type-caption text-[#6E7078] dark:text-gray-400">đã duyệt {fmt(parts.get(r.userId) - r.total + r.done)} / {fmt(parts.get(r.userId))}</span>
+                </span>
+                <span><span className={`${CHIP} ${ISSUE.missed.cls}`}>{fmt(r.left)} chưa duyệt</span></span>
+                {r.others.length ? (
+                  <SplitEditor splits={r.splits} total={r.left} others={r.others} who="Người duyệt" onChange={(splits) => setEdits((e) => ({ ...e, [r.userId]: splits }))} />
+                ) : (
+                  <span className="type-meta text-[#B42318] dark:text-[#F59B9B]">Không còn reviewer nào nhận được. Cần thêm reviewer mới.</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="px-4 py-3 border-t border-[#EFEDE6] dark:border-gray-800 flex flex-wrap items-center gap-3">
+            <p className="mr-auto type-meta text-[#6E7078] dark:text-gray-400">Người nhận duyệt đến {dm(task.schedule.reserveEnd)}.</p>
+            <button
+              type="button" disabled={bad} className={PRIMARY_BTN}
+              onClick={() => {
+                onCover(rows.map((r) => ({ fromId: r.userId, splits: r.splits })), total);
+                setEdits({});
+              }}
+            >
+              <Send className="w-4 h-4" /> Giao {fmt(total)} câu
+            </button>
+          </div>
+        </div>
+      )}
+      {covers.length > 0 && <HandedList title="Đã giao reviewer khác" unit="câu đã duyệt" rows={covers} color={REVIEW} nameOf={nameOf} onUndo={live ? onUndo : null} />}
+    </>
   );
 }
 
@@ -562,12 +684,58 @@ const ITEM_STATE = [
 ];
 const itemState = (r, i) => (i < r.passed ? 0 : i < r.reviewed ? 1 : i < r.done ? 2 : 3);
 
+// Reviewer chưa duyệt xong thì duyệt bù trong lúc speaker ghi lại. Cùng cột với bảng speaker ở trên cho dễ dò
+function DebtPanel({ task }) {
+  const debts = debtsOf(task);
+  if (!debts.length) return null;
+  const { reviewEnd, redoReviewEnd } = task.schedule;
+  const total = (key) => debts.reduce((n, d) => n + d[key], 0);
+  const stateOf = (d) =>
+    d.done >= d.total ? RSTATE.done
+    : task.stage > 3 ? { label: `Chưa xong ${fmt(d.total - d.done)} câu`, cls: RSTATE.late.cls }
+    : d.done ? { ...RSTATE.recording, label: "Đang duyệt bù" } : { label: "Chưa bắt đầu", cls: PACE.slow.cls };
+  return (
+    <div className={PANEL}>
+      <Head title={<>Reviewer duyệt bù<PhaseTag from={addDays(reviewEnd, 1)} to={redoReviewEnd} /></>}>
+        <Count value={total("done")} label={`/ ${fmt(total("total"))} câu đã duyệt bù`} />
+      </Head>
+      <div className={`${RGRID} px-4 py-1.5 border-y border-[#EFEDE6] dark:border-gray-800 bg-[#F7F5EF]/60 dark:bg-[#25272E]/60 type-caption text-[#6E7078] dark:text-gray-400`}>
+        <span>Reviewer</span><span>Cần duyệt bù</span><span>Tiến độ</span><span className="text-right">Đã duyệt</span><span>Trạng thái</span><span />
+      </div>
+      <ul className="divide-y divide-[#EFEDE6] dark:divide-gray-800">
+        {debts.map((d) => {
+          const st = stateOf(d);
+          return (
+            <li key={d.userId} className={`${RGRID} px-4 py-2.5`}>
+              <span className="truncate type-ui text-[#16171C] dark:text-gray-100">{task.reviewers.find((r) => r.userId === d.userId)?.fullName || "—"}</span>
+              <span><span className={`${CHIP} ${ISSUE.missed.cls}`}>{fmt(d.total)} chưa duyệt</span></span>
+              <ProgressBar done={d.done} target={d.total} color={REVIEW} />
+              <span className="type-meta tabular-nums text-right text-[#4A4C53] dark:text-gray-300">{fmt(d.done)} / {fmt(d.total)}</span>
+              <span className="whitespace-nowrap"><span className={`${CHIP} ${st.cls}`}>{st.label}</span></span>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="px-4 py-3 border-t border-[#EFEDE6] dark:border-gray-800 type-meta text-[#6E7078] dark:text-gray-400">
+        Câu chưa duyệt vẫn do chính người đó duyệt. Hết {dm(redoReviewEnd)} ai chưa xong thì phần còn lại sang Dự phòng.
+      </p>
+    </div>
+  );
+}
+
 // Ghi bù trình bày giống 2 giai đoạn trước: phần speaker như Ghi âm, phần reviewer như Kiểm duyệt
 function RetakePanel({ task, pool }) {
   const [openId, setOpenId] = useState(null);
   const redos = task.redos.filter((r) => r.stage === 3);
   const nameOf = (id) => task.speakers.find((s) => s.userId === id)?.fullName || pool.find((p) => p.userId === id)?.fullName || "—";
-  if (!redos.length) return <div className={PANEL}><Note>Không có câu nào phải ghi lại.</Note></div>;
+  if (!redos.length) {
+    return (
+      <div className="space-y-3">
+        <div className={PANEL}><Note>Không có câu nào phải ghi lại.</Note></div>
+        <DebtPanel task={task} />
+      </div>
+    );
+  }
 
   const { reviewEnd, redoEnd, redoReviewEnd } = task.schedule;
   const sum = (k) => redos.reduce((n, r) => n + (k === "items" ? r.items.length : r[k]), 0);
@@ -636,16 +804,18 @@ function RetakePanel({ task, pool }) {
         </p>
       </div>
 
+      <DebtPanel task={task} />
+
       <ReviewBlock
         task={task} title="Kết quả duyệt lại" from={addDays(redoEnd, 1)} to={redoReviewEnd}
-        total={total} done={done} reviewed={reviewed} passed={passed} waitLabel="Chờ speaker ghi lại"
+        total={total} done={done} reviewed={reviewed} passed={passed} waitLabel="Chờ speaker ghi lại" over={task.stage > 3}
       />
     </div>
   );
 }
 
-// Phần reviewer dùng chung cho Ghi bù và Dự phòng: kết quả duyệt + từng reviewer (mọi reviewer cùng duyệt mọi câu)
-function ReviewBlock({ task, title, from, to, total, done, reviewed, passed, waitLabel }) {
+// Phần reviewer dùng chung cho Ghi bù và Dự phòng: kết quả duyệt + từng reviewer. over = giai đoạn đã qua, speaker không ghi thêm
+function ReviewBlock({ task, title, from, to, total, done, reviewed, passed, waitLabel, over }) {
   return (
     <ReviewCard
       wide title={<>{title}<PhaseTag from={from} to={to} /></>} value={reviewed} total={total} unit="đã duyệt"
@@ -656,7 +826,7 @@ function ReviewBlock({ task, title, from, to, total, done, reviewed, passed, wai
         { label: waitLabel, value: total - done, color: BAR.wait },
       ]}
     >
-      <ReviewerList people={reviewerRows(task, total, reviewed)} total={total} />
+      <ReviewerList people={reviewerRows(task, { recorded: done, reviewed, coming: over ? 0 : total - done, range: { from, to } })} range={{ from, to }} recorded={done} word="đã ghi lại" />
     </ReviewCard>
   );
 }
@@ -667,14 +837,14 @@ function FuturePanel({ task, stage }) {
   const { redoEnd, redoReviewEnd } = task.schedule;
   const names = task.reviewers.map((r) => r.fullName).join(", ");
   const text = {
-    2: `Tự bắt đầu ngày ${dm(from)}. ${names || "Reviewer"} cùng duyệt toàn bộ bản ghi. Câu speaker báo lỗi chỉ cần reviewer được giao duyệt, chọn ở giai đoạn Ghi âm hoặc Kiểm duyệt.`,
-    3: `Bắt đầu ngày ${dm(from)}. Câu ghi sai và câu chưa ghi tự giao lại cho chính người đã ghi: ghi lại đến ${dm(redoEnd)}, reviewer cũ duyệt lại đến ${dm(redoReviewEnd)}.`,
-    4: `Có ${reserveDays(task.schedule)} ngày từ ${dm(from)} để chuyển câu còn thiếu cho người khác. Đủ câu sớm thì chốt luôn, không cần tới đây.`,
+    2: `Tự bắt đầu ngày ${dm(from)}. ${names || "Reviewer"} chia đều số câu đã ghi xong khi hết Ghi âm, mỗi câu 2 người duyệt. Câu speaker báo lỗi chỉ cần reviewer được giao duyệt, chọn ở giai đoạn Ghi âm hoặc Kiểm duyệt.`,
+    3: `Bắt đầu ngày ${dm(from)}. Câu ghi sai và câu chưa ghi tự giao lại cho chính người đã ghi: ghi lại đến ${dm(redoEnd)}, reviewer duyệt lại đến ${dm(redoReviewEnd)}. Reviewer nào chưa duyệt xong phần mình thì cũng duyệt bù ở đây.`,
+    4: `Có ${reserveDays(task.schedule)} ngày từ ${dm(from)} để giao câu chưa ghi xong hoặc chưa duyệt xong cho người khác. Đủ câu sớm thì chốt luôn, không cần tới đây.`,
   }[stage];
   return <div className={PANEL}><Note>{text}</Note></div>;
 }
 
-export default function StagePanel({ task, stage, pool, reviewersPool, onReportReviewers, onAssign, onUndo }) {
+export default function StagePanel({ task, stage, pool, reviewersPool, onReportReviewers, onAssign, onUndo, onCover, onUndoCover }) {
   if (!task.speakers.length) return <div className={PANEL}><Note>Chưa chia cho ai. Bấm “Chia việc” để chọn speaker và reviewer, cả hai bên nhận lịch ngay từ đầu.</Note></div>;
   if (stage > task.stage) return <FuturePanel task={task} stage={stage} />;
   return (
@@ -687,7 +857,11 @@ export default function StagePanel({ task, stage, pool, reviewersPool, onReportR
       )}
       {stage === 2 && <ReviewPanel task={task} reviewersPool={reviewersPool} onReportReviewers={onReportReviewers} />}
       {stage === 3 && <RetakePanel task={task} pool={pool} />}
-      {stage === 4 && <RedoPanel task={task} stage={stage} pool={pool} onAssign={onAssign} onUndo={onUndo} />}
+      {stage === 4 && (
+        <RedoPanel task={task} stage={stage} pool={pool} reviewersPool={reviewersPool} onAssign={onAssign} onUndo={onUndo}>
+          {(uncoveredOf(task).length > 0 || coversOf(task).length > 0) && <CoverPanel task={task} pool={reviewersPool} onCover={onCover} onUndo={onUndoCover} />}
+        </RedoPanel>
+      )}
     </Fragment>
   );
 }

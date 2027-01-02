@@ -123,6 +123,7 @@ export function buildTask(row, coord, videos) {
     version: coord?.version,
     target: row.progress.targetQty,
     progress: { targetQty: row.progress.targetQty, done: row.progress.done, submitted: row.progress.submitted },
+    recordedPairs: row.progress.submittedPairs ?? null, // số câu đã ghi đủ 2 bản ngay trong giai đoạn Ghi âm
     totals: coord?.progress || null,
     items: coord?.items || [],
     children: coord?.children || [],
@@ -162,6 +163,30 @@ export const speakersOf = (t) =>
     return { ...p, recorded: isContribution(t) ? mine.length : countIn(mine, ...RECORDED), passed: countIn(mine, "Approved") };
   });
 
+// Từ Ghi bù trở đi, câu chưa đạt rời nhiệm vụ gốc nên `items` không còn cho biết lúc Ghi âm đã ghi được bao nhiêu.
+// Backend vẫn giữ tổng đó ở submittedPairs; chỉ thiếu số của từng người khi có nhiều speaker mà chưa ghi đủ.
+export const recordedInStage1 = (t) => (t.stage > 2 && t.recordedPairs != null ? Math.min(t.target, t.recordedPairs) : speakersOf(t).reduce((n, p) => n + p.recorded, 0));
+export const needsRecordings = (t) => !isContribution(t) && t.stage > 2 && t.assignees.length > 1 && recordedInStage1(t) < t.target;
+// bySpeaker: Map(userId -> số câu đã ghi), chỉ cần khi needsRecordings; recorded = null nghĩa là chưa biết
+export function stage1Speakers(t, bySpeaker) {
+  return speakersOf(t).map((p) => {
+    if (isContribution(t) || t.stage <= 2) return p;
+    if (needsRecordings(t)) return { ...p, recorded: bySpeaker ? Math.min(p.targetQty, bySpeaker.get(p.userId) || 0) : null };
+    return { ...p, recorded: t.assignees.length === 1 ? recordedInStage1(t) : p.targetQty };
+  });
+}
+export function countPairs(recordings) {
+  const pairs = new Map();
+  recordings.filter((r) => r.status !== "QcFailed").forEach((r) => {
+    const key = `${r.speakerId}|${r.scriptId}`;
+    if (!pairs.has(key)) pairs.set(key, { userId: Number(r.speakerId), variants: new Set() });
+    pairs.get(key).variants.add(r.sentenceVariant);
+  });
+  const bySpeaker = new Map();
+  pairs.forEach(({ userId, variants }) => variants.size === 2 && bySpeaker.set(userId, (bySpeaker.get(userId) || 0) + 1));
+  return bySpeaker;
+}
+
 const paceOf = (done, target, from, to) => {
   if (done >= target) return "done";
   const total = diffDays(to, from) + 1;
@@ -179,14 +204,17 @@ export function childStats(t, child) {
   const items = t.items.filter((i) => i.taskId === child.taskId);
   const total = child.progress.targetQty;
   const contrib = isContribution(t);
-  const recorded = contrib ? items.length : countIn(items, ...RECORDED);
   const passed = countIn(items, "Approved");
-  const failed = countIn(items, "Rejected");
+  const waiting = countIn(items, "PendingReview");
   // Câu đã rời nhiệm vụ con này vì được giao tiếp cho người khác
   const moved = contrib ? 0 : Math.max(0, total - items.length);
-  const open = Math.max(0, total - recorded - moved);
-  const state = open > 0 ? (isPast(child.deadline) ? "late" : "recording") : recorded - passed - failed > 0 ? "waiting" : failed > 0 ? "failed" : moved ? "moved" : "done";
-  return { child, items, total, recorded, passed, failed, waiting: recorded - passed - failed, moved, open, state };
+  const here = contrib ? items.length : countIn(items, ...RECORDED);
+  // Câu đã chuyển đi vẫn tính là người này đã ghi, nếu họ có ghi
+  const recorded = moved ? Math.min(total, Math.max(here, child.progress.submittedPairs ?? 0)) : here;
+  const failed = recorded - passed - waiting;
+  const open = Math.max(0, total - here - moved);
+  const state = open > 0 ? (isPast(child.deadline) ? "late" : "recording") : waiting > 0 ? "waiting" : failed > 0 && !moved ? "failed" : moved ? "moved" : "done";
+  return { child, items, total, recorded, passed, failed, waiting, moved, open, state };
 }
 export const childrenOf = (t, kind) => t.children.filter((c) => c.childKind === kind).map((c) => childStats(t, c));
 export const canWithdraw = ({ child, recorded }) => child.status === "InProgress" && !recorded && !child.progress.submitted;
@@ -327,7 +355,7 @@ export const spareOf = (target, available) => Math.max(0, Math.min(Math.ceil(tar
 
 /* ---------- Khung duyệt ---------- */
 export const BAR = { pass: "#1D9E75", fail: "#D9534A", wait: "#B9B6AC" };
-// Reviewer của các nhiệm vụ ghi lại: cộng đúng done / targetQty API trả (tính theo bản ghi, mỗi câu 2 bản)
+// Reviewer của các nhiệm vụ ghi lại: cộng đúng done / targetQty API trả (tính theo câu, duyệt đủ cả 2 bản mới là 1 câu)
 export function mergeReviewers(rows) {
   const byId = new Map();
   rows.forEach(({ child }) => (child.reviewers || []).forEach((r) => {
