@@ -89,20 +89,19 @@ public static class CoordinationRules
             ? p.Submitted >= p.TargetQty && p.Reviewed == p.Submitted
             : p.Approved >= p.TargetQty);
 
-    public static string Next(WorkTask task, CoordinationTotals p, bool due)
-    {
-        var stage = task.CoordinationStage;
-        if (stage is "Recording" or "Contribution")
-            return "Review";
-        if (stage is "Review" or "Retake" or "Reserve" && Complete(task.TaskType, p)) return "Finished";
-        if (task.TaskType == TaskType.Recording)
+    // The worker checks deadlines before calling Execute. A manual advance uses
+    // the same ordered transitions without needing to wait for the deadline.
+    public static string Next(WorkTask task, CoordinationTotals progress) =>
+        (task.TaskType, task.CoordinationStage) switch
         {
-            if (stage == "Review" && (due || p.PendingReview == 0)) return "Retake";
-            if (stage == "Retake" && (due || (p.PendingReview == 0 && p.Submitted >= p.TargetQty && p.UnassignedQty > 0))) return "Reserve";
-        }
-        throw new ConflictException("stage_incomplete",
-            $"Chưa thể chuyển bước. Còn {p.PendingReview} chờ duyệt, thiếu {p.MissingQty}.");
-    }
+            (TaskType.Recording, "Recording") or (TaskType.Contribution, "Contribution") => "Review",
+            (TaskType.Recording, "Review") => "Retake",
+            (TaskType.Recording, "Retake") => "Reserve",
+            (TaskType.Recording, "Reserve") or (TaskType.Contribution, "Review")
+                when Complete(task.TaskType, progress) => "Finished",
+            _ => throw new ConflictException("stage_incomplete",
+                $"Chưa thể chuyển bước. Còn {progress.PendingReview} chờ duyệt, thiếu {progress.MissingQty}.")
+        };
 
     public static UnprocessableException Invalid(string message) => new("invalid_coordination", message);
 }

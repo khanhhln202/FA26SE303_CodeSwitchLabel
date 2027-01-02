@@ -21,11 +21,17 @@ public record CoordinationItem(long? TaskScriptId, string ScriptId, long TaskId,
 public record CoordinationTotals(int TargetQty, int Submitted, int Reviewed, int Approved, int Rejected,
     int PendingReview, int MissingQty, int UnassignedQty, int ReserveRemaining);
 public record CoordinationResult(long TaskId, string? Stage, long Version, DateTimeOffset ChangedAt,
-    CoordinationTotals Progress, long[] ChildTaskIds, int AssignedQty = 0, TaskListItemDto? Child = null, string? CloseReason = null);
+    CoordinationTotals Progress, long[] ChildTaskIds, int AssignedQty = 0, TaskListItemDto? Child = null, string? CloseReason = null,
+    long[]? ReviewTaskIds = null);
 public record CoordinationPage(long TaskId, string? Stage, long Version, bool Overdue,
     RecordingSchedule? RecordingSchedule, ContributionSchedule? ContributionSchedule, CoordinationTotals Progress,
     IReadOnlyList<TaskListItemDto> Children, IReadOnlyList<TaskAssigneeDto> Speakers,
     IReadOnlyList<TaskAssigneeDto> Reviewers, int TotalItems, IReadOnlyList<CoordinationItem> Items,
-    ReportProgress? ReportReview = null, string? CloseReason = null);
+    ReportProgress? ReportReview = null, string? CloseReason = null,
+    long[]? ReviewTaskIds = null);
 public record ReportProgress(long? ReportReviewTaskId, int Total, int Done, int Waiting, IReadOnlyList<ReportLoad> Loads);
 public record ReportLoad(long? ReviewerId, int Total, int Waiting);
+
+public record ReportItem(long ProposalId, string ScriptId, long? AssignedReviewerId, string Status);
+public record ChangeReviewersRequest(string ExpectedStage, long Version, string RequestId, string Scope,
+    List<AssignmentQuotaRequest> Reviewers, List<long>? TaskIds = null);

@@ -80,8 +80,8 @@ public class ReviewsController(IReviewService reviewService, IReviewerStatsServi
     ///
     /// `?groupBy=recording` trả lại hình dạng cũ: mỗi bản thu một dòng, nên một cặp ra hai dòng.
     ///
-    /// task đã đủ chỉ tiêu (Completed) vẫn duyệt tiếp được — KPI không chặn.
-    /// Chỉ task đã huỷ (Cancelled) mới khoá: các dòng khi đó có `canReview: false` và
+    /// Khi đủ chỉ tiêu, người duyệt chỉ được hoàn tất cặp đang làm hoặc phân xử bất đồng.
+    /// Cặp giao cho người khác và nhiệm vụ đã huỷ có `canReview: false` và
     /// nộp duyệt trả 403 `task_not_reviewable`.
     ///
     /// **Giữ nguyên luật duyệt mù** — không trả quyết định của ai. Mỗi bản chỉ cho biết đã có mấy

@@ -68,6 +68,9 @@ internal static class ApiRequestExamples
         "SplitChildrenRequest" => new { version = 4, requestId = "split-101", splits = new[] {
             new { kind = "Reserve", taskScriptIds = new[] { 81 }, fromUserId = 101,
                 assignment = new { userId = 102, targetQty = 1 }, deadline = End } } },
+        "ChangeReviewersRequest" => new { expectedStage = "Retake", version = 4, requestId = "rv-101-4",
+            scope = "selected", taskIds = new[] { 64 },
+            reviewers = new object[] { new { userId = 102, targetQty = 80 }, new { userId = 103, targetQty = 70 }, new { userId = 104 } } },
         "AdvanceRequest" => new { expectedStage="Review", version=2, requestId="advance-101-2" },
         "ReserveRequest" => new { scriptIds=new[]{Script},requestId="reserve-101-1" },
         "ChildRequest" => new { kind="Reserve", taskScriptIds=new[]{81,82},fromUserId=101,

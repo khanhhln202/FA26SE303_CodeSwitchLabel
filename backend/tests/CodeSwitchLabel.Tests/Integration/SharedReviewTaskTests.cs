@@ -1,5 +1,8 @@
+using System.Net.Http.Json;
 using CodeSwitchLabel.Repositories.Entities;
 using CodeSwitchLabel.Repositories.Enums;
+using CodeSwitchLabel.Repositories.Persistence;
+using CodeSwitchLabel.Services.WorkTasks;
 using CodeSwitchLabel.Services.Abstractions;
 using CodeSwitchLabel.Services.Common;
 using CodeSwitchLabel.Services.Dtos;
@@ -21,12 +24,91 @@ namespace CodeSwitchLabel.Tests.Integration;
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("Database")]
-public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : IntegrationTestBase(fixture, new ReviewClock())
+public sealed class SharedReviewTaskTests : IntegrationTestBase
 {
+    private readonly DatabaseFixture fixture;
+    public SharedReviewTaskTests(DatabaseFixture fixture) : base(fixture, new ReviewClock()) => this.fixture = fixture;
+
     private sealed class ReviewClock : TimeProvider
     {
         public DateTimeOffset? Now { get; set; }
         public override DateTimeOffset GetUtcNow() => Now ?? DateTimeOffset.UtcNow;
+    }
+
+    [Theory]
+    [InlineData(ReviewDecision.Approved)]
+    [InlineData(ReviewDecision.Rejected)]
+    public async Task FinalPairViaHttp(ReviewDecision decision)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var root = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        root.CoordinationStage = "Retake";
+        var reviewer = await CreateUserAsync(NewUniqueEmail("http"), RoleName.Reviewer);
+        var (child, task, first) = await TaoConRetakeAsync(wave.WaveId, manager.UserId, root.TaskId,
+            reviewer.UserId, SpeakerUserId, ct);
+        var second = await CreateRecordingAsync(first.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        second.TaskId = child.TaskId;
+        await Db.SaveChangesAsync(ct);
+        var page = await ReviewService.GetTaskRecordingsAsync(task.TaskId, reviewer.UserId, new(), ct);
+        Assert.False(Assert.Single(page.Items).Sibling!.CanReview);
+        Db.TaskRecordings.Add(new() { TaskId = task.TaskId, RecordingId = second.RecordingId,
+            Status = TaskRecordingStatus.Queued });
+        await Db.SaveChangesAsync(ct);
+        await CommitTestTransactionAsync();
+        using var client = fixture.CreateClientWithAuth(await fixture.GetAccessTokenAsync(reviewer.Email));
+        async Task<HttpResponseMessage> Vote(string id) =>
+            await client.PostAsJsonAsync($"/api/recordings/{id}/reviews", new SubmitReviewRequest
+            {
+                Decision = decision,
+                ExpectedRound = 1,
+                TaskId = task.TaskId,
+                RejectionReasonCodes = decision == ReviewDecision.Rejected ? ["background_noise"] : [],
+                ChecklistVersion = ReviewChecklist.CurrentVersion,
+                ChecklistResults = Checklist(decision)
+            }, ct);
+        using var a = await Vote(first.RecordingId);
+        Assert.True(a.IsSuccessStatusCode, await a.Content.ReadAsStringAsync(ct));
+        using var b = await Vote(second.RecordingId);
+        if (decision == ReviewDecision.Approved)
+            Assert.True(b.IsSuccessStatusCode, await b.Content.ReadAsStringAsync(ct));
+        else
+        {
+            Assert.Equal(System.Net.HttpStatusCode.Conflict, b.StatusCode);
+            Assert.Contains("recording_not_reviewable", await b.Content.ReadAsStringAsync(ct));
+        }
+        using var next = await client.GetAsync($"/api/reviewer/recordings/next?taskId={task.TaskId}", ct);
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, next.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(ReviewDecision.Approved)]
+    [InlineData(ReviewDecision.Rejected)]
+    public async Task FinalPairOnlyOffersQueuedTakesAndHandlesSecondSubmission(ReviewDecision decision)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var root = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        root.CoordinationStage = "Retake";
+        var (child, task, first) = await TaoConRetakeAsync(wave.WaveId, manager.UserId, root.TaskId,
+            ReviewerUserId, SpeakerUserId, ct);
+        var second = await CreateRecordingAsync(first.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        second.TaskId = child.TaskId;
+        await Db.SaveChangesAsync(ct);
+        var page = await ReviewService.GetTaskRecordingsAsync(task.TaskId, ReviewerUserId, new(), ct);
+        Assert.False(Assert.Single(page.Items).Sibling!.CanReview);
+        Db.TaskRecordings.Add(new() { TaskId = task.TaskId, RecordingId = second.RecordingId,
+            Status = TaskRecordingStatus.Queued });
+        await Db.SaveChangesAsync(ct);
+        await DuyetAsync(first.RecordingId, ReviewerUserId, task.TaskId, 1, ct, decision);
+        if (decision == ReviewDecision.Approved)
+            await DuyetAsync(second.RecordingId, ReviewerUserId, task.TaskId, 1, ct, decision);
+        else
+            Assert.Equal("recording_not_reviewable", (await Assert.ThrowsAsync<ConflictException>(() =>
+                DuyetAsync(second.RecordingId, ReviewerUserId, task.TaskId, 1, ct, decision))).Code);
+        Assert.Equal(decision == ReviewDecision.Approved ? 2 : 1,
+            await Db.Reviews.CountAsync(r => r.TaskId == task.TaskId && r.ReviewerId == ReviewerUserId, ct));
+        Assert.Null(await Reviews.GetNextForReviewerAsync(ReviewerUserId, task.TaskId, null, false, 3, null, ct));
     }
 
     [Fact]
@@ -134,7 +216,195 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
     }
 
     [Fact]
-    public async Task RetakeGroupShowsOverTargetHumanWork()
+    public async Task UploadAndReviewerChangeKeepOneReservationPerReviewerForBothTakes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        var panel = await CreateTaskAsync(wave.WaveId, TaskType.Review, 1, manager.UserId);
+        panel.RecordingTaskId = source.TaskId;
+        var reviewers = new List<long>();
+        for (var i = 0; i < 4; i++)
+            reviewers.Add((await CreateUserAsync(NewUniqueEmail("race"), RoleName.Reviewer)).UserId);
+        var word = $"screen{Dau()}";
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]{word} [vi]đi.",
+            $"[vi]Mở màn hình {Dau()}.", "ItTechnology", SpeakerUserId);
+        Db.ScriptWords.Add(new() { ScriptId = script.ScriptId, WordPosition = 1, EnWord = word, ViWord = "màn hình" });
+        var first = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        var second = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.PureVietnamese);
+        first.TaskId = second.TaskId = source.TaskId;
+        await Db.SaveChangesAsync(ct);
+        SetTaskAssignmentsRequest Panel(long owner) => new()
+        {
+            Assignments = [new() { UserId = owner, TargetQty = 1 }, new() { UserId = reviewers[1], TargetQty = 1 },
+                new() { UserId = reviewers[2], TargetQty = 0 }]
+        };
+        await TaskService.SetAssignmentsAsync(panel.TaskId, Panel(reviewers[0]), ct, manager.UserId);
+        await CommitTestTransactionAsync();
+
+        async Task Upload(Recording take)
+        {
+            using var scope = Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<CodeSwitchLabelDbContext>();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await scope.ServiceProvider.GetRequiredService<ITaskProgressTracker>().OnRecordingSubmittedAsync(take, ct);
+            await tx.CommitAsync(ct);
+        }
+        using var change = Services.CreateScope();
+        await Task.WhenAll(Upload(first), change.ServiceProvider.GetRequiredService<ITaskService>()
+            .SetAssignmentsAsync(panel.TaskId, Panel(reviewers[3]), ct, manager.UserId));
+        await Upload(second);
+        var slots = await Db.Set<ReviewPairSlot>().Where(s => s.TaskId == panel.TaskId).ToListAsync(ct);
+        Assert.Equal(new[] { reviewers[1], reviewers[3] }.Order(), slots.Select(s => s.ReviewerId).Order());
+        Assert.All(slots, s => Assert.Equal((SpeakerUserId, script.ScriptId), (s.SpeakerId, s.ScriptId)));
+        Assert.Equal(2, await Db.TaskRecordings.CountAsync(q => q.TaskId == panel.TaskId, ct));
+    }
+
+    [Fact]
+    public async Task ChangingQuotasRebalancesUnstartedPairs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 3, manager.UserId);
+        var task = await CreateTaskAsync(wave.WaveId, TaskType.Review, 3, manager.UserId);
+        task.RecordingTaskId = source.TaskId;
+        var id = task.TaskId;
+        var rv = new List<long>();
+        for (var i = 0; i < 3; i++)
+            rv.Add((await CreateUserAsync(NewUniqueEmail("slot"), RoleName.Reviewer)).UserId);
+        for (var i = 0; i < 3; i++)
+        {
+            var script = await CreateValidatedScriptAsync($"[vi]Mở [en]screen{Dau()} [vi]đi.",
+                $"[vi]Mở màn hình {Dau()}.", "ItTechnology", SpeakerUserId);
+            foreach (var variant in new[] { SentenceVariant.CodeSwitching, SentenceVariant.PureVietnamese })
+            {
+                var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, variant);
+                take.TaskId = source.TaskId;
+                Db.TaskRecordings.Add(new() { TaskId = id, RecordingId = take.RecordingId });
+            }
+        }
+        await Db.SaveChangesAsync(ct);
+        Task<TaskDetailDto> Assign(params int[] quotas) => TaskService.SetAssignmentsAsync(id, new()
+        {
+            Assignments = rv.Select((user, i) => new AssignmentQuotaRequest { UserId = user, TargetQty = quotas[i] }).ToList()
+        }, ct, manager.UserId);
+        await Assign(2, 2, 2);
+        await Assign(1, 2, 3);
+        var slots = await Db.Set<ReviewPairSlot>().AsNoTracking().Where(s => s.TaskId == id).ToListAsync(ct);
+        Assert.Equal(new[] { 1, 2, 3 }, rv.Select(user => slots.Count(s => s.ReviewerId == user)));
+        Assert.Equal(3, slots.GroupBy(s => s.ScriptId).Count());
+        Assert.All(slots.GroupBy(s => s.ScriptId), pair => Assert.Equal(2, pair.Count()));
+
+        // Two first votes cannot be moved to make room for a quota of one.
+        var started = slots.Where(s => s.ReviewerId == rv[1]).Select(s => s.ScriptId).ToArray();
+        var takes = await Db.Recordings.Where(t => t.TaskId == source.TaskId && started.Contains(t.ScriptId)
+            && t.SentenceVariant == SentenceVariant.CodeSwitching).ToListAsync(ct);
+        foreach (var take in takes)
+            Db.Reviews.Add(new() { RecordingId = take.RecordingId, TaskId = id, ReviewerId = rv[1],
+                Decision = ReviewDecision.Approved, ReviewRound = 1, ReviewedAt = DateTimeOffset.UtcNow });
+        await Db.SaveChangesAsync(ct);
+        var error = await Assert.ThrowsAsync<UnprocessableException>(() => Assign(2, 1, 3));
+        Assert.Equal("recording_review_quota_must_match_target", error.Code);
+        Assert.Equal(6, await Db.Set<ReviewPairSlot>().CountAsync(s => s.TaskId == id, ct));
+    }
+
+    [Fact]
+    public async Task HandoffReservesExactly46Of100PairsAndKeepsOtherReviewers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 100, manager.UserId);
+        var task = await CreateTaskAsync(wave.WaveId, TaskType.Review, 100, manager.UserId);
+        task.RecordingTaskId = source.TaskId;
+        var id = task.TaskId;
+        var rv = new List<long>();
+        for (var i = 0; i < 4; i++)
+            rv.Add((await CreateUserAsync(NewUniqueEmail("slot"), RoleName.Reviewer)).UserId);
+        for (var i = 0; i < 100; i++)
+        {
+            var script = await CreateValidatedScriptAsync($"[vi]Mở [en]screen{Dau()} [vi]đi.",
+                $"[vi]Mở màn hình {Dau()}.", "ItTechnology", SpeakerUserId);
+            foreach (var variant in new[] { SentenceVariant.CodeSwitching, SentenceVariant.PureVietnamese })
+            {
+                var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, variant);
+                take.TaskId = source.TaskId;
+                Db.TaskRecordings.Add(new() { TaskId = id, RecordingId = take.RecordingId });
+            }
+        }
+        await Db.SaveChangesAsync(ct);
+        Task<TaskDetailDto> Assign(long third) => TaskService.SetAssignmentsAsync(id, new()
+        {
+            Assignments = [new() { UserId = rv[0] }, new() { UserId = rv[1] }, new() { UserId = third }]
+        }, ct, manager.UserId);
+        Task<List<string>> Slots(long user) => Db.Set<ReviewPairSlot>().AsNoTracking()
+            .Where(s => s.TaskId == id && s.ReviewerId == user).OrderBy(s => s.ScriptId)
+            .Select(s => s.ScriptId).ToListAsync(ct);
+        await Assign(rv[2]);
+        var first = await Slots(rv[0]);
+        var second = await Slots(rv[1]);
+        var third = await Slots(rv[2]);
+        Assert.Equal((67, 67, 66), (first.Count, second.Count, third.Count));
+        var done = third.Take(20).ToArray();
+        var takes = await Db.Recordings.Where(r => r.TaskId == source.TaskId && done.Contains(r.ScriptId)).ToListAsync(ct);
+        foreach (var take in takes)
+            Db.Reviews.Add(new() { RecordingId = take.RecordingId, TaskId = id, ReviewerId = rv[2],
+                Decision = ReviewDecision.Approved, ReviewRound = 1, ReviewedAt = DateTimeOffset.UtcNow });
+        await Db.SaveChangesAsync(ct);
+        var updated = await Assign(rv[3]);
+        Assert.Equal(46, updated.Assignments.Single(a => a.UserId == rv[3]).TargetQty);
+        Assert.Equal(first, await Slots(rv[0]));
+        Assert.Equal(second, await Slots(rv[1]));
+        Assert.Empty(await Slots(rv[2]));
+        Assert.Equal(third.Skip(20), await Slots(rv[3]));
+        var page = await ReviewService.GetTaskRecordingsAsync(id, rv[3], new() { OnlyReviewable = true }, ct);
+        Assert.Equal(46, page.Total);
+        var reserved = third[20];
+        var excluded = first.Contains(reserved) ? rv[1] : rv[0];
+        var recording = await Db.Recordings.FirstAsync(r => r.TaskId == source.TaskId && r.ScriptId == reserved, ct);
+        await Assert.ThrowsAsync<ForbiddenException>(() => ReviewService.GetForReviewAsync(recording.RecordingId, excluded, ct));
+        await Assert.ThrowsAsync<ForbiddenException>(() => DuyetAsync(recording.RecordingId, excluded, id, 1, ct));
+        await DuyetAsync(recording.RecordingId, rv[3], id, 1, ct);
+    }
+
+    [Fact]
+    public async Task ZeroQuotaAllowsOnlyAnActualTieBreak()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (manager, wave) = await TaoDotAsync(Dau(), ct);
+        var source = await CreateTaskAsync(wave.WaveId, TaskType.Recording, 1, manager.UserId);
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]screen{Dau()} [vi]đi.",
+            $"[vi]Mở màn hình {Dau()}.", "ItTechnology", SpeakerUserId);
+        var take = await CreateRecordingAsync(script.ScriptId, SpeakerUserId, SentenceVariant.CodeSwitching);
+        take.TaskId = source.TaskId;
+        var first = (await CreateUserAsync(NewUniqueEmail("first"), RoleName.Reviewer)).UserId;
+        var next = (await CreateUserAsync(NewUniqueEmail("second"), RoleName.Reviewer)).UserId;
+        var task = await TaoLoDuyetAsync(wave.WaveId, manager.UserId, take.RecordingId,
+            [first, next, ReviewerUserId], 1, ct);
+        task.RecordingTaskId = source.TaskId;
+        var myAssignment = await Db.TaskAssignments.SingleAsync(a => a.TaskId == task.TaskId &&
+            a.UserId == ReviewerUserId, ct);
+        myAssignment.TargetQty = 0;
+        await Db.SaveChangesAsync(ct);
+        await Tasks.AllocateIncomingPairAsync(task.TaskId, SpeakerUserId, script.ScriptId, ct);
+        await Tasks.AllocateIncomingPairAsync(task.TaskId, SpeakerUserId, script.ScriptId, ct);
+        Assert.Equal(2, await Db.Set<ReviewPairSlot>().CountAsync(s => s.TaskId == task.TaskId, ct));
+        var id = take.RecordingId;
+        Assert.Null(await Reviews.GetNextForReviewerAsync(ReviewerUserId, task.TaskId, null, false, 3, null, ct));
+        await Assert.ThrowsAsync<ForbiddenException>(() => ReviewService.SubmitAsync(id, ReviewerUserId, new()
+        {
+            Decision = ReviewDecision.Approved, ExpectedRound = 1, ChecklistVersion = ReviewChecklist.CurrentVersion,
+            ChecklistResults = Checklist(ReviewDecision.Approved)
+        }, ct));
+        await DuyetAsync(id, first, task.TaskId, 1, ct);
+        Assert.Null(await Reviews.GetQueuedTaskRecordingAsync(task.TaskId, ReviewerUserId, id, ct));
+        await DuyetAsync(id, next, task.TaskId, 2, ct, ReviewDecision.Rejected);
+        Assert.NotNull(await Reviews.GetQueuedTaskRecordingAsync(task.TaskId, ReviewerUserId, id, ct));
+        var result = await DuyetAsync(id, ReviewerUserId, task.TaskId, 3, ct);
+        Assert.Equal(RecordingStatus.Approved, result.RecordingStatus);
+    }
+
+    [Fact]
+    public async Task RetakeGroupStopsAtQuota()
     {
         var ct = TestContext.Current.CancellationToken;
         var (manager, wave) = await TaoDotAsync(Dau(), ct);
@@ -156,15 +426,15 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         root.CoordinationStage = "Retake";
         await Db.SaveChangesAsync(ct);
         await DuyetAsync(take.RecordingId, id, review.TaskId, 1, ct, ReviewDecision.Rejected);
-        await DuyetAsync(take2.RecordingId, id, review.TaskId, 1, ct, ReviewDecision.Rejected);
-
-        var row = (await Tasks.GetRowAsync(review.TaskId, ct))!;
-        Assert.Equal(2, Assert.Single(row.Assignees).Done);
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            DuyetAsync(take2.RecordingId, id, review.TaskId, 1, ct, ReviewDecision.Rejected));
+        Assert.Null(await Reviews.GetNextForReviewerAsync(id, review.TaskId, null, false, 3, null, ct));
+        var page = await ReviewService.GetTaskRecordingsAsync(review.TaskId, id,
+            new TaskReviewQuery { OnlyReviewable = true }, ct);
+        Assert.Empty(page.Items);
         var detail = await ReviewService.GetTaskAsync(review.TaskId, id, ct);
-        Assert.Equal(2, detail.Summary.Progress.Done);
-        Assert.Equal(200, detail.Summary.Progress.Percent);
-        Assert.Equal(2, Assert.Single(detail.Summary.Assignees, a => a.UserId == id).Done);
-        Assert.Equal(2, Assert.Single(detail.Summary.Assignees, a => a.UserId == id).CompletedReviews);
+        Assert.Equal(1, detail.Summary.Progress.Done);
+        Assert.Equal(100, detail.Summary.Progress.Percent);
     }
 
     [Theory]
@@ -455,8 +725,11 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
         var child = await CreateTaskAsync(waveId, TaskType.Recording, 1, managerId);
         child.ParentTaskId = rootId;
         child.ChildKind = "Retake";
-        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]dashboard{Dau()} [vi]giúp mình.",
+        var word = $"dashboard{Dau()}";
+        var script = await CreateValidatedScriptAsync($"[vi]Mở [en]{word} [vi]giúp mình.",
             "[vi]Mở bảng điều khiển giúp mình.", "ItTechnology", speakerId);
+        Db.ScriptWords.Add(new ScriptWord { ScriptId = script.ScriptId, WordPosition = 1,
+            EnWord = word, ViWord = "bảng điều khiển" });
         var take = await CreateRecordingAsync(script.ScriptId, speakerId, SentenceVariant.CodeSwitching);
         take.TaskId = child.TaskId;
         var review = await TaoLoDuyetAsync(waveId, managerId, take.RecordingId, [reviewerId], 1, ct);
@@ -497,9 +770,10 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task PanelChangeIncludesOutstandingSecondReviews(bool replace)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task PanelChangeIncludesOutstandingSecondReviews(bool replace, bool manual)
     {
         var ct = TestContext.Current.CancellationToken;
         var (manager, wave) = await TaoDotAsync(Dau(), ct);
@@ -527,6 +801,35 @@ public sealed class SharedReviewTaskTests(DatabaseFixture fixture) : Integration
             if (n == 0) await DuyetAsync(vi.RecordingId, ReviewerUserId, review.TaskId, 1, ct);
         }
         var id = review!.TaskId;
+        if (manual)
+        {
+            // One complete pair and one single vote. The latter still needs a reviewer.
+            var request = new SetTaskAssignmentsRequest
+            {
+                Assignments = [new() { UserId = users[0], TargetQty = 5 },
+                    new() { UserId = users[1], TargetQty = 8 }, new() { UserId = users[2] }]
+            };
+            var belowDone = request with
+            {
+                Assignments = [request.Assignments[0] with { TargetQty = 0 },
+                    request.Assignments[1] with { TargetQty = 10 }, request.Assignments[2] with { TargetQty = 10 }]
+            };
+            var error = await Assert.ThrowsAsync<UnprocessableException>(() =>
+                TaskService.SetAssignmentsAsync(id, belowDone, ct, manager.UserId));
+            Assert.Equal("recording_review_quota_must_match_target", error.Code);
+            var manualPanel = await TaskService.SetAssignmentsAsync(id, request, ct, manager.UserId);
+            Assert.Equal(7, manualPanel.Assignments.Single(a => a.UserId == users[2]).TargetQty);
+            var changed = await TaskService.SetAssignmentsAsync(id, new()
+            {
+                Assignments = users.Skip(1).Select(u => new AssignmentQuotaRequest { UserId = u }).ToList()
+            }, ct, manager.UserId);
+            Assert.Equal(8, changed.Assignments.Single(a => a.UserId == users[1]).TargetQty);
+            Assert.Equal(7, changed.Assignments.Single(a => a.UserId == users[2]).TargetQty);
+            Assert.Equal(4, changed.Assignments.Single(a => a.UserId == users[3]).TargetQty);
+            Assert.Equal(3, await Db.Reviews.CountAsync(v => v.TaskId == id && v.ReviewerId == users[0], ct));
+            Assert.False(await Reviews.IsActiveReviewTaskOfAsync(id, users[0], ct));
+            return;
+        }
         var detail = replace
             ? await TaskService.SetAssignmentsAsync(id, new SetTaskAssignmentsRequest
                 { Assignments = users.Select(u => new AssignmentQuotaRequest { UserId = u }).ToList() }, ct, manager.UserId)

@@ -976,6 +976,8 @@ public class TaskService(
 
         await SaveTasksAsync(ct);
 
+        if (request.TargetQty.HasValue && IsRecordingReviewTask(task)) await AllocatePairsAsync(taskId, ct);
+
         // Task Manager bấm tay đổi trạng thái. Giá trị này được giữ nguyên —
         // cố ý KHÔNG gọi tracker ở đây, vì tracker sẽ tính lại từ số liệu và ghi đè mất
         // lựa chọn của người ngay lập tức. Trạng thái bấm tay chỉ bị tính lại khi có việc
@@ -1168,6 +1170,8 @@ public class TaskService(
 
         await SaveTasksAsync(ct);
 
+        if (IsRecordingReviewTask(task)) await AllocatePairsAsync(taskId, ct);
+
         // Mục mới phải nằm trong gói cố định của một Speaker, không để assignee null.
         // Task chưa có người nhận thì để nguyên — chưa ai có gói.
         if (task.TaskType == TaskType.Recording && assignees.Count > 0)
@@ -1249,6 +1253,7 @@ public class TaskService(
         }
 
         await SaveTasksAsync(ct);
+        if (IsRecordingReviewTask(task)) await AllocatePairsAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return await LoadDetailAsync(taskId, ct, includeItems);
     }
@@ -1365,6 +1370,7 @@ public class TaskService(
         }
 
         await SaveTasksAsync(ct);
+        if (IsRecordingReviewTask(task)) await AllocatePairsAsync(taskId, ct);
 
         // giao task không còn đổi trạng thái (task đã là InProgress từ lúc tạo),
         // nhưng tracker vẫn chạy để một task bị Task Manager bấm tay về Completed rồi
@@ -1434,13 +1440,15 @@ public class TaskService(
                     "assignee_role_mismatch", $"Người #{item.UserId} phải là Speaker trong danh sách Speaker.");
         }
 
+        if (request.ProposalIds != null && task.ReportRootTaskId == null)
+            throw new UnprocessableException("report_assignment_invalid", "Chỉ dùng proposalIds cho nhiệm vụ báo lỗi.");
         if (task.ReportRootTaskId != null)
         {
-            if (request.RecordingTaskId != null || request.Reviewers is { Count: > 0 } || coordination == null)
+            if (request.PairedReviewers != null || request.RecordingTaskId != null || request.Reviewers is { Count: > 0 } || coordination == null)
                 throw new UnprocessableException("report_assignment_invalid", "Chỉ gửi danh sách reviewer trong assignments.");
             if (task.Deadline <= clock.GetUtcNow())
                 throw new ConflictException("task_deadline_passed", "Đã hết hạn duyệt báo lỗi.");
-            await coordination.AssignReports(task, requested.Select(a => a.UserId).ToList(), ct);
+            await coordination.AssignReports(task, requested.Select(a => a.UserId).ToList(), request.ProposalIds, ct);
             if (transaction != null) await transaction.CommitAsync(ct);
             return await LoadDetailAsync(taskId, ct, includeItems);
         }
@@ -1608,6 +1616,7 @@ public class TaskService(
         }
 
         await SaveTasksAsync(ct);
+        if (recordingReviewTask) await AllocatePairsAsync(taskId, ct);
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
 
@@ -1687,9 +1696,20 @@ public class TaskService(
             changes.Add(new(taskId, member.AssignmentId, member.TargetQty, targets[j]));
             if (apply) member.TargetQty = targets[j];
         }
-        if (apply && changes.Count > 0) await tasks.SaveChangesAsync(ct);
+        if (apply && changes.Count > 0)
+        {
+            await tasks.SaveChangesAsync(ct);
+            await AllocatePairsAsync(taskId, ct);
+        }
         if (transaction != null) await transaction.CommitAsync(ct);
         return changes;
+    }
+
+    private async Task AllocatePairsAsync(long taskId, CancellationToken ct)
+    {
+        if (!await tasks.AllocateReviewPairsAsync(taskId, ReviewRules.MajorityOf(await RoundsRequiredAsync(ct)), ct))
+            throw new UnprocessableException("recording_review_quota_must_match_target",
+                "Không thể chia đủ người duyệt cho từng cặp. Hãy điều chỉnh chỉ tiêu.");
     }
 
     internal static int[] ReviewShares(int pairs, int people, int majority) =>
@@ -1700,6 +1720,32 @@ public class TaskService(
     {
         var target = newTarget ?? task.TargetQty;
         var majority = ReviewRules.MajorityOf(await RoundsRequiredAsync(ct));
+        if (requested != null && existing != null)
+        {
+            var old = existing.ToDictionary(a => a.UserId, a => a.TargetQty ?? target);
+            var retained = users.ToHashSet();
+            var removed = old.Keys.Where(id => !retained.Contains(id)).ToArray();
+            var manual = requested.Any(a => a.TargetQty.HasValue);
+            var replaceOne = old.Count == users.Length && removed.Length == 1;
+            if (manual || replaceOne)
+            {
+                var done = await tasks.GetAssigneeSubmittedAsync(task.TaskId, TaskType.Review, ct);
+                if (!manual)
+                {
+                    // A replacement inherits only the unfinished pairs. Historical votes
+                    // stay with their author, including when a former reviewer returns.
+                    var outgoing = removed[0];
+                    var left = Math.Max(0, old[outgoing] - done.GetValueOrDefault(outgoing));
+                    var incoming = users.Single(id => !old.ContainsKey(id));
+                    var inherited = done.GetValueOrDefault(incoming) + left;
+                    if (inherited > target)
+                        throw new UnprocessableException("recording_review_quota_must_match_target",
+                            "Người thay đã duyệt một phần nhiệm vụ. Hãy chia lại chỉ tiêu cho cả nhóm.");
+                    return users.Select(id => id == incoming ? inherited : old[id]).ToArray();
+                }
+                return ManualReviewQuotas(target, majority, requested, done);
+            }
+        }
         var (untouched, started, pending) = await tasks.RecordingReviewPoolAsync(task.TaskId, ct);
         var source = await tasks.ScheduledRecordingAsync(task.RecordingTaskId!.Value, ct);
         var stageTwo = started.Count > 0 || (source != null && CurrentStage(source, clock.GetUtcNow()).Stage == "Review");
@@ -1710,14 +1756,9 @@ public class TaskService(
             var previous = existing.ToDictionary(a => a.UserId, a => a.TargetQty ?? target);
             initial = users.Select(id => previous[id]).ToArray();
         }
-        if (!stageTwo)
+        if (!stageTwo || (started.Count == 0 && untouched == 0))
         {
-            initial ??= ReviewShares(target, users.Length, majority);
-            if (requested?.Where((a, index) => a.TargetQty.HasValue && a.TargetQty != target &&
-                    a.TargetQty != initial[index]).Any() == true)
-                throw new UnprocessableException("recording_review_quota_must_match_target",
-                    "Chỉ tiêu Reviewer phải khớp phần chia theo số lượt duyệt mỗi cặp.");
-            return initial;
+            return initial ?? ReviewShares(target, users.Length, majority);
         }
         if (initial != null) return initial;
 
@@ -1733,6 +1774,43 @@ public class TaskService(
             for (int i = 0; i < eligible.Length; i++) shares[eligible[i]] += extra[i];
         }
         return users.Select((id, index) => started.GetValueOrDefault(id) + shares[index]).ToArray();
+    }
+
+    // Quotas count reviewer/pair credits, not audio files. With three rounds
+    // each pair needs two credits. A tie-break is handled by the shared queue.
+    private static int[] ManualReviewQuotas(int target, int majority, List<AssignmentQuotaRequest> requested,
+        Dictionary<long, int> completed)
+    {
+        var quota = new int[requested.Count];
+        var automatic = new List<int>();
+        var budget = (long)target * Math.Min(majority, requested.Count);
+        var remaining = budget - completed.Values.Sum(x => (long)x);
+        for (int i = 0; i < requested.Count; i++)
+        {
+            var item = requested[i];
+            var done = completed.GetValueOrDefault(item.UserId);
+            quota[i] = item.TargetQty ?? done;
+            if (quota[i] < done || quota[i] > target)
+                throw new UnprocessableException("recording_review_quota_must_match_target",
+                    $"Chỉ tiêu của Reviewer #{item.UserId} phải từ {done} đến {target} cặp.");
+            remaining -= quota[i] - done;
+            if (!item.TargetQty.HasValue) automatic.Add(i);
+        }
+        // Fill the most constrained slots first so an almost-finished reviewer
+        // never receives more pairs than exist.
+        int slots = automatic.Count;
+        foreach (var i in automatic.OrderByDescending(i => quota[i]))
+        {
+            if (remaining <= 0) break;
+            var extra = (int)Math.Min(target - quota[i], (remaining + slots - 1) / slots);
+            quota[i] += extra;
+            remaining -= extra;
+            slots--;
+        }
+        if (remaining != 0)
+            throw new UnprocessableException("recording_review_quota_must_match_target",
+                $"Chỉ tiêu người duyệt cần đủ {budget} lượt tính cả các cặp đã duyệt.");
+        return quota;
     }
 
     private static bool IsRecordingReviewTask(WorkTask task) =>
@@ -1811,6 +1889,7 @@ public class TaskService(
         }
 
         await SaveTasksAsync(ct);
+        if (IsRecordingReviewTask(task)) await AllocatePairsAsync(taskId, ct);
 
         await tracker.RefreshStatusAsync(taskId, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);

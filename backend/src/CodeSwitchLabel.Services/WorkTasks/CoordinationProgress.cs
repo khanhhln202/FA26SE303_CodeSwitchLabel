@@ -90,7 +90,7 @@ public sealed partial class CoordinationService
         return new(new(root.TargetQty, submitted, approved + rejected, approved, rejected, pending, missing, unassigned, reserve), items, children, partialTakes);
     }
 
-    public async Task<CoordinationTotals> Refresh(WorkTask root, CancellationToken ct)
+    public async Task<CoordinationTotals> Refresh(WorkTask root, CancellationToken ct, bool enteringReserve = false)
     {
         if (await ShortClosure(root, ct) is { } closedShort) return closedShort.Progress;
         var state = await Read(root, ct);
@@ -107,7 +107,9 @@ public sealed partial class CoordinationService
             root.Version++;
             changed = true;
         }
-        if (root.Status == WorkTaskStatus.InProgress && root.CoordinationStage is "Review" or "Retake" or "Reserve" or "Finished"
+        if (!enteringReserve && root.Status == WorkTaskStatus.InProgress &&
+            (root.CoordinationStage is "Reserve" or "Finished" ||
+             root.TaskType == TaskType.Contribution && root.CoordinationStage == "Review")
             && Complete(root.TaskType, p))
         {
             if (root.CoordinationStage != "Finished") root.Version++;
@@ -127,6 +129,8 @@ public sealed partial class CoordinationService
         var closed = new HashSet<long>();
         foreach (var c in state.Children)
         {
+            if (root.CoordinationStage is "Reserve" or "Finished" && c.ChildKind == "Retake" && c.Status == WorkTaskStatus.Completed)
+                continue;
             var remaining = byTask[c.TaskId];
             var done = remaining.Count(i => i.Status == "Approved" ||
                 c.TaskType == TaskType.Contribution && i.Status == "Rejected");
@@ -190,12 +194,16 @@ public sealed partial class CoordinationService
         var summary = family[id];
         var childDtos = state.Children.Select(c => family[c.TaskId]).ToList();
         var kinds = childDtos.ToDictionary(c => c.TaskId, c => c.ChildKind);
+        var moved = state.Children.Where(c => c.ChildKind == "Retake" && c.Status == WorkTaskStatus.Completed)
+            .Select(c => c.TaskId).ToHashSet();
         var closure = await ShortClosure(root, ct);
         var items = closure == null ? state.Items : state.Items.Select(i => i.Status == "NeedsReplacement"
             ? i with { Status = "Released", Reason = null } : i);
         var filtered = items.Where(i => (userId == null || i.UserId == userId) &&
             (status == null || i.Status == status) && (stage == null || stage ==
-            (i.TaskId == id ? root.CoordinationStage : kinds[i.TaskId]))).ToList();
+            (i.TaskId == id || i.Status != "Approved" && root.CoordinationStage == "Reserve" &&
+                moved.Contains(i.TaskId)
+                ? root.CoordinationStage : kinds[i.TaskId]))).ToList();
         var reviewers = root.TaskType == TaskType.Recording
             ? summary.Reviewers?.ToList() ?? []
             : await db.TaskAssignments.Where(a => a.Task.ContributionTaskId == id &&
@@ -232,6 +240,8 @@ public sealed partial class CoordinationService
             root.RecordingUntil is { } end ? new(end, root.ReviewUntil!.Value, root.RetakeUntil!.Value, root.FinalReviewUntil!.Value, root.ReserveUntil, root.Version) : null,
             root.WriteUntil is { } write ? new(write, root.ReviewUntil!.Value, root.Version) : null,
             closure?.Progress ?? state.Progress, childDtos, summary.Assignees, reviewers.Count > 0 ? reviewers : summary.Reviewers ?? [],
-            filtered.Count, details, await ReportSummary(id, ct), closure?.CloseReason);
+            filtered.Count, details, await ReportSummary(id, ct), closure?.CloseReason,
+            root.TaskType == TaskType.Recording && root.CoordinationStage is "Review" or "Retake" or "Reserve"
+                ? await CurrentPanels(root).OrderBy(t => t.TaskId).Select(t => t.TaskId).ToArrayAsync(ct) : null);
     }
 }

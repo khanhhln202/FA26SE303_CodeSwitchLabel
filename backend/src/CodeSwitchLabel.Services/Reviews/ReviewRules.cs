@@ -99,11 +99,12 @@ public static class ReviewRules
         RecordingStatus status,
         int reviewCount,
         int roundsRequired,
-        bool siblingQcFailed = false)
+        bool siblingQcFailed = false,
+        bool inQueue = true)
     {
         if (isOwnRecording) return ReviewBlocker.OwnRecording;
         if (reviewedByMe) return ReviewBlocker.AlreadyReviewedByMe;
-        if (status != RecordingStatus.PendingReview) return ReviewBlocker.NotPendingReview;
+        if (!inQueue || status != RecordingStatus.PendingReview) return ReviewBlocker.NotPendingReview;
         if (siblingQcFailed) return ReviewBlocker.PairQcFailed;
         if (IsComplete(reviewCount, roundsRequired)) return ReviewBlocker.RoundsFull;
 

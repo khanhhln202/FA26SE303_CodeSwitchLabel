@@ -384,6 +384,7 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
     /// <summary>Thay toàn bộ người nhận đang hoạt động và đặt quota từng người.</summary>
     /// <remarks>
     /// Body: `{ "assignments": [{ "userId": 6, "targetQty": 30 }, { "userId": 7 }] }`.
+    /// Với nhiệm vụ báo lỗi, bắt buộc gửi proposalIds gồm các câu cần giao hoặc giao lại.
     /// Người không còn trong danh sách chuyển sang `reassigned` (giữ lịch sử); người mới được thêm.
     ///
     /// `targetQty` để trống thì backend chia đều phần chỉ tiêu còn lại sau khi trừ các quota
@@ -451,7 +452,8 @@ public class TasksController(ITaskService taskService, CodeSwitchLabelDbContext 
 
         await taskService.SetAssignmentsAsync(reviewId.Value, new SetTaskAssignmentsRequest
         {
-            Assignments = recording
+            // Legacy clients send the source size for everyone to request automatic sharing.
+            Assignments = recording && request.PairedReviewers.All(r => r.TargetQty == summary.Progress.TargetQty)
                 ? request.PairedReviewers.Select(r => r with { TargetQty = null }).ToList()
                 : request.PairedReviewers
         }, ct, userId, isAdmin, includeItems: false);

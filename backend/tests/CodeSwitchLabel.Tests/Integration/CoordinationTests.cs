@@ -77,8 +77,9 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             CoordinationRules.SetContribution(root, new(now.AddDays(1), now.AddDays(2)), now);
         await Db.SaveChangesAsync(ct);
         var request = new AdvanceRequest(root.CoordinationStage!, root.Version, "early");
-        await Assert.ThrowsAsync<ConflictException>(() =>
-            Service.Execute(root.TaskId, request, ManagerUserId, false, ct));
+        if (type == TaskType.Contribution)
+            await Assert.ThrowsAsync<ConflictException>(() =>
+                Service.Execute(root.TaskId, request, ManagerUserId, false, ct));
         root.Assignments.Add(new() { UserId = SpeakerUserId, TargetQty = 4, AssignedAt = now,
             AssignmentStatus = AssignmentStatus.Active });
         if (type == TaskType.Contribution)
@@ -177,22 +178,48 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             new() { PageSize = 1, Sort = "CreatedAt", Dir = "asc" }, ct);
         Assert.Equal("d", Assert.Single(oldest.Items).Comment);
         Assert.Equal("b", history.Items.Single(p => p.ProposalId == first.ProposalId).Comment);
+        Assert.Equal(0, (await Service.Reports(root.TaskId, ManagerUserId, false, "unassigned", 1, 20, ct)).Total);
         root.RecordingUntil = now.AddMinutes(-1);
         await Db.SaveChangesAsync(ct);
         await Service.Execute(root.TaskId, new AdvanceRequest("Recording", root.Version, "advance"), ManagerUserId, false, ct);
         var review = await Db.WorkTasks.SingleAsync(t => t.ReportRootTaskId == root.TaskId, ct);
         Assert.Equal($"(Câu báo lỗi) {root.Description ?? root.Domain}", review.Description);
         Assert.Equal(3, review.TargetQty);
+        await Service.Tick(root.TaskId, ct);
+        var waiting = await Service.Reports(root.TaskId, ManagerUserId, false, "unassigned", 1, 20, ct);
+        Assert.Equal(3, waiting.Total);
+        foreach (var ids in new List<long>?[] { null, [] })
+            await Assert.ThrowsAsync<UnprocessableException>(() => TaskService.SetAssignmentsAsync(review.TaskId,
+                new() { ProposalIds = ids, Assignments = [new() { UserId = ReviewerUserId }] }, ct, ManagerUserId));
+        var invalid = new SetTaskAssignmentsRequest
+        {
+            ProposalIds = [first.ProposalId!.Value, long.MaxValue],
+            Assignments = [new() { UserId = ReviewerUserId }]
+        };
+        await Assert.ThrowsAsync<ConflictException>(() =>
+            TaskService.SetAssignmentsAsync(review.TaskId, invalid, ct, ManagerUserId));
+        Assert.Equal(3, (await Service.Reports(root.TaskId, ManagerUserId, false, "unassigned", 1, 20, ct)).Total);
+        await TaskService.SetAssignmentsAsync(review.TaskId, new SetTaskAssignmentsRequest
+        {
+            ProposalIds = [first.ProposalId!.Value],
+            Assignments = [new() { UserId = ReviewerUserId }]
+        }, ct, ManagerUserId);
+        Assert.Equal(2, (await Service.Reports(root.TaskId, ManagerUserId, false, "unassigned", 1, 20, ct)).Total);
         var reportTask = Assert.Single((await ReviewService.GetProgressAsync(ReviewerUserId, ct)).ActiveTasks,
             t => t.TaskId == review.TaskId);
         Assert.Equal("Report", System.Text.Json.JsonSerializer.SerializeToElement(reportTask)
             .GetProperty("taskType").GetString());
         var query = new ProposalQueueQuery { ReviewTaskId = review.TaskId };
-        Assert.Equal(3, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
-        await TaskService.SetAssignmentsAsync(review.TaskId, new SetTaskAssignmentsRequest
+        Assert.Equal(1, (await ProposalService.ListAsync(query, ct, ReviewerUserId)).Total);
+        var assignRemaining = new SetTaskAssignmentsRequest
         {
-            Assignments = [new() { UserId = ReviewerUserId }, new() { UserId = second.UserId }]
-        }, ct, ManagerUserId);
+            ProposalIds = waiting.Items.Where(p => p.ProposalId != first.ProposalId).Select(p => p.ProposalId).ToList(),
+            Assignments = [new() { UserId = second.UserId }, new() { UserId = ReviewerUserId }]
+        };
+        await TaskService.SetAssignmentsAsync(review.TaskId, assignRemaining, ct, ManagerUserId);
+        await TaskService.SetAssignmentsAsync(review.TaskId, assignRemaining, ct, ManagerUserId);
+        Assert.Equal(ReviewerUserId, await Db.ScriptProposals.AsNoTracking()
+            .Where(p => p.ProposalId == first.ProposalId).Select(p => p.AssignedReviewerId).SingleAsync(ct));
         var people = await TaskService.GetPeopleAsync(RoleName.Reviewer, ManagerUserId, false, ct);
         foreach (var (user, quota) in new[] { (ReviewerUserId, 2), (second.UserId, 1) })
         {
@@ -216,6 +243,7 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal(1, (await Tasks.GetRowAsync(review.TaskId, ct))!.Done);
         await TaskService.SetAssignmentsAsync(review.TaskId, new SetTaskAssignmentsRequest
         {
+            ProposalIds = mine.Items.Where(p => p.ProposalId != first.ProposalId).Select(p => p.ProposalId).ToList(),
             Assignments = [new() { UserId = second.UserId }]
         }, ct, ManagerUserId);
         Assert.Equal(2, (await ProposalService.ListAsync(query, ct, second.UserId)).Total);
@@ -293,6 +321,34 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         await Db.SaveChangesAsync(ct);
         var detail = await ReviewService.GetForReviewAsync(cs.RecordingId, reviewers[0], ct);
         Assert.Equal(package.Items.Single().RetakeReasons, detail.RetakeReasons);
+
+        var replacement = await CreateUserAsync(NewUniqueEmail(), RoleName.Reviewer);
+        var panel = reviewers.Skip(1).Append(replacement.UserId)
+            .Select(id => new AssignmentQuotaRequest { UserId = id }).ToList();
+        panel[0] = panel[0] with { TargetQty = 0 };
+        panel[1] = panel[1] with { TargetQty = 1 };
+        panel[2] = panel[2] with { TargetQty = 1 };
+        var change = new ChangeReviewersRequest("Retake", root.Version, "one", "selected", panel, [reviewId]);
+        var changed = await Service.Execute(root.TaskId, change, ManagerUserId, false, ct, TaskService);
+        Assert.Equal(reviewId, Assert.Single(changed.ReviewTaskIds!));
+        var retained = panel[0].UserId;
+        Assert.Equal(0, await Db.TaskAssignments.Where(a => a.TaskId == reviewId && a.UserId == retained)
+            .Select(a => a.TargetQty).SingleAsync(ct));
+        Assert.False(await Reviews.IsActiveReviewTaskOfAsync(reviewId, reviewers[0], ct));
+        Assert.True(await Reviews.IsActiveReviewTaskOfAsync(reviewId, replacement.UserId, ct));
+        var advance = new AdvanceRequest("Retake", root.Version, "early-reserve");
+        var reserve = await Service.Execute(root.TaskId, advance, ManagerUserId, false, ct);
+        Assert.Equal("Reserve", reserve.Stage);
+        Assert.Equal(1, reserve.Progress.PendingReview);
+        Assert.Equal(reserve.Version, (await Service.Execute(root.TaskId, advance, ManagerUserId, false, ct)).Version);
+        await Service.Tick(root.TaskId, ct);
+        Assert.Equal(WorkTaskStatus.Completed, (await Db.WorkTasks.SingleAsync(t => t.TaskId == child, ct)).Status);
+        Assert.Contains((await ReviewService.GetProgressAsync(replacement.UserId, ct)).ActiveTasks, t => t.TaskId == reviewId);
+        var all = change with { ExpectedStage = "Reserve", Version = root.Version, RequestId = "all",
+            Scope = "stage", TaskIds = null, Reviewers = reviewers.Select(id => new AssignmentQuotaRequest { UserId = id }).ToList() };
+        await Service.Execute(root.TaskId, all, ManagerUserId, false, ct, TaskService);
+        Assert.False(await Reviews.IsActiveReviewTaskOfAsync(reviewId, replacement.UserId, ct));
+        Assert.Equal(2, await Db.TaskRecordings.CountAsync(r => r.TaskId == reviewId && r.Status == TaskRecordingStatus.Queued, ct));
     }
 
     [Fact]
@@ -591,7 +647,7 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
     }
 
     [Fact]
-    public async Task EarlyFinishUpdatesStageAndTaskStatusTogether()
+    public async Task CompletedTargetStillAdvancesInOrder()
     {
         var ct = TestContext.Current.CancellationToken;
         var root = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
@@ -613,7 +669,11 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         });
         await Db.SaveChangesAsync(ct);
         Assert.Empty(await Tasks.GetAvailableSelectedScriptIdsAsync([spare.ScriptId], root.Domain, WaveId, null, null, false, ct));
-        var result = await Service.Execute(root.TaskId, new AdvanceRequest("Review", 0, "finish"), ManagerUserId, false, ct);
+        var retake = await Service.Execute(root.TaskId, new AdvanceRequest("Review", 0, "retake"), ManagerUserId, false, ct);
+        Assert.Equal("Retake", retake.Stage);
+        var reserve = await Service.Execute(root.TaskId, new AdvanceRequest("Retake", retake.Version, "reserve"), ManagerUserId, false, ct);
+        Assert.Equal("Reserve", reserve.Stage);
+        var result = await Service.Execute(root.TaskId, new AdvanceRequest("Reserve", reserve.Version, "finish"), ManagerUserId, false, ct);
         Assert.Equal(0, result.Progress.ReserveRemaining);
         Assert.Contains(spare.ScriptId, await Tasks.GetAvailableSelectedScriptIdsAsync([spare.ScriptId], root.Domain, WaveId, null, null, false, ct));
         Assert.Equal("Finished", result.Stage);
@@ -621,9 +681,11 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ExpiredRetakeClosesWithItsReviewAfterReassignment(bool partialPair)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task RetakeClosesWithItsReviewAfterReassignment(bool partialPair, bool expired)
     {
         var ct = TestContext.Current.CancellationToken;
         var root = await CreateTaskAsync(WaveId, TaskType.Recording, 1, ManagerUserId);
@@ -689,16 +751,20 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
             failed.TaskId = child.TaskId;
             failed.Status = RecordingStatus.QcFailed;
         }
-        child.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
-        root.RetakeUntil = child.Deadline;
+        if (expired)
+        {
+            child.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1);
+            root.RetakeUntil = child.Deadline;
+        }
         await Db.SaveChangesAsync(ct);
         var early = new ChildRequest("Reserve", [new() { UserId = other.UserId, TargetQty = 1 }],
             root.ReserveUntil.Value, "early", [item.TaskScriptId]);
         await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(root.TaskId, early, ManagerUserId, false, ct));
-        root.CoordinationStage = "Reserve";
-        await Db.SaveChangesAsync(ct);
-        Assert.Empty((await Service.Page(root.TaskId, ManagerUserId, false, null, null, "Reserve", 1, 50, ct)).Items);
-        Assert.Single((await Service.Page(root.TaskId, ManagerUserId, false, null, null, "Retake", 1, 50, ct)).Items);
+        var moved = await Service.Execute(root.TaskId, new AdvanceRequest("Retake", root.Version, "move"), ManagerUserId, false, ct);
+        Assert.Equal("Reserve", moved.Stage);
+        Assert.Equal(1, moved.Progress.UnassignedQty);
+        Assert.Single((await Service.Page(root.TaskId, ManagerUserId, false, null, null, "Reserve", 1, 50, ct)).Items);
+        Assert.Empty((await Service.Page(root.TaskId, ManagerUserId, false, null, null, "Retake", 1, 50, ct)).Items);
         var request = new ChildRequest("Reserve", [new() { UserId = other.UserId, TargetQty = 1 }],
             root.ReserveUntil.Value, "reserve", [item.TaskScriptId]);
         await Assert.ThrowsAsync<UnprocessableException>(() => Service.Execute(root.TaskId,
@@ -796,6 +862,7 @@ public class CoordinationTests(DatabaseFixture fixture) : IntegrationTestBase(fi
         Assert.Equal(AssignmentStatus.Completed, (await Db.TaskAssignments.SingleAsync(a => a.TaskId == child, ct)).AssignmentStatus);
         var progress = await Service.Refresh(root, ct);
         Assert.Equal(1, progress.Approved);
-        Assert.Equal(WorkTaskStatus.Completed, root.Status);
+        Assert.Equal("Retake", root.CoordinationStage);
+        Assert.Equal(WorkTaskStatus.InProgress, root.Status);
     }
 }

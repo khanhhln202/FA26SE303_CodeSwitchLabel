@@ -7,6 +7,8 @@ internal sealed class ReviewProgress
 {
     public long TaskId { get; init; }
     public long ReviewerId { get; init; }
+    public long SpeakerId { get; init; }
+    public string ScriptId { get; init; } = string.Empty;
     public bool Rejected { get; init; }
 
     // Standalone queues use recordings. Linked tasks assign both variants to each reviewer.
@@ -32,7 +34,8 @@ internal sealed class ReviewProgress
                 g.Select(v => v.SentenceVariant).Distinct().Count() == 2)
             .Select(g => new ReviewProgress
             {
-                TaskId = g.Key.TaskId, ReviewerId = g.Key.ReviewerId, Rejected = g.Any(v => v.Rejected)
+                TaskId = g.Key.TaskId, ReviewerId = g.Key.ReviewerId,
+                SpeakerId = g.Key.SpeakerId, ScriptId = g.Key.ScriptId, Rejected = g.Any(v => v.Rejected)
             });
     }
 }

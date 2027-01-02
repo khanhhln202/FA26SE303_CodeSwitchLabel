@@ -9,6 +9,19 @@ namespace CodeSwitchLabel.Tests.Services;
 [Trait("Category", "Unit")]
 public class CoordinationRuleTests
 {
+    [Theory]
+    [InlineData("Recording", "Review")]
+    [InlineData("Review", "Retake")]
+    [InlineData("Retake", "Reserve")]
+    public void ManualAdvanceIgnoresIncompleteWork(string current, string expected)
+    {
+        var task = new WorkTask { TaskType = TaskType.Recording, CoordinationStage = current };
+        var progress = new CoordinationTotals(10, 2, 1, 0, 1, 1, 10, 8, 0);
+        Assert.Equal(expected, CoordinationRules.Next(task, progress));
+        task.CoordinationStage = "Reserve";
+        Assert.Throws<ConflictException>(() => CoordinationRules.Next(task, progress));
+    }
+
     [Fact]
     public void LeapDayCountsAsAFullStageDay()
     {
@@ -49,11 +62,10 @@ public class CoordinationRuleTests
     {
         var t = new WorkTask { TaskType = TaskType.Recording, CoordinationStage = "Review" };
         var p = new CoordinationTotals(600, 600, 550, 550, 0, 50, 50, 0, 40);
-        Assert.Throws<ConflictException>(() => CoordinationRules.Next(t, p, false));
-        Assert.Equal("Retake", CoordinationRules.Next(t, p, true));
+        Assert.Equal("Retake", CoordinationRules.Next(t, p));
         t.CoordinationStage = "Retake";
-        Assert.Equal("Reserve", CoordinationRules.Next(t, p, true));
+        Assert.Equal("Reserve", CoordinationRules.Next(t, p));
         t.CoordinationStage = "Reserve";
-        Assert.Throws<ConflictException>(() => CoordinationRules.Next(t, p, true));
+        Assert.Throws<ConflictException>(() => CoordinationRules.Next(t, p));
     }
 }

@@ -46,32 +46,42 @@ public sealed partial class CoordinationService
         }
         foreach (var p in pending) p.ReviewTaskId = review.TaskId;
         await db.SaveChangesAsync(ct);
-        var users = await db.TaskAssignments.Where(a => a.TaskId == review.TaskId &&
-            a.User.Status == UserStatus.Active && a.User.Role.RoleName == RoleName.Reviewer &&
-            (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed))
-            .OrderBy(a => a.UserId).Select(a => a.UserId).ToListAsync(ct);
-        if (users.Count == 0)
-            users = await db.TaskAssignments.Where(a => (a.Task.RecordingTaskId == root.TaskId || a.TaskId == root.TaskId)
-                && a.Task.Status != WorkTaskStatus.Cancelled && a.User.Status == UserStatus.Active
-                && a.User.Role.RoleName == RoleName.Reviewer &&
-                (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed))
-                .OrderByDescending(a => a.Task.RecordingTaskId == root.TaskId).ThenBy(a => a.UserId)
-                .Select(a => a.UserId).Take(1).ToListAsync(ct);
-        if (users.Count > 0) await AssignReports(review, users, ct);
+    }
+
+    public async Task<PagedResult<ReportItem>> Reports(long id, long actor, bool admin, string status,
+        int page, int pageSize, CancellationToken ct)
+    {
+        await Load(id, actor, admin, ct, false);
+        if (page is < 1 or > 1000000 || pageSize is < 1 or > 200 || status is not ("unassigned" or "pending"))
+            throw CoordinationRules.Invalid("Bộ lọc hoặc phân trang không hợp lệ.");
+        var query = db.ScriptProposals.Where(p => p.Kind == ProposalKind.Report && p.Status == ProposalStatus.Pending &&
+            p.ReviewTask!.ReportRootTaskId == id && p.ReviewTask.Status == WorkTaskStatus.InProgress &&
+            (status == "pending" || p.AssignedReviewerId == null));
+        var total = await query.CountAsync(ct);
+        var items = await query.OrderBy(p => p.ProposalId).Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(p => new ReportItem(p.ProposalId, p.ScriptId, p.AssignedReviewerId, "Pending")).ToListAsync(ct);
+        return new(items, page, pageSize, total);
     }
 
     // The review task is locked before any proposal changes, including draft and resolve.
-    internal async Task AssignReports(WorkTask review, List<long> users, CancellationToken ct)
+    internal async Task AssignReports(WorkTask review, List<long> users, List<long>? proposalIds, CancellationToken ct)
     {
-        var rows = await db.ScriptProposals.Where(p => p.ReviewTaskId == review.TaskId)
+        if (proposalIds is not { Count: > 0 })
+            throw new UnprocessableException("report_assignment_invalid", "Phải chọn ít nhất một câu báo lỗi.");
+        var rows = await db.ScriptProposals.Where(p => p.ReviewTaskId == review.TaskId && p.Kind == ProposalKind.Report)
             .OrderBy(p => p.ProposalId).ToListAsync(ct);
+        var ids = proposalIds.ToHashSet();
+        var pending = rows.Where(p => p.Status == ProposalStatus.Pending).ToList();
+        var targets = pending.Where(p => ids.Contains(p.ProposalId)).ToList();
+        if (ids.Count != proposalIds.Count || ids.Count != targets.Count)
+            throw new ConflictException("report_unavailable", "Danh sách câu báo lỗi không còn hợp lệ.");
         int index = 0;
-        foreach (var p in rows.Where(p => p.Status == ProposalStatus.Pending))
+        foreach (var p in targets)
             p.AssignedReviewerId = users[index++ % users.Count];
 
         // Historical decisions stay on the proposal, but a removed reviewer must
         // not rejoin the panel when another report arrives during a retake.
-        var selected = users.ToHashSet();
+        var selected = pending.Select(p => p.AssignedReviewerId).OfType<long>().ToHashSet();
         var quotas = rows.Where(p => p.AssignedReviewerId is long id && selected.Contains(id))
             .CountBy(p => p.AssignedReviewerId!.Value).ToDictionary();
         var active = await db.TaskAssignments.Where(a => a.TaskId == review.TaskId &&

@@ -268,6 +268,15 @@ public class ReviewRulesTests
     }
 
     [Theory]
+    [InlineData(true, ReviewBlocker.AlreadyReviewedByMe)]
+    [InlineData(false, ReviewBlocker.NotPendingReview)]
+    public void RemovedFromQueuePreservesReviewHistory(bool reviewed, ReviewBlocker expected)
+    {
+        Assert.Equal(expected, ReviewRules.BlockerFor(false, reviewed, RecordingStatus.PendingReview,
+            1, Required, inQueue: false));
+    }
+
+    [Theory]
     [InlineData(RecordingStatus.PendingReview)]
     [InlineData(RecordingStatus.Approved)]
     [InlineData(RecordingStatus.Rejected)]
