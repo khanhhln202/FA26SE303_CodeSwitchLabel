@@ -10,6 +10,11 @@ internal static class ActiveTaskVisibility
         from source in db.WorkTasks
         join root in db.WorkTasks on (source.ParentTaskId ?? source.TaskId) equals root.TaskId
         where root.CoordinationStage == null ||
+            (forReviewer && (root.CoordinationStage == "Retake" || root.CoordinationStage == "Reserve") &&
+                db.WorkTasks.Any(panel => panel.RecordingTaskId == source.TaskId &&
+                    panel.Status == WorkTaskStatus.InProgress &&
+                    panel.TaskRecordings.Any(r => r.Status == TaskRecordingStatus.Queued &&
+                        r.Recording.Status == RecordingStatus.PendingReview))) ||
             (source.ParentTaskId == null
                 ? root.CoordinationStage == (forReviewer ? "Review" :
                     source.TaskType == TaskType.Recording ? "Recording" : "Contribution")

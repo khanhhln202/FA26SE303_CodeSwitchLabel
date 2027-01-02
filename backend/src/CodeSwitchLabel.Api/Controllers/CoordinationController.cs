@@ -10,6 +10,27 @@ namespace CodeSwitchLabel.Api.Controllers;
 [ApiController, Route("api/tasks/{id:long}"), Tags(ApiTags.Coordination), Authorize(Roles = "TaskManager,Admin")]
 public class CoordinationController(CoordinationService service) : ControllerBase
 {
+    /// <summary>Liệt kê báo lỗi của nhiệm vụ gốc theo trang.</summary>
+    /// <remarks>status=unassigned chỉ lấy câu chưa giao. status=pending lấy cả câu đã giao đang chờ duyệt.</remarks>
+    [HttpGet("reports")]
+    public Task<PagedResult<ReportItem>> Reports(long id, CancellationToken ct, string status = "unassigned",
+        int page = 1, int pageSize = 20) => service.Reports(id, Actor, Admin, status, page, pageSize, ct);
+
+    /// <summary>Đổi người duyệt ghi âm trong bước Duyệt, Ghi bù hoặc Dự phòng.</summary>
+    /// <remarks>
+    /// Lấy expectedStage, version và reviewTaskIds từ GET coordination. Đặt scope là selected và
+    /// gửi taskIds gồm các mã nhiệm vụ duyệt được chọn, hoặc dùng stage và bỏ taskIds.
+    /// Mỗi phần tử reviewers gồm userId và targetQty tùy chọn, tính theo cặp và bao gồm phần đã duyệt.
+    /// Ví dụ 100 cặp với 3 vòng cần 200 lượt, có thể chia 80, 70 và 50. Phần còn lại chia cho người
+    /// không có targetQty. Khi thay một RV và bỏ trống mọi chỉ tiêu, người mới nhận phần còn lại
+    /// của người bị thay. Các phiếu trước đó vẫn thuộc về tác giả cũ.
+    /// Dùng lại requestId khi gửi lại cùng thao tác.
+    /// </remarks>
+    [HttpPut("coordination/reviewers")]
+    public Task<CoordinationResult> ChangeReviewers(long id, ChangeReviewersRequest request,
+        [FromServices] CodeSwitchLabel.Services.Abstractions.ITaskService tasks, CancellationToken ct) =>
+        service.Execute(id, request, Actor, Admin, ct, tasks);
+
     long Actor => User.GetUserId();
     bool Admin => User.IsInRole("Admin");
 
@@ -46,7 +67,8 @@ public class CoordinationController(CoordinationService service) : ControllerBas
     /// <summary>Chuyển giai đoạn theo phiên bản đang xem.</summary>
     /// <remarks>
     /// Gửi version và `expectedStage` lấy từ trạng thái vừa đọc. Nếu một trong hai đã thay đổi, trả 409
-    /// `stale_stage`. Khi gặp `stage_incomplete`, hoàn tất chia việc trước khi chuyển sang kiểm duyệt. Dùng
+    /// `stale_stage`. Ghi âm cho phép chuyển sớm theo thứ tự Recording → Review → Retake → Reserve.
+    /// Điều kiện đóng thiếu và chuyển bước của nhiệm vụ đóng góp vẫn áp dụng. Dùng
     /// lại cùng `requestId` khi gửi lại chính yêu cầu bị gián đoạn. Mã dài tối đa 128 ký tự.
     /// Nếu cùng người gửi lại đúng nội dung, hệ thống trả kết quả đã lưu. Đổi nội dung nhưng giữ mã
     /// của lần chuyển trước trên cùng nhiệm vụ sẽ gây 409 `request_id_reused`.

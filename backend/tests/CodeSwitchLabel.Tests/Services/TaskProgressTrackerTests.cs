@@ -346,6 +346,8 @@ public sealed class TaskProgressTrackerTests
         _tasks.Setup(t => t.GetSkippedScriptItemsForSpeakerAsync(
                 recording.ScriptId, recording.SpeakerId, 7, It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
+        _tasks.Setup(t => t.AllocateIncomingPairAsync(8, recording.SpeakerId, recording.ScriptId,
+            It.IsAny<CancellationToken>())).Returns(System.Threading.Tasks.Task.CompletedTask).Verifiable();
         _tasks.Setup(t => t.GetReviewTaskIdsForRecordingTaskAsync(7, 1, It.IsAny<CancellationToken>()))
             .ReturnsAsync([8]);
         _tasks.Setup(t => t.AddRecordingItems(It.IsAny<IEnumerable<TaskRecording>>()))
@@ -360,6 +362,7 @@ public sealed class TaskProgressTrackerTests
 
         // Assert — chỉ task Review ghép cặp nhận mục Queued.
         Assert.Single(added);
+        _tasks.Verify();
         Assert.Equal(8, added[0].TaskId);
         Assert.All(added, i =>
         {

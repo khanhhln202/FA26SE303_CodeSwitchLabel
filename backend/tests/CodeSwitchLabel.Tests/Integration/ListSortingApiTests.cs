@@ -54,9 +54,13 @@ public sealed class ListSortingApiTests(DatabaseFixture fixture) : ApiTestBase(f
         var tangDan = await ScriptIdsAsync("page=1&pageSize=50&sort=scriptId&dir=asc", admin);
         var giamDan = await ScriptIdsAsync("page=1&pageSize=50&sort=scriptId&dir=desc", admin);
 
-        Assert.NotEmpty(tangDan);
-        // List.Reverse() đổi tại chỗ và trả void — cần bản LINQ mới lấy được danh sách mới.
-        Assert.Equal(tangDan, giamDan.AsEnumerable().Reverse());
+        // Khi có hơn 50 câu, hai trang đầu chứa hai đầu khác nhau của danh sách.
+        Assert.True(tangDan.Count > 1);
+        Assert.Equal(tangDan.Count, giamDan.Count);
+        Assert.Equal(tangDan.Order(StringComparer.Ordinal), tangDan);
+        Assert.Equal(giamDan.OrderDescending(StringComparer.Ordinal), giamDan);
+        if (tangDan.Count < 50)
+            Assert.Equal(tangDan, giamDan.AsEnumerable().Reverse());
     }
 
     [Fact]

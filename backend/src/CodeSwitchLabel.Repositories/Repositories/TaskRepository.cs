@@ -73,6 +73,8 @@ public interface ITaskRepository
 
     void Add(WorkTask task);
     void AddAssignment(TaskAssignment assignment);
+    Task AllocateIncomingPairAsync(long taskId, long speakerId, string scriptId, CancellationToken ct);
+    Task<bool> AllocateReviewPairsAsync(long taskId, int majority, CancellationToken ct);
     void AddScriptItems(IEnumerable<TaskScript> items);
     void AddRecordingItems(IEnumerable<TaskRecording> items);
     void Remove(TaskScript item);

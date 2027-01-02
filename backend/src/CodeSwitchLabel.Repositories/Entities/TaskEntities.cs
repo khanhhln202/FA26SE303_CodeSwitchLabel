@@ -192,3 +192,11 @@ public class WaveRegistration
     public Wave Wave { get; set; } = null!;
     public AppUser Speaker { get; set; } = null!;
 }
+
+public sealed class ReviewPairSlot
+{
+    public long TaskId { get; set; }
+    public long ReviewerId { get; set; }
+    public long SpeakerId { get; set; }
+    public string ScriptId { get; set; } = string.Empty;
+}

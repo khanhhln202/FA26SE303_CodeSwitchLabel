@@ -11,7 +11,10 @@ public class SourceCorpusOptions
     public int LeaseSeconds { get; set; } = 90;
     public int RetryDelaySeconds { get; set; } = 30;
 
-    // Lower this for memory-constrained local recognizers.
+    // Độ dài mỗi lượt gửi cho bộ nhận dạng, tính bằng giây.
+    // Đặt 0 để KHÔNG BAO GIỜ cắt: cả video đi trong một lượt, giữ nguyên ngữ cảnh. Chỉ dùng
+    // được khi ASR chạy trên dịch vụ ngoài; bản tại chỗ 2 GB sẽ hết bộ nhớ với video dài.
+    // Hạ thấp khi dùng bộ nhận dạng tại chỗ bị giới hạn bộ nhớ.
     public int RecognitionWindowSeconds { get; set; } = 600;
 
     public const string SectionName = "SourceCorpus";

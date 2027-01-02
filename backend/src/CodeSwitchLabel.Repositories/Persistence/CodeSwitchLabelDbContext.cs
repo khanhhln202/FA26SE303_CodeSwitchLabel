@@ -520,6 +520,12 @@ public class CodeSwitchLabelDbContext(DbContextOptions<CodeSwitchLabelDbContext>
                 .HasFilter("assignee_user_id IS NULL");
         });
 
+        modelBuilder.Entity<ReviewPairSlot>(e =>
+        {
+            e.ToTable("review_pair_slot");
+            e.HasKey(x => new { x.TaskId, x.ReviewerId, x.SpeakerId, x.ScriptId });
+        });
+
         modelBuilder.Entity<TaskRecording>(e =>
         {
             e.ToTable("task_recording");

@@ -40,6 +40,10 @@ export const coordinationService = {
     return { ...first, items };
   },
 
+  assignReports: (id, users, proposalIds) => put(`/api/tasks/${id}/assignments`, {
+    assignments: users.map((userId) => ({ userId })), proposalIds,
+  }, slim),
+  getReports: (id) => fetchAllPages((params) => get(`/api/tasks/${id}/reports`, { ...params, status: "pending" })),
   getRecordings: (taskId) => fetchAllPages((params) => get("/api/recordings", { ...params, taskId })),
 
   // Tối đa `count` câu còn sẵn sàng của 1 kho

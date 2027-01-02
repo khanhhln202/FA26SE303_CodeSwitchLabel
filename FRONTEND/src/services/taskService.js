@@ -252,6 +252,7 @@ export const taskService = {
       ? { assignments: data }
       : {
           assignments: data?.assignments || [],
+          ...(data?.proposalIds && { proposalIds: data.proposalIds }),
           ...(data?.recordingTaskId !== undefined ? { recordingTaskId: Number(data.recordingTaskId) } : {}),
           ...(data?.reviewers !== undefined ? { reviewers: data.reviewers } : {}),
           // Reviewer của nhiệm vụ duyệt ghép cặp, lưu cùng giao dịch với speaker

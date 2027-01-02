@@ -88,7 +88,8 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         if (paired != null) paired.EnforceDeadline = false;
     }
 
-    public async Task<CoordinationResult> Execute(long id, object command, long? actor, bool admin, CancellationToken ct)
+    public async Task<CoordinationResult> Execute(long id, object command, long? actor, bool admin, CancellationToken ct,
+        Abstractions.ITaskService? assignmentService = null)
     {
         await using var tx = await tasks.BeginTransactionAsync(ct);
         var root = await Load(id, actor, admin, ct);
@@ -96,6 +97,7 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         var key = command switch
         {
             AdvanceRequest a => a.RequestId,
+            ChangeReviewersRequest change => change.RequestId,
             ReserveRequest r => r.RequestId,
             ChildRequest c => c.RequestId,
             SplitChildrenRequest split => split.RequestId,
@@ -119,21 +121,29 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         var state = await Read(root, ct);
         var children = new List<long>();
         var assigned = 0;
+        long[]? reviewTaskIds = null;
         switch (command)
         {
+            case ChangeReviewersRequest change:
+                if (assignmentService == null || actor == null) throw Invalid("Thiếu người điều phối.");
+                reviewTaskIds = await ReplaceReviewers(root, change, assignmentService, actor.Value, admin, ct);
+                break;
             case AdvanceRequest a:
                 if (a.Version != root.Version || a.ExpectedStage != root.CoordinationStage)
                     throw new ConflictException("stale_stage", "Giai đoạn hoặc phiên bản đã thay đổi.");
                 var due = Until(root) <= now;
-                if (!due && root.CoordinationStage is "Recording" or "Contribution" &&
+                if (!due && root.CoordinationStage == "Contribution" &&
                     state.Progress.Submitted < state.Progress.TargetQty &&
                     !await db.TaskAssignments.AnyAsync(x => x.TaskId == id &&
                         (x.AssignmentStatus == AssignmentStatus.Active || x.AssignmentStatus == AssignmentStatus.Completed), ct))
                     throw new ConflictException("stage_incomplete", "Cần chia việc trước khi chuyển sang kiểm duyệt.");
-                var next = Next(root, state.Progress, due);
+                var next = Next(root, state.Progress);
                 root.CoordinationStage = next;
-                if (next == "Review" && root.TaskType == TaskType.Recording)
+                if (root.TaskType == TaskType.Recording && next != "Finished")
+                {
                     await EnsureReportReview(root, ct);
+                    await CarryForward(root, state, now, ct);
+                }
                 if (next == "Retake" && root.RetakeUntil > now)
                     await AutoRetake(root, state, children, ct);
                 if (next == "Reserve")
@@ -166,10 +176,11 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         await db.SaveChangesAsync(ct);
         var current = command is CloseShortRequest
             ? state.Progress with { ReserveRemaining = 0, UnassignedQty = 0 }
-            : ordinaryReserve ? (await Read(root, ct)).Progress : await Refresh(root, ct);
+            : ordinaryReserve ? (await Read(root, ct)).Progress
+            : await Refresh(root, ct, enteringReserve: command is AdvanceRequest && root.CoordinationStage == "Reserve");
         var child = children.Count == 1 ? (await Family([children[0]], ct))[children[0]] : null;
         var result = new CoordinationResult(id, root.CoordinationStage, root.Version, now, current, children.ToArray(), assigned, child,
-            (command as CloseShortRequest)?.Reason.Trim());
+            (command as CloseShortRequest)?.Reason.Trim(), reviewTaskIds);
         db.CoordinationEvents.Add(new CoordinationEvent
         {
             TaskId = id,
@@ -225,6 +236,78 @@ public sealed partial class CoordinationService(CodeSwitchLabelDbContext db, ITa
         foreach (var review in reviews) review.Status = WorkTaskStatus.Completed;
         await db.SaveChangesAsync(ct);
         if (root.WaveId.HasValue) await waves.RefreshStatusAsync(root.WaveId.Value, ct);
+    }
+
+    // A recording source has a unique paired review (uq_task_review_recording_pair).
+    // Move its queue in place so existing votes retain their task and recording IDs.
+    async Task CarryForward(WorkTask root, Snapshot state, DateTimeOffset now, CancellationToken ct)
+    {
+        var deadline = Until(root);
+        var reports = await db.WorkTasks.SingleOrDefaultAsync(t => t.ReportRootTaskId == root.TaskId &&
+            t.Status == WorkTaskStatus.InProgress, ct);
+        if (reports != null) reports.Deadline = deadline;
+        if (root.CoordinationStage == "Review") return;
+
+        var ids = state.Children.Select(c => c.TaskId).Append(root.TaskId).ToArray();
+        var panels = await LinkedReviews(ids).Where(t => t.Status != WorkTaskStatus.Cancelled &&
+            t.TaskRecordings.Any(r => r.Status == TaskRecordingStatus.Queued)).OrderBy(t => t.TaskId).ToListAsync(ct);
+        foreach (var panel in panels)
+        {
+            panel.Deadline = deadline;
+            panel.Status = WorkTaskStatus.InProgress;
+        }
+        if (root.CoordinationStage != "Reserve") return;
+        var retiring = state.Children.Where(c => c.ChildKind == "Retake").ToArray();
+        foreach (var child in retiring)
+            child.Status = WorkTaskStatus.Completed;
+        var retiringIds = retiring.Select(c => c.TaskId).ToArray();
+        var entries = await db.Rework.Where(r => r.RootTaskId == root.TaskId && r.State == "Assigned" &&
+            retiringIds.Contains(r.ChildTaskId!.Value)).ToListAsync(ct);
+        foreach (var entry in entries)
+        {
+            entry.State = "Released";
+            entry.ResolvedAt = now;
+        }
+        var finished = await LinkedReviews(retiringIds).Where(t => t.Status == WorkTaskStatus.InProgress &&
+            !t.TaskRecordings.Any(r => r.Status == TaskRecordingStatus.Queued)).ToListAsync(ct);
+        foreach (var panel in finished) panel.Status = WorkTaskStatus.Completed;
+        await db.SaveChangesAsync(ct);
+    }
+
+    IQueryable<WorkTask> CurrentPanels(WorkTask root)
+    {
+        var sources = db.WorkTasks.Where(t => t.ParentTaskId == root.TaskId && t.Status != WorkTaskStatus.Cancelled);
+        return db.WorkTasks.Where(t => t.TaskType == TaskType.Review && t.Status == WorkTaskStatus.InProgress &&
+            (t.RecordingTaskId == root.TaskId || sources.Any(c => c.TaskId == t.RecordingTaskId)) &&
+            (t.TaskRecordings.Any(r => r.Status == TaskRecordingStatus.Queued && r.Recording.Status == RecordingStatus.PendingReview) ||
+             (root.CoordinationStage == "Review" && t.RecordingTaskId == root.TaskId) ||
+             sources.Any(c => c.TaskId == t.RecordingTaskId && c.ChildKind == root.CoordinationStage &&
+                c.Status == WorkTaskStatus.InProgress)));
+    }
+
+    async Task<long[]> ReplaceReviewers(WorkTask root, ChangeReviewersRequest change,
+        Abstractions.ITaskService service, long actor, bool admin, CancellationToken ct)
+    {
+        if (change.Version != root.Version || change.ExpectedStage != root.CoordinationStage)
+            throw new ConflictException("stale_stage", "Giai đoạn hoặc phiên bản đã thay đổi.");
+        if (root.TaskType != TaskType.Recording || root.CoordinationStage is not ("Review" or "Retake" or "Reserve") ||
+            change.Reviewers is not { Count: > 0 } || change.Reviewers.Any(r => r == null) ||
+            change.Scope is not ("selected" or "stage") ||
+            (change.Scope == "selected" ? change.TaskIds is not { Count: > 0 } : change.TaskIds != null))
+            throw Invalid("Chọn phạm vi và danh sách người duyệt hợp lệ.");
+
+        var panels = CurrentPanels(root);
+        if (change.TaskIds is { } selected) panels = panels.Where(t => selected.Contains(t.TaskId));
+        var ids = await panels.OrderBy(t => t.TaskId).Select(t => t.TaskId).ToArrayAsync(ct);
+        if (ids.Length == 0 || change.TaskIds != null && ids.Length != change.TaskIds.Count)
+            throw Invalid("Chọn nhiệm vụ duyệt đang hoạt động của giai đoạn này.");
+        var request = new SetTaskAssignmentsRequest
+        {
+            Assignments = change.Reviewers
+        };
+        foreach (var id in ids)
+            await service.SetAssignmentsAsync(id, request, ct, actor, admin, false);
+        return ids;
     }
 
     public async Task Tick(long id, CancellationToken ct)

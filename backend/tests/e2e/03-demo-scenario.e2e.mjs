@@ -154,7 +154,11 @@ S('3.4', 'reviewer', 'POST', `/api/scripts/${maChoDuyet}/review`, await call(T.r
   editedViContent: nhieuHon
     ? '[vi]Cô vừa đăng bài kiểm tra ngắn mới lên mạng, cả lớp làm trước tối nay nhé.'
     : '[vi]Cô vừa đăng bài kiểm tra ngắn mới lên hệ thống, cả lớp làm trước tối nay nhé.',
-  comment: 'Thêm "lên hệ thống" cho rõ nghĩa'
+  editedAlignment: [
+    { source: 'quiz', target: 'bài kiểm tra ngắn' },
+    ...(nhieuHon ? [{ source: 'online', target: 'mạng' }] : [])
+  ],
+  comment: 'Làm rõ nơi đăng bài kiểm tra'
 }), 200, (b) => ({ status: b.status }));
 // Admin nhập file xong câu đã Sẵn sàng, nên duyệt lại trả 409 — không còn bước duyệt sau import.
 S('3.5', 'reviewer', 'POST', `/api/scripts/${maNhap}/review`, await call(T.reviewer, 'POST', `/api/scripts/${maNhap}/review`,

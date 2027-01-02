@@ -96,6 +96,8 @@ public class TaskProgressTracker(
         }));
 
         await tasks.SaveChangesAsync(ct);
+        foreach (var reviewId in reviewTaskIds.Order())
+            await tasks.AllocateIncomingPairAsync(reviewId, recording.SpeakerId, recording.ScriptId, ct);
     }
 
     public async Task OnReviewSubmittedAsync(

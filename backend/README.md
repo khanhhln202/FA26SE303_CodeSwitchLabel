@@ -266,7 +266,7 @@ Lỗi 429 dùng Retry-After hoặc 5 phút. Lỗi 403 và 404 chờ 30 phút, l�
 Task Manager giao nhiệm vụ duyệt cho Reviewer **trước khi có bản ghi** là chuyện thường — hàng chờ
 lúc đó trống. Speaker thu xong (bản `pending_review`), hệ thống tự thêm bản ghi vào **mọi task duyệt
 chưa huỷ của cùng đợt** (`task_recording`, trạng thái `queued`), kể cả task đã đủ chỉ tiêu —
-TEAM_016: KPI đo chứ không khoá. Task Manager không phải "Thêm mục" lần nữa; cách thêm tay/autoFill
+quyền nhận cặp mới phụ thuộc chỉ tiêu của từng Reviewer. Task Manager không phải "Thêm mục" lần nữa; cách thêm tay/autoFill
 vẫn giữ nguyên cho việc điều chỉnh.
 
 - Bản **trượt QC** (`qc_failed`) không bao giờ tới vòng duyệt nên không vào hàng chờ.
@@ -357,7 +357,11 @@ Với bản cũ, sao lưu rồi áp dụng [V91](../migrations/V91__reviewer_rem
 để cho phép chỉ tiêu bằng 0. Tiếp theo áp dụng [V92](../migrations/V92__minimum_human_reviews.sql)
 trước khi khởi động API mới. V92 đặt cấu hình cũ dưới 2 lượt về mặc định 3,
 chặn mức dưới 2 và chỉ cho AI bỏ phiếu sau hai phiếu khác nhau của người duyệt.
-Các bản ghi đã chốt giữ nguyên kết quả. Tạm dừng giao việc và duyệt, kiểm tra chuỗi kết nối
+Với database ở V92, chạy [V93](../migrations/V93__review_pair_slots.sql) trước khi bật API mới.
+Bảng review_pair_slot lưu phần việc theo nhiệm vụ duyệt, người duyệt, người đọc và câu.
+Các nhiệm vụ cũ vẫn kiểm tra chỉ tiêu từ phiếu đã lưu. Khi quản lý chia lại, hệ thống
+ghi nhận các cặp đang chờ theo phân công mới. Các bản ghi đã chốt giữ nguyên kết quả.
+Tạm dừng giao việc và duyệt, kiểm tra chuỗi kết nối
 rồi chạy từ thư mục API đã publish. Lưu kết quả xem trước trước khi áp dụng.
 
 ```sh
@@ -421,6 +425,34 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
   lấy câu dự phòng cho đúng Speaker. Speaker có thể báo lỗi tiếp trên câu thay thế. Khi hết
   câu dự phòng, Speaker tiếp tục làm các câu còn lại. Manager bổ sung câu qua
   `POST /api/tasks/{id}/reserve` để giao lại các vị trí đang thiếu.
+- **Chia báo lỗi khi quản lý xác nhận.** Đọc `GET /api/tasks/{rootId}/coordination` để lấy
+  `reportReview.reportReviewTaskId`. Xem các câu chưa giao qua
+  `GET /api/tasks/{rootId}/reports?status=unassigned&page=1&pageSize=20`.
+  Gửi `PUT /api/tasks/{reportReviewTaskId}/assignments` với
+  `{"assignments":[{"userId":7}],"proposalIds":[101,103]}` để chỉ chia hai câu.
+  Bắt buộc gửi `proposalIds` khi giao hoặc giao lại câu báo lỗi. Danh sách phải có ít nhất một ID và không trùng lặp.
+- **Đổi người duyệt.** Lấy `stage`, `version` và `reviewTaskIds` từ API điều phối.
+  Ví dụ gửi `PUT /api/tasks/{rootId}/coordination/reviewers` với
+  `{"expectedStage":"Retake","version":4,"requestId":"rv-42","scope":"selected","taskIds":[64],"reviewers":[{"userId":7},{"userId":8},{"userId":9}]}`.
+  Dùng mã nhiệm vụ duyệt, không dùng mã nhiệm vụ của người đọc.
+  Có thể gửi `targetQty` cho từng người. Với 100 cặp, cấu hình 3 vòng cần 200 lượt để đạt đa số.
+  Ví dụ `[{"userId":7,"targetQty":80},{"userId":8,"targetQty":70},{"userId":9}]`
+  giao 80, 70 và 50 lượt khi chưa có ai duyệt. Chỉ tiêu tính theo cặp, gồm cả phần người đó đã làm.
+  Các lượt đã hoàn thành của người rời nhóm vẫn tính vào tổng. API trả 422 nếu chia thiếu, dư
+  hoặc giảm chỉ tiêu dưới số cặp đã hoàn thành. Hệ thống giữ chỗ cho từng cặp được giao.
+  Sau khi đủ chỉ tiêu, RV vẫn có thể hoàn tất bản thứ hai của cặp đã bắt đầu hoặc phân xử
+  khi các phiếu trước bất đồng và bản ghi chưa đạt đa số.
+  Khi thay một người và bỏ trống toàn bộ chỉ tiêu, hệ thống giữ phần của các thành viên khác.
+  Ví dụ người cũ đã hoàn thành 20/66 cặp thì người mới nhận 46. Một cặp mới duyệt đạt một bản
+  vẫn tính là chưa hoàn thành.
+  Với `pairedReviewers`, gửi toàn bộ chỉ tiêu bằng số cặp của nhiệm vụ là cách FE cũ yêu cầu chia tự động.
+  Để đổi cả bước, dùng `"scope":"stage"` và bỏ `taskIds`. Hệ thống giữ phiếu cũ và tính chỉ tiêu theo từng nhiệm vụ.
+- **Chuyển sớm.** Gửi `POST /api/tasks/{rootId}/advance` với
+  `{"expectedStage":"Retake","version":5,"requestId":"move-43"}`.
+  Mỗi lần chuyển đi một bước theo thứ tự Recording → Review → Retake → Reserve.
+  Dùng lại cùng mã khi thử lại đúng yêu cầu. Nếu gặp `stale_stage`, đọc lại trạng thái trước khi thao tác.
+  Bản chờ duyệt giữ nguyên mã và phiếu khi chuyển. Khi giao câu mới thu một bản cho người dự phòng,
+  hệ thống lưu bản lẻ vào lịch sử và yêu cầu người mới thu đủ hai bản.
 - **Duyệt ghi âm và duyệt bù tính theo cặp câu.** Với task gắn qua `recordingTaskId`,
   mỗi Reviewer hoàn thành một câu khi duyệt đạt cả hai bản của cùng Speaker hoặc từ chối
   một bản. Quyết định cá nhân và kết quả biểu quyết chung được tính riêng.
@@ -458,8 +490,8 @@ Task mới tạo ra đã là `InProgress` — không còn `Draft`/`Open` (TEAM_0
 - **Trạng thái task tự tính lại** từ số liệu thật sau mỗi việc xảy ra (đạt chỉ tiêu →
   `Completed`, chưa đạt → `InProgress`); chỉ còn ba giá trị (`InProgress`/`Completed`/`Cancelled`).
   **TEAM_016**: `Completed` KHÔNG khoá công việc — người nhận còn lượt giao `Active` hoặc
-  `Completed` vẫn thu/duyệt thêm được (KPI chỉ để đo, không để chặn); chỉ `Cancelled` mới cấm
-  hoàn toàn.
+  `Completed` vẫn có thể làm tiếp nếu còn quyền. Với nhiệm vụ duyệt ghép cặp, chỉ tiêu cá nhân
+  giới hạn số cặp được bắt đầu. `Cancelled` khóa hoàn toàn.
   Task Manager đổi tay được qua `PATCH /api/tasks/{id}` với `status` — `Cancelled` bấm tay
   y hệt nút Huỷ (mọi lượt giao đang chờ `Active` cũng chuyển `cancelled`; lượt đã `Completed`
   giữ nguyên dấu đã đạt quota). Trạng thái đợt thì

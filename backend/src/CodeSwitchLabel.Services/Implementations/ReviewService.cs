@@ -91,8 +91,7 @@ public class ReviewService(
         var isActive = await reviews.IsActiveReviewTaskOfAsync(taskId, reviewerId, ct);
         var isAssignedVideoTask = await reviews.IsVideoReviewTaskOfAsync(taskId, reviewerId, ct);
 
-        // task đã đủ chỉ tiêu vẫn duyệt tiếp được (isActive=true);
-        // chỉ task đã huỷ mới rơi vào nhánh xem lại read-only dưới đây.
+        // History remains readable when the assignment no longer accepts votes.
         if (!isActive && !isAssignedVideoTask && !await reviews.IsReviewTaskOfAsync(taskId, reviewerId, ct))
         {
             throw new ForbiddenException(
@@ -127,7 +126,7 @@ public class ReviewService(
         // Một lần lấy đủ hai bản của mọi cặp câu trên trang, thay vì gọi N lần cho từng dòng.
         // Ưu tiên bản đang hiệu lực, sau đó mới lấy lần thu gần nhất.
         var pairs = (await reviews.GetSummariesByScriptsAsync(
-                [.. rows.Select(r => r.ScriptId).Distinct()], reviewerId, ct))
+                [.. rows.Select(r => r.ScriptId).Distinct()], reviewerId, taskId, ct))
             .GroupBy(r => (r.SpeakerId, r.ScriptId))
             .ToDictionary(
                 g => g.Key,
@@ -174,7 +173,8 @@ public class ReviewService(
                     x.MyReviewDone,
                     ReviewRules.BlockerFor(
                         x.SpeakerId == reviewerId, x.MyReviewDone, x.Status, x.ReviewsDone,
-                        roundsRequired, hasQcFailedSibling),
+                        roundsRequired, hasQcFailedSibling,
+                        inQueue: isActive && x.WithinQuota && x.QueueStatus == TaskRecordingStatus.Queued),
                     pair is not null && pair.TryGetValue(other, out sibling)
                         ? new ReviewSiblingDto(
                             sibling.RecordingId, sibling.SentenceVariant,
@@ -184,7 +184,7 @@ public class ReviewService(
                             ReviewRules.BlockerFor(
                                 x.SpeakerId == reviewerId, sibling.MyReviewDone,
                                 sibling.Status, sibling.ReviewsDone, roundsRequired,
-                                x.Status == RecordingStatus.QcFailed))
+                                x.Status == RecordingStatus.QcFailed, inQueue: isActive && sibling.InQueue))
                         : null);
             })
             .ToList();
@@ -324,6 +324,9 @@ public class ReviewService(
                     "Bản còn lại của cặp bị lỗi chất lượng; cần thu lại bản lỗi trước khi duyệt cặp câu.");
         }
 
+        if (await db.TaskRecordings.AnyAsync(q => q.RecordingId == recordingId &&
+            q.Task.RecordingTaskId != null && q.Status == TaskRecordingStatus.Queued, ct))
+            await ResolveTaskAsync(null, reviewerId, recordingId, ct, lockQuota: false);
         return await BuildPayloadAsync(recording, siblings, existing.Count, roundsRequired, reviewerId, ct);
     }
 
@@ -604,6 +607,8 @@ public class ReviewService(
         await EnsureReviewStageAsync(recording, ct);
 
         var reasons = await LoadActiveReasonsAsync(codes, ct);
+
+        await ResolveTaskAsync(null, reviewerId, recordingId, ct);
 
         // Xoá mềm: câu chuyển sang 'deactivated' nên trigger fn_script_queue_sync rút nó
         // khỏi MỌI chặng — không ai nhận lại được nữa, không quay vòng trong kho.
@@ -943,15 +948,27 @@ public class ReviewService(
     }
 
     private async Task<TaskRecording?> ResolveTaskAsync(
-        long? taskId, long reviewerId, string recordingId, CancellationToken ct)
+        long? taskId, long reviewerId, string recordingId, CancellationToken ct, bool lockQuota = true)
     {
+        // Serialize claims for different pairs against the same remaining quota.
+        // The next query sees the preceding transaction's votes under READ COMMITTED.
+        if (lockQuota) await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT t.task_id FROM task t JOIN task_recording q ON t.task_id = q.task_id
+            WHERE q.recording_id = {recordingId} AND t.recording_task_id IS NOT NULL
+              AND q.status = 'queued' ORDER BY t.task_id FOR UPDATE OF t
+            """, ct);
         bool IsExpired(TaskRecording item) =>
             item.Task.EnforceDeadline && item.Task.Deadline < clock.GetUtcNow();
 
         if (taskId.HasValue)
         {
-            var assigned = await reviews.GetQueuedTaskRecordingAsync(taskId.Value, reviewerId, recordingId, ct)
-                   ?? throw new ForbiddenException(
+            var assigned = await reviews.GetQueuedTaskRecordingAsync(taskId.Value, reviewerId, recordingId, ct);
+            // The client submits both takes sequentially. A negative vote can finish the
+            // pair for this reviewer before the second request reaches the queue.
+            if (assigned == null && await reviews.IsPairAlreadyRejectedAsync(taskId.Value, reviewerId, recordingId, ct))
+                throw new ConflictException("recording_not_reviewable", "Bạn đã từ chối cặp bản ghi này.");
+            if (assigned == null)
+                throw new ForbiddenException(
                        "task_not_reviewable",
                        $"Task #{taskId} không phải task duyệt đang giao cho bạn, hoặc bản ghi {recordingId} không còn chờ trong task đó.");
             if (IsExpired(assigned))

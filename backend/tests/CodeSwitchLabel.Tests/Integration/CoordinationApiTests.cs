@@ -85,6 +85,13 @@ public class CoordinationApiTests(DatabaseFixture fixture) : ApiTestBase(fixture
         }, token);
         Assert.Equal(HttpStatusCode.OK, schedule.StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await GetAsync(path + "/coordination", token)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await GetAsync(path + "/reports", token)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await GetAsync(path + "/reports", await GetSpeakerTokenAsync())).StatusCode);
+        var change = new { expectedStage = "Review", version = 0, requestId = "stale-reviewers",
+            scope = "stage", reviewers = new[] { new { userId = 1 } } };
+        Assert.Equal(HttpStatusCode.Forbidden, (await PutAsync(path + "/coordination/reviewers",
+            change, await GetSpeakerTokenAsync())).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await PutAsync(path + "/coordination/reviewers", change, token)).StatusCode);
         var invalidChild = await PostAsync(path + "/children", new
         {
             kind = "Retake", assignments = new object?[] { null }, deadline = now.AddDays(6), requestId = "null-entry"
@@ -95,7 +102,9 @@ public class CoordinationApiTests(DatabaseFixture fixture) : ApiTestBase(fixture
         var command = new { expectedStage = "Recording", version = 0, requestId = "old" };
         Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(path + "/advance", command, await GetSpeakerTokenAsync())).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(path + "/advance", command, token)).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(path + "/advance", command with { version = 1 }, token)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(path + "/advance", command with { version = 1 }, token)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(path + "/advance",
+            command with { version = 1, requestId = "stale" }, token)).StatusCode);
     }
 }
 

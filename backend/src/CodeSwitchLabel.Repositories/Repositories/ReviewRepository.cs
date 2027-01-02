@@ -28,7 +28,7 @@ public record TaskReviewRow(
     RecordingStatus Status,
     TaskRecordingStatus QueueStatus,
     int ReviewsDone,
-    bool MyReviewDone);
+    bool MyReviewDone, bool WithinQuota);
 
 /// <summary>
 /// Bản ghi của một cặp câu, rút gọn để dựng nhanh danh sách hai bản cạnh nhau.
@@ -45,7 +45,7 @@ public record RecordingSummaryRow(
     RecordingStatus Status,
     DateTimeOffset RecordedAt,
     int ReviewsDone,
-    bool MyReviewDone);
+    bool MyReviewDone, bool InQueue);
 
 public interface IReviewRepository
 {
@@ -69,6 +69,7 @@ public interface IReviewRepository
     /// <summary>
     /// Task duyệt đang giao cho người này và còn nhận việc (chưa huỷ).     /// task đã đủ chỉ tiêu (Completed) vẫn duyệt thêm được — KPI không chặn.
     /// </summary>
+    Task<bool> IsPairAlreadyRejectedAsync(long taskId, long reviewerId, string recordingId, CancellationToken ct);
     Task<bool> IsActiveReviewTaskOfAsync(long taskId, long reviewerId, CancellationToken ct = default);
 
     /// <summary>Task duyệt từng giao cho người này (kể cả đã đóng) — dùng cho xem lại read-only.</summary>
@@ -146,7 +147,7 @@ public interface IReviewRepository
     /// Trả CẢ mọi lần thu của từng biến thể — chọn lần mới nhất là việc của người gọi.
     /// </summary>
     Task<List<RecordingSummaryRow>> GetSummariesByScriptsAsync(
-        string[] scriptIds, long viewerId, CancellationToken ct = default);
+        string[] scriptIds, long viewerId, long taskId, CancellationToken ct = default);
 
     Task<List<ReviewTaskProgress>> GetActiveTaskProgressAsync(
         long reviewerId, DateTimeOffset now, CancellationToken ct = default, bool includeOtherStages = false);
@@ -243,6 +244,17 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         string[] codes, CancellationToken ct = default) =>
         db.RejectionReasons.AsNoTracking().Where(r => codes.Contains(r.ReasonCode)).ToListAsync(ct);
 
+    public Task<bool> IsPairAlreadyRejectedAsync(long taskId, long reviewerId, string recordingId, CancellationToken ct)
+    {
+        var scope = ReviewScope(taskId, reviewerId);
+        var rejected = RejectedPairRecordings(reviewerId, taskId);
+        return db.TaskRecordings.AnyAsync(tr => scope.Contains(tr.TaskId) && tr.RecordingId == recordingId &&
+            tr.Task.Status != WorkTaskStatus.Cancelled && tr.Task.TaskType == TaskType.Review &&
+            tr.Task.Assignments.Any(a => a.UserId == reviewerId &&
+                (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed)) &&
+            rejected.Contains(tr.RecordingId), ct);
+    }
+
     public Task<bool> IsActiveReviewTaskOfAsync(
         long taskId, long reviewerId, CancellationToken ct = default) =>
         db.WorkTasks.AsNoTracking().AnyAsync(t =>
@@ -331,18 +343,62 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             .Select(tr => tr.RecordingId);
     }
 
+    // Count one reservation per speaker/script, including a first vote on just one
+    // variant. A tie-break is extra work and never consumes a normal slot.
+    private IQueryable<TaskRecording> WithinQuota(long reviewerId) =>
+        db.TaskRecordings.FromSqlInterpolated($"""
+            WITH settings AS (
+                SELECT coalesce((SELECT config_value::int FROM system_config
+                    WHERE config_key = 'review.rounds_required'), 3) AS rounds
+            ), panel AS (
+                SELECT a.task_id, coalesce(a.target_qty, t.target_qty) AS quota
+                FROM task_assignment a JOIN task t USING (task_id)
+                WHERE a.user_id = {reviewerId} AND a.assignment_status IN ('active','completed')
+                    AND t.recording_task_id IS NOT NULL
+            ), claimed AS (
+                SELECT s.task_id, s.speaker_id, s.script_id
+                FROM review_pair_slot s JOIN panel USING (task_id) WHERE s.reviewer_id = {reviewerId}
+                UNION
+                SELECT v.task_id, r.speaker_id, r.script_id
+                FROM review v JOIN panel USING (task_id) JOIN recording r ON r.recording_id = v.recording_id
+                WHERE v.reviewer_id = {reviewerId} AND v.review_round <= (SELECT rounds/2+1 FROM settings)
+                UNION
+                SELECT q.task_id, r.speaker_id, r.script_id
+                FROM task_recording q JOIN panel USING (task_id) JOIN recording r ON r.recording_id = q.recording_id
+                WHERE q.status = 'reviewed' AND r.discarded_by = {reviewerId}
+            ), available AS (
+                SELECT p.task_id FROM panel p LEFT JOIN claimed c USING (task_id)
+                GROUP BY p.task_id, p.quota HAVING count(c.script_id) < p.quota
+            )
+            SELECT q.* FROM task_recording q
+            JOIN task t ON t.task_id = q.task_id
+            JOIN recording r ON r.recording_id = q.recording_id
+            WHERE t.recording_task_id IS NULL OR (
+                q.task_id IN (SELECT task_id FROM panel) AND (
+                    EXISTS (SELECT 1 FROM claimed c WHERE c.task_id = q.task_id
+                        AND c.speaker_id = r.speaker_id AND c.script_id = r.script_id)
+                    OR (q.task_id IN (SELECT task_id FROM available) AND NOT EXISTS (
+                        SELECT 1 FROM review_pair_slot s WHERE s.task_id = q.task_id
+                            AND s.speaker_id = r.speaker_id AND s.script_id = r.script_id))
+                    OR (r.status = 'pending_review' AND EXISTS (
+                        SELECT 1 FROM review v WHERE v.recording_id = r.recording_id
+                        GROUP BY v.recording_id HAVING count(*) >= (SELECT rounds/2+1 FROM settings)
+                            AND count(DISTINCT v.decision) > 1))
+                )
+            )
+            """);
+
     public Task<TaskRecording?> GetQueuedTaskRecordingAsync(
         long taskId, long reviewerId, string recordingId, CancellationToken ct = default)
     {
         var rejected = RejectedPairRecordings(reviewerId, taskId);
         var scope = ReviewScope(taskId, reviewerId);
-        return db.TaskRecordings.Where(tr => !rejected.Contains(tr.RecordingId))
+        return WithinQuota(reviewerId).Where(tr => !rejected.Contains(tr.RecordingId))
             .Include(tr => tr.Task)
             .FirstOrDefaultAsync(tr => scope.Contains(tr.TaskId) &&
             tr.RecordingId == recordingId &&
             tr.Status == TaskRecordingStatus.Queued &&
             tr.Task.TaskType == TaskType.Review &&
-            // task đã đủ chỉ tiêu vẫn nhận duyệt thêm.
             tr.Task.Status != WorkTaskStatus.Cancelled &&
             tr.Task.Assignments.Any(a => a.UserId == reviewerId && a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled), ct);
     }
@@ -415,16 +471,17 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         if (speakerId.HasValue) query = query.Where(r => r.SpeakerId == speakerId.Value);
 
         var queued = db.TaskRecordings.Where(tr => tr.Status == TaskRecordingStatus.Queued);
+        var allowed = WithinQuota(reviewerId).Where(tr => tr.Status == TaskRecordingStatus.Queued);
         if (taskId.HasValue)
         {
             var scope = ReviewScope(taskId.Value, reviewerId);
-            var available = WithinDeadline(queued, now).Where(tr => scope.Contains(tr.TaskId));
+            var available = WithinDeadline(allowed, now).Where(tr => scope.Contains(tr.TaskId));
             query = query.Where(r => available.Any(tr => tr.RecordingId == r.RecordingId));
         }
         else
         {
             // Without a task ID, submission resolves any open assignment before falling back to spot checks.
-            var mine = queued.Where(tr => tr.Task.TaskType == TaskType.Review &&
+            var mine = allowed.Where(tr => tr.Task.TaskType == TaskType.Review &&
                 tr.Task.Status != WorkTaskStatus.Cancelled && tr.Task.ReportRootTaskId == null &&
                 tr.Task.Assignments.Any(a => a.UserId == reviewerId &&
                     a.AssignmentStatus != AssignmentStatus.Reassigned && a.AssignmentStatus != AssignmentStatus.Cancelled));
@@ -504,7 +561,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         var now = (clock ?? TimeProvider.System).GetUtcNow();
         var eligible = ReviewableRecordings(db, now, roundsRequired, hideTiesNewerThan);
         var rejected = RejectedPairRecordings(reviewerId, taskId);
-        return WithinDeadline(query, now)
+        return WithinDeadline(WithinQuota(reviewerId).AsNoTracking().Where(tr => scope.Contains(tr.TaskId)), now)
             .Where(tr => tr.Status == TaskRecordingStatus.Queued && !rejected.Contains(tr.RecordingId))
             .Where(tr => eligible.Any(r => r.RecordingId == tr.RecordingId &&
                 r.SpeakerId != reviewerId && !r.Reviews.Any(v => v.ReviewerId == reviewerId)));
@@ -514,6 +571,7 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
         IQueryable<TaskRecording> query, long reviewerId)
     {
         var rejected = RejectedPairRecordings(reviewerId, null);
+        var allowed = WithinQuota(reviewerId);
         return query.Select(tr => new TaskReviewRow(
             tr.RecordingId,
             tr.Recording.SpeakerId,
@@ -526,7 +584,8 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             tr.Recording.Status,
             tr.Status,
             tr.Recording.Reviews.Count,
-            tr.Recording.Reviews.Any(v => v.ReviewerId == reviewerId) || rejected.Contains(tr.RecordingId)));
+            tr.Recording.Reviews.Any(v => v.ReviewerId == reviewerId) || rejected.Contains(tr.RecordingId),
+            allowed.Any(q => q.TaskId == tr.TaskId && q.RecordingId == tr.RecordingId)));
     }
 
     public async Task<(List<TaskReviewRow> Rows, int Total, List<TaskReviewPairKey> PairOrder)> GetTaskReviewPairsAsync(
@@ -602,11 +661,13 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
             .ToListAsync(ct);
 
     public Task<List<RecordingSummaryRow>> GetSummariesByScriptsAsync(
-        string[] scriptIds, long viewerId, CancellationToken ct = default)
+        string[] scriptIds, long viewerId, long taskId, CancellationToken ct = default)
     {
         if (scriptIds.Length == 0) return Task.FromResult(new List<RecordingSummaryRow>());
 
-        var rejected = RejectedPairRecordings(viewerId, null);
+        var allowed = WithinQuota(viewerId);
+        var scope = ReviewScope(taskId, viewerId);
+        var rejected = RejectedPairRecordings(viewerId, taskId);
         return db.Recordings
             .AsNoTracking()
             .Where(r => scriptIds.Contains(r.ScriptId))
@@ -622,7 +683,11 @@ public class ReviewRepository(CodeSwitchLabelDbContext db, TimeProvider? clock =
                 r.Status,
                 r.RecordedAt,
                 r.Reviews.Count,
-                r.Reviews.Any(v => v.ReviewerId == viewerId) || rejected.Contains(r.RecordingId)))
+                r.Reviews.Any(v => v.ReviewerId == viewerId) || rejected.Contains(r.RecordingId),
+                allowed.Any(tr => scope.Contains(tr.TaskId) && tr.RecordingId == r.RecordingId &&
+                    tr.Status == TaskRecordingStatus.Queued && tr.Task.Status != WorkTaskStatus.Cancelled &&
+                    tr.Task.Assignments.Any(a => a.UserId == viewerId &&
+                        (a.AssignmentStatus == AssignmentStatus.Active || a.AssignmentStatus == AssignmentStatus.Completed)))))
             .ToListAsync(ct);
     }
 

@@ -228,6 +228,9 @@ public record AssignmentQuotaRequest
 /// </summary>
 public record SetTaskAssignmentsRequest
 {
+    [MinLength(1)]
+    public List<long>? ProposalIds { get; init; }
+
     [Required(ErrorMessage = "Phải chọn ít nhất một người nhận.")]
     [MinLength(1, ErrorMessage = "Phải chọn ít nhất một người nhận.")]
     public List<AssignmentQuotaRequest> Assignments { get; init; } = [];

@@ -1,4 +1,6 @@
 // Nội dung từng giai đoạn trong phần mở rộng của một nhiệm vụ
+import { useQuery } from "@tanstack/react-query";
+import { coordinationService } from "../../../services/coordinationService";
 import { useState } from "react";
 import { Check, ChevronDown, Users } from "lucide-react";
 import { ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskList";
@@ -91,7 +93,7 @@ function ReviewerPicker({ people, saved, waiting, busy, onCancel, onSave }) {
   const [ids, setIds] = useState([]);
   const planned = new Map(evenSplit(ids, waiting).map((p) => [p.toId, p.count]));
   const full = ids.length >= waiting; // mỗi người ít nhất 1 câu
-  const rows = people.map((p) => ({ ...p, tag: saved.includes(p.userId) ? "đang giữ câu" : "", locked: !ids.includes(p.userId) && full && waiting > 1 }));
+  const rows = people.map((p) => ({ ...p, tag: saved.includes(p.userId) ? "đang giữ câu" : "", locked: !ids.includes(p.userId) && full && waiting !== 1 }));
   const nameOf = (id) => people.find((p) => p.userId === id)?.fullName;
   const toggle = (id) => setIds(ids.includes(id) ? ids.filter((x) => x !== id) : waiting === 1 ? [id] : [...ids, id]);
   return (
@@ -102,7 +104,7 @@ function ReviewerPicker({ people, saved, waiting, busy, onCancel, onSave }) {
           {!ids.length ? "Chưa chọn ai" : ids.length > 1 ? `Đã chọn ${ids.length} người, số câu chia đều` : "Đã chọn 1 người"}
         </span>
         <button type="button" disabled={busy} onClick={onCancel} className={`${CANCEL_BTN} ${SMALL}`}>Hủy</button>
-        <button type="button" disabled={busy || !ids.length} onClick={() => onSave(ids)} className={`${PRIMARY_BTN} ${SMALL}`}><Check className="w-4 h-4" /> Giao {fmt(waiting)} câu{ids.length ? ` cho ${ids.length === 1 ? nameOf(ids[0]) : `${ids.length} người`}` : ""}</button>
+        <button type="button" disabled={busy || !ids.length || ids.length > waiting} onClick={() => onSave(ids)} className={`${PRIMARY_BTN} ${SMALL}`}><Check className="w-4 h-4" /> Giao {fmt(waiting)} câu{ids.length ? ` cho ${ids.length === 1 ? nameOf(ids[0]) : `${ids.length} người`}` : ""}</button>
       </div>
     </div>
   );
@@ -110,6 +112,32 @@ function ReviewerPicker({ people, saved, waiting, busy, onCancel, onSave }) {
 
 // API chỉ trả số lượng theo từng reviewer, không trả lý do hay kết quả của từng câu báo lỗi.
 // BE tự giao sẵn cho một reviewer khi có câu báo lỗi, nên phải ghi rõ câu đã được giao cho ai
+function ReportPicker({ taskId, nameOf, onSave, ...picker }) {
+  const [selected, setSelected] = useState([]);
+  const { data = [], isPending, isError, refetch } = useQuery({
+    queryKey: ["manager-tasks", "reports", taskId],
+    queryFn: () => coordinationService.getReports(taskId),
+  });
+  const ids = data.filter((row) => selected.includes(row.proposalId)).map((row) => row.proposalId);
+  if (isPending) return <p>Đang tải câu báo lỗi…</p>;
+  if (isError) return <button type="button" onClick={() => refetch()}>Không tải được. Thử lại</button>;
+  if (!data.length) return <p>Không còn câu chờ duyệt.</p>;
+  return (
+    <>
+      <div className="max-h-56 overflow-auto py-2">
+        {data.map(({ proposalId, scriptId, assignedReviewerId }) => (
+          <label key={proposalId} className="flex items-center gap-2 py-1">
+            <input type="checkbox" disabled={picker.busy} checked={selected.includes(proposalId)}
+              onChange={(e) => setSelected(e.target.checked ? [...selected, proposalId] : selected.filter((id) => id !== proposalId))} />
+            {scriptId} · {assignedReviewerId ? nameOf(assignedReviewerId) : "Chưa giao"}
+          </label>
+        ))}
+      </div>
+      <ReviewerPicker {...picker} waiting={ids.length} onSave={(users) => onSave(users, ids)} />
+    </>
+  );
+}
+
 function ReportCard({ task, pool, busy, onSave }) {
   const [picking, setPicking] = useState(false);
   const { total, done, waiting, loads } = task.reports;
@@ -121,8 +149,8 @@ function ReportCard({ task, pool, busy, onSave }) {
   // Người đang giữ câu có thể không còn trong danh sách reviewer đang hoạt động
   const people = [...saved.filter((id) => !pool.some((p) => p.userId === id)).map((userId) => ({ userId, fullName: nameOf(userId) })), ...pool];
   const open = canEdit && picking;
-  const save = async (ids) => {
-    if (await onSave(ids, waiting)) setPicking(false);
+  const save = async (ids, proposalIds) => {
+    if (await onSave(ids, proposalIds)) setPicking(false);
   };
   return (
     <ReviewCard
@@ -137,7 +165,7 @@ function ReportCard({ task, pool, busy, onSave }) {
           <ChevronDown className={`w-4 h-4 shrink-0 text-[#6E7078] transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
         </button>
       )}
-      {open ? <ReviewerPicker people={people} saved={saved} waiting={waiting} busy={busy} onCancel={() => setPicking(false)} onSave={save} /> : (
+      {open ? <ReportPicker taskId={task.taskId} nameOf={nameOf} people={people} saved={saved} busy={busy} onCancel={() => setPicking(false)} onSave={save} /> : (
         <>
           <p className="pt-2 text-[#6E7078] dark:text-gray-400">
             {assigned.length ? (canEdit ? "Đang giao cho" : "Đã giao cho") : "Chưa giao cho ai"}

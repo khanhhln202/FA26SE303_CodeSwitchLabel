@@ -78,7 +78,7 @@ public sealed partial class CoordinationService
             ids.Count != 0 || qty > state.Progress.UnassignedQty))
             throw Invalid("Số lượng vượt phần thiếu hoặc danh sách câu không hợp lệ.");
         await ReleaseExpired(root, now, ct);
-        var open = state.Children.Where(c => c.Deadline > now).Select(c => c.TaskId).ToHashSet();
+        var open = state.Children.Where(c => c.Status == WorkTaskStatus.InProgress && c.Deadline > now).Select(c => c.TaskId).ToHashSet();
         var eligible = state.Items.Where(i => i.TaskScriptId != null && (i.Status is "Missing" or "Rejected" or "Partial") &&
             !open.Contains(i.TaskId) && (request.FromUserId == null || request.FromUserId == i.UserId))
             .ToDictionary(i => i.TaskScriptId!.Value);
