@@ -201,6 +201,11 @@ services:
       SourceCorpus__GlobalSlots: ${SOURCE_VIDEO_GLOBAL_SLOTS:-1}
       SourceCorpus__CookiesPath: /run/secrets/youtube-cookies.txt
 
+      # Độ dài mỗi lượt gửi cho bộ nhận dạng, tính bằng giây. Đặt 0 để KHÔNG cắt: cả video
+      # đi trong một lượt. Chỉ đặt 0 khi ASR_ENDPOINT trỏ ra dịch vụ ngoài — bản tại chỗ
+      # 2 GB hết bộ nhớ với video dài. Xem .env.example.
+      SourceCorpus__RecognitionWindowSeconds: ${SOURCE_RECOGNITION_WINDOW_SECONDS:-600}
+
       # Trình duyệt chỉ cho frontend gọi API nếu origin nằm trong danh sách này.
       Cors__AllowedOrigins__0: ${FE_ORIGIN}
       Cors__AllowedOrigins__1: ${FE_ORIGIN_PREVIEW:-${FE_ORIGIN}}
