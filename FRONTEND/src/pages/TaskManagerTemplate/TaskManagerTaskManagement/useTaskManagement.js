@@ -6,7 +6,7 @@ import { getTopicsApi } from "../../../services/configApi";
 import { COORDINATION_KEYS as KEYS, coordinationService as api } from "../../../services/coordinationService";
 import { WAREHOUSE_KEYS, apiMessage } from "../../../services/warehouseService";
 import { normalizeTaskVideos } from "../../AdminTemplate/AdminAssignTasks/taskVideos";
-import { buildTask, endOfDay, rootTasks } from "./stageModel";
+import { buildTask, countPairs, endOfDay, needsRecordings, rootTasks } from "./stageModel";
 
 const POLL = 30_000; // backend tự chuyển giai đoạn mỗi 30 giây
 const SLOW_POLL = 120_000;
@@ -22,7 +22,7 @@ async function loadPeople() {
   return {
     speakers: speakers.map(toPerson),
     reviewers: reviewers.filter((u) => u.email?.toLowerCase() !== AI_REVIEWER).map(toPerson),
-    minimumReviewers: Number(minimumReviewers) || 3,
+    minimumReviewers: Number(minimumReviewers),
   };
 }
 
@@ -56,6 +56,17 @@ export function useTaskData(openId) {
     };
   });
   return { list, tasks, people, topics: topics.data || [] };
+}
+
+// Số câu từng speaker đã ghi trong giai đoạn Ghi âm; chỉ đọc danh sách bản ghi khi không suy ra được từ số tổng
+export function useStage1Recordings(task) {
+  const enabled = needsRecordings(task);
+  const { data, isError } = useQuery({
+    queryKey: KEYS.recordings(task.taskId),
+    queryFn: async () => countPairs(await api.getRecordings(task.taskId)),
+    enabled,
+  });
+  return { bySpeaker: data, failed: enabled && isError && !data };
 }
 
 // Chạy 1 thao tác ghi: khoá nút khi đang gửi, báo kết quả, luôn đọc lại dữ liệu (kể cả khi lỗi vì trạng thái có thể đã đổi)

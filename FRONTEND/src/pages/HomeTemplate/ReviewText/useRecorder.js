@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createMeter } from "./waveBars";
 
 /**
  * Ghi âm từ micro, mỗi lúc 1 bản. Bản ghi nằm trong trình duyệt cho tới khi trang gọi API gửi.
  * - part: phần đang ghi ("cs" | "vi") hoặc null.
- * - analyser: nguồn vẽ sóng trực tiếp khi đang ghi.
- * - start(part) trả về false nếu không mở được micro; stop() trả về { url, blob } (null nếu không ghi gì).
+ * - meter: đo âm lượng để vẽ sóng trực tiếp khi đang ghi (createMeter).
+ * - start(part) trả về false nếu không mở được micro; stop() trả về { url, blob, wave } (null nếu không ghi gì).
+ *   wave là sóng đã vẽ lúc ghi ({ peaks, position }); không có nếu lúc ghi đo bị sót (vd. chuyển sang tab khác).
  */
 export default function useRecorder() {
   const [part, setPart] = useState(null);
-  const [analyser, setAnalyser] = useState(null);
+  const [meter, setMeter] = useState(null);
   const sessionRef = useRef(null);
   const startingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -42,15 +44,16 @@ export default function useRecorder() {
       }
       const context = new AudioContext();
       const node = context.createAnalyser();
-      node.fftSize = 1024;
+      node.fftSize = 32768; // khoảng 0,7 giây: đủ chứa âm thanh giữa 2 lần vẽ sóng, kể cả khi máy khựng lại
       context.createMediaStreamSource(stream).connect(node);
 
       const recorder = new MediaRecorder(stream);
       const chunks = [];
       recorder.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data);
-      sessionRef.current = { stream, context, recorder, chunks };
       recorder.start();
-      setAnalyser(node);
+      const nextMeter = createMeter(node);
+      sessionRef.current = { stream, context, recorder, chunks, meter: nextMeter };
+      setMeter(nextMeter);
       setPart(nextPart);
       return true;
     } catch {
@@ -67,16 +70,17 @@ export default function useRecorder() {
         resolve(null);
         return;
       }
-      const { recorder, chunks } = session;
+      const { recorder, chunks, meter: wave } = session;
+      wave.stopped = true;
       recorder.onstop = () => {
         release();
         setPart(null);
-        setAnalyser(null);
+        setMeter(null);
         const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-        resolve({ url: URL.createObjectURL(blob), blob });
+        resolve({ url: URL.createObjectURL(blob), blob, wave: wave.missed ? undefined : wave });
       };
       recorder.stop();
     });
 
-  return { part, analyser, start, stop };
+  return { part, meter, start, stop };
 }

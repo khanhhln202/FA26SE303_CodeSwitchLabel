@@ -18,6 +18,8 @@ export const REVIEWERS = [
   { userId: 32, fullName: "Ngô Bảo Châu" },
   { userId: 33, fullName: "Lý Thu Trang" },
   { userId: 34, fullName: "Mai Đức Long" },
+  { userId: 35, fullName: "Hồ Ngọc Mai" },
+  { userId: 36, fullName: "Tạ Quang Huy" },
 ];
 export const TOPICS = [
   { code: "Technology", name: "Công nghệ" },
@@ -101,9 +103,10 @@ function contribution({ startOffset, ...rest }) {
   return { taskType: "Contribution", batchName: null, closed: false, status: "InProgress", videos: [], schedule, startDate: schedule.start, deadline: schedule.reviewEnd, ...rest };
 }
 
+// Kiểm duyệt đã qua thì coi như duyệt hết, trừ nhiệm vụ có reviewDemo (số liệu riêng từng reviewer)
 const go = (task, stage) => {
   let t = task;
-  while (t.stage < stage) t = advance(t, sentenceOf);
+  while (t.stage < stage) t = advance(t.stage === 2 && !t.reviewDemo ? { ...t, reviewRatio: 1 } : t, sentenceOf);
   return t;
 };
 
@@ -118,6 +121,35 @@ export function buildTasks() {
       [16, 100, 63], [17, 100, 58], [18, 100, 31], [19, 100, 22], [20, 100, 40],
     ],
   });
+
+  // Giai đoạn 2: các trường hợp của reviewer với 100 câu x 2 lượt. day = ngày thứ mấy của Kiểm duyệt (7 ngày)
+  const reviewCase = (taskId, name, { day, done, reviewed, split = 0, ties = 0, recorded = 100, reviewers }) => ({
+    ...go(recording({ taskId, taskName: name.includes(":") ? name : `100 câu: ${name}`, batchName: "Hội thoại hàng ngày", domain: "DailyLife", startOffset: -(6 + day), reserve: 20, reviewers, speakers: [[11, 50, 50, { audio: 3 }], [13, 50, recorded - 50, { audio: 2 }]] }), 2),
+    reviewRatio: reviewed / recorded,
+    reviewDemo: { done, split, ties },
+  });
+  const reviewCases = [
+    reviewCase(21, "đúng tiến độ", { day: 3, done: [40, 38, 36], reviewed: 45 }),
+    reviewCase(22, "2 người xong sớm, 1 chưa duyệt", { day: 3, done: [67, 67, 0], reviewed: 34 }),
+    reviewCase(23, "1 reviewer duyệt chậm", { day: 4, done: [67, 52, 9], reviewed: 43 }),
+    reviewCase(25, "AI hết token, cần lượt 3", { day: 6, done: [100, 92, 66], reviewed: 58, split: 100, ties: 100 }),
+    reviewCase(26, "4 reviewer, 20 câu phân xử", { day: 5, done: [55, 55, 52, 50], reviewed: 92, split: 24, ties: 20, reviewers: [31, 32, 33, 34] }),
+    reviewCase(27, "6 reviewer", { day: 3, done: [21, 20, 19, 18, 20, 17], reviewed: 45, reviewers: [31, 32, 33, 34, 35, 36] }),
+    reviewCase(28, "speaker chỉ ghi được 80", { day: 6, done: [54, 53, 53], reviewed: 80, recorded: 80 }),
+    reviewCase(29, "duyệt xong hết", { day: 5, done: [67, 67, 66], reviewed: 100 }),
+  ];
+
+  // Một reviewer duyệt không kịp, đi lần lượt qua Kiểm duyệt -> Ghi bù -> Dự phòng. Cùng số liệu, mỗi dòng là một thời điểm
+  const late = (taskId, name, day) => reviewCase(taskId, `RV không kịp ${name}`, { day, done: [67, 67, 20], reviewed: 54 });
+  const patchUp = (t) => ({ ...t, debts: t.debts.map((d) => ({ ...d, done: 18 })) }); // duyệt bù được 18 / 46
+  const redoAll = (t, n) => ({ ...t, redos: t.redos.map((r) => ({ ...r, done: Math.min(n, r.items.length) })) });
+  const toReserve = (taskId, name, day) => advance(redoAll(patchUp(go(late(taskId, name, day), 3)), 99), sentenceOf);
+  const lateCases = [
+    late(24, "(1): ngày cuối Kiểm duyệt", 7),
+    redoAll(patchUp(go(late(30, "(2): duyệt bù ở Ghi bù", 10), 3)), 2),
+    toReserve(31, "(3): giao người khác", 15),
+    { ...toReserve(32, "(4): có người duyệt thay", 17), covers: [{ id: "rv-33-demo", fromId: 33, toId: 34, total: 28, done: 12 }] },
+  ];
 
   // Giai đoạn 2
   const reviewing = {
@@ -168,6 +200,8 @@ export function buildTasks() {
   const closed = { ...closedBase, stage: 5, closed: true, completedAt: addDays(stageRange(closedBase.schedule, 3).to, 0) };
 
   return [
+    ...lateCases,
+    ...reviewCases,
     unassigned,
     redoing,
     reserveNow,

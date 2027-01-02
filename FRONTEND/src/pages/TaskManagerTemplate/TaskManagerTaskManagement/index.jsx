@@ -14,6 +14,7 @@ import ExtendDialog from "../TaskManagerReceivedTasks/ExtendDialog";
 import SplitTaskDialog from "../TaskManagerReceivedTasks/SplitTaskDialog";
 import VideoSplitDialog from "../TaskManagerReceivedTasks/VideoSplitDialog";
 import { ContributionSplitDialog } from "./ContributionSplitDialog";
+import ReviewerDialog from "./ReviewerDialog";
 import { AdvanceDialog, CreateTaskDialog, Dialog, ExtendStageDialog } from "./StageDialogs";
 import StagePanel from "./StagePanels";
 import StageTimeline, { StageMini } from "./StageTimeline";
@@ -246,7 +247,7 @@ export default function TaskManagerTaskManagement() {
                 {pageRows.map((t) => {
                   const open = openId === t.taskId;
                   const { value, total, label } = progressOf(t);
-                  const pct = total ? Math.min(100, Math.floor((value / total) * 100)) : 0;
+                  const pct = total ? Math.min(100, Math.floor((value * 100) / total)) : 0;
                   const { Icon, cls } = TYPE_ICON[t.taskType];
                   const running = !t.closed && !t.cancelled;
                   const unsplit = isUnsplit(t);
@@ -295,9 +296,10 @@ export default function TaskManagerTaskManagement() {
                                 <div className={PANEL}><Center><Loader2 className="w-5 h-5 animate-spin" /></Center></div>
                               ) : t.staged && t.loaded && t.schedule ? (
                                 <StagedDetail
-                                  task={t} viewStage={viewStage} onView={setViewStage} speakers={speakers} reviewers={reviewers} busy={busy}
+                                  task={t} viewStage={viewStage} onView={setViewStage} speakers={speakers} reviewers={reviewers} minimumReviewers={people.data?.minimumReviewers} busy={busy}
                                   onAssign={(picked) => handleAssign(t, picked)}
                                   onWithdraw={(childId) => run(() => api.cancelTask(childId), "Đã rút lại phần đã giao.", "Không rút lại được.")}
+                                  onEditReviewers={() => openDialog("reviewers")}
                                   onReportReviewers={(ids, n) => run(() => api.setAssignments(t.reports.reportReviewTaskId, { assignments: ids.map((userId) => ({ userId })) }), `Đã giao ${fmt(n)} câu báo lỗi.`, "Không giao được câu báo lỗi.")}
                                 />
                               ) : <SimpleDetail task={t} />}
@@ -350,6 +352,12 @@ export default function TaskManagerTaskManagement() {
       ) : (
         <VideoSplitDialog task={dialogTask} reviewersPool={reviewers} workload={Object.fromEntries(reviewers.map((r) => [r.userId, r.activeVideos]))} onClose={close} onSave={handleSplit} />
       ))}
+      {is("reviewers") && people.isSuccess && (
+        <ReviewerDialog
+          task={dialogTask} pool={reviewers} minimum={people.data.minimumReviewers} busy={busy} onClose={close}
+          onSave={(ids) => submit(() => api.setAssignments(dialogTask.reviewTaskId, { assignments: ids.map((userId) => ({ userId })) }), "Đã đổi reviewer.", "Không đổi được reviewer.")}
+        />
+      )}
       {is("rename") && (
         <RenameTaskDialog task={dialogTask} topics={topics} accent={TASK_MANAGER_ACCENT} onClose={close} onConfirm={(task, name) => submit(() => api.updateTask(task.taskId, { description: name }), "Đã đổi tên nhiệm vụ.", "Không đổi được tên.")} />
       )}

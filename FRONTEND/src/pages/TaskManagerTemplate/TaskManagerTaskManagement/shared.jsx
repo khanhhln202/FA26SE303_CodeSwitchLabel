@@ -2,7 +2,7 @@
 import { ProgressBar } from "../../AdminTemplate/AdminAssignTasks/AssignedTaskList";
 import { REVIEW } from "../../AdminTemplate/AdminAssignTasks/taskShared";
 import { Count } from "./StageTimeline";
-import { BAR, dm, fmt, timeLeft, todayISO, weekday } from "./stageModel";
+import { BAR, dm, fmt, rangeOf, timeLeft, weekday } from "./stageModel";
 import { PANEL, TONE } from "./styles";
 
 export const Head = ({ title, children }) => (
@@ -24,14 +24,14 @@ export const Chip = ({ tone = "plain", children }) => (
   <span className={`inline-flex items-center px-2 py-0.5 rounded-full type-caption font-label whitespace-nowrap ${CHIP_TONE[tone]}`}>{children}</span>
 );
 
-// Mốc thời gian đặt ngay cạnh tiêu đề: ngày + còn bao lâu
-export function PhaseTag({ from, to }) {
-  const today = todayISO();
-  const left = today >= from && today <= to ? timeLeft(to) : null;
+// Mốc thời gian đặt ngay cạnh tiêu đề: ngày + còn bao lâu. Manager chuyển sớm được nên theo giai đoạn thật, không theo ngày
+export function PhaseTag({ task, stage }) {
+  const { from, to } = rangeOf(task, stage);
+  const left = stage === task.stage && !task.cancelled ? timeLeft(to) : null;
   return (
     <span className="ml-2 type-meta font-normal tabular-nums text-[#6E7078] dark:text-gray-400 whitespace-nowrap">
       {weekday(from)} {dm(from)} – {weekday(to)} {dm(to)}
-      <span className={left ? `font-label ${TONE[left.tone]}` : ""}> · {left ? left.text : today > to ? "đã hết hạn" : `bắt đầu ${dm(from)}`}</span>
+      {left ? <span className={`font-label ${TONE[left.tone]}`}> · {left.text}</span> : stage < task.stage && " · đã xong"}
     </span>
   );
 }
@@ -71,11 +71,11 @@ export const PersonRow = ({ name, done, total, children }) => (
     <span className="min-w-[68px] inline-flex items-center justify-end gap-1 tabular-nums text-[#6E7078] dark:text-gray-400">{fmt(done)} / {fmt(total)}{children}</span>
   </li>
 );
-export function ReviewerList({ people, unit }) {
+export function ReviewerList({ people, unit, action }) {
   if (!people.length) return <p className="py-1.5 text-[#6E7078] dark:text-gray-400">Chưa có reviewer nào.</p>;
   return (
     <>
-      <p className="pt-1 text-[#6E7078] dark:text-gray-400">Reviewer, tính theo {unit}</p>
+      <div className="pt-1 flex items-center justify-between gap-3 text-[#6E7078] dark:text-gray-400">Reviewer, tính theo {unit}{action}</div>
       <ul>{people.map((p) => <PersonRow key={p.userId} name={p.fullName} done={p.done} total={p.targetQty} />)}</ul>
     </>
   );

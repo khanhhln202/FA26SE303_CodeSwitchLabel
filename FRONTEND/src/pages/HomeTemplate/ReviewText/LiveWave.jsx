@@ -1,38 +1,41 @@
-import { useEffect, useState } from "react";
-import { formatTime } from "../../../utils/audio";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Square } from "lucide-react";
 import { DANGER, TEXT_HEADING } from "../../../constants/theme";
+import { formatTime } from "../../../utils/audio";
+import { STATUS } from "./sentenceStatus";
+import { WAVE_BTN, WAVE_ICON, drawLive, drawWave, secondsOf } from "./waveBars";
 
-const BARS = 56;
-const INTERVAL_MS = 80;
-
-/** Sóng âm trực tiếp + thời gian khi đang ghi. Tách riêng để chỉ phần này vẽ lại liên tục. */
-export default function LiveWave({ analyser }) {
-  const [levels, setLevels] = useState(() => Array(BARS).fill(4));
+/** Nút dừng + sóng + thời gian khi đang ghi. Tách riêng để chỉ phần này vẽ lại liên tục. */
+export default function LiveWave({ meter, name, onStop }) {
+  const canvasRef = useRef(null);
   const [seconds, setSeconds] = useState(0);
 
-  useEffect(() => {
-    const startedAt = Date.now();
-    const data = new Uint8Array(analyser.fftSize);
-    const timer = setInterval(() => {
-      analyser.getByteTimeDomainData(data);
-      const rms = Math.sqrt(data.reduce((sum, v) => sum + ((v - 128) / 128) ** 2, 0) / data.length);
-      // Căn bậc để tiếng nhỏ vẫn thấy nhích lên
-      const level = Math.max(8, Math.min(100, rms ** 0.55 * 130));
-      setLevels((prev) => [...prev.slice(1), level]);
-      setSeconds(Math.floor((Date.now() - startedAt) / 1000));
-    }, INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [analyser]);
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    let frame;
+    const tick = () => {
+      drawLive(canvas, meter, DANGER);
+      setSeconds(Math.floor(secondsOf(meter.peaks)));
+      frame = requestAnimationFrame(tick);
+    };
+    drawWave(canvas, [], { color: DANGER });
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [meter]);
 
+  const time = formatTime(seconds);
   return (
-    <div className="w-full h-full flex items-center gap-3">
-      <span className="w-2.5 h-2.5 rounded-full shrink-0 animate-pulse" style={{ background: DANGER }} />
-      <div className="flex-1 min-w-0 h-7 flex items-center gap-[3px]" aria-hidden="true">
-        {levels.map((level, i) => (
-          <span key={i} className="flex-1 rounded-full" style={{ height: `${level}%`, background: DANGER, opacity: 0.35 + 0.65 * (level / 100) }} />
-        ))}
-      </div>
-      <span className="text-meta font-label tabular-nums" style={{ color: TEXT_HEADING }}>{formatTime(seconds)}</span>
-    </div>
+    <>
+      <button type="button" onClick={onStop} aria-label={`Dừng ghi ${name}`} className={`${WAVE_BTN} -ml-1 bg-white transition-all hover:brightness-95`} style={{ color: STATUS.reported.color }}>
+        <span className={WAVE_ICON} style={{ background: DANGER }}><Square className="w-3.5 h-3.5" fill="currentColor" /></span>
+        <span className="max-sm:hidden">Dừng</span>
+        <span className="sm:hidden">{time}</span>
+      </button>
+      <canvas ref={canvasRef} className="flex-1 min-w-0 h-9" aria-hidden="true" />
+      <span className="max-sm:hidden shrink-0 w-12 inline-flex items-center justify-between text-ui font-label tabular-nums" style={{ color: TEXT_HEADING }}>
+        <span className="w-2 h-2 rounded-full animate-pulse" style={{ background: DANGER }} />
+        {time}
+      </span>
+    </>
   );
 }

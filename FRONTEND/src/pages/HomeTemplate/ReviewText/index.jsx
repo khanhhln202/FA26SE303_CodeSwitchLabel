@@ -2,9 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowRight, Check, Flag, Mic, RotateCcw, Send, Square, Volume2 } from "lucide-react";
+import { ArrowRight, Check, Flag, Mic, RotateCcw, Send, Volume2 } from "lucide-react";
 import CodeSwitchText from "../../../components/CodeSwitchText/CodeSwitchText";
-import WaveformInline from "../../../components/AudioPlayer/WaveformInline";
 import Loading from "../../../components/Loading/Loading";
 import ErrorState from "../../../components/ErrorState/ErrorState";
 import EmptyState from "../../../components/EmptyState/EmptyState";
@@ -33,9 +32,11 @@ import {
 import LiveWave from "./LiveWave";
 import ReportDialog from "./ReportDialog";
 import SentenceList from "./SentenceList";
+import TakePlayer from "./TakePlayer";
 import TaskHeader from "./TaskHeader";
 import useRecorder from "./useRecorder";
 import { STATUS, isPending, matchesFilter, nextPendingIndex, stripTags } from "./sentenceStatus";
+import { DOT_TRACK } from "./waveBars";
 
 /**
  * "Câu chờ ghi âm" kiểu phòng thu: danh sách câu của gói thu âm bên trái, đọc và ghi âm ngay bên phải.
@@ -48,8 +49,8 @@ import { STATUS, isPending, matchesFilter, nextPendingIndex, stripTags } from ".
  */
 
 const PARTS = [
-  { key: "cs", variant: "CodeSwitching", label: "VI-EN", title: "Câu Việt-Anh", name: "câu Việt-Anh" },
-  { key: "vi", variant: "PureVietnamese", label: "VI", title: "Câu tiếng Việt", name: "câu tiếng Việt" },
+  { key: "cs", variant: "CodeSwitching", title: "Câu Việt-Anh", name: "câu Việt-Anh" },
+  { key: "vi", variant: "PureVietnamese", title: "Câu tiếng Việt", name: "câu tiếng Việt" },
 ];
 
 // Trạng thái câu của API -> khoá trạng thái trên giao diện
@@ -77,22 +78,24 @@ const renderTagged = (content) =>
     TAG_COLORS[piece] ? <span key={i} className="font-label" style={{ color: TAG_COLORS[piece] }}>{piece}</span> : piece,
   );
 
-const OUTLINE_BTN = "shrink-0 whitespace-nowrap h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-ui font-label transition-all hover:brightness-95 disabled:opacity-40";
+const OUTLINE_BTN = "shrink-0 whitespace-nowrap px-3.5 rounded-full inline-flex items-center gap-1.5 text-ui font-label transition-all hover:brightness-95 disabled:opacity-40";
+const ROUND_BTN = "shrink-0 whitespace-nowrap -ml-1 pl-1 rounded-full inline-flex items-center gap-2.5 text-ui font-label bg-white transition-all hover:brightness-95 disabled:opacity-40";
+const ROUND_ICON = "rounded-full inline-flex items-center justify-center text-white";
 // Micro, dừng và nút phát lại cùng một chỗ, cùng cỡ: tay không phải di chuột
-const ROUND_BTN = "shrink-0 whitespace-nowrap h-9 -ml-1 pl-1 pr-3 rounded-full inline-flex items-center gap-2.5 text-ui font-label bg-white transition-all hover:brightness-95 disabled:opacity-40";
-// Thanh nghe lại: cùng chiều cao và màu nền với nút "Sẵn sàng ghi"; sóng âm và thời gian đậm hơn để rõ trên nền xanh
-const PLAYER_PILL = "flex-1 min-w-0 h-9 -ml-1 pl-1 pr-2 rounded-full flex items-center";
-const PLAYER_TONE = "w-full [&>div]:brightness-[0.82] [&>div]:saturate-200 [&>span]:text-[#3563C9]! [&>span]:text-right";
-const ROUND_ICON = "w-7 h-7 rounded-full inline-flex items-center justify-center text-white";
+const RECORD_BTN = `${ROUND_BTN} h-11 pr-4`;
+const RECORD_ICON = `${ROUND_ICON} w-9 h-9`;
+// "Hủy" và "Ghi lại": phần bên phải sóng rộng bằng nhau lúc ghi và lúc nghe lại, để bấm dừng thì sóng đứng yên
+const CANCEL_BTN = `${OUTLINE_BTN} h-9 justify-center ml-2 w-24 sm:ml-0 sm:w-14`;
+const REDO_BTN = `${OUTLINE_BTN} h-9 justify-center w-24`;
 
 // Bản đã gửi lên server: lấy link nghe tạm (hết hạn sau 15 phút) rồi phát
-function ServerTake({ recordingId, label }) {
-  const { data } = useQuery({
+function ServerTake({ recordingId, name }) {
+  const { data, isLoadingError } = useQuery({
     queryKey: [GET_RECORDING_AUDIO_URL_API, recordingId],
     queryFn: () => getRecordingAudioUrlApi(recordingId),
     staleTime: 10 * 60 * 1000,
   });
-  return <WaveformInline src={data?.url} label={label} demoSeed={recordingId} large className={PLAYER_TONE} />;
+  return <TakePlayer src={data?.url} name={name} failed={isLoadingError} />;
 }
 
 export default function ReviewText() {
@@ -100,7 +103,7 @@ export default function ReviewText() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState(null); // scriptId câu đang mở; null = câu chưa ghi đầu tiên
   const [filter, setFilter] = useState("all");
-  const [drafts, setDrafts] = useState({}); // bản ghi chưa gửi: { [scriptId]: { cs?: { url, blob }, vi?: { url, blob } } }
+  const [drafts, setDrafts] = useState({}); // bản ghi chưa gửi: { [scriptId]: { cs?: { url, blob, wave }, vi?: { url, blob, wave } } }
   const [readyPart, setReadyPart] = useState(null); // đã bấm "Sẵn sàng ghi", chờ bấm "Bắt đầu ghi" ("cs" | "vi")
   const [showReport, setShowReport] = useState(false);
   const recorder = useRecorder();
@@ -416,7 +419,7 @@ export default function ReviewText() {
             disabled={isFlagging || isRecording}
             aria-pressed={flagged}
             title={flagged ? "Bỏ đánh dấu xem lại phát âm" : "Đánh dấu để xem lại phát âm câu này (chỉ bạn thấy)"}
-            className={OUTLINE_BTN}
+            className={`${OUTLINE_BTN} h-8`}
             style={flagged ? { color: "#8A6100", background: "#FFF8E6", border: `1px solid ${WARNING}66` } : { color: TEXT_BODY, background: "#FFFFFF", border: `1px solid ${BORDER_LIGHT}` }}
           >
             <Volume2 className="w-4 h-4" /> {flagged ? "Đã đánh dấu phát âm" : "Đánh dấu phát âm"}
@@ -427,10 +430,10 @@ export default function ReviewText() {
               type="button"
               onClick={() => setShowReport(true)}
               disabled={isRecording || isUploading}
-              className={ROUND_BTN}
+              className={`${ROUND_BTN} h-9 pr-3`}
               style={{ color: STATUS.reported.color, border: `1px solid ${BORDER_LIGHT}` }}
             >
-              <span className={ROUND_ICON} style={{ background: DANGER }}><Flag className="w-3.5 h-3.5" /></span>
+              <span className={`${ROUND_ICON} w-7 h-7`} style={{ background: DANGER }}><Flag className="w-3.5 h-3.5" /></span>
               Báo lỗi
             </button>
           )}
@@ -468,7 +471,7 @@ export default function ReviewText() {
                   {note && <span className="text-caption" style={{ color: DANGER }}>· {note}</span>}
                 </div>
 
-                <div className={`flex-1 px-3 py-3 flex flex-col items-center justify-center gap-2 text-center transition-opacity ${dimmed ? "opacity-45" : ""}`}>
+                <div className={`flex-1 px-3 py-2 flex flex-col items-center justify-center gap-2 text-center transition-opacity ${dimmed ? "opacity-45" : ""}`}>
                   <p className="font-label text-[24px] leading-[34px]" style={{ color: TEXT_HEADING, textWrap: "balance" }}>
                     {part.key === "cs" ? <CodeSwitchText transcript={sentence.csContent} accent={ACCENT} /> : sentence.viPlain}
                   </p>
@@ -481,15 +484,12 @@ export default function ReviewText() {
                   </p>
                 </div>
 
-                <div className="shrink-0 h-12 pl-4 pr-2 rounded-b-2xl flex items-center gap-2" style={{ background: tone ? `${tone}0F` : "transparent" }}>
+                {/* Ghi, dừng, nghe lại đều nằm ngay dưới câu đang đọc. Chiều cao cố định để câu không nhảy khi đổi trạng thái */}
+                <div className="shrink-0 h-14 pl-4 pr-3 rounded-b-2xl flex items-center gap-2 sm:gap-3 transition-colors" style={{ background: tone ? `${tone}0F` : "transparent" }}>
                   {live ? (
                     <>
-                      <button key="stop" type="button" onClick={() => stopPart({ keep: true })} className={ROUND_BTN} style={{ color: STATUS.reported.color }}>
-                        <span className={ROUND_ICON} style={{ background: DANGER }}><Square className="w-3 h-3" fill="currentColor" /></span>
-                        Dừng
-                      </button>
-                      <div className="flex-1 min-w-0 pr-2"><LiveWave analyser={recorder.analyser} /></div>
-                      <button key="cancel" type="button" onClick={() => stopPart({ keep: false })} aria-label={`Hủy bản đang ghi ${part.name}`} className={OUTLINE_BTN} style={{ color: TEXT_BODY, background: "#FFFFFF", border: `1px solid ${BORDER_LIGHT}` }}>
+                      <LiveWave meter={recorder.meter} name={part.name} onStop={() => stopPart({ keep: true })} />
+                      <button key="cancel" type="button" onClick={() => stopPart({ keep: false })} aria-label={`Hủy bản đang ghi ${part.name}`} className={CANCEL_BTN} style={{ color: TEXT_BODY, background: "#FFFFFF", border: `1px solid ${BORDER_LIGHT}` }}>
                         Hủy
                       </button>
                     </>
@@ -501,34 +501,33 @@ export default function ReviewText() {
                         type="button"
                         onClick={(e) => e.detail <= 1 && startPart(part.key)}
                         aria-label={`Bắt đầu ghi ${part.name}`}
-                        className={ROUND_BTN}
+                        className={RECORD_BTN}
                         style={{ background: ACCENT, color: "#FFFFFF" }}
                       >
-                        <span className={ROUND_ICON} style={{ background: "#FFFFFF", color: ACCENT }}><Mic className="w-3.5 h-3.5" /></span>
+                        <span className={RECORD_ICON} style={{ background: "#FFFFFF", color: ACCENT }}><Mic className="w-4 h-4" /></span>
                         Bắt đầu ghi
                       </button>
-                      <button key="unready" type="button" onClick={() => setReadyPart(null)} aria-label={`Hủy ghi ${part.name}`} className={`ml-auto ${OUTLINE_BTN}`} style={{ color: TEXT_BODY, background: "#FFFFFF", border: `1px solid ${BORDER_LIGHT}` }}>
+                      <span className="flex-1 min-w-0" style={DOT_TRACK} aria-hidden="true" />
+                      <button key="unready" type="button" onClick={() => setReadyPart(null)} aria-label={`Hủy ghi ${part.name}`} className={CANCEL_BTN} style={{ color: TEXT_BODY, background: "#FFFFFF", border: `1px solid ${BORDER_LIGHT}` }}>
                         Hủy
                       </button>
                     </>
                   ) : done ? (
                     <>
-                      <div className={PLAYER_PILL} style={{ background: `${ACCENT}1A` }}>
-                        {draft ? (
-                          <WaveformInline src={draft.url} label={part.label} large className={PLAYER_TONE} />
-                        ) : (
-                          <ServerTake recordingId={sent.recordingId} label={part.label} />
-                        )}
-                      </div>
+                      {draft ? (
+                        <TakePlayer key={draft.url} src={draft.url} wave={draft.wave} name={part.name} />
+                      ) : (
+                        <ServerTake key={sent.recordingId} recordingId={sent.recordingId} name={part.name} />
+                      )}
                       {canRecord && (
-                        <button key="redo" type="button" onClick={() => redoPart(part.key)} disabled={isRecording || isUploading} aria-label={`Ghi lại ${part.name}`} className={OUTLINE_BTN} style={{ color: ACCENT, background: "#FFFFFF", border: `1px solid ${ACCENT}66` }}>
+                        <button key="redo" type="button" onClick={() => redoPart(part.key)} disabled={isRecording || isUploading} aria-label={`Ghi lại ${part.name}`} className={REDO_BTN} style={{ color: ACCENT, background: "#FFFFFF", border: `1px solid ${ACCENT}66` }}>
                           <RotateCcw className="w-4 h-4" /> Ghi lại
                         </button>
                       )}
                     </>
                   ) : canRecord ? (
-                    <button type="button" onClick={() => setReadyPart(part.key)} disabled={isRecording || isUploading} aria-label={`Sẵn sàng ghi ${part.name}`} className={ROUND_BTN} style={{ color: ACCENT, background: `${ACCENT}1A` }}>
-                      <span className={ROUND_ICON} style={{ background: ACCENT }}><Mic className="w-3.5 h-3.5" /></span>
+                    <button type="button" onClick={() => setReadyPart(part.key)} disabled={isRecording || isUploading} aria-label={`Sẵn sàng ghi ${part.name}`} className={RECORD_BTN} style={{ color: ACCENT, background: `${ACCENT}1A` }}>
+                      <span className={RECORD_ICON} style={{ background: ACCENT }}><Mic className="w-4 h-4" /></span>
                       Sẵn sàng ghi
                     </button>
                   ) : (
