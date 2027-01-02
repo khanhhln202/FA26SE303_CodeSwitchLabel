@@ -119,6 +119,37 @@ public sealed class SourceVideoSegmentTests
         Assert.NotEmpty(TranscriptSegmenter.BuildSegments(result, duration));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task TatCuaSo_VideoDaiVanDiTronMotLuot(int windowSeconds)
+    {
+        // Cắt làm bộ nhận dạng mất ngữ cảnh của câu bắc qua mép cửa sổ, nên khi ASR chạy
+        // trên dịch vụ ngoài thì không cần cắt. Đặt 0 phải gửi trọn cả video 22 phút trong
+        // MỘT lượt — đây chính là video dài nhất đang có trong kho (1326 giây).
+        var audio = new Mock<IAudioProcessor>(MockBehavior.Strict);
+        var asr = new Mock<ITimedAsrClient>(MockBehavior.Strict);
+        var path = Path.Combine("job", "audio.wav");
+        var mp3 = Path.Combine("job", "recognition.mp3");
+
+        audio.Setup(a => a.ConvertToMp3Async(path, mp3, TestContext.Current.CancellationToken, 900))
+            .Returns(Task.CompletedTask);
+        asr.Setup(a => a.TranscribeFileAsync(mp3, TestContext.Current.CancellationToken))
+            .ReturnsAsync(new AsrTranscript("Trọn một lượt.", "test",
+                [new(0, 1326, "Trọn một lượt.")], [new(0, 1326, "Trọn một lượt.")]));
+
+        var result = await SourceVideoService.TranscribeSourceAsync(audio.Object, asr.Object,
+            path, 1326, 900, TestContext.Current.CancellationToken, windowSeconds);
+
+        Assert.Equal("Trọn một lượt.", result.Text);
+        Assert.Equal(1326, result.Segments[^1].EndSec);
+        asr.Verify(a => a.TranscribeFileAsync(mp3, TestContext.Current.CancellationToken), Times.Once);
+
+        // MockBehavior.Strict nên CutAsync chưa khai báo: code mà còn cắt là hỏng ngay ở trên.
+        audio.Verify(a => a.CutAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<decimal>(),
+            It.IsAny<decimal>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task SilentWindow_PreservesOffsetAndMissingWordsUseSegments()
     {

@@ -2026,8 +2026,13 @@ public partial class SourceVideoService(
         IAudioProcessor audio, ITimedAsrClient asr, string wavPath, decimal duration,
         int timeoutSeconds, CancellationToken ct, int windowSeconds = 600)
     {
+        // windowSeconds <= 0: gửi trọn video trong MỘT lượt, không cắt. Cắt làm bộ nhận dạng
+        // mất ngữ cảnh của câu bắc qua mép cửa sổ — nặng nhất với câu trộn Việt–Anh, vì mô
+        // hình đoán từ dựa vào phần đã nghe trước đó. Chỉ cắt khi bộ nhận dạng không kham nổi
+        // cả file, tức bản chạy tại chỗ bị giới hạn RAM.
+        var noCut = windowSeconds <= 0;
         var window = Math.Clamp(windowSeconds, 30, 600);
-        if (duration <= window)
+        if (noCut || duration <= window)
         {
             var mp3 = Path.Combine(Path.GetDirectoryName(wavPath)!, "recognition.mp3");
             await audio.ConvertToMp3Async(wavPath, mp3, ct, timeoutSeconds);
